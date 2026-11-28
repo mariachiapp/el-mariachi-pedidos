@@ -1573,6 +1573,14 @@ export const FIELDS = {
       "name": "staffToken"
     }
   },
+  "getBroadcastAudiencePreview": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "segment": {
+      "name": "segment"
+    }
+  },
   "sendBroadcastSms": {
     "staffToken": {
       "name": "staffToken"
@@ -1583,6 +1591,12 @@ export const FIELDS = {
     },
     "lang": {
       "name": "lang"
+    },
+    "segment": {
+      "name": "segment"
+    },
+    "couponCode": {
+      "name": "couponCode"
     },
     "image": {
       "name": "image"
