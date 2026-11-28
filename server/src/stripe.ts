@@ -1,7 +1,10 @@
 // Stripe con el SDK oficial. La cuenta la define la clave secreta
 // (STRIPE_SECRET_KEY); el modo (vivo/prueba) sale del prefijo de la
-// clave: sk_live_… es vivo, sk_test_… es prueba. El cliente se crea de
-// forma perezosa para que importar el módulo no exija la clave.
+// clave: sk_live_… o rk_live_… es vivo, sk_test_… o rk_test_… es
+// prueba. Las claves restringidas usan el prefijo rk_, así que hay
+// que aceptarlas también: si no, una clave restringida en vivo se
+// leería como modo de prueba. El cliente se crea de forma perezosa
+// para que importar el módulo no exija la clave.
 
 import Stripe from "stripe";
 
@@ -14,7 +17,8 @@ export function appUrl(): string {
 }
 
 export function isLiveKey(): boolean {
-  return (process.env.STRIPE_SECRET_KEY ?? "").startsWith("sk_live_");
+  const key = process.env.STRIPE_SECRET_KEY ?? "";
+  return key.startsWith("sk_live_") || key.startsWith("rk_live_");
 }
 
 let stripe: Stripe | null = null;
