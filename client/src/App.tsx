@@ -6986,6 +6986,7 @@ function KitchenDisplay({
   branch: Branch;
   branchNotice: string | null;
 }) {
+  const staffToken = loadStaffToken("cocina") ?? undefined;
   const { t, terr } = useLang();
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
@@ -7027,7 +7028,7 @@ function KitchenDisplay({
 
   const kitchen = useQuery({
     queryKey: ["kitchen", branch],
-    queryFn: () => api.listKitchenOrders({ branch, limit: 100 }),
+    queryFn: () => api.listKitchenOrders({ staffToken, branch, limit: 100 }),
     refetchInterval: 4000,
     // El sondeo sigue aunque la ventana pierda el foco un momento:
     // la detección de pedidos nuevos no espera a que vuelvan a tocar.
@@ -7037,7 +7038,7 @@ function KitchenDisplay({
   // desde la propia tarjeta de cocina.
   const couriersQuery = useQuery({
     queryKey: ["couriers"],
-    queryFn: () => api.listCouriers({}),
+    queryFn: () => api.listCouriers({ staffToken }),
   });
   const couriers = useMemo(
     () => couriersQuery.data?.couriers ?? [],
@@ -7220,7 +7221,7 @@ function KitchenDisplay({
   };
 
   const accept = useMutation({
-    mutationFn: (order: Order) => api.acceptOrder({ id: order.id }),
+    mutationFn: (order: Order) => api.acceptOrder({ staffToken, id: order.id }),
     onSuccess: (_data, order) => {
       setError("");
       setAlertOrders((previous) =>
@@ -7238,7 +7239,7 @@ function KitchenDisplay({
   });
 
   const markReady = useMutation({
-    mutationFn: (order: Order) => api.markOrderReady({ id: order.id }),
+    mutationFn: (order: Order) => api.markOrderReady({ staffToken, id: order.id }),
     onSuccess: () => {
       setError("");
       void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
@@ -7253,7 +7254,7 @@ function KitchenDisplay({
   });
 
   const markPickedUp = useMutation({
-    mutationFn: (order: Order) => api.markOrderPickedUp({ id: order.id }),
+    mutationFn: (order: Order) => api.markOrderPickedUp({ staffToken, id: order.id }),
     onSuccess: () => {
       setError("");
       void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
@@ -7270,6 +7271,7 @@ function KitchenDisplay({
   const assign = useMutation({
     mutationFn: (input: { order: Order; courierId: number }) =>
       api.assignDelivery({
+        staffToken,
         orderId: input.order.id,
         courierId: input.courierId,
       }),
@@ -7293,7 +7295,7 @@ function KitchenDisplay({
   });
 
   const markPrinted = useMutation({
-    mutationFn: (order: Order) => api.markOrderPrinted({ id: order.id }),
+    mutationFn: (order: Order) => api.markOrderPrinted({ staffToken, id: order.id }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
     },
@@ -8088,6 +8090,7 @@ function CourierDeliveryCard({
 }
 
 function CourierDisplay() {
+  const staffToken = loadStaffToken("repartidor") ?? undefined;
   const { t, lang, terr } = useLang();
   const queryClient = useQueryClient();
   const [failure, setFailure] = useState("");
@@ -8103,7 +8106,7 @@ function CourierDisplay() {
 
   const couriersQuery = useQuery({
     queryKey: ["couriers"],
-    queryFn: () => api.listCouriers({}),
+    queryFn: () => api.listCouriers({ staffToken }),
     refetchInterval: 30000,
   });
   const couriers = useMemo(
@@ -8132,7 +8135,7 @@ function CourierDisplay() {
 
   const availableQuery = useQuery({
     queryKey: ["available-deliveries"],
-    queryFn: () => api.listAvailableDeliveries({}),
+    queryFn: () => api.listAvailableDeliveries({ staffToken }),
     enabled: me != null,
     // Sondeo corto y también en segundo plano: la alarma de entrega
     // nueva debe sonar en cuanto la cocina marca el pedido listo,
@@ -8142,7 +8145,7 @@ function CourierDisplay() {
   });
   const mineQuery = useQuery({
     queryKey: ["courier-deliveries", courierId],
-    queryFn: () => api.listCourierDeliveries({ courierId: courierId ?? 0 }),
+    queryFn: () => api.listCourierDeliveries({ staffToken, courierId: courierId ?? 0 }),
     enabled: me != null,
     refetchInterval: 5000,
     refetchIntervalInBackground: true,
@@ -8386,7 +8389,7 @@ function CourierDisplay() {
 
   const claim = useMutation({
     mutationFn: (order: Order) =>
-      api.claimDelivery({ orderId: order.id, courierId: courierId ?? 0 }),
+      api.claimDelivery({ staffToken, orderId: order.id, courierId: courierId ?? 0 }),
     onSuccess: (_data, order) => {
       setFailure("");
       // La entrega que el propio repartidor acaba de aceptar no es
@@ -8416,6 +8419,7 @@ function CourierDisplay() {
     mutationFn: async (args: { order: Order; file: File }) => {
       const { dataBase64, mimeType } = await fileToBase64(args.file);
       return api.submitDeliveryPhoto({
+        staffToken,
         orderId: args.order.id,
         courierId: courierId ?? 0,
         image: { dataBase64, mimeType },
@@ -8433,6 +8437,7 @@ function CourierDisplay() {
   const advance = useMutation({
     mutationFn: (args: { order: Order; step: number }) =>
       api.setDeliveryStatus({
+        staffToken,
         orderId: args.order.id,
         courierId: courierId ?? 0,
         step: args.step,
@@ -8457,6 +8462,7 @@ function CourierDisplay() {
   const arrivedNoticeMutation = useMutation({
     mutationFn: (order: Order) =>
       api.courierArrivedNotice({
+        staffToken,
         orderId: order.id,
         courierId: courierId ?? 0,
         lang,
@@ -8491,6 +8497,7 @@ function CourierDisplay() {
   const locationMutation = useMutation({
     mutationFn: (args: { orderId: number; lat: number; lng: number }) =>
       api.updateCourierLocation({
+        staffToken,
         orderId: args.orderId,
         courierId: courierId ?? 0,
         lat: args.lat,
@@ -8983,6 +8990,7 @@ function AdminBranchCard({
   settings: BranchSettingsData;
   onNotice: (message: string) => void;
 }) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, lang, terr } = useLang();
   const queryClient = useQueryClient();
   const [active, setActive] = useState(settings.active);
@@ -9026,7 +9034,7 @@ function AdminBranchCard({
       paused: boolean;
       whatsappPhone: string;
       hours: DayHours[];
-    }) => api.updateBranchSettings(args),
+    }) => api.updateBranchSettings({ ...args, staffToken }),
     onSuccess: (_data, variables) => {
       // Lo recién guardado es la nueva base: la recarga que sigue no
       // debe tratarse como un cambio externo.
@@ -9367,6 +9375,7 @@ function AdminBranchAvailability({
   onRetry: () => void;
   onNotice: (message: string) => void;
 }) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, tx, terr } = useLang();
   const queryClient = useQueryClient();
   const [failure, setFailure] = useState("");
@@ -9383,6 +9392,7 @@ function AdminBranchAvailability({
   const toggle = useMutation({
     mutationFn: (args: { id: number; available: boolean }) =>
       api.setMenuItemBranchAvailability({
+        staffToken,
         id: args.id,
         branch: branch as Branch,
         available: args.available,
@@ -9418,6 +9428,7 @@ function AdminBranchAvailability({
       available: boolean;
     }) =>
       api.setMenuItemOptionAvailability({
+        staffToken,
         id: args.id,
         branch: branch as Branch,
         group: args.group,
@@ -9565,6 +9576,7 @@ function AdminCouriers({
 }: {
   onNotice: (message: string) => void;
 }) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, terr } = useLang();
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
@@ -9572,7 +9584,7 @@ function AdminCouriers({
   const [error, setError] = useState("");
   const couriersQuery = useQuery({
     queryKey: ["couriers"],
-    queryFn: () => api.listCouriers({}),
+    queryFn: () => api.listCouriers({ staffToken }),
   });
   const couriers = couriersQuery.data?.couriers ?? [];
 
@@ -9583,7 +9595,7 @@ function AdminCouriers({
 
   const add = useMutation({
     mutationFn: (args: { name: string; phone: string }) =>
-      api.addCourier(args),
+      api.addCourier({ ...args, staffToken }),
     onSuccess: (data) => {
       invalidate();
       setName("");
@@ -9601,7 +9613,7 @@ function AdminCouriers({
 
   const toggle = useMutation({
     mutationFn: (courier: CourierData) =>
-      api.setCourierActive({ id: courier.id, active: !courier.active }),
+      api.setCourierActive({ staffToken, id: courier.id, active: !courier.active }),
     onSuccess: (data) => {
       invalidate();
       setError("");
@@ -9811,6 +9823,7 @@ const REPORT_PERIOD_STEP_LABEL: Record<ReportPeriodUi, string> = {
 // reporte en PDF. Todo sale de los pedidos guardados; los pagos en
 // línea que nunca se confirmaron no cuentan como ventas.
 function AdminReports() {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, lang, terr } = useLang();
   const [period, setPeriod] = useState<ReportPeriodUi>("dia");
   const [anchor, setAnchor] = useState<string>(() => torontoTodayString());
@@ -9874,12 +9887,12 @@ function AdminReports() {
 
   const reportQuery = useQuery({
     queryKey: ["sales-report", period, anchor, lang],
-    queryFn: () => api.getSalesReport({ period, anchor, lang }),
+    queryFn: () => api.getSalesReport({ staffToken, period, anchor, lang }),
   });
   const report: SalesReportData | null = reportQuery.data?.report ?? null;
 
   const download = useMutation({
-    mutationFn: () => api.downloadSalesReportPdf({ period, anchor, lang }),
+    mutationFn: () => api.downloadSalesReportPdf({ staffToken, period, anchor, lang }),
     onSuccess: (data) => {
       setPdfError("");
       // base64 → archivo PDF real en memoria, con su nombre y tipo.
@@ -10267,12 +10280,13 @@ function AdminReports() {
 // poder atender cada reporte. El interruptor «Atendida» marca que el
 // restaurante ya revisó ese reporte.
 function AdminFeedback() {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, lang, terr } = useLang();
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
   const feedbackQuery = useQuery({
     queryKey: ["order-feedback"],
-    queryFn: () => api.listOrderFeedback({ limit: 100 }),
+    queryFn: () => api.listOrderFeedback({ staffToken, limit: 100 }),
     refetchInterval: 30000,
   });
   const summary = feedbackQuery.data?.summary ?? null;
@@ -10280,7 +10294,7 @@ function AdminFeedback() {
 
   const toggleHandled = useMutation({
     mutationFn: (entry: FeedbackEntryData) =>
-      api.setFeedbackHandled({ id: entry.id, handled: !entry.handled }),
+      api.setFeedbackHandled({ staffToken, id: entry.id, handled: !entry.handled }),
     onSuccess: () => {
       setError("");
       void queryClient.invalidateQueries({ queryKey: ["order-feedback"] });
@@ -10458,12 +10472,13 @@ function AdminFeedback() {
 // el teléfono del cliente para poder contactarlo. El interruptor
 // «Atendida» marca que el restaurante ya resolvió esa queja.
 function AdminComplaints() {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, lang, terr } = useLang();
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
   const complaintsQuery = useQuery({
     queryKey: ["order-complaints"],
-    queryFn: () => api.listOrderComplaints({ limit: 100 }),
+    queryFn: () => api.listOrderComplaints({ staffToken, limit: 100 }),
     refetchInterval: 30000,
   });
   const summary = complaintsQuery.data?.summary ?? null;
@@ -10471,7 +10486,7 @@ function AdminComplaints() {
 
   const toggleHandled = useMutation({
     mutationFn: (entry: ComplaintEntryData) =>
-      api.setComplaintHandled({ id: entry.id, handled: !entry.handled }),
+      api.setComplaintHandled({ staffToken, id: entry.id, handled: !entry.handled }),
     onSuccess: () => {
       setError("");
       void queryClient.invalidateQueries({ queryKey: ["order-complaints"] });
@@ -10694,6 +10709,7 @@ function MarketingBrandCard({
   content: SiteContentData;
   onNotice: (message: string) => void;
 }) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, terr } = useLang();
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
@@ -10707,7 +10723,7 @@ function MarketingBrandCard({
   const uploadLogo = useMutation({
     mutationFn: async (file: File) => {
       const { dataBase64, mimeType } = await fileToBase64(file);
-      return api.setLogoImage({ image: { dataBase64, mimeType } });
+      return api.setLogoImage({ staffToken, image: { dataBase64, mimeType } });
     },
     onSuccess: () => {
       invalidate();
@@ -10717,7 +10733,7 @@ function MarketingBrandCard({
     onError: (err) => showError(err, t("No se pudo subir el logotipo.")),
   });
   const removeLogo = useMutation({
-    mutationFn: () => api.removeLogoImage({}),
+    mutationFn: () => api.removeLogoImage({ staffToken }),
     onSuccess: () => {
       invalidate();
       setError("");
@@ -10728,7 +10744,7 @@ function MarketingBrandCard({
   const uploadHero = useMutation({
     mutationFn: async (file: File) => {
       const { dataBase64, mimeType } = await fileToBase64(file);
-      return api.setHeroImage({ image: { dataBase64, mimeType } });
+      return api.setHeroImage({ staffToken, image: { dataBase64, mimeType } });
     },
     onSuccess: () => {
       invalidate();
@@ -10738,7 +10754,7 @@ function MarketingBrandCard({
     onError: (err) => showError(err, t("No se pudo subir la foto de portada.")),
   });
   const removeHero = useMutation({
-    mutationFn: () => api.removeHeroImage({}),
+    mutationFn: () => api.removeHeroImage({ staffToken }),
     onSuccess: () => {
       invalidate();
       setError("");
@@ -10877,6 +10893,7 @@ function MarketingCoverForm({
   itemsLoading: boolean;
   onNotice: (message: string) => void;
 }) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, tx, terr } = useLang();
   const queryClient = useQueryClient();
   const [heroTitle, setHeroTitle] = useState(content.heroTitle);
@@ -10892,6 +10909,7 @@ function MarketingCoverForm({
   const save = useMutation({
     mutationFn: () =>
       api.updateSiteContent({
+        staffToken,
         heroTitle: heroTitle.trim(),
         heroSubtitle: heroSubtitle.trim(),
         heroItemKey: heroItemKey || null,
@@ -11166,11 +11184,12 @@ function AdminPromotions({
   items: MenuItemData[];
   onNotice: (message: string) => void;
 }) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, lang, tx, terr } = useLang();
   const queryClient = useQueryClient();
   const promotionsQuery = useQuery({
     queryKey: ["promotions", lang],
-    queryFn: () => api.listPromotions({ lang }),
+    queryFn: () => api.listPromotions({ staffToken, lang }),
   });
   const promotions = promotionsQuery.data?.promotions ?? [];
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -11241,7 +11260,7 @@ function AdminPromotions({
 
   const create = useMutation({
     mutationFn: (args: ApiRequest<typeof api, "createPromotion">) =>
-      api.createPromotion(args),
+      api.createPromotion({ ...args, staffToken }),
     onSuccess: () => {
       invalidate();
       resetForm();
@@ -11251,7 +11270,7 @@ function AdminPromotions({
   });
   const update = useMutation({
     mutationFn: (args: ApiRequest<typeof api, "updatePromotion">) =>
-      api.updatePromotion(args),
+      api.updatePromotion({ ...args, staffToken }),
     onSuccess: () => {
       invalidate();
       resetForm();
@@ -11262,6 +11281,7 @@ function AdminPromotions({
   const toggleActive = useMutation({
     mutationFn: (promo: AdminPromotionData) =>
       api.updatePromotion({
+        staffToken,
         id: promo.id,
         code: promo.code,
         kind:
@@ -11294,7 +11314,7 @@ function AdminPromotions({
     onError: (err) => showError(err, t("No se pudo cambiar la promoción.")),
   });
   const remove = useMutation({
-    mutationFn: (id: number) => api.deletePromotion({ id }),
+    mutationFn: (id: number) => api.deletePromotion({ staffToken, id }),
     onSuccess: () => {
       invalidate();
       setConfirmDeleteId(null);
@@ -12220,11 +12240,12 @@ const SMS_EVENT_SWITCHES: {
 ];
 
 function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, lang, terr } = useLang();
   const queryClient = useQueryClient();
   const smsQuery = useQuery({
     queryKey: ["sms-settings"],
-    queryFn: () => api.getSmsSettings({}),
+    queryFn: () => api.getSmsSettings({ staffToken }),
   });
   const settings = smsQuery.data?.settings ?? null;
   const log = smsQuery.data?.log ?? [];
@@ -12285,6 +12306,7 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
   const save = useMutation({
     mutationFn: () =>
       api.updateSmsSettings({
+        staffToken,
         enabled,
         accountSid,
         authToken,
@@ -12317,7 +12339,7 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
   });
 
   const test = useMutation({
-    mutationFn: () => api.sendTestSms({ phone: testPhone, lang }),
+    mutationFn: () => api.sendTestSms({ staffToken, phone: testPhone, lang }),
     onSuccess: (data) => {
       setTestResult(data);
       void queryClient.invalidateQueries({ queryKey: ["sms-settings"] });
@@ -14431,6 +14453,7 @@ function AdminItemEditor({
   onClose: () => void;
   onNotice: (message: string) => void;
 }) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, tx, terr } = useLang();
   const queryClient = useQueryClient();
   const [name, setName] = useState(item.name);
@@ -14470,7 +14493,7 @@ function AdminItemEditor({
       category: string;
       available: boolean;
       variants: { label: string; cents: number }[];
-    }) => api.updateMenuItem(args),
+    }) => api.updateMenuItem({ ...args, staffToken }),
     onSuccess: () => {
       invalidateMenu();
       onNotice(
@@ -14486,6 +14509,7 @@ function AdminItemEditor({
   const setBranchAvailability = useMutation({
     mutationFn: (args: { branch: Branch; available: boolean }) =>
       api.setMenuItemBranchAvailability({
+        staffToken,
         id: item.id,
         branch: args.branch,
         available: args.available,
@@ -14518,6 +14542,7 @@ function AdminItemEditor({
       available: boolean;
     }) =>
       api.setMenuItemOptionAvailability({
+        staffToken,
         id: item.id,
         branch: args.branch,
         group: args.group,
@@ -14550,6 +14575,7 @@ function AdminItemEditor({
     mutationFn: async (file: File) => {
       const { dataBase64, mimeType } = await fileToBase64(file);
       return api.setMenuItemPhoto({
+        staffToken,
         id: item.id,
         image: { dataBase64, mimeType },
       });
@@ -14563,7 +14589,7 @@ function AdminItemEditor({
   });
 
   const removePhoto = useMutation({
-    mutationFn: () => api.removeMenuItemPhoto({ id: item.id }),
+    mutationFn: () => api.removeMenuItemPhoto({ staffToken, id: item.id }),
     onSuccess: () => {
       invalidateMenu();
       onNotice(t("Foto quitada: «{name}» vuelve a la foto de referencia.", { name: item.name }));
@@ -14572,7 +14598,7 @@ function AdminItemEditor({
   });
 
   const removeItem = useMutation({
-    mutationFn: () => api.deleteMenuItem({ id: item.id }),
+    mutationFn: () => api.deleteMenuItem({ staffToken, id: item.id }),
     onSuccess: () => {
       invalidateMenu();
       onNotice(t("«{name}» se eliminó del menú.", { name: item.name }));
@@ -14943,6 +14969,7 @@ function AdminNewItem({
   onClose: () => void;
   onNotice: (message: string) => void;
 }) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, terr } = useLang();
   const queryClient = useQueryClient();
   const isCombo = initialCategory === "Combos";
@@ -14960,7 +14987,7 @@ function AdminNewItem({
       category: string;
       description: string;
       variants: { label: string; cents: number }[];
-    }) => api.createMenuItem(args),
+    }) => api.createMenuItem({ ...args, staffToken }),
     onSuccess: (data) => {
       void queryClient.invalidateQueries({ queryKey: ["menu"] });
       onNotice(

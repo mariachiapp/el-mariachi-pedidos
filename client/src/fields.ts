@@ -4,6 +4,9 @@ export const FIELDS = {
   "getMenu": {},
   "getBranchSettings": {},
   "updateBranchSettings": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "branch": {
       "name": "branch",
       "required": true
@@ -48,6 +51,9 @@ export const FIELDS = {
     }
   },
   "updateSiteContent": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "heroTitle": {
       "name": "heroTitle",
       "required": true
@@ -75,6 +81,9 @@ export const FIELDS = {
     }
   },
   "setHeroImage": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "image": {
       "dataBase64": {
         "name": "dataBase64",
@@ -86,8 +95,15 @@ export const FIELDS = {
       }
     }
   },
-  "removeHeroImage": {},
+  "removeHeroImage": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
   "setLogoImage": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "image": {
       "dataBase64": {
         "name": "dataBase64",
@@ -99,13 +115,23 @@ export const FIELDS = {
       }
     }
   },
-  "removeLogoImage": {},
+  "removeLogoImage": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
   "listPromotions": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "lang": {
       "name": "lang"
     }
   },
   "createPromotion": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "code": {
       "name": "code",
       "required": true
@@ -148,6 +174,9 @@ export const FIELDS = {
     }
   },
   "updatePromotion": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "code": {
       "name": "code",
       "required": true
@@ -201,6 +230,9 @@ export const FIELDS = {
     }
   },
   "deletePromotion": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -329,8 +361,15 @@ export const FIELDS = {
     }
   },
   "getStripeStatus": {},
-  "getSmsSettings": {},
+  "getSmsSettings": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
   "updateSmsSettings": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "enabled": {
       "name": "enabled",
       "required": true,
@@ -386,6 +425,9 @@ export const FIELDS = {
     }
   },
   "sendTestSms": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "phone": {
       "name": "phone",
       "required": true
@@ -395,6 +437,9 @@ export const FIELDS = {
     }
   },
   "courierArrivedNotice": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "orderId": {
       "name": "orderId",
       "required": true,
@@ -652,6 +697,9 @@ export const FIELDS = {
     }
   },
   "listKitchenOrders": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "branch": {
       "name": "branch",
       "required": true
@@ -663,6 +711,9 @@ export const FIELDS = {
     }
   },
   "listRecentOrders": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "limit": {
       "name": "limit",
       "type": "number",
@@ -670,6 +721,9 @@ export const FIELDS = {
     }
   },
   "advanceStage": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -684,6 +738,9 @@ export const FIELDS = {
     }
   },
   "acceptOrder": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -692,6 +749,9 @@ export const FIELDS = {
     }
   },
   "markOrderReady": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -700,6 +760,9 @@ export const FIELDS = {
     }
   },
   "markOrderPickedUp": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -708,6 +771,9 @@ export const FIELDS = {
     }
   },
   "markOrderPrinted": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -716,6 +782,9 @@ export const FIELDS = {
     }
   },
   "updateMenuItem": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -752,6 +821,9 @@ export const FIELDS = {
     }
   },
   "createMenuItem": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "name": {
       "name": "name",
       "required": true
@@ -777,6 +849,9 @@ export const FIELDS = {
     }
   },
   "deleteMenuItem": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -785,6 +860,9 @@ export const FIELDS = {
     }
   },
   "setMenuItemPhoto": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -803,6 +881,9 @@ export const FIELDS = {
     }
   },
   "removeMenuItemPhoto": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -811,6 +892,9 @@ export const FIELDS = {
     }
   },
   "setMenuItemBranchAvailability": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -828,6 +912,9 @@ export const FIELDS = {
     }
   },
   "setMenuItemOptionAvailability": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -852,8 +939,15 @@ export const FIELDS = {
       "type": "checkbox"
     }
   },
-  "listCouriers": {},
+  "listCouriers": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
   "addCourier": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "name": {
       "name": "name",
       "required": true
@@ -864,6 +958,9 @@ export const FIELDS = {
     }
   },
   "setCourierActive": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -876,8 +973,15 @@ export const FIELDS = {
       "type": "checkbox"
     }
   },
-  "listAvailableDeliveries": {},
+  "listAvailableDeliveries": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
   "listCourierDeliveries": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "courierId": {
       "name": "courierId",
       "required": true,
@@ -886,6 +990,9 @@ export const FIELDS = {
     }
   },
   "claimDelivery": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "orderId": {
       "name": "orderId",
       "required": true,
@@ -900,6 +1007,9 @@ export const FIELDS = {
     }
   },
   "assignDelivery": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "orderId": {
       "name": "orderId",
       "required": true,
@@ -914,6 +1024,9 @@ export const FIELDS = {
     }
   },
   "setDeliveryStatus": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "orderId": {
       "name": "orderId",
       "required": true,
@@ -934,6 +1047,9 @@ export const FIELDS = {
     }
   },
   "submitDeliveryPhoto": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "orderId": {
       "name": "orderId",
       "required": true,
@@ -958,6 +1074,9 @@ export const FIELDS = {
     }
   },
   "updateCourierLocation": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "orderId": {
       "name": "orderId",
       "required": true,
@@ -984,6 +1103,9 @@ export const FIELDS = {
     }
   },
   "getSalesReport": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "period": {
       "name": "period",
       "required": true
@@ -997,6 +1119,9 @@ export const FIELDS = {
     }
   },
   "downloadSalesReportPdf": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "period": {
       "name": "period",
       "required": true
@@ -1034,6 +1159,9 @@ export const FIELDS = {
     }
   },
   "listOrderFeedback": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "limit": {
       "name": "limit",
       "type": "number",
@@ -1041,6 +1169,9 @@ export const FIELDS = {
     }
   },
   "setFeedbackHandled": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -1075,6 +1206,9 @@ export const FIELDS = {
     }
   },
   "listOrderComplaints": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "limit": {
       "name": "limit",
       "type": "number",
@@ -1082,6 +1216,9 @@ export const FIELDS = {
     }
   },
   "setComplaintHandled": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "id": {
       "name": "id",
       "required": true,
