@@ -42,6 +42,49 @@ function jsonResponse(
   });
 }
 
+// Los errores del negocio (validaciones con mensaje en español para
+// el usuario) y de autenticación no son fallos del servidor: se
+// devuelven como 400 y 401 para no ensuciar los registros con 500.
+// Solo los errores inesperados del sistema (SQLite, red, errores de
+// tipo…) quedan como 500.
+const SYSTEM_ERROR_PATTERNS = [
+  /SQLITE/i,
+  /no such (table|column)/i,
+  /UNIQUE constraint/i,
+  /FOREIGN KEY constraint/i,
+  /database is locked/i,
+  /readonly database/i,
+  /disk I\/O error/i,
+  /unable to open database/i,
+  /Cannot read/i,
+  /Cannot set/i,
+  /is not a function/i,
+  /is not defined/i,
+  /is not iterable/i,
+  /fetch failed/i,
+  /Failed to fetch/i,
+  /ECONN/i,
+  /ETIMEDOUT/i,
+  /ENOTFOUND/i,
+  /EPIPE/i,
+  /timed out/i,
+  /Unexpected token/i,
+  /Unexpected end of JSON/i,
+  /Maximum call stack/i,
+  /Converting circular/i,
+];
+
+function actionErrorStatus(error: unknown): number {
+  if (!(error instanceof Error)) return 500;
+  const message = error.message || "";
+  if (!message) return 500;
+  if (message.startsWith("Inicia sesión como")) return 401;
+  if (SYSTEM_ERROR_PATTERNS.some((pattern) => pattern.test(message))) {
+    return 500;
+  }
+  return 400;
+}
+
 // POST /actions — misma forma que el cliente de Muse:
 // { action, args, actionCallId } con cabecera x-request-id.
 // Respuesta: { data } en éxito, { error } en fallo.
@@ -83,7 +126,11 @@ async function handleAction(request: Request): Promise<Response> {
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Error interno.";
-    return jsonResponse({ error: message }, 500);
+    const status = actionErrorStatus(error);
+    if (status === 500) {
+      console.error(`[actions] ${name} 500:`, error);
+    }
+    return jsonResponse({ error: message }, status);
   }
   try {
     const validated = definition.response.parse(result);

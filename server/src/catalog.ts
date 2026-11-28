@@ -127,7 +127,7 @@ export interface PricedLine {
   cents: number;
 }
 
-export const MEATS = ["Pastor", "Steak", "Chorizo", "Campechano", "Pollo"];
+export const MEATS = ["Pastor", "Steak", "Chorizo", "Campechano", "Pollo", "Vegetariano"];
 export const EXTRA_CENTS = 199;
 
 const menu: MenuEntry[] = [];
@@ -155,7 +155,7 @@ item("Tacos", "Tacos", "tacos", {
   "1 taco": 599,
   "3 tacos + bebida": 1589,
   "6 tacos + bebida": 2499,
-}, { Relleno: [...MEATS, "Vegetariano"] });
+}, { Relleno: [...MEATS] });
 for (const [meat, small, large] of [
   ["Puerco", 1250, 2250],
   ["Pollo", 1350, 2350],
@@ -166,7 +166,7 @@ for (const [meat, small, large] of [
 item("Antojitos", "5 quesabirrias + bebida", "quesabirrias", { Cerdo: 2250, Pollo: 2399, Res: 2499 });
 const antojitoChoices: Record<string, string[]> = {
   Mozzarella: ["Con queso mozzarella", "Sin queso mozzarella"],
-  "Elige tu carne": [...MEATS, "Vegetariano"],
+  "Elige tu carne": [...MEATS],
 };
 item("Antojitos", "Huarache", "antojito", { "1 pieza": 1799 }, antojitoChoices);
 for (const name of ["Empanadas", "Sopes"]) {

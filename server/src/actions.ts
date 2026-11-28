@@ -1236,6 +1236,7 @@ function decodePortalImage(image: {
 }
 
 const promotionInputSchema = z.object({
+  staffToken: z.string().min(1).max(200).optional(),
   code: z.string().trim().min(3).max(24),
   kind: z.enum([PROMO_KIND_PERCENT, PROMO_KIND_BOGO]),
   percent: z.number().int().min(0).max(90).default(0),
@@ -3017,6 +3018,60 @@ async function requireAdminAccess(
     );
   }
 }
+// Candado de las acciones de cocina (tablero de pedidos, aceptar,
+// marcar listo/recogido/impreso, asignar repartidor): en cuanto
+// existe una cuenta de cocina o un admin, exigen su sesión; antes
+// de eso (arranque) quedan abiertas como el resto del área.
+async function requireKitchenAccess(
+  ctx: Ctx,
+  token: string | undefined,
+): Promise<void> {
+  const gate = await staffGateState(ctx);
+  if (!gate.cocinaRequired) return;
+  const user = token ? await findStaffBySession(ctx, token) : null;
+  if (!user || (user.role !== "cocina" && user.role !== "admin")) {
+    throw new Error(
+      "Inicia sesión como personal de cocina para hacer esto.",
+    );
+  }
+}
+
+// Candado de las acciones del repartidor (entregas disponibles,
+// tomar entrega, estados, foto, ubicación, aviso de llegada): en
+// cuanto existe una cuenta de repartidor o un admin, exigen su
+// sesión; antes de eso (arranque) quedan abiertas.
+async function requireCourierAccess(
+  ctx: Ctx,
+  token: string | undefined,
+): Promise<void> {
+  const gate = await staffGateState(ctx);
+  if (!gate.repartidorRequired) return;
+  const user = token ? await findStaffBySession(ctx, token) : null;
+  if (!user || (user.role !== "repartidor" && user.role !== "admin")) {
+    throw new Error(
+      "Inicia sesión como repartidor para hacer esto.",
+    );
+  }
+}
+
+// Candado de las lecturas que usan varias áreas del personal a la
+// vez (la lista de repartidores la usan cocina, repartidor y Portal):
+// en cuanto existe alguna cuenta del personal, exigen una sesión
+// vigente de cualquier rol; antes de eso (arranque) quedan abiertas.
+async function requireStaffAccess(
+  ctx: Ctx,
+  token: string | undefined,
+): Promise<void> {
+  const gate = await staffGateState(ctx);
+  if (!gate.setupDone) return;
+  const user = token ? await findStaffBySession(ctx, token) : null;
+  if (!user) {
+    throw new Error(
+      "Inicia sesión como personal para hacer esto.",
+    );
+  }
+}
+
 
 // La audiencia de un envío masivo: cuentas registradas y
 // verificadas que aceptaron recibir promociones y tienen un
@@ -3085,6 +3140,7 @@ export const Actions = {
     description:
       "Guarda el estado y el horario de una sucursal desde el portal del restaurante: la activa o la desactiva, la marca cerrada por el momento (pausa) o la reabre, guarda su número de WhatsApp para avisos (los clientes lo usan desde su seguimiento para avisar al restaurante por WhatsApp con el resumen de su pedido; vacío = sin WhatsApp) y guarda la hora de apertura y de cierre de cada día de la semana (o el día cerrado, o el día abierto las 24 horas). Desde ese momento, los clientes solo pueden pedir de esa sucursal dentro de lo que la configuración permite.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
       active: z.boolean(),
       paused: z.boolean(),
@@ -3131,6 +3187,7 @@ export const Actions = {
     }),
     response: z.object({ settings: branchSettingsSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       for (const day of args.hours) {
         if (day.closed || day.allDay) continue;
         if (hhmmToMinutes(day.open) >= hhmmToMinutes(day.close)) {
@@ -3185,6 +3242,7 @@ export const Actions = {
     description:
       "Guarda los textos de Marketing desde el Portal: el título y el subtítulo del banner grande de portada de Inicio, los platillos destacados de «Los favoritos» (hasta 6 claves de platillos del menú, en orden) y el banner de oferta del final de Inicio (insignia, título, texto y el platillo al que lleva su botón; con el título vacío el banner no se muestra).",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       heroTitle: z.string().trim().min(1).max(80),
       heroSubtitle: z.string().trim().max(140).default(""),
       heroItemKey: z.string().max(80).nullable().default(null),
@@ -3196,6 +3254,7 @@ export const Actions = {
     }),
     response: z.object({ content: siteContentSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const rows = await loadMenuRows(ctx);
       const menuKeys = new Set(rows.map((row) => row.itemKey));
       const popularKeys = args.popularKeys.filter((key) => menuKeys.has(key));
@@ -3227,6 +3286,7 @@ export const Actions = {
     description:
       "Sube la foto del banner grande de portada de Inicio desde la sección Marketing del Portal (JPEG, PNG o WebP, hasta unos 4 MB): queda como fondo del banner que el cliente ve al abrir la app, en lugar de la foto de tacos de siempre.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       image: z.object({
         dataBase64: z.string().min(1),
         mimeType: z.string(),
@@ -3234,6 +3294,7 @@ export const Actions = {
     }),
     response: z.object({ content: siteContentSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const { bytes, extension } = decodePortalImage(args.image);
       await loadSiteSettings(ctx);
       const blobKey =
@@ -3253,9 +3314,12 @@ export const Actions = {
   removeHeroImage: defineAction({
     description:
       "Quita la foto propia del banner de portada de Inicio desde Marketing: el banner vuelve a la foto de tacos incluida en la app.",
-    request: z.object({}),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
     response: z.object({ content: siteContentSchema }),
-    async handler(ctx) {
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       await loadSiteSettings(ctx);
       const db = ctx.db<typeof schema>();
       await db
@@ -3270,6 +3334,7 @@ export const Actions = {
     description:
       "Sube el logotipo de la empresa desde la sección Marketing del Portal (JPEG, PNG o WebP, hasta unos 4 MB): queda como el logotipo grande del encabezado de Inicio, en lugar del logotipo incluido en la app.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       image: z.object({
         dataBase64: z.string().min(1),
         mimeType: z.string(),
@@ -3277,6 +3342,7 @@ export const Actions = {
     }),
     response: z.object({ content: siteContentSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const { bytes, extension } = decodePortalImage(args.image);
       await loadSiteSettings(ctx);
       const blobKey =
@@ -3296,9 +3362,12 @@ export const Actions = {
   removeLogoImage: defineAction({
     description:
       "Quita el logotipo subido en Marketing: el encabezado de Inicio vuelve al logotipo que el dueño entregó, incluido en la app.",
-    request: z.object({}),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
     response: z.object({ content: siteContentSchema }),
-    async handler(ctx) {
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       await loadSiteSettings(ctx);
       const db = ctx.db<typeof schema>();
       await db
@@ -3313,10 +3382,12 @@ export const Actions = {
     description:
       "Lista todas las promociones creadas en la sección Promociones del Portal, de la más nueva a la más antigua, con su tipo (porcentaje o compra X y llévate Y gratis), los platillos a los que aplica, el subtotal mínimo, si está activa y su vigencia. La tabla nace vacía: solo hay promociones cuando el dueño las crea.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       lang: z.enum(["es", "fr", "en"]).default("es"),
     }),
     response: z.object({ promotions: z.array(adminPromotionSchema) }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -3336,6 +3407,7 @@ export const Actions = {
     request: promotionInputSchema,
     response: z.object({ promotion: adminPromotionSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const valid = await validatePromotionInput(ctx, args);
       const existing = await findPromotionByCode(ctx, valid.code);
       if (existing) {
@@ -3377,6 +3449,7 @@ export const Actions = {
     }),
     response: z.object({ promotion: adminPromotionSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -3422,9 +3495,13 @@ export const Actions = {
   deletePromotion: defineAction({
     description:
       "Elimina una promoción desde la sección Promociones del Portal. Los pedidos ya creados con ese cupón conservan su descuento guardado; la promoción deja de aplicar en pedidos nuevos.",
-    request: z.object({ id: z.number().int().positive() }),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      await requireAdminAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       await db
         .delete(schema.promotions)
@@ -3609,12 +3686,15 @@ export const Actions = {
   getSmsSettings: defineAction({
     description:
       "Devuelve la conexión de SMS automáticos (Twilio) tal como la dejó el dueño en el portal: si los avisos están encendidos, si la conexión está completa, su Account SID, si ya hay un Auth Token guardado (el token en sí NUNCA sale del servidor), su número de Twilio y la dirección pública de la app (para las imágenes de los envíos masivos por MMS), qué avisos por momento están encendidos, y el registro reciente de SMS intentados (enviados, con error u omitidos, con su motivo). La primera vez crea la configuración apagada y sin credenciales.",
-    request: z.object({}),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
     response: z.object({
       settings: smsSettingsViewSchema,
       log: z.array(smsLogEntrySchema),
     }),
-    async handler(ctx) {
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const settings = await loadSmsSettings(ctx);
       const db = ctx.db<typeof schema>();
       const logRows = await db
@@ -3633,6 +3713,7 @@ export const Actions = {
     description:
       "Guarda la conexión de SMS automáticos desde el portal: enciende o apaga los avisos, guarda el Account SID de Twilio del dueño, su número de Twilio que envía, la dirección pública de la app (la base con la que se arma la dirección de la imagen de los envíos masivos con foto por MMS) y qué avisos por momento quedan encendidos. El Auth Token solo se reemplaza cuando llega uno nuevo (vacío = se queda el guardado) o se borra con clearAuthToken; el token guardado nunca se devuelve. Encender los avisos exige la conexión completa.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       enabled: z.boolean(),
       accountSid: z.string().trim().max(60).default(""),
       // Vacío = dejar el Auth Token guardado tal como está.
@@ -3646,6 +3727,7 @@ export const Actions = {
     }),
     response: z.object({ settings: smsSettingsViewSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const current = await loadSmsSettings(ctx);
       const accountSid = args.accountSid.trim();
       if (accountSid && !/^AC[0-9a-zA-Z]{32}$/.test(accountSid)) {
@@ -3731,12 +3813,14 @@ export const Actions = {
     description:
       "Manda un SMS de prueba con la conexión de Twilio guardada al teléfono que el dueño escribe en el portal, para comprobar que su Account SID, su Auth Token y su número de Twilio funcionan antes de encender los avisos. El intento queda en el registro de SMS. Funciona aunque los avisos automáticos estén apagados: es una acción manual del dueño.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       phone: z.string().min(7).max(20),
       lang: z.enum(["es", "fr", "en"]).default("es"),
     }),
     response: z.object({ sent: z.boolean(), detail: z.string() }),
     privileged: [privileged.twilioSendSms],
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const settings = await loadSmsSettings(ctx);
       if (!smsConfigured(settings)) {
         throw new Error(
@@ -3776,6 +3860,7 @@ export const Actions = {
     description:
       "El repartidor asignado avisa al cliente, con un toque, que ya llegó a su domicilio con el pedido («ya llegué»): si el dueño conectó Twilio y encendió los avisos SMS, el servidor manda solo ese mensaje de texto al teléfono del cliente. Solo el repartidor asignado y solo mientras la entrega va en camino. Devuelve si el SMS salió y el detalle, para que el repartidor sepa si el aviso llegó o si debe llamar al cliente.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       orderId: z.number().int().positive(),
       courierId: z.number().int().positive(),
       lang: z.enum(["es", "fr", "en"]).default("es"),
@@ -3783,6 +3868,7 @@ export const Actions = {
     response: z.object({ sent: z.boolean(), detail: z.string() }),
     privileged: [privileged.twilioSendSms],
     async handler(ctx, args) {
+      await requireCourierAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -4494,11 +4580,13 @@ export const Actions = {
     description:
       "Lista los pedidos más recientes de una sucursal para el tablero de cocina, del más antiguo al más nuevo dentro de esa ventana reciente. Los pedidos de entrega incluyen el repartidor asignado y el estado de su entrega (sin repartidor, asignado, en camino o entregado) para que la cocina vea quién lo lleva.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
       limit: z.number().int().positive().max(200).default(100),
     }),
     response: z.object({ orders: z.array(orderSchema) }),
     async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       // Se toman los MÁS RECENTES (id descendente) y se devuelven en
       // orden ascendente: con orden ascendente + límite, en cuanto la
@@ -4519,10 +4607,12 @@ export const Actions = {
     description:
       "Lista los pedidos más recientes de todas las sucursales, del más nuevo al más antiguo.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       limit: z.number().int().positive().max(200).default(50),
     }),
     response: z.object({ orders: z.array(orderSchema) }),
     async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -4537,11 +4627,13 @@ export const Actions = {
     description:
       "Avanza un pedido de cocina a la siguiente etapa (Por preparar → En preparación → Listos/entregados), validando la etapa actual.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
       from: z.number().int().min(0).max(1),
     }),
     response: z.object({ ok: z.literal(true), stage: z.number() }),
     async handler(ctx, args): Promise<{ ok: true; stage: number }> {
+      await requireKitchenAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -4566,10 +4658,14 @@ export const Actions = {
   acceptOrder: defineAction({
     description:
       "La cocina acepta un pedido nuevo (como en la tablet de pedidos): pasa de «Por preparar» a «En preparación» y guarda la hora de aceptación. El cliente ve su pedido «En preparación» en el seguimiento y, si el dueño conectó Twilio y encendió los avisos SMS, recibe solo el mensaje de texto de que su pedido ya está en preparación.",
-    request: z.object({ id: z.number().int().positive() }),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
     response: z.object({ ok: z.literal(true), stage: z.number() }),
     privileged: [privileged.twilioSendSms],
     async handler(ctx, args): Promise<{ ok: true; stage: number }> {
+      await requireKitchenAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -4594,10 +4690,14 @@ export const Actions = {
   markOrderReady: defineAction({
     description:
       "La cocina marca un pedido en preparación como listo y guarda la hora: en recogida queda «Listo para recoger»; en entrega a domicilio queda listo para el repartidor — aparece en «Entregas disponibles» del portal del repartidor cuando el pago está confirmado, y el repartidor lo marca entregado al llegar con el cliente, que es la etapa final. Si el dueño conectó Twilio y encendió los avisos SMS, el cliente recibe solo el mensaje de texto de que su pedido está listo.",
-    request: z.object({ id: z.number().int().positive() }),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
     response: z.object({ ok: z.literal(true), stage: z.number() }),
     privileged: [privileged.twilioSendSms],
     async handler(ctx, args): Promise<{ ok: true; stage: number }> {
+      await requireKitchenAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -4622,9 +4722,13 @@ export const Actions = {
   markOrderPickedUp: defineAction({
     description:
       "La cocina marca un pedido de recogida ya listo como «Recogido» cuando el cliente lo recoge en el mostrador: pasa a la etapa final (3) y guarda la hora de recogida. El pedido sale de la columna «Listos» del tablero y queda en «Recogidos»; el cliente ve «Recogido» en su seguimiento. Las entregas a domicilio no usan esta acción: su etapa final la pone el repartidor al entregar.",
-    request: z.object({ id: z.number().int().positive() }),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
     response: z.object({ ok: z.literal(true), stage: z.number() }),
     async handler(ctx, args): Promise<{ ok: true; stage: number }> {
+      await requireKitchenAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -4655,9 +4759,13 @@ export const Actions = {
   markOrderPrinted: defineAction({
     description:
       "Registra que la cocina imprimió (o abrió para imprimir) la comanda de un pedido, guardando la hora de la última impresión para que la tarjeta del pedido lo muestre.",
-    request: z.object({ id: z.number().int().positive() }),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      await requireKitchenAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       await db
         .update(schema.orders)
@@ -4672,6 +4780,7 @@ export const Actions = {
     description:
       "Guarda los cambios de un platillo hechos en el portal del restaurante: nombre, descripción, categoría, si está disponible para pedir y el precio de cada presentación. Las presentaciones (sus nombres) no cambian desde el portal, solo sus precios, para no romper la preparación guiada de cada platillo.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
       name: z.string().trim().min(1).max(80),
       description: z.string().trim().max(600).default(""),
@@ -4681,6 +4790,7 @@ export const Actions = {
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const row = await findMenuItem(ctx, args.id);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       const variants = variantsRecord(args.variants);
@@ -4718,6 +4828,7 @@ export const Actions = {
     description:
       "Agrega un platillo nuevo y sencillo al menú desde el portal del restaurante: nombre, categoría, descripción y una o más presentaciones con su precio en centavos. Queda disponible para pedir de inmediato; es un platillo simple, sin preparación guiada (el cliente lo agrega tal cual).",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       name: z.string().trim().min(1).max(80),
       category: z.string().trim().min(1).max(40),
       description: z.string().trim().max(600).default(""),
@@ -4725,6 +4836,7 @@ export const Actions = {
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const variants = variantsRecord(args.variants);
       // Asegura la siembra del menú original antes de calcular la
       // clave y el lugar al final de la lista.
@@ -4765,9 +4877,13 @@ export const Actions = {
   deleteMenuItem: defineAction({
     description:
       "Elimina del menú un platillo que el dueño agregó desde el portal del restaurante. Los platillos del menú original no se eliminan (para no romper pedidos anteriores): esos se ocultan dejándolos como no disponibles.",
-    request: z.object({ id: z.number().int().positive() }),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      await requireAdminAccess(ctx, args.staffToken);
       const row = await findMenuItem(ctx, args.id);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       if (MENU.some((entry) => entry.key === row.itemKey)) {
@@ -4795,6 +4911,7 @@ export const Actions = {
     description:
       "Sube la foto propia de un platillo desde el portal del restaurante: recibe la imagen en base64 (JPEG, PNG o WebP, hasta unos 4 MB), la guarda como archivo del restaurante y la deja como la foto del platillo en el menú de los clientes, en lugar de la foto de referencia.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
       image: z.object({
         dataBase64: z.string().min(1),
@@ -4803,6 +4920,7 @@ export const Actions = {
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const extensions: Record<string, string> = {
         "image/jpeg": "jpg",
         "image/png": "png",
@@ -4856,9 +4974,13 @@ export const Actions = {
   removeMenuItemPhoto: defineAction({
     description:
       "Quita la foto propia de un platillo en el portal del restaurante: el platillo vuelve a mostrar la foto de referencia del catálogo.",
-    request: z.object({ id: z.number().int().positive() }),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const row = await findMenuItem(ctx, args.id);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       const db = ctx.db<typeof schema>();
@@ -4877,12 +4999,14 @@ export const Actions = {
     description:
       "Marca un platillo como disponible o no disponible SOLO en una sucursal, desde el portal del restaurante: en las demás sucursales se sigue vendiendo igual. Es independiente del interruptor general del platillo: si el platillo está oculto en general, no se vende en ninguna sucursal aunque aquí esté marcado disponible.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
       branch: z.enum(BRANCHES),
       available: z.boolean(),
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const row = await findMenuItem(ctx, args.id);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       const db = ctx.db<typeof schema>();
@@ -4918,6 +5042,7 @@ export const Actions = {
     description:
       "Marca UNA opción de un platillo (una carne de «Elige tu carne» o de «Relleno», o la presentación-carne de especialidades, flautas y quesabirrias) como disponible o no disponible SOLO en una sucursal, desde el portal del restaurante: el platillo se sigue vendiendo en esa sucursal con las demás opciones, y en las demás sucursales la opción se sigue pudiendo elegir. El servidor rechaza cualquier pedido que elija una opción apagada en la sucursal del pedido.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
       branch: z.enum(BRANCHES),
       group: z.string().trim().min(1).max(60),
@@ -4926,6 +5051,7 @@ export const Actions = {
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const row = await findMenuItem(ctx, args.id);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       // La opción debe existir de verdad en el platillo: un grupo de
@@ -5010,9 +5136,12 @@ export const Actions = {
   listCouriers: defineAction({
     description:
       "Lista los repartidores del restaurante tal como están en el Portal: nombre, teléfono y si están activos. La tabla nace vacía y se llena solo con los repartidores que el dueño agrega; también la usa el portal del repartidor para que cada quien elija su nombre.",
-    request: z.object({}),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
     response: z.object({ couriers: z.array(driverSchema) }),
-    async handler(ctx) {
+    async handler(ctx, args) {
+      await requireStaffAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -5026,11 +5155,13 @@ export const Actions = {
     description:
       "Agrega un repartidor propio del restaurante desde el Portal, con su nombre y su teléfono. Queda activo y puede tomar entregas de inmediato en el portal del repartidor.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       name: z.string().trim().min(1, "Escribe el nombre del repartidor.").max(80),
       phone: z.string().trim().min(7, "Escribe el teléfono del repartidor.").max(20),
     }),
     response: z.object({ courier: driverSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const name = args.name.trim();
       if (!name) throw new Error("Escribe el nombre del repartidor.");
       const digits = args.phone.replace(/[^0-9]/g, "");
@@ -5053,11 +5184,13 @@ export const Actions = {
     description:
       "Activa o desactiva un repartidor desde el Portal: un repartidor desactivado ya no puede tomar entregas nuevas en el portal del repartidor, pero conserva las que ya entregó en su historial.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
       active: z.boolean(),
     }),
     response: z.object({ courier: driverSchema }),
     async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
       const driver = await findDriver(ctx, args.id);
       if (!driver) throw new Error("Ese repartidor ya no está en la lista.");
       const db = ctx.db<typeof schema>();
@@ -5075,9 +5208,12 @@ export const Actions = {
   listAvailableDeliveries: defineAction({
     description:
       "Lista las entregas a domicilio que un repartidor puede tomar ahora: pedidos que la cocina ya marcó listos (etapa 2), con el pago en línea confirmado y todavía sin repartidor asignado, del más antiguo al más nuevo.",
-    request: z.object({}),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
     response: z.object({ orders: z.array(orderSchema) }),
-    async handler(ctx) {
+    async handler(ctx, args) {
+      await requireCourierAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -5098,9 +5234,13 @@ export const Actions = {
   listCourierDeliveries: defineAction({
     description:
       "Lista las entregas de UN repartidor para su portal: las que tiene asignadas o en curso (va por ellas o va en camino) y las que ya entregó hoy, de la más reciente a la más antigua. Solo devuelve pedidos de ese repartidor.",
-    request: z.object({ courierId: z.number().int().positive() }),
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      courierId: z.number().int().positive(),
+    }),
     response: z.object({ orders: z.array(orderSchema) }),
     async handler(ctx, args) {
+      await requireCourierAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -5122,12 +5262,14 @@ export const Actions = {
     description:
       "Un repartidor toma una entrega disponible y queda asignado a ella: solo funciona si el pedido sigue listo, pagado y sin repartidor (la asignación es atómica, así dos repartidores no pueden tomar la misma entrega), y si el repartidor está activo. Al asignarla, el servidor geocodifica el domicilio del cliente y guarda sus coordenadas como destino del mapa.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       orderId: z.number().int().positive(),
       courierId: z.number().int().positive(),
     }),
     response: z.object({ order: orderSchema }),
     privileged: [privileged.geocodeAddress],
     async handler(ctx, args) {
+      await requireCourierAccess(ctx, args.staffToken);
       const driver = await findDriver(ctx, args.courierId);
       if (!driver) throw new Error("Ese repartidor ya no está en la lista.");
       if (driver.active !== 1) {
@@ -5209,12 +5351,14 @@ export const Actions = {
     description:
       "La cocina asigna una entrega a domicilio a un repartidor concreto (o se la cambia a otro) sin esperar a que el repartidor la tome desde su portal: el pedido debe ser de entrega, estar pagado en línea y no ir todavía en camino ni entregado. El repartidor elegido ve la entrega en su portal y sigue el flujo normal (llegó → recogió → entregado); si la entrega cambia de repartidor, el avance y la ubicación del anterior se reinician.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       orderId: z.number().int().positive(),
       courierId: z.number().int().positive(),
     }),
     response: z.object({ order: orderSchema }),
     privileged: [privileged.geocodeAddress],
     async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
       const driver = await findDriver(ctx, args.courierId);
       if (!driver) throw new Error("Ese repartidor ya no está en la lista.");
       if (driver.active !== 1) {
@@ -5323,6 +5467,7 @@ export const Actions = {
     description:
       "El repartidor asignado avanza el estado de su entrega, en orden: paso 1 «Llegué al restaurante» (guarda la hora de llegada), paso 2 «Recogí el pedido» (guarda la hora y la entrega pasa a «en camino»: desde ahí el teléfono puede reportar la ubicación) y paso 3 «Entregado» (guarda la hora de entrega y el pedido pasa a su etapa final; exige que la foto de confirmación ya esté guardada con submitDeliveryPhoto, sin foto se rechaza). Solo el repartidor asignado a ese pedido puede avanzar su estado. Si el dueño conectó Twilio y encendió los avisos SMS, el paso 2 le manda solo al cliente el texto de que su pedido va en camino y el paso 3 el de que fue entregado.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       orderId: z.number().int().positive(),
       courierId: z.number().int().positive(),
       step: z.number().int().min(1).max(3),
@@ -5330,6 +5475,7 @@ export const Actions = {
     response: z.object({ order: orderSchema }),
     privileged: [privileged.geocodeAddress, privileged.twilioSendSms],
     async handler(ctx, args) {
+      await requireCourierAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -5450,6 +5596,7 @@ export const Actions = {
     description:
       "El repartidor asignado sube la foto de confirmación de su entrega: la toma al llegar al domicilio, mientras la entrega va en camino (ya recogió el pedido), y queda guardada como prueba en el pedido; sin esta foto no puede marcar «Entregado». Recibe la imagen en base64 (JPEG, PNG o WebP, hasta unos 4 MB) y la guarda como archivo propio del pedido.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       orderId: z.number().int().positive(),
       courierId: z.number().int().positive(),
       image: z.object({
@@ -5459,6 +5606,7 @@ export const Actions = {
     }),
     response: z.object({ order: orderSchema }),
     async handler(ctx, args) {
+      await requireCourierAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -5536,6 +5684,7 @@ export const Actions = {
     description:
       "El repartidor asignado reporta la ubicación de su teléfono mientras su entrega va en camino (ya recogió el pedido y aún no lo entrega): guarda la latitud, la longitud y la hora del reporte para que el cliente vea dónde va su pedido en el mapa. Fuera de ese momento, o si no es el repartidor asignado, se rechaza.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       orderId: z.number().int().positive(),
       courierId: z.number().int().positive(),
       lat: z.number().min(-90).max(90),
@@ -5543,6 +5692,7 @@ export const Actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      await requireCourierAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -5577,6 +5727,7 @@ export const Actions = {
     description:
       "Reporte de ventas para la contadora: suma los pedidos guardados de un día, una semana (lunes a domingo) o un mes en hora de Montréal, con el desglose de subtotal, envíos, TPS, TVQ, propinas y total, el detalle día por día, por sucursal y la lista de pedidos. Excluye los pagos en línea que nunca se confirmaron.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       period: z.enum(REPORT_PERIODS),
       anchor: z
         .string()
@@ -5585,6 +5736,7 @@ export const Actions = {
     }),
     response: z.object({ report: salesReportSchema }),
     async handler(ctx, args): Promise<{ report: SalesReport }> {
+      await requireAdminAccess(ctx, args.staffToken);
       return {
         report: await buildSalesReport(ctx, args.period, args.anchor, args.lang),
       };
@@ -5595,6 +5747,7 @@ export const Actions = {
     description:
       "Genera el reporte de ventas del periodo (día, semana o mes en hora de Montréal) como un PDF listo para la contadora — resumen con el desglose de TPS y TVQ, detalle por día, por sucursal y por pedido — lo guarda como archivo propio y devuelve su nombre y los bytes del PDF en base64, para que la app lo entregue como archivo real con su nombre y tipo (el enlace del almacén de archivos se sirve aislado y sin nombre, y el teléfono no lo podía abrir).",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       period: z.enum(REPORT_PERIODS),
       anchor: z
         .string()
@@ -5607,6 +5760,7 @@ export const Actions = {
       ctx,
       args,
     ): Promise<{ fileName: string; pdfBase64: string }> {
+      await requireAdminAccess(ctx, args.staffToken);
       const report = await buildSalesReport(
         ctx,
         args.period,
@@ -5752,10 +5906,12 @@ export const Actions = {
     description:
       "Lista las opiniones de los clientes para la sección «Opiniones» del Portal, de la más nueva a la más antigua, cada una con los datos de su pedido (sucursal, cliente, teléfono, tipo y total), más el resumen: cuántas opiniones hay, el promedio de estrellas, cuántas reportaron un problema y cuántas faltan por atender.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       limit: z.number().int().positive().max(200).default(100),
     }),
     response: listFeedbackResponse,
     async handler(ctx, args): Promise<FeedbackListResult> {
+      await requireAdminAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -5808,6 +5964,7 @@ export const Actions = {
     description:
       "El dueño marca en el Portal si una opinión de cliente ya quedó atendida (la revisó, llamó al cliente, etc.) o si vuelve a quedar pendiente.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
       handled: z.boolean(),
     }),
@@ -5816,6 +5973,7 @@ export const Actions = {
       ctx,
       args,
     ): Promise<{ feedback: z.infer<typeof feedbackSchema> }> {
+      await requireAdminAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const updated = await db
         .update(schema.orderFeedback)
@@ -5922,10 +6080,12 @@ export const Actions = {
     description:
       "Lista las quejas de los clientes para la sección «Quejas» del Portal, de la más nueva a la más antigua, cada una con los datos de su pedido (sucursal, cliente, teléfono, tipo y total), más el resumen: cuántas quejas hay y cuántas faltan por atender.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       limit: z.number().int().positive().max(200).default(100),
     }),
     response: listComplaintsResponse,
     async handler(ctx, args): Promise<ComplaintListResult> {
+      await requireAdminAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -5966,6 +6126,7 @@ export const Actions = {
     description:
       "El dueño marca en el Portal si una queja de cliente ya quedó atendida (la revisó, llamó al cliente, resolvió el reembolso o el crédito) o si vuelve a quedar pendiente.",
     request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
       handled: z.boolean(),
     }),
@@ -5974,6 +6135,7 @@ export const Actions = {
       ctx,
       args,
     ): Promise<{ complaint: z.infer<typeof complaintSchema> }> {
+      await requireAdminAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const updated = await db
         .update(schema.orderComplaints)
