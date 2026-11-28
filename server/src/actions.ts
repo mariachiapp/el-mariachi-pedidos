@@ -3141,6 +3141,21 @@ const CUSTOMER_SESSION_DAYS = 90;
 const STAFF_SESSION_DAYS = 30;
 const BROADCAST_MAX_AUDIENCE = 300;
 
+// Segmentos de las campañas SMS inteligentes: la audiencia de
+// siempre (verificados con consentimiento y teléfono válido),
+// filtrada por su historial de pedidos ligados a la cuenta.
+const BROADCAST_SEGMENTS = [
+  "todos",
+  "dormidos",
+  "frecuentes",
+  "nuevos",
+] as const;
+type BroadcastSegment = (typeof BROADCAST_SEGMENTS)[number];
+const DAY_MS = 24 * 60 * 60 * 1000;
+const BROADCAST_DORMANT_DAYS = 21;
+const BROADCAST_FREQUENT_ORDERS = 3;
+const BROADCAST_NEW_ACCOUNT_DAYS = 3;
+
 const STAFF_ROLES = ["admin", "cocina", "repartidor"] as const;
 type StaffRole = (typeof STAFF_ROLES)[number];
 type StaffUserRow = typeof schema.staffUsers.$inferSelect;
@@ -3481,9 +3496,17 @@ async function requireStaffAccess(
 
 // La audiencia de un envío masivo: cuentas registradas y
 // verificadas que aceptaron recibir promociones y tienen un
-// teléfono al que Twilio puede escribir.
+// teléfono al que Twilio puede escribir. Con un segmento, esa
+// misma audiencia se filtra por el historial de pedidos ligados
+// a la cuenta (los mismos que muestra la base de clientes):
+// «dormidos» = ya pidieron y su último pedido fue hace
+// BROADCAST_DORMANT_DAYS días o más; «frecuentes» =
+// BROADCAST_FREQUENT_ORDERS pedidos o más en total; «nuevos» =
+// cuenta creada hace BROADCAST_NEW_ACCOUNT_DAYS días o más y
+// todavía sin pedidos.
 async function broadcastAudience(
   ctx: Ctx,
+  segment: BroadcastSegment = "todos",
 ): Promise<CustomerRow[]> {
   const db = ctx.db<typeof schema>();
   const rows = await db
@@ -3491,12 +3514,49 @@ async function broadcastAudience(
     .from(schema.customers)
     .where(eq(schema.customers.emailVerified, 1))
     .orderBy(asc(schema.customers.id));
-  return rows.filter(
+  const eligible = rows.filter(
     (row) =>
       row.passwordHash != null &&
       row.marketingConsent === 1 &&
       smsToE164(row.phone) != null,
   );
+  if (segment === "todos") return eligible;
+  const ids = eligible.map((row) => row.id);
+  const stats = new Map<number, { count: number; lastAt: number }>();
+  if (ids.length > 0) {
+    const orderRows = await db
+      .select({
+        customerId: schema.orders.customerId,
+        createdAt: schema.orders.createdAt,
+      })
+      .from(schema.orders)
+      .where(inArray(schema.orders.customerId, ids));
+    for (const order of orderRows) {
+      if (order.customerId == null) continue;
+      const entry = stats.get(order.customerId) ?? { count: 0, lastAt: 0 };
+      entry.count += 1;
+      entry.lastAt = Math.max(entry.lastAt, order.createdAt.getTime());
+      stats.set(order.customerId, entry);
+    }
+  }
+  const now = Date.now();
+  return eligible.filter((row) => {
+    const entry = stats.get(row.id) ?? { count: 0, lastAt: 0 };
+    if (segment === "dormidos") {
+      return (
+        entry.count >= 1 &&
+        now - entry.lastAt >= BROADCAST_DORMANT_DAYS * DAY_MS
+      );
+    }
+    if (segment === "frecuentes") {
+      return entry.count >= BROADCAST_FREQUENT_ORDERS;
+    }
+    // nuevos
+    return (
+      entry.count === 0 &&
+      now - row.createdAt.getTime() >= BROADCAST_NEW_ACCOUNT_DAYS * DAY_MS
+    );
+  });
 }
 
 export const Actions = {
@@ -7619,7 +7679,7 @@ export const Actions = {
 
   listRegisteredCustomers: defineAction({
     description:
-      "La base de datos de clientes del Portal: todas las cuentas registradas (nombre, correo, teléfono, si está verificada, si aceptó promociones, desde cuándo y su historial de pedidos ligados a la cuenta: cuántos y cuánto suman), los totales (registrados, verificados y el tamaño de la audiencia de envíos) y los últimos envíos masivos (con la dirección de su imagen promocional cuando el envío salió como MMS). No incluye contraseñas ni datos de tarjetas. Exige la sesión de admin en cuanto existe un admin activo.",
+      "La base de datos de clientes del Portal: todas las cuentas registradas (nombre, correo, teléfono, si está verificada, si aceptó promociones, desde cuándo y su historial de pedidos ligados a la cuenta: cuántos y cuánto suman), los totales (registrados, verificados y el tamaño de la audiencia de envíos) y los últimos envíos masivos (con la dirección de su imagen promocional cuando el envío salió como MMS, el segmento al que salió y, si la campaña llevó cupón, cuántos pedidos llegaron con ese cupón desde el envío). No incluye contraseñas ni datos de tarjetas. Exige la sesión de admin en cuanto existe un admin activo.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
     }),
@@ -7649,6 +7709,15 @@ export const Actions = {
           // Dirección de la imagen promocional del envío (MMS), o
           // null si el envío fue de solo texto.
           imageUrl: z.string().nullable(),
+          // Segmento de la audiencia al que salió el envío
+          // («todos» en los envíos anteriores a los segmentos).
+          segment: z.string(),
+          // Cupón de la campaña cuando el dueño lo escribió, o null.
+          couponCode: z.string().nullable(),
+          // Pedidos que llegaron con ese cupón desde el envío
+          // (mismo código, sin importar mayúsculas); null cuando
+          // el envío no llevó cupón.
+          couponOrders: z.number().nullable(),
           audience: z.number(),
           sent: z.number(),
           failed: z.number(),
@@ -7712,29 +7781,73 @@ export const Actions = {
           audience: audienceRows.length,
         },
         broadcasts: await Promise.all(
-          broadcasts.map(async (row) => ({
-            id: row.id,
-            body: row.body,
-            imageUrl: row.imageBlobKey
-              ? await ctx.blobs.getUrl(row.imageBlobKey)
-              : null,
-            audience: row.audience,
-            sent: row.sent,
-            failed: row.failed,
-            createdAt: row.createdAt.toISOString(),
-          })),
+          broadcasts.map(async (row) => {
+            let couponOrders: number | null = null;
+            if (row.couponCode) {
+              const wanted = row.couponCode.trim().toLowerCase();
+              const laterOrders = await db
+                .select({ couponCode: schema.orders.couponCode })
+                .from(schema.orders)
+                .where(gte(schema.orders.createdAt, row.createdAt));
+              couponOrders = laterOrders.filter(
+                (order) =>
+                  order.couponCode != null &&
+                  order.couponCode.trim().toLowerCase() === wanted,
+              ).length;
+            }
+            return {
+              id: row.id,
+              body: row.body,
+              imageUrl: row.imageBlobKey
+                ? await ctx.blobs.getUrl(row.imageBlobKey)
+                : null,
+              segment: row.segment,
+              couponCode: row.couponCode,
+              couponOrders,
+              audience: row.audience,
+              sent: row.sent,
+              failed: row.failed,
+              createdAt: row.createdAt.toISOString(),
+            };
+          }),
         ),
       };
     },
   }),
 
+  getBroadcastAudiencePreview: defineAction({
+    description:
+      "Cuántos clientes de la audiencia de envíos masivos caen en un segmento de las campañas SMS inteligentes («todos», «dormidos», «frecuentes» o «nuevos»), para que el compositor del Portal muestre el tamaño del segmento antes de enviar. La audiencia es la de siempre: cuentas verificadas que aceptaron promociones y tienen teléfono válido. Exige la sesión de admin en cuanto existe un admin activo.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      segment: z.enum(BROADCAST_SEGMENTS).default("todos"),
+    }),
+    response: z.object({
+      count: z.number(),
+    }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const audience = await broadcastAudience(ctx, args.segment);
+      return { count: audience.length };
+    },
+  }),
+
   sendBroadcastSms: defineAction({
     description:
-      "Manda una promoción o recordatorio por SMS a toda la audiencia de la base de datos de clientes: cuentas verificadas que aceptaron recibir promociones y tienen teléfono válido (máximo 300 por envío). El mensaje sale con la conexión de Twilio del dueño, con «El Mariachi:» al frente; el envío queda en el registro de envíos masivos y cada SMS en el registro de SMS con el evento «promocion». Si el dueño adjunta una imagen promocional (JPEG, PNG o WebP), el mensaje sale como MMS (texto + imagen): la foto se guarda como blob propio y Twilio la descarga de la dirección pública de la app guardada en Avisos SMS — sin esa dirección el envío con imagen se rechaza con el aviso de escribirla primero. Devuelve cuántos salieron y cuántos fallaron. Exige la sesión de admin en cuanto existe un admin activo.",
+      "Manda una promoción o recordatorio por SMS a la audiencia de la base de datos de clientes (o a uno de sus segmentos: «dormidos», «frecuentes» o «nuevos»): cuentas verificadas que aceptaron recibir promociones y tienen teléfono válido (máximo 300 por envío). El mensaje sale con la conexión de Twilio del dueño, con «El Mariachi:» al frente; el envío queda en el registro de envíos masivos con su segmento y el código de cupón de la campaña cuando el dueño lo escribe, y cada SMS en el registro de SMS con el evento «promocion». Si el dueño adjunta una imagen promocional (JPEG, PNG o WebP), el mensaje sale como MMS (texto + imagen): la foto se guarda como blob propio y Twilio la descarga de la dirección pública de la app guardada en Avisos SMS — sin esa dirección el envío con imagen se rechaza con el aviso de escribirla primero. Devuelve cuántos salieron y cuántos fallaron. Exige la sesión de admin en cuanto existe un admin activo.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       message: z.string().trim().min(1).max(600),
       lang: z.enum(["es", "fr", "en"]).default("es"),
+      // Segmento de la audiencia al que sale el envío (campañas
+      // SMS inteligentes); sin segmento, a toda la audiencia.
+      segment: z.enum(BROADCAST_SEGMENTS).default("todos"),
+      // Cupón de la campaña, tal como el dueño lo creó en
+      // Promociones: se guarda con el envío para medir cuántos
+      // pedidos llegan con ese código. No se manda en el mensaje;
+      // el texto lo escribe el dueño.
+      couponCode: z.string().trim().max(40).optional(),
       // Imagen promocional opcional del envío (base64, como las
       // fotos del Portal): con imagen, el mensaje sale como MMS.
       image: z
@@ -7756,19 +7869,38 @@ export const Actions = {
       args,
     ): Promise<{ ok: true; audience: number; sent: number; failed: number }> {
       await requireAdminAccess(ctx, args.staffToken);
-      const settings = await loadSmsSettings(ctx);
-      if (!smsConfigured(settings)) {
-        throw new Error(
-          "Primero conecta Twilio en Portal → Avisos SMS: sin esa conexión no se puede enviar.",
-        );
-      }
-      const audience = (await broadcastAudience(ctx)).slice(
+      // Primero se resuelve la audiencia del segmento elegido: si
+      // el segmento está vacío, el aviso nombra el segmento y no se
+      // sigue (ni siquiera se revisa la conexión de Twilio).
+      const segment = args.segment ?? "todos";
+      const audience = (await broadcastAudience(ctx, segment)).slice(
         0,
         BROADCAST_MAX_AUDIENCE,
       );
       if (audience.length === 0) {
+        if (segment === "dormidos") {
+          throw new Error(
+            "Todavía no hay clientes en el segmento «Dormidos»: se llena con clientes de la audiencia cuyo último pedido fue hace 21 días o más.",
+          );
+        }
+        if (segment === "frecuentes") {
+          throw new Error(
+            "Todavía no hay clientes en el segmento «Frecuentes»: se llena con clientes de la audiencia con 3 pedidos o más.",
+          );
+        }
+        if (segment === "nuevos") {
+          throw new Error(
+            "Todavía no hay clientes en el segmento «Nuevos»: se llena con cuentas de la audiencia creadas hace 3 días o más que todavía no piden.",
+          );
+        }
         throw new Error(
           "Todavía no hay clientes en la audiencia: se llena con cuentas verificadas que acepten recibir promociones.",
+        );
+      }
+      const settings = await loadSmsSettings(ctx);
+      if (!smsConfigured(settings)) {
+        throw new Error(
+          "Primero conecta Twilio en Portal → Avisos SMS: sin esa conexión no se puede enviar.",
         );
       }
       // Con imagen, el mensaje sale como MMS: Twilio descarga la
@@ -7818,6 +7950,10 @@ export const Actions = {
       await db.insert(schema.broadcastLog).values({
         body,
         imageBlobKey,
+        segment,
+        couponCode: args.couponCode?.trim()
+          ? args.couponCode.trim()
+          : null,
         audience: audience.length,
         sent,
         failed,
