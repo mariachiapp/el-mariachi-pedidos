@@ -197,6 +197,13 @@
       "when": 1795850000000,
       "tag": "0028_add_express_delivery_to_orders",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1795860000000,
+      "tag": "0029_add_segment_and_coupon_to_broadcast_log",
+      "breakpoints": true
     }
   ]
 }
