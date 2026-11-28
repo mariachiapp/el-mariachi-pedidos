@@ -5998,3 +5998,119 @@ Object.assign(STRINGS, {
     en: "Express delivery isn't available for this address right now. Choose “Basic delivery” to complete your order.",
   },
 });
+
+// Campañas SMS inteligentes: segmentos de la audiencia, plantillas
+// de mensaje y cupón medible en el compositor de envíos masivos.
+Object.assign(STRINGS, {
+  "Segmento": { fr: "Segment", en: "Segment" },
+  "¿A quién le llega?": {
+    fr: "Qui le reçoit ?",
+    en: "Who gets it?",
+  },
+  "Todos los de la audiencia": {
+    fr: "Tous ceux de l'audience",
+    en: "Everyone in the audience",
+  },
+  "Dormidos: último pedido hace 21 días o más": {
+    fr: "Dormants : dernière commande il y a 21 jours ou plus",
+    en: "Dormant: last order 21+ days ago",
+  },
+  "Frecuentes: 3 pedidos o más": {
+    fr: "Fidèles : 3 commandes ou plus",
+    en: "Frequent: 3 or more orders",
+  },
+  "Nuevos: cuenta de 3 días o más, sin pedidos": {
+    fr: "Nouveaux : compte de 3 jours ou plus, sans commande",
+    en: "New: account 3+ days old, no orders yet",
+  },
+  "{count} clientes en este segmento": {
+    fr: "{count} clients dans ce segment",
+    en: "{count} customers in this segment",
+  },
+  "Calculando el segmento…": {
+    fr: "Calcul du segment…",
+    en: "Working out the segment…",
+  },
+  "Plantillas de mensaje": {
+    fr: "Modèles de message",
+    en: "Message templates",
+  },
+  "Sin plantilla (escribo el mío)": {
+    fr: "Sans modèle (j'écris le mien)",
+    en: "No template (I'll write my own)",
+  },
+  "Regreso: para clientes dormidos": {
+    fr: "Retour : pour les clients dormants",
+    en: "Win-back: for dormant customers",
+  },
+  "Gracias: para clientes frecuentes": {
+    fr: "Merci : pour les clients fidèles",
+    en: "Thank-you: for frequent customers",
+  },
+  "Bienvenida: para clientes nuevos": {
+    fr: "Bienvenue : pour les nouveaux clients",
+    en: "Welcome: for new customers",
+  },
+  "Fin de semana: Gran Combo para todos": {
+    fr: "Fin de semaine : Gran Combo pour tous",
+    en: "Weekend: Gran Combo for everyone",
+  },
+  "¡Te extrañamos! Tus tacos favoritos te esperan en El Mariachi.": {
+    fr: "Tu nous manques ! Tes tacos préférés t'attendent chez El Mariachi.",
+    en: "We miss you! Your favourite tacos are waiting at El Mariachi.",
+  },
+  "¡Gracias por ser de nuestros clientes más fieles! Este detalle es para ti.": {
+    fr: "Merci d'être parmi nos clients les plus fidèles ! Ce petit cadeau est pour toi.",
+    en: "Thank you for being one of our most loyal customers! This treat is for you.",
+  },
+  "¡Bienvenido a El Mariachi! Gracias por crear tu cuenta: tu primer pedido te espera.": {
+    fr: "Bienvenue chez El Mariachi ! Merci d'avoir créé ton compte : ta première commande t'attend.",
+    en: "Welcome to El Mariachi! Thanks for creating your account: your first order is waiting.",
+  },
+  "Usa el cupón {CUPON} en tu próximo pedido.": {
+    fr: "Utilise le coupon {CUPON} sur ta prochaine commande.",
+    en: "Use coupon {CUPON} on your next order.",
+  },
+  "Pide aquí: {link}": {
+    fr: "Commande ici : {link}",
+    en: "Order here: {link}",
+  },
+  "¡Este fin de semana se antoja el Gran Combo El Mariachi! 6 tacos, 6 quesabirrias, huarache gigante, pozole y horchata para compartir por $99. Pide aquí: {link}": {
+    fr: "Cette fin de semaine, craque pour le Gran Combo El Mariachi ! 6 tacos, 6 quesabirrias, huarache géant, pozole et horchata à partager pour 99 $. Commande ici : {link}",
+    en: "This weekend calls for the Gran Combo El Mariachi! 6 tacos, 6 quesabirrias, a giant huarache, pozole and horchata to share for $99. Order here: {link}",
+  },
+  "Código de cupón (opcional)": {
+    fr: "Code de coupon (optionnel)",
+    en: "Coupon code (optional)",
+  },
+  "Ej. REGRESO10": { fr: "Ex. RETOUR10", en: "E.g. WINBACK10" },
+  "Debe existir en Promociones. Se guarda con el envío para contar cuántos pedidos llegan con ese código.": {
+    fr: "Il doit exister dans Promotions. Il est gardé avec l'envoi pour compter combien de commandes arrivent avec ce code.",
+    en: "It must exist under Promotions. It's saved with the broadcast to count how many orders come in with that code.",
+  },
+  "Consejo: los envíos suelen responder mejor los viernes entre 4:00 y 6:00 pm.": {
+    fr: "Conseil : les envois obtiennent souvent de meilleures réponses le vendredi entre 16 h et 18 h.",
+    en: "Tip: broadcasts usually get their best response on Fridays between 4:00 and 6:00 pm.",
+  },
+  "Segmento: {segment}": {
+    fr: "Segment : {segment}",
+    en: "Segment: {segment}",
+  },
+  "Cupón {code}": { fr: "Coupon {code}", en: "Coupon {code}" },
+  "{count} pedidos con este cupón": {
+    fr: "{count} commandes avec ce coupon",
+    en: "{count} orders with this coupon",
+  },
+  "Todavía no hay clientes en el segmento «Dormidos»: se llena con clientes de la audiencia cuyo último pedido fue hace 21 días o más.": {
+    fr: "Il n'y a pas encore de clients dans le segment « Dormants » : il se remplit avec les clients de l'audience dont la dernière commande date de 21 jours ou plus.",
+    en: "There are no customers in the “Dormant” segment yet: it fills with audience customers whose last order was 21 or more days ago.",
+  },
+  "Todavía no hay clientes en el segmento «Frecuentes»: se llena con clientes de la audiencia con 3 pedidos o más.": {
+    fr: "Il n'y a pas encore de clients dans le segment « Fidèles » : il se remplit avec les clients de l'audience qui ont 3 commandes ou plus.",
+    en: "There are no customers in the “Frequent” segment yet: it fills with audience customers who have 3 or more orders.",
+  },
+  "Todavía no hay clientes en el segmento «Nuevos»: se llena con cuentas de la audiencia creadas hace 3 días o más que todavía no piden.": {
+    fr: "Il n'y a pas encore de clients dans le segment « Nouveaux » : il se remplit avec les comptes de l'audience créés il y a 3 jours ou plus qui n'ont pas encore commandé.",
+    en: "There are no customers in the “New” segment yet: it fills with audience accounts created 3 or more days ago that haven't ordered yet.",
+  },
+});
