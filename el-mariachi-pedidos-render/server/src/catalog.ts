@@ -1,0 +1,1061 @@
+// Catálogo de El Mariachi: menú, precios (centavos CAD), reglas de
+// preparación y descripciones. Portado del proyecto original del cliente
+// (catalog.mjs / descriptions.mjs / totals.mjs / kitchen.mjs).
+// Este catálogo es el menú inicial: la tabla `menu_items` se siembra
+// desde aquí una sola vez y desde entonces el menú vigente es el de la
+// base de datos (editable en el portal del restaurante). El servidor
+// recalcula cada línea con priceLine contra ese menú y nunca acepta
+// precios del cliente.
+
+export type DishKind =
+  | "plain"
+  | "tacos"
+  | "pozole"
+  | "quesabirrias"
+  | "antojito"
+  | "flautas"
+  | "specialty";
+
+export interface UnavailableOption {
+  group: string;
+  option: string;
+}
+
+export interface MenuEntry {
+  // Clave estable del platillo: lo identifica aunque el dueño le cambie
+  // el nombre en el portal del restaurante.
+  key: string;
+  category: string;
+  name: string;
+  kind: DishKind;
+  variants: Record<string, number>;
+  choices: Record<string, string[]>;
+  meat?: string;
+  // Opciones marcadas NO disponibles en el contexto (sucursal) para el
+  // que se cargó este menú: el servidor las adjunta al cargar el menú
+  // de una sucursal y el cliente al convertir el platillo para la
+  // sucursal elegida. priceLine las rechaza, así la regla no se puede
+  // saltar desde el cliente. Sin este campo, todo está disponible.
+  unavailableOptions?: UnavailableOption[];
+}
+
+// Grupo bajo el que se guarda la disponibilidad de la presentación
+// cuando la presentación ES la carne (Enchiladas, Chilaquiles,
+// Enmoladas, flautas y quesabirrias): en el portal se muestra como
+// «Elige tu carne» pero por dentro no se confunde con un grupo de
+// choices_json.
+export const VARIANT_OPTION_GROUP = "__variant__";
+
+// ¿La presentación de este platillo es su carne? En esos platillos la
+// disponibilidad por opción también aplica a las presentaciones.
+export function isMeatVariantKind(kind: DishKind): boolean {
+  return kind === "specialty" || kind === "flautas" || kind === "quesabirrias";
+}
+
+// Todos los grupos de opciones que el dueño puede apagar por
+// sucursal en un platillo: sus grupos de elección (choices) más, si
+// la presentación es la carne, el grupo de presentaciones.
+export function optionGroupsFor(
+  entry: Pick<MenuEntry, "kind" | "variants" | "choices">,
+): Record<string, string[]> {
+  const groups: Record<string, string[]> = { ...entry.choices };
+  if (isMeatVariantKind(entry.kind as DishKind)) {
+    groups[VARIANT_OPTION_GROUP] = Object.keys(entry.variants);
+  }
+  return groups;
+}
+
+// Nombre visible de un grupo de opciones en el portal y en el
+// constructor: el grupo de presentaciones-carne se llama como lo ve
+// el cliente («Elige tu carne» / «Elige una carne»).
+export function optionGroupLabel(group: string, kind?: string): string {
+  if (group === VARIANT_OPTION_GROUP) {
+    return kind === "specialty" ? "Elige tu carne" : "Elige una carne";
+  }
+  return group;
+}
+
+export function isOptionUnavailable(
+  entry: MenuEntry,
+  group: string,
+  option: string,
+): boolean {
+  return (entry.unavailableOptions ?? []).some(
+    (unavailable) =>
+      unavailable.group === group && unavailable.option === option,
+  );
+}
+
+function unavailableOptionError(option: string): Error {
+  return new Error(
+    "La opción «" +
+      option +
+      "» no está disponible en esta sucursal. Elige otra opción.",
+  );
+}
+
+// Clave de un platillo a partir de su nombre ("Pozole de puerco" →
+// "pozole-de-puerco", "5 quesabirrias + bebida" → "5-quesabirrias-bebida").
+export function menuKey(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+export interface CustomSelection {
+  salsa: string[];
+  toppings: string[];
+  extras: string[];
+  drink?: string;
+  cheese?: string;
+}
+
+export interface LineInput {
+  product: number;
+  variant: string;
+  options: string[];
+  count: number;
+  custom?: CustomSelection;
+}
+
+export interface PricedLine {
+  label: string;
+  count: number;
+  cents: number;
+}
+
+export const MEATS = ["Pastor", "Steak", "Chorizo", "Campechano", "Pollo"];
+export const EXTRA_CENTS = 199;
+
+const menu: MenuEntry[] = [];
+function item(
+  category: string,
+  name: string,
+  kind: DishKind,
+  variants: Record<string, number>,
+  choices: Record<string, string[]> = {},
+  meat?: string,
+) {
+  const entry: MenuEntry = { key: menuKey(name), category, name, kind, variants, choices };
+  if (meat) entry.meat = meat;
+  menu.push(entry);
+  return entry;
+}
+function single(category: string, name: string, cents: number) {
+  item(category, name, "plain", { "Porción": cents });
+}
+
+single("Entradas", "Guacamole con totopos", 999);
+single("Entradas", "Pico de gallo con totopos", 499);
+single("Entradas", "Papas El Mariachi con salsa fuego", 699);
+item("Tacos", "Tacos", "tacos", {
+  "1 taco": 599,
+  "3 tacos + bebida": 1589,
+  "6 tacos + bebida": 2499,
+}, { Relleno: [...MEATS, "Vegetariano"] });
+for (const [meat, small, large] of [
+  ["Puerco", 1250, 2250],
+  ["Pollo", 1350, 2350],
+  ["Mixto", 1399, 2399],
+] as const) {
+  item("Pozole", "Pozole de " + meat.toLowerCase(), "pozole", { Chico: small, Grande: large }, {}, meat);
+}
+item("Antojitos", "5 quesabirrias + bebida", "quesabirrias", { Cerdo: 2250, Pollo: 2399, Res: 2499 });
+const antojitoChoices: Record<string, string[]> = {
+  Mozzarella: ["Con queso mozzarella", "Sin queso mozzarella"],
+  "Elige tu carne": [...MEATS, "Vegetariano"],
+};
+item("Antojitos", "Huarache", "antojito", { "1 pieza": 1799 }, antojitoChoices);
+for (const name of ["Empanadas", "Sopes"]) {
+  item("Antojitos", name, "antojito", { "1 pieza": 799, "3 piezas": 2199 }, antojitoChoices);
+}
+item("Antojitos", "5 flautas + bebida", "flautas", { Pollo: 2199, Puerco: 1999, Res: 2250 });
+const dairyChoices: Record<string, string[]> = {
+  Queso: ["Con queso", "Sin queso"],
+  Crema: ["Sin crema", "Con crema"],
+};
+for (const name of ["Enchiladas", "Chilaquiles"]) {
+  item("Especialidades", name, "specialty", {
+    Pollo: 2250, Steak: 2299, Chorizo: 2199, Campechano: 2299, Pastor: 2199, "Sin carne": 1799,
+  }, { ...dairyChoices, Huevo: ["Sin huevo extra", "Con huevo (+$1.99)"] });
+}
+item("Especialidades", "Enmoladas", "specialty",
+  Object.fromEntries(MEATS.map((meat) => [meat, 1999])), dairyChoices);
+for (const name of ["Horchata", "Jamaica", "Tamarindo"]) {
+  item("Bebidas", name, "plain", {
+    Chica: 299,
+    Grande: name === "Horchata" ? 799 : 699,
+    Jarra: name === "Horchata" ? 1399 : 1299,
+  });
+}
+for (const name of ["Coca-Cola", "Coca-Cola Zero", "Coca-Cola Dieta", "Fanta fresa", "Fanta piña", "Fanta naranja", "Sprite", "Canada Dry", "Fuze Tea"]) {
+  single("Bebidas", name, 199);
+}
+single("Postres", "Arroz con leche", 399);
+single("Postres", "Carlota de limón", 399);
+single("Postres", "Flan", 499);
+
+export const MENU = menu;
+// Orden en que se muestran las categorías en Inicio y en el Portal.
+// «Combos» va segunda a propósito: no trae platillos del catálogo
+// original — es la categoría que el dueño llena desde el Portal con
+// los combos que tenga (el primero, el Gran Combo El Mariachi, lo
+// siembra la migración 0025 como platillo suyo, editable y
+// eliminable, no como parte de este catálogo).
+export const CATEGORIES = [
+  "Tacos",
+  "Combos",
+  ...new Set(
+    menu
+      .filter((x) => x.category !== "Tacos" && x.category !== "Combos")
+      .map((x) => x.category),
+  ),
+];
+export const POZOLES = menu.filter((entry) => entry.category === "Pozole");
+
+export const CHEESE_OPTIONS = ["Con queso", "Sin queso"];
+
+export interface ModifierSet {
+  salsa: string[];
+  toppings: string[];
+  extras: string[];
+  drink?: string[];
+}
+export const TACO_OPTIONS: ModifierSet = {
+  salsa: ["Verde jalapeño", "Roja extra picante"],
+  toppings: ["Cilantro", "Cebolla", "Limones"],
+  drink: ["Coca-Cola", "7UP", "Sprite", "Canada Dry", "Fanta", "Nestea"],
+  extras: ["Salsa verde extra", "Salsa roja extra", "Cilantro extra", "Cebolla extra", "Limones extra"],
+};
+export const ANTOJITO_OPTIONS: ModifierSet = {
+  toppings: ["Lechuga", "Crema", "Queso"],
+  salsa: ["Roja", "Verde"],
+  extras: ["Limones", "Salsa roja", "Salsa verde", "Lechuga", "Crema", "Queso"],
+};
+export const SPECIALTY_OPTIONS: ModifierSet = {
+  salsa: ["Roja", "Verde"],
+  toppings: ["Cebolla", "Cilantro"],
+  extras: ["Crema", "Queso", "Cebolla"],
+};
+export const FLAUTA_OPTIONS: ModifierSet = {
+  toppings: ["Lechuga", "Tomate", "Crema", "Queso"],
+  salsa: ANTOJITO_OPTIONS.salsa,
+  drink: TACO_OPTIONS.drink,
+  extras: ["Lechuga", "Crema", "Queso", "Salsa roja", "Salsa verde"],
+};
+export const POZOLE_OPTIONS: ModifierSet = {
+  salsa: ["Salsa macha", "Salsa de árbol extra picante"],
+  toppings: ["Lechuga", "Rábanos", "Cebolla", "Crema", "Limones", "Tostadas", "Orégano"],
+  drink: TACO_OPTIONS.drink,
+  extras: ["Tostadas (3 piezas)", "Crema", "Limones", "Lechuga", "Rábanos", "Cebolla"],
+};
+
+export function modifiersFor(entry: MenuEntry): ModifierSet {
+  switch (entry.kind) {
+    case "specialty": return SPECIALTY_OPTIONS;
+    case "flautas": return FLAUTA_OPTIONS;
+    case "antojito": return ANTOJITO_OPTIONS;
+    case "pozole": return POZOLE_OPTIONS;
+    default: return TACO_OPTIONS;
+  }
+}
+
+export function isCustomKind(entry: MenuEntry, variant: string): boolean {
+  return (
+    entry.kind === "specialty" ||
+    entry.kind === "flautas" ||
+    entry.kind === "antojito" ||
+    entry.kind === "pozole" ||
+    entry.kind === "quesabirrias" ||
+    (entry.kind === "tacos" && tacoCount(variant) > 0)
+  );
+}
+
+export function tacoCount(variant: string): number {
+  return ({ "3 tacos + bebida": 3, "6 tacos + bebida": 6 } as Record<string, number>)[variant] || 0;
+}
+
+export function choiceGroups(entry: MenuEntry, variant: string): Record<string, string[]> {
+  if (entry.name === "Tacos" && variant === "6 tacos + bebida") {
+    const fillings = entry.choices["Relleno"] ?? [];
+    return Object.fromEntries(
+      Array.from({ length: 6 }, (_, i) => ["Taco " + (i + 1), fillings]),
+    );
+  }
+  return entry.choices;
+}
+
+// Cotiza una línea contra un menú dado. Sin menú usa el catálogo
+// original; el servidor pasa el menú vigente de la base de datos (el
+// que el dueño dejó en el portal) y el cliente pasa el mismo menú que
+// está mostrando, así los precios nunca vienen del cliente.
+export function priceLine(input: LineInput, menu: MenuEntry[] = MENU): PricedLine {
+  const entry = menu[input.product];
+  if (
+    !entry ||
+    !Number.isInteger(input.product) ||
+    !Object.hasOwn(entry.variants, input.variant) ||
+    !Number.isInteger(input.count) ||
+    input.count < 1 ||
+    input.count > 99 ||
+    !Array.isArray(input.options)
+  ) {
+    throw new Error("Selección inválida");
+  }
+  const variantPrice = entry.variants[input.variant] ?? 0;
+  // Disponibilidad por opción en esta sucursal: si la presentación es
+  // la carne y esa carne está apagada aquí, la línea no se puede pedir.
+  if (
+    isMeatVariantKind(entry.kind) &&
+    isOptionUnavailable(entry, VARIANT_OPTION_GROUP, input.variant)
+  ) {
+    throw unavailableOptionError(input.variant);
+  }
+  const size = entry.kind === "tacos" ? tacoCount(input.variant) : 0;
+  const quesabirrias = entry.kind === "quesabirrias";
+  const pozole = entry.kind === "pozole";
+  const antojito = entry.kind === "antojito";
+  const flautas = entry.kind === "flautas";
+  const specialty = entry.kind === "specialty";
+  if (size || quesabirrias || pozole || antojito || flautas || specialty) {
+    const custom = input.custom;
+    const modifiers = modifiersFor(entry);
+    if (antojito || specialty) {
+      const groups = Object.values(entry.choices);
+      if (
+        !custom ||
+        input.options.length !== groups.length ||
+        groups.some((values, i) => !values.includes(input.options[i] ?? ""))
+      ) {
+        throw new Error("Selección de preparación inválida");
+      }
+      // Cada opción elegida debe estar disponible en esta sucursal.
+      const groupNames = Object.keys(entry.choices);
+      for (let i = 0; i < groupNames.length; i += 1) {
+        const groupName = groupNames[i] ?? "";
+        const chosen = input.options[i] ?? "";
+        if (isOptionUnavailable(entry, groupName, chosen)) {
+          throw unavailableOptionError(chosen);
+        }
+      }
+    } else if (
+      !custom ||
+      input.options.length !== (size || 0) ||
+      input.options.some((x) => !MEATS.includes(x))
+    ) {
+      throw new Error("Completa la carne de cada taco");
+    } else if (size) {
+      // La carne de cada taco (grupo «Relleno») debe estar disponible
+      // en esta sucursal.
+      for (const chosen of input.options) {
+        if (isOptionUnavailable(entry, "Relleno", chosen)) {
+          throw unavailableOptionError(chosen);
+        }
+      }
+    }
+    if (!custom) throw new Error("Selección de preparación inválida");
+    if (
+      !custom.salsa?.length ||
+      (pozole && custom.salsa.length !== 1) ||
+      (modifiers.drink && !modifiers.drink.includes(custom.drink ?? ""))
+    ) {
+      throw new Error("Elige salsa y bebida");
+    }
+    for (const field of ["salsa", "toppings", "extras"] as const) {
+      const chosen = custom[field];
+      const allowed: string[] = modifiers[field];
+      if (
+        !Array.isArray(chosen) ||
+        new Set(chosen).size !== chosen.length ||
+        chosen.some((x) => !allowed.includes(x))
+      ) {
+        throw new Error("Opción inválida");
+      }
+    }
+    const portions = MEATS.filter((x) => input.options.includes(x)).map(
+      (x) => input.options.filter((y) => y === x).length + " de " + x,
+    );
+    const cheese = custom.cheese ?? CHEESE_OPTIONS[0] ?? "";
+    if (quesabirrias && !CHEESE_OPTIONS.includes(cheese)) {
+      throw new Error("Elige una opción de queso");
+    }
+    const dish: string[] = specialty
+      ? [entry.name, "Carne: " + input.variant, "Queso: " + (input.options[0] ?? ""), "Crema: " + (input.options[1] ?? "")]
+      : flautas
+        ? ["5 flautas de " + input.variant.toLowerCase() + " + bebida"]
+        : antojito
+          ? [entry.name, input.variant, ...input.options]
+          : pozole
+            ? [entry.name, input.variant]
+            : quesabirrias
+              ? ["5 quesabirrias de " + input.variant.toLowerCase() + " + bebida", cheese]
+              : [input.variant, portions.join(", ")];
+    const huevoOptions = entry.choices["Huevo"];
+    const egg = Boolean(
+      specialty && huevoOptions && input.options.includes(huevoOptions[1] ?? ""),
+    );
+    if (egg) dish.push("Extra: Huevo");
+    const label = [
+      ...dish,
+      "Salsas: " + custom.salsa.join(", "),
+      "Guarniciones: " + (custom.toppings.join(", ") || "ninguna"),
+      ...(modifiers.drink ? ["Lata: " + (custom.drink ?? "")] : []),
+      ...custom.extras.map((extra) =>
+        specialty || pozole || antojito || flautas ? "Extra: " + extra : extra,
+      ),
+    ].join(" · ");
+    return {
+      label,
+      count: input.count,
+      cents: variantPrice + EXTRA_CENTS * (custom.extras.length + (egg ? 1 : 0)),
+    };
+  }
+  const groupsMap = choiceGroups(entry, input.variant);
+  const groups = Object.values(groupsMap);
+  if (
+    input.options.length !== groups.length ||
+    groups.some((values, i) => !values.includes(input.options[i] ?? ""))
+  ) {
+    throw new Error("Opción inválida");
+  }
+  // Cada opción elegida debe estar disponible en esta sucursal. En el
+  // caso especial de 6 tacos por grupo («Taco 1»…«Taco 6»), el grupo
+  // real es «Relleno».
+  {
+    const groupNames = Object.keys(groupsMap);
+    for (let i = 0; i < groupNames.length; i += 1) {
+      const rawGroup = groupNames[i] ?? "";
+      const groupName = /^Taco \d+$/.test(rawGroup) ? "Relleno" : rawGroup;
+      const chosen = input.options[i] ?? "";
+      if (isOptionUnavailable(entry, groupName, chosen)) {
+        throw unavailableOptionError(chosen);
+      }
+    }
+  }
+  const huevoOptions = entry.choices["Huevo"];
+  const cents =
+    variantPrice +
+    (huevoOptions && input.options.includes(huevoOptions[1] ?? "") ? EXTRA_CENTS : 0);
+  const fillings =
+    input.options.length === 6
+      ? [...new Set(input.options)].map(
+          (name) => input.options.filter((value) => value === name).length + " de " + name,
+        )
+      : input.options;
+  return { label: [entry.name, input.variant, ...fillings].join(" · "), count: input.count, cents };
+}
+
+// Propina: el cliente elige un porcentaje del subtotal (antes de
+// impuestos) entre las opciones ofrecidas, o ninguno. La propina no
+// lleva TPS/TVQ: se suma al total después de los impuestos.
+export const TIP_PERCENTS = [0, 10, 15, 20] as const;
+
+export function tipCentsFor(subtotal: number, percent: number): number {
+  if (!TIP_PERCENTS.includes(percent as (typeof TIP_PERCENTS)[number])) {
+    throw new Error("Propina inválida");
+  }
+  return Math.round((subtotal * percent) / 100);
+}
+
+// TPS 5% y TVQ 9.975%, cada impuesto redondeado una sola vez por pedido.
+// El costo de envío es parte de la venta, así que lleva los mismos
+// impuestos que la comida; la propina sigue sin impuestos y se suma al
+// final. Sin entrega (deliveryFee = 0) el cálculo es el de siempre.
+// Un descuento de cupón (Marketing) reduce la base de impuestos: los
+// impuestos se calculan sobre (subtotal − descuento + envío), y el
+// descuento nunca supera el subtotal. Sin descuento (discount = 0) el
+// cálculo es exactamente el de siempre.
+export function orderTotals(
+  subtotal: number,
+  tip = 0,
+  deliveryFee = 0,
+  discount = 0,
+) {
+  const appliedDiscount = Math.min(Math.max(discount, 0), subtotal);
+  const taxable = subtotal - appliedDiscount + deliveryFee;
+  const tps = Math.round(taxable / 20);
+  const tvq = Math.round((taxable * 399) / 4000);
+  return {
+    subtotal,
+    discount: appliedDiscount,
+    tps,
+    tvq,
+    tip,
+    deliveryFee,
+    total: subtotal - appliedDiscount + tps + tvq + tip + deliveryFee,
+  };
+}
+
+// ---------- Cupones de Marketing ----------
+//
+// Tipos de cupón que el dueño crea en la sección «Promociones» del
+// Portal: porcentaje sobre el subtotal (o solo sobre los platillos
+// que el dueño elija), o «compra X y llévate Y gratis» sobre un
+// platillo (el 2×1 es compra 1 y llévate 1). El
+// cálculo del descuento vive aquí para que el carrito del cliente
+// muestre la misma cifra que el servidor cobra al crear el pedido;
+// el servidor siempre recalcula con las líneas que él mismo cotizó.
+export const PROMO_KIND_PERCENT = "percent";
+export const PROMO_KIND_BOGO = "bogo";
+
+export interface PromoRule {
+  kind: string;
+  percent: number;
+  itemKey: string | null;
+  // Platillos a los que aplica el porcentaje (claves del menú).
+  // Vacío = todo el pedido, el comportamiento de siempre.
+  itemKeys: string[];
+  buyQty: number;
+  getQty: number;
+}
+
+// Precio de un platillo con un porcentaje de descuento aplicado,
+// redondeado como el descuento de una línea: es el precio rebajado
+// que el cliente ve en el menú, en el constructor y en el carrito
+// cuando una promoción de porcentaje cubre ese platillo.
+export function discountedCents(cents: number, percent: number): number {
+  const pct = Math.min(Math.max(percent, 0), 90);
+  return cents - Math.round((cents * pct) / 100);
+}
+
+// Descuento en centavos de un cupón sobre las líneas ya cotizadas.
+// `lineKeys[i]` es la clave del platillo de la línea i. Porcentaje:
+// porcentaje del subtotal, redondeado; si la promoción lleva
+// platillos elegidos (`itemKeys`), el porcentaje solo se aplica a
+// la suma de las líneas de esos platillos — el descuento nace en el
+// platillo, como en las apps grandes. Compra X llévate Y: por cada
+// grupo completo de (buyQty + getQty) piezas del platillo en una
+// línea, getQty piezas salen gratis a su precio.
+export function promoDiscountCents(
+  rule: PromoRule,
+  lines: PricedLine[],
+  lineKeys: (string | null)[],
+): number {
+  const subtotal = lines.reduce(
+    (sum, line) => sum + line.cents * line.count,
+    0,
+  );
+  if (rule.kind === PROMO_KIND_PERCENT) {
+    const percent = Math.min(Math.max(rule.percent, 0), 90);
+    const scoped = (rule.itemKeys ?? []).filter(Boolean);
+    const base =
+      scoped.length === 0
+        ? subtotal
+        : lines.reduce(
+            (sum, line, index) =>
+              lineKeys[index] != null && scoped.includes(lineKeys[index])
+                ? sum + line.cents * line.count
+                : sum,
+            0,
+          );
+    return Math.round((base * percent) / 100);
+  }
+  if (rule.kind === PROMO_KIND_BOGO && rule.itemKey) {
+    const groupSize = rule.buyQty + rule.getQty;
+    if (groupSize <= 0 || rule.getQty <= 0 || rule.buyQty <= 0) return 0;
+    let discount = 0;
+    lines.forEach((line, index) => {
+      if (lineKeys[index] !== rule.itemKey) return;
+      const freeUnits = Math.floor(line.count / groupSize) * rule.getQty;
+      discount += freeUnits * line.cents;
+    });
+    return discount;
+  }
+  return 0;
+}
+
+const DESCRIPTIONS: Record<string, string> = {
+  "Guacamole con totopos": "Aguacate fresco preparado con tomate, cebolla, cilantro y jugo de limón. Se sirve con totopos, triángulos crujientes de tortilla de maíz.",
+  "Pico de gallo con totopos": "Salsa fresca de tomate, cebolla, cilantro y jalapeño picados, con un toque de limón. Se acompaña con totopos de maíz.",
+  "Papas El Mariachi con salsa fuego": "Papas fritas doradas y crujientes, acompañadas de nuestra salsa Fuego de la casa, de picor intenso.",
+  "5 quesabirrias + bebida": "Cinco tortillas de maíz doradas a la plancha, rellenas de carne de cocción lenta y, si lo prefieres, queso fundido. Se sirven con consomé para mojar cada bocado y una bebida a elegir.",
+  Huarache: "Base alargada de masa de maíz hecha a mano, cubierta con frijoles refritos y el relleno de tu elección. Puedes añadir mozzarella, lechuga, crema, queso y salsa al gusto.",
+  Empanadas: "Piezas de masa de maíz hecha a mano, dobladas alrededor del relleno que elijas. Se preparan con o sin mozzarella y se sirven con las guarniciones y salsas que prefieras.",
+  Sopes: "Pequeñas bases redondas de masa de maíz, de borde levantado, que sostienen una capa de frijoles refritos y el relleno de tu elección. Puedes terminarlas con mozzarella, guarniciones y salsa.",
+  "5 flautas + bebida": "Cinco tortillas de maíz enrolladas alrededor de un relleno de pollo, puerco o res y doradas hasta quedar crujientes. Se sirven con las guarniciones y salsas que elijas, más un refresco.",
+  Enchiladas: "Tortillas de maíz bañadas en salsa roja, verde o ambas. Elige tu relleno y termina el plato con queso, crema, cebolla y cilantro a tu gusto.",
+  Chilaquiles: "Totopos de maíz bañados en salsa roja o verde, o una combinación de las dos. Acompáñalos con la carne que prefieras y elige tus guarniciones.",
+  Enmoladas: "Tortillas de maíz rellenas de la carne que elijas y cubiertas con mole tradicional. Personaliza el queso, la crema, las salsas y las guarniciones.",
+  Horchata: "Agua fresca de arroz con leche condensada y evaporada, perfumada con canela y vainilla.",
+  Jamaica: "Agua fresca preparada con flores de jamaica. Tiene un sabor floral y ligeramente ácido.",
+  Tamarindo: "Agua fresca de tamarindo que combina el dulzor de la bebida con la acidez característica de la fruta.",
+  "Coca-Cola": "Refresco de cola clásico con gas.",
+  "Coca-Cola Zero": "Refresco de cola sin azúcar, de la línea Coca-Cola Zero.",
+  "Coca-Cola Dieta": "Refresco de cola de la línea Diet Coke, con su característico sabor ligero.",
+  "Fanta fresa": "Refresco con gas sabor fresa.",
+  "Fanta piña": "Refresco con gas sabor piña.",
+  "Fanta naranja": "Refresco con gas sabor naranja.",
+  Sprite: "Refresco con gas sabor lima-limón.",
+  "Canada Dry": "Ginger ale con gas y un suave sabor a jengibre.",
+  "Fuze Tea": "Té frío de la línea Fuze Tea.",
+  "Arroz con leche": "Arroz cocido lentamente en leche con canela y un toque de vainilla, hasta alcanzar una textura suave y cremosa.",
+  "Carlota de limón": "Postre frío mexicano de capas de galleta y crema de limón. La galleta se suaviza entre las capas y contrasta con la acidez del cítrico.",
+  Flan: "Postre de vainilla de textura suave y cremosa, bañado en caramelo dorado.",
+};
+
+export function describeDish(entry: MenuEntry, variant: string): string {
+  if (entry.category === "Pozole") {
+    return "Sopa tradicional mexicana de granos de maíz pozolero en caldo de chiles rojos y especias. Elige puerco, pollo o mixto y acompáñalo con rábanos, orégano, tostadas y las demás guarniciones que prefieras.";
+  }
+  if (entry.name === "Tacos") {
+    if (variant === "1 taco") {
+      return "Una tortilla servida con el relleno que elijas. Entre las opciones están el pastor, de puerco marinado con chiles y especias, y el campechano, que combina steak y chorizo.";
+    }
+    const quantity = variant === "3 tacos + bebida" ? "Tres" : "Seis";
+    return quantity + " tacos con un refresco incluido. Puedes combinar carnes en la misma orden, desde pastor marinado hasta campechano de steak y chorizo, y elegir tus salsas y guarniciones.";
+  }
+  return DESCRIPTIONS[entry.name] ?? "";
+}
+
+export const BRANCHES = [
+  "8390 boulevard St Michel",
+  "2021 rue Frontenac",
+  "4565 rue Bélanger",
+] as const;
+export type Branch = (typeof BRANCHES)[number];
+// Sucursal con la que abre la app cuando el cliente aún no fijó su
+// ubicación (si ya la fijó, abre en su sucursal más cercana). Las tres
+// sucursales aceptan recogida en tienda y entrega a domicilio.
+export const PILOT_BRANCH: Branch = BRANCHES[0];
+
+// Hora de recogida. El cliente elige «Lo antes posible» (ASAP) o una
+// hora de hoy en intervalos de 15 minutos dentro del horario de la
+// sucursal (11:00–22:00), con al menos 20 minutos de anticipación. Las
+// horas se calculan y validan en la zona de Montréal (America/Toronto).
+export const PICKUP_ASAP = "ASAP";
+export const PICKUP_TIMEZONE = "America/Toronto";
+export const PICKUP_OPEN_MINUTES = 11 * 60;
+export const PICKUP_LAST_SLOT_MINUTES = 22 * 60;
+export const PICKUP_LEAD_MINUTES = 20;
+export const PICKUP_STEP_MINUTES = 15;
+
+export function minutesToHHMM(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
+}
+
+// Minutos del día (0–1439) de un instante, en hora de Montréal.
+export function torontoMinutesOfDay(date: Date): number {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: PICKUP_TIMEZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const hour = Number(parts.find((part) => part.type === "hour")?.value ?? "0");
+  const minute = Number(parts.find((part) => part.type === "minute")?.value ?? "0");
+  return (hour % 24) * 60 + minute;
+}
+
+// Horas de recogida disponibles hoy ("HH:MM"): desde ahora + 20 minutos
+// redondeado hacia arriba al siguiente cuarto de hora, sin bajar de la
+// apertura (11:00) y sin pasar de las 22:00. Vacío si ya no queda
+// ninguna hora para hoy.
+export function pickupSlots(now: Date = new Date()): string[] {
+  const earliest = Math.max(
+    PICKUP_OPEN_MINUTES,
+    Math.ceil(
+      (torontoMinutesOfDay(now) + PICKUP_LEAD_MINUTES) / PICKUP_STEP_MINUTES,
+    ) * PICKUP_STEP_MINUTES,
+  );
+  const slots: string[] = [];
+  for (let m = earliest; m <= PICKUP_LAST_SLOT_MINUTES; m += PICKUP_STEP_MINUTES) {
+    slots.push(minutesToHHMM(m));
+  }
+  return slots;
+}
+
+// Valida el valor que llega del cliente: ASAP o una hora "HH:MM" de hoy
+// dentro del horario y con la anticipación mínima. Devuelve el valor a
+// guardar o null si no es válido.
+export function validatePickupTime(
+  value: string,
+  now: Date = new Date(),
+): string | null {
+  return validatePickupTimeFor(value, DEFAULT_DAY_HOURS, now);
+}
+
+// ---------- Sucursales: horarios y estado (portal del restaurante) ----------
+//
+// Cada sucursal tiene un interruptor de activa, una pausa («cerrada
+// por el momento», estilo Uber Eats) y un horario por día de la semana
+// que el dueño edita en el portal. La configuración vive en la tabla
+// `branch_settings`; aquí viven solo las reglas compartidas: el
+// horario por defecto (todos los días 11:00–22:00, el de siempre), el
+// cálculo del estado a una hora dada y las horas de recogida según el
+// horario del día. El índice del arreglo es el día de la semana en
+// hora de Montréal: 0 = domingo … 6 = sábado.
+
+export interface DayHours {
+  open: string;
+  close: string;
+  closed: boolean;
+  // true = la sucursal abre las 24 horas ese día: no manda la
+  // apertura/cierre guardados (se conservan para cuando el dueño
+  // quite el modo 24 horas) y el día nunca queda «fuera de horario».
+  allDay: boolean;
+}
+
+export type WeekHours = DayHours[];
+
+export const DAY_NAMES = [
+  "Domingo",
+  "Lunes",
+  "Martes",
+  "Miércoles",
+  "Jueves",
+  "Viernes",
+  "Sábado",
+] as const;
+
+export const DEFAULT_DAY_HOURS: DayHours = {
+  open: "11:00",
+  close: "22:00",
+  closed: false,
+  allDay: false,
+};
+
+export function defaultWeekHours(): WeekHours {
+  return DAY_NAMES.map(() => ({ ...DEFAULT_DAY_HOURS }));
+}
+
+// "HH:MM" → minutos del día; NaN si el formato no es válido.
+export function hhmmToMinutes(value: string): number {
+  const match = /^(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return NaN;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+// Día de la semana (0 = domingo … 6 = sábado) de un instante, en hora
+// de Montréal.
+export function torontoDayIndex(date: Date): number {
+  const weekday = new Intl.DateTimeFormat("en-US", {
+    timeZone: PICKUP_TIMEZONE,
+    weekday: "long",
+  }).format(date);
+  const index = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+  ].indexOf(weekday);
+  return index >= 0 ? index : 0;
+}
+
+// Horas de recogida disponibles hoy según el horario del día: desde
+// ahora + anticipación mínima (o la apertura, si es más tarde) hasta
+// la hora de cierre, cada 15 minutos. Vacío si hoy la sucursal no abre
+// o ya no queda ninguna hora.
+export function pickupSlotsForHours(
+  hours: DayHours,
+  now: Date = new Date(),
+): string[] {
+  if (hours.closed) return [];
+  // Día de 24 horas: se puede recoger desde la anticipación mínima
+  // hasta el último cuarto de hora del día.
+  const open = hours.allDay ? 0 : hhmmToMinutes(hours.open);
+  const close = hours.allDay ? 24 * 60 - 1 : hhmmToMinutes(hours.close);
+  if (!Number.isFinite(open) || !Number.isFinite(close)) return [];
+  const earliest = Math.max(
+    open,
+    Math.ceil(
+      (torontoMinutesOfDay(now) + PICKUP_LEAD_MINUTES) / PICKUP_STEP_MINUTES,
+    ) * PICKUP_STEP_MINUTES,
+  );
+  const slots: string[] = [];
+  for (let m = earliest; m <= close; m += PICKUP_STEP_MINUTES) {
+    slots.push(minutesToHHMM(m));
+  }
+  return slots;
+}
+
+// Igual que validatePickupTime pero contra el horario del día que el
+// dueño dejó en el portal: si hoy la sucursal no abre, nada es válido.
+export function validatePickupTimeFor(
+  value: string,
+  hours: DayHours,
+  now: Date = new Date(),
+): string | null {
+  if (hours.closed) return null;
+  if (value === PICKUP_ASAP) return PICKUP_ASAP;
+  if (!/^\d{2}:\d{2}$/.test(value)) return null;
+  const minutes = hhmmToMinutes(value);
+  const open = hours.allDay ? 0 : hhmmToMinutes(hours.open);
+  const close = hours.allDay ? 24 * 60 - 1 : hhmmToMinutes(hours.close);
+  if (!Number.isFinite(minutes) || !Number.isFinite(open) || !Number.isFinite(close)) {
+    return null;
+  }
+  if ((minutes - open) % PICKUP_STEP_MINUTES !== 0) return null;
+  if (minutes < open || minutes > close) return null;
+  if (minutes < torontoMinutesOfDay(now) + PICKUP_LEAD_MINUTES) return null;
+  return value;
+}
+
+export type BranchState =
+  | "abierta"
+  | "pausada"
+  | "desactivada"
+  | "fuera-de-horario";
+
+export interface BranchStatus {
+  state: BranchState;
+  // Horario de hoy según el portal (para mensajes y horas de recogida).
+  today: DayHours;
+}
+
+// Estado de una sucursal en un instante: desactivada y en pausa mandan
+// sobre el horario; si está activa y sin pausa, manda el horario de
+// hoy (día cerrado o fuera de la apertura–cierre = fuera de horario).
+export function branchStatusAt(
+  settings: { active: boolean; paused: boolean; hours: WeekHours },
+  now: Date = new Date(),
+): BranchStatus {
+  const today = settings.hours[torontoDayIndex(now)] ?? DEFAULT_DAY_HOURS;
+  if (!settings.active) return { state: "desactivada", today };
+  if (settings.paused) return { state: "pausada", today };
+  if (today.closed) return { state: "fuera-de-horario", today };
+  if (today.allDay) return { state: "abierta", today };
+  const minutes = torontoMinutesOfDay(now);
+  const open = hhmmToMinutes(today.open);
+  const close = hhmmToMinutes(today.close);
+  if (
+    !Number.isFinite(open) ||
+    !Number.isFinite(close) ||
+    minutes < open ||
+    minutes >= close
+  ) {
+    return { state: "fuera-de-horario", today };
+  }
+  return { state: "abierta", today };
+}
+
+// Entrega a domicilio. El cliente elige recoger en tienda o entrega; en
+// entrega escribe su dirección y el costo de envío es $1.49 CAD por
+// kilómetro de carretera desde la sucursal elegida. La distancia la
+// calcula el servidor al cotizar y la recalcula al crear el pedido
+// (geocodificación y ruta en server/src/privileged.ts): el cliente
+// nunca pone el costo. La recogida en tienda y la entrega salen de
+// cualquiera de las tres sucursales.
+export const FULFILLMENT_PICKUP = "recoger";
+export const FULFILLMENT_DELIVERY = "entrega";
+export const DELIVERY_CENTS_PER_KM = 149;
+
+// Cómo recibe el cliente su entrega a domicilio, estilo Uber Eats:
+// dejar el pedido en la puerta o entregarlo en persona. El cliente
+// también puede indicar su departamento, la clave de acceso del
+// edificio y notas para el repartidor; esos datos viajan en el pedido
+// para que cocina y el repartidor los vean.
+export const HANDOFF_DOOR = "puerta";
+export const HANDOFF_IN_PERSON = "persona";
+export const HANDOFF_OPTIONS = [HANDOFF_DOOR, HANDOFF_IN_PERSON] as const;
+export const HANDOFF_LABELS: Record<string, string> = {
+  [HANDOFF_DOOR]: "Dejar en la puerta",
+  [HANDOFF_IN_PERSON]: "Entregar en persona",
+};
+
+// Coordenadas de cada sucursal, geocodificadas desde su dirección
+// postal (ver DATA-PLAN.md). Son el origen de la ruta de entrega.
+export const BRANCH_COORDS: Record<Branch, { lat: number; lon: number }> = {
+  "8390 boulevard St Michel": { lat: 45.56572, lon: -73.61465 },
+  "2021 rue Frontenac": { lat: 45.53344, lon: -73.55317 },
+  "4565 rue Bélanger": { lat: 45.56976, lon: -73.58346 },
+};
+
+// Línea de ciudad y código postal de cada sucursal, para mostrarla
+// bajo su dirección (hoja de «Direcciones» del cliente). Son los
+// códigos postales de las propias direcciones de las sucursales.
+export const BRANCH_CITY_LINES: Record<Branch, string> = {
+  "8390 boulevard St Michel": "Montréal, QC H1Z 3E2",
+  "2021 rue Frontenac": "Montréal, QC H2K 2Z2",
+  "4565 rue Bélanger": "Montréal, QC H1T 1B8",
+};
+
+// Costo de envío en centavos para una distancia en kilómetros:
+// $1.49/km redondeado al centavo (2.5 km → $3.73).
+export function deliveryFeeCents(distanceKm: number): number {
+  if (!Number.isFinite(distanceKm) || distanceKm < 0) {
+    throw new Error("Distancia de entrega inválida");
+  }
+  return Math.round(distanceKm * DELIVERY_CENTS_PER_KM);
+}
+
+export const STAGES = [
+  { name: "Por preparar", action: "Empezar a preparar" },
+  { name: "En preparación", action: "Marcar como listo" },
+  { name: "Listos / entregados", action: "" },
+] as const;
+
+export const TRACKING_STAGES = ["Recibido", "En preparación", "Listo para recoger"];
+
+export const DELIVERY_TRACKING_STAGES = ["Recibido", "En preparación", "Entregado"];
+
+// ---------- Portal del repartidor (paso 3) ----------
+//
+// Las entregas a domicilio las llevan los repartidores propios del
+// restaurante (tabla `drivers`, creados por el dueño en el Portal).
+// Cuando la cocina deja un pedido de entrega listo (etapa 2) y el
+// pago en línea está confirmado, el pedido aparece en «Entregas
+// disponibles» del portal del repartidor; el primero que lo toma
+// queda asignado (orders.courier_id) y solo él avanza su estado:
+// asignado → llegó al restaurante → recogió (en camino) → entregado.
+// Al entregar, el pedido pasa a su etapa final (3). Mientras va en
+// camino, el teléfono del repartidor reporta su ubicación y el
+// cliente la ve en el mapa de su seguimiento.
+export const COURIER_STATUS = {
+  UNASSIGNED: 0,
+  ASSIGNED: 1,
+  ARRIVED: 2,
+  PICKED_UP: 3,
+  DELIVERED: 4,
+} as const;
+
+// Etapa final de un pedido de entrega: la pone el repartidor al
+// marcar «Entregado». La recogida en tienda comparte la misma etapa
+// final (3) con su propio nombre, «Recogido»: la pone la cocina al
+// entregar el pedido al cliente en el mostrador.
+export const DELIVERY_FINAL_STAGE = 3;
+
+// Etapa en que un pedido de recogida queda «Recogido»: la misma
+// etapa final (3) que «Entregado» en las entregas.
+export const PICKED_UP_STAGE = 3;
+
+// ---------- Opiniones y reportes del cliente ----------
+//
+// Cuando el cliente ya recibió su pedido (entrega entregada o
+// recogida lista), la vista de seguimiento le ofrece calificarlo con
+// estrellas y, si algo salió mal, reportar qué fue — como en Uber
+// Eats — para que sienta que el restaurante lo escucha. La opinión se
+// guarda en la tabla `order_feedback` (una por pedido) y el dueño la
+// ve en la sección «Opiniones» del Portal, donde puede marcarla como
+// atendida. Estas son las opciones de problema que el cliente puede
+// marcar; el servidor solo acepta estos códigos.
+export const FEEDBACK_ISSUES = [
+  { code: "falto-articulo", label: "Faltó un artículo" },
+  { code: "pedido-equivocado", label: "Llegó un pedido equivocado" },
+  { code: "comida-fria", label: "La comida llegó fría" },
+  { code: "llego-tarde", label: "Llegó tarde" },
+  { code: "danado", label: "Llegó dañado o derramado" },
+  { code: "sabor", label: "El sabor no fue el esperado" },
+  { code: "repartidor", label: "Problema con el repartidor" },
+  { code: "otro", label: "Otro problema" },
+] as const;
+
+export const FEEDBACK_ISSUE_CODES: string[] = FEEDBACK_ISSUES.map(
+  (issue) => issue.code,
+);
+
+export const FEEDBACK_ISSUE_LABELS: Record<string, string> =
+  Object.fromEntries(FEEDBACK_ISSUES.map((issue) => [issue.code, issue.label]));
+
+// ---------- Quejas del cliente (ayuda con un pedido) ----------
+//
+// La tarjeta «¿Problemas con tu pedido?» de la pestaña «Pedidos»
+// deja que el cliente se queje DESDE la propia app (antes salía por
+// correo y el dueño pidió que no saliera de la app): marca qué pasó
+// y qué pide para resolverlo, escribe los detalles y la queja se
+// guarda en la tabla `order_complaints` (una por pedido), que el
+// dueño atiende en la sección «Quejas» del Portal. Estas son las
+// opciones que el cliente puede marcar; el servidor solo acepta
+// estos códigos. La opción del repartidor solo se ofrece en
+// entregas a domicilio (la tarjeta la filtra en el cliente).
+export const COMPLAINT_ISSUES = [
+  { code: "cocina", label: "La comida no llegó bien" },
+  { code: "falto", label: "Me faltó algo del pedido" },
+  { code: "repartidor", label: "El repartidor no entregó lo indicado" },
+  { code: "otro", label: "Otro problema" },
+] as const;
+
+export const COMPLAINT_ISSUE_CODES: string[] = COMPLAINT_ISSUES.map(
+  (issue) => issue.code,
+);
+
+export const COMPLAINT_ISSUE_LABELS: Record<string, string> =
+  Object.fromEntries(COMPLAINT_ISSUES.map((issue) => [issue.code, issue.label]));
+
+// Lo que el cliente puede pedir para resolver su queja.
+export const COMPLAINT_WISHES = [
+  { code: "reembolso", label: "Un reembolso" },
+  { code: "credito", label: "Un crédito para otra compra" },
+  { code: "reenvio", label: "Que me envíen lo que faltó" },
+] as const;
+
+export const COMPLAINT_WISH_CODES: string[] = COMPLAINT_WISHES.map(
+  (wish) => wish.code,
+);
+
+export const COMPLAINT_WISH_LABELS: Record<string, string> =
+  Object.fromEntries(COMPLAINT_WISHES.map((wish) => [wish.code, wish.label]));
+
+// Texto de cada calificación con estrellas, para la vista del cliente.
+export const FEEDBACK_RATING_LABELS: Record<number, string> = {
+  1: "Muy mal",
+  2: "Mal",
+  3: "Regular",
+  4: "Bien",
+  5: "Excelente",
+};
+
+// ¿Este pedido de entrega ya se entregó al cliente?
+export function isOrderDelivered(order: {
+  stage: number;
+  courierStatus?: number | null;
+  deliveredAt?: string | null;
+}): boolean {
+  return (
+    order.stage >= DELIVERY_FINAL_STAGE ||
+    order.courierStatus === COURIER_STATUS.DELIVERED ||
+    Boolean(order.deliveredAt)
+  );
+}
+
+// ¿Este pedido de recogida ya lo recogió el cliente en tienda?
+// (Las entregas a domicilio no se «recogen»: se entregan, ver
+// isOrderDelivered.)
+export function isOrderPickedUp(order: {
+  stage: number;
+  fulfillment?: string | null;
+  pickedUpAt?: string | null;
+}): boolean {
+  return (
+    (order.fulfillment ?? FULFILLMENT_PICKUP) !== FULFILLMENT_DELIVERY &&
+    order.stage >= PICKED_UP_STAGE
+  );
+}
+
+export function ticketLine(line: { label: string }): {
+  dish: string;
+  details: [string, string][];
+} {
+  const [dish = "", ...parts] = line.label.split(" · ");
+  const details: [string, string][] = [];
+  const extras: string[] = [];
+  for (const part of parts) {
+    if (part.startsWith("Extra: ") || / extra$/i.test(part)) {
+      extras.push(part.replace(/^Extra: /, "").replace(/ extra$/i, ""));
+      continue;
+    }
+    const separator = part.indexOf(": ");
+    if (separator >= 0) {
+      const field = part.slice(0, separator);
+      details.push([field === "Lata" ? "Bebida" : field, part.slice(separator + 2)]);
+    } else {
+      const field = /^(Con|Sin) queso/i.test(part)
+        ? "Queso"
+        : /^(Chico|Grande|Chica|Jarra|\d+ piezas?)$/i.test(part)
+          ? "Presentación"
+          : /^(\d+ de |Pollo$|Pastor$|Puerco$|Res$|Steak$|Chorizo$|Campechano$|Vegetariano$|Sin carne$)/i.test(part)
+            ? "Relleno"
+            : "Preparación";
+      details.push([field, part]);
+    }
+  }
+  if (extras.length) details.push(["Extras", extras.join(", ")]);
+  return { dish, details };
+}

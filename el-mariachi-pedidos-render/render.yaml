@@ -1,0 +1,37 @@
+# El Mariachi Pedidos en Render
+# Servicio web Docker (plan Standard: siempre encendido) + disco
+# persistente en /data para la base de datos (app.db) y los archivos
+# subidos (fotos de platos, fotos de entrega, imágenes de envíos).
+# Las claves (sync: false) se ponen en el panel de Render, nunca aquí.
+
+services:
+  - type: web
+    name: el-mariachi-pedidos
+    runtime: docker
+    plan: standard
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3000"
+      - key: DATABASE_PATH
+        value: /data/app.db
+      - key: BLOBS_DIR
+        value: /data/blobs
+      - key: APP_URL
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: GOOGLE_PLACES_API_KEY
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+    disk:
+      name: el-mariachi-data
+      mountPath: /data
+      sizeGB: 5
