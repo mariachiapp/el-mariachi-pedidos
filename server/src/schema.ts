@@ -687,6 +687,17 @@ export const broadcastLog = sqliteTable("broadcast_log", {
   // adjuntó en el compositor: el mensaje salió como MMS (texto +
   // imagen). Null en los envíos de solo texto.
   imageBlobKey: text("image_blob_key"),
+  // Segmento de la audiencia al que salió el envío (campañas SMS
+  // inteligentes): «todos» (toda la audiencia), «dormidos» (último
+  // pedido hace 21 días o más), «frecuentes» (3 pedidos o más) o
+  // «nuevos» (cuenta de 3 días o más, sin pedidos). Los envíos
+  // anteriores a esta función quedan en «todos».
+  segment: text("segment").notNull().default("todos"),
+  // Código del cupón de la campaña, tal como lo escribió el dueño
+  // en el compositor (debe existir en Promociones): sirve para
+  // medir cuántos pedidos llegaron con ese cupón desde el envío.
+  // Null en los envíos sin cupón.
+  couponCode: text("coupon_code"),
   audience: integer("audience").notNull().default(0),
   sent: integer("sent").notNull().default(0),
   failed: integer("failed").notNull().default(0),
