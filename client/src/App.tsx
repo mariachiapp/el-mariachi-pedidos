@@ -13469,6 +13469,13 @@ function AdminCustomers({
   const imageRef = useRef<HTMLInputElement>(null);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
+  // Campañas SMS inteligentes: segmento elegido, cupón de la
+  // campaña (para medir pedidos) y plantilla aplicada al mensaje.
+  const [segment, setSegment] = useState<
+    "todos" | "dormidos" | "frecuentes" | "nuevos"
+  >("todos");
+  const [couponCode, setCouponCode] = useState("");
+  const [templateId, setTemplateId] = useState("");
   // Vista previa de la imagen promocional elegida (URL local del
   // archivo; se libera al cambiarla o quitarla).
   useEffect(() => {
@@ -13484,6 +13491,82 @@ function AdminCustomers({
     queryKey: ["customers-db", staffToken ?? ""],
     queryFn: () => api.listRegisteredCustomers({ staffToken }),
   });
+  // Tamaño del segmento elegido, para mostrarlo antes de enviar.
+  const previewQuery = useQuery({
+    queryKey: ["broadcast-preview", staffToken ?? "", segment],
+    queryFn: () => api.getBroadcastAudiencePreview({ staffToken, segment }),
+  });
+  const segmentCount = previewQuery.data?.count;
+  const segmentOptions: { id: typeof segment; label: string }[] = [
+    { id: "todos", label: t("Todos los de la audiencia") },
+    {
+      id: "dormidos",
+      label: t("Dormidos: último pedido hace 21 días o más"),
+    },
+    { id: "frecuentes", label: t("Frecuentes: 3 pedidos o más") },
+    {
+      id: "nuevos",
+      label: t("Nuevos: cuenta de 3 días o más, sin pedidos"),
+    },
+  ];
+  const segmentLabel = (value: string) =>
+    segmentOptions.find((option) => option.id === value)?.label ?? value;
+  // Plantillas listas: llenan el mensaje (editable después). La
+  // frase del cupón solo entra si el campo de cupón tiene código;
+  // sin código, la plantilla sale sin esa frase.
+  const APP_LINK = "https://el-mariachi-pedidos.onrender.com";
+  const couponSentence = couponCode.trim()
+    ? " " +
+      t("Usa el cupón {CUPON} en tu próximo pedido.", {
+        CUPON: couponCode.trim(),
+      })
+    : "";
+  const templates: { id: string; label: string; text: string }[] = [
+    {
+      id: "regreso",
+      label: t("Regreso: para clientes dormidos"),
+      text:
+        t("¡Te extrañamos! Tus tacos favoritos te esperan en El Mariachi.") +
+        couponSentence +
+        " " +
+        t("Pide aquí: {link}", { link: APP_LINK }),
+    },
+    {
+      id: "gracias",
+      label: t("Gracias: para clientes frecuentes"),
+      text:
+        t(
+          "¡Gracias por ser de nuestros clientes más fieles! Este detalle es para ti.",
+        ) + couponSentence,
+    },
+    {
+      id: "bienvenida",
+      label: t("Bienvenida: para clientes nuevos"),
+      text:
+        t(
+          "¡Bienvenido a El Mariachi! Gracias por crear tu cuenta: tu primer pedido te espera.",
+        ) +
+        couponSentence +
+        " " +
+        t("Pide aquí: {link}", { link: APP_LINK }),
+    },
+    {
+      id: "combo",
+      label: t("Fin de semana: Gran Combo para todos"),
+      text: t(
+        "¡Este fin de semana se antoja el Gran Combo El Mariachi! 6 tacos, 6 quesabirrias, huarache gigante, pozole y horchata para compartir por $99. Pide aquí: {link}",
+        { link: APP_LINK },
+      ),
+    },
+  ];
+  const applyTemplate = (id: string) => {
+    setTemplateId(id);
+    const picked = templates.find((tpl) => tpl.id === id);
+    if (picked) {
+      setMessage(picked.text);
+      setConfirming(false);
+    }
+  };
   const data = dbQuery.data ?? null;
   const needle = search.trim().toLowerCase();
   const visible = (data?.customers ?? []).filter(
@@ -13500,6 +13583,10 @@ function AdminCustomers({
         staffToken,
         message,
         lang,
+        segment,
+        ...(couponCode.trim()
+          ? { couponCode: couponCode.trim() }
+          : {}),
         ...(image
           ? { image: { dataBase64: image.dataBase64, mimeType: image.mimeType } }
           : {}),
@@ -13653,6 +13740,55 @@ function AdminCustomers({
               </p>
             ) : null}
             <div className="mt-3">
+              <label htmlFor="broadcast-segment" className="text-sm font-semibold">
+                {t("¿A quién le llega?")}
+              </label>
+              <select
+                id="broadcast-segment"
+                value={segment}
+                onChange={(event) => {
+                  setSegment(
+                    event.target.value as typeof segment,
+                  );
+                  setConfirming(false);
+                }}
+                className={inputClass}
+              >
+                {segmentOptions.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                {segmentCount != null
+                  ? t("{count} clientes en este segmento", {
+                      count: segmentCount,
+                    })
+                  : t("Calculando el segmento…")}
+              </p>
+            </div>
+            <div className="mt-3">
+              <label htmlFor="broadcast-template" className="text-sm font-semibold">
+                {t("Plantillas de mensaje")}
+              </label>
+              <select
+                id="broadcast-template"
+                value={templateId}
+                onChange={(event) => applyTemplate(event.target.value)}
+                className={inputClass}
+              >
+                <option value="">
+                  {t("Sin plantilla (escribo el mío)")}
+                </option>
+                {templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="mt-3">
               <label htmlFor="broadcast-message" className="text-sm font-semibold">
                 {t("Mensaje")}
               </label>
@@ -13670,6 +13806,21 @@ function AdminCustomers({
               />
               <p className="mt-1 text-right text-xs text-[var(--dim)]">
                 {message.length}/600
+              </p>
+            </div>
+            <div className="mt-3">
+              <label htmlFor="broadcast-coupon" className="text-sm font-semibold">
+                {t("Código de cupón (opcional)")}
+              </label>
+              <input
+                id="broadcast-coupon"
+                value={couponCode}
+                onChange={(event) => setCouponCode(event.target.value)}
+                placeholder={t("Ej. REGRESO10")}
+                className={inputClass}
+              />
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                {t("Debe existir en Promociones. Se guarda con el envío para contar cuántos pedidos llegan con ese código.")}
               </p>
             </div>
             <div className="mt-3">
@@ -13731,6 +13882,9 @@ function AdminCustomers({
                 </button>
               )}
             </div>
+            <p className="mt-3 text-sm text-[var(--dim)]">
+              {t("Consejo: los envíos suelen responder mejor los viernes entre 4:00 y 6:00 pm.")}
+            </p>
             {confirming ? (
               <div className="mt-2">
                 <p className="text-sm font-semibold">
@@ -13761,12 +13915,17 @@ function AdminCustomers({
             ) : (
               <button
                 type="button"
-                disabled={!message.trim() || data.totals.audience === 0}
+                disabled={
+                  !message.trim() ||
+                  (segmentCount ?? (segment === "todos" ? 1 : 0)) === 0
+                }
                 onClick={() => setConfirming(true)}
                 className="mt-2 min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
               >
                 {t("Enviar a {count} clientes", {
-                  count: data.totals.audience,
+                  count:
+                    segmentCount ??
+                    (segment === "todos" ? data.totals.audience : 0),
                 })}
               </button>
             )}
@@ -13801,6 +13960,27 @@ function AdminCustomers({
                           minute: "2-digit",
                         },
                       )}
+                    </p>
+                    <p className="mt-0.5 text-sm text-[var(--dim)]">
+                      {t("Segmento: {segment}", {
+                        segment: segmentLabel(broadcast.segment),
+                      })}
+                      {broadcast.couponCode ? (
+                        <>
+                          {" · "}
+                          {t("Cupón {code}", {
+                            code: broadcast.couponCode,
+                          })}
+                        </>
+                      ) : null}
+                      {broadcast.couponOrders != null ? (
+                        <>
+                          {" · "}
+                          {t("{count} pedidos con este cupón", {
+                            count: broadcast.couponOrders,
+                          })}
+                        </>
+                      ) : null}
                     </p>
                   </li>
                 ))}
