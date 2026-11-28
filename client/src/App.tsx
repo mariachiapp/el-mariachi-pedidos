@@ -2365,7 +2365,22 @@ function BuilderDialog({
 type PayMethod = "recoger" | "tarjeta";
 type Fulfillment = "recoger" | "entrega";
 type Handoff = "puerta" | "persona";
-type DeliveryQuote = { km: number; fee: number };
+// Modo de la entrega a domicilio: "basico" (repartidores propios) o
+// "expres" (socio externo; en la interfaz nunca se le nombra).
+type DeliveryMode = "basico" | "expres";
+type DeliveryQuote = {
+  km: number;
+  // Envío básico: la tarifa a $1.49/km, sin impuestos.
+  fee: number;
+  // Envío exprés si el socio puede con la dirección: su tarifa sin
+  // impuestos, lo que el cliente paga con impuestos incluidos y el
+  // tiempo estimado. Null si no se ofrece.
+  express: {
+    fee: number;
+    feeWithTaxes: number;
+    etaMinutes: number | null;
+  } | null;
+};
 type StripeStatus = ApiResponse<typeof api, "getStripeStatus">;
 type AddressSuggestion = ApiResponse<
   typeof api,
@@ -4591,6 +4606,8 @@ function CartPanel({
   setTipPercent,
   fulfillment,
   setFulfillment,
+  deliveryMode,
+  setDeliveryMode,
   deliveryAddress,
   setDeliveryAddress,
   addressSuggestions,
@@ -4641,6 +4658,8 @@ function CartPanel({
   setTipPercent: (value: number) => void;
   fulfillment: Fulfillment;
   setFulfillment: (value: Fulfillment) => void;
+  deliveryMode: DeliveryMode;
+  setDeliveryMode: (value: DeliveryMode) => void;
   deliveryAddress: string;
   setDeliveryAddress: (value: string) => void;
   addressSuggestions: AddressSuggestion[];
@@ -4712,7 +4731,23 @@ function CartPanel({
   // cotización vigente el total no lo incluye y el envío no se puede
   // completar; al enviar, el servidor recalcula el costo.
   const isDelivery = fulfillment === "entrega";
-  const deliveryFee = isDelivery && deliveryQuote ? deliveryQuote.fee : 0;
+  // Entrega exprés: solo si la cotización la ofrece y la entrega es
+  // «Lo antes posible» (con hora programada solo hay básico). Si el
+  // modo quedó en exprés y ya no aplica — cambió la hora o la
+  // dirección ya no tiene exprés — vuelve solo a básico.
+  const expressQuote = deliveryQuote?.express ?? null;
+  const expressAvailable = expressQuote != null && pickupTime === PICKUP_ASAP;
+  useEffect(() => {
+    if (deliveryMode === "expres" && !expressAvailable) {
+      setDeliveryMode("basico");
+    }
+  }, [deliveryMode, expressAvailable, setDeliveryMode]);
+  const deliveryFee =
+    isDelivery && deliveryQuote
+      ? deliveryMode === "expres" && expressAvailable
+        ? expressQuote.fee
+        : deliveryQuote.fee
+      : 0;
   // Descuento del cupón de Marketing aplicado: se calcula con la
   // misma regla compartida que usa el servidor (promoDiscountCents)
   // sobre las líneas ya cotizadas y las claves de sus platillos. Si
@@ -4790,6 +4825,13 @@ function CartPanel({
     return 0;
   };
   const totals = orderTotals(subtotal, tip, deliveryFee, discount);
+  // Lo que el cliente paga de envío con impuestos incluidos, para
+  // comparar los dos modos en el selector: el total con ese envío
+  // menos el total sin envío (la diferencia es el envío más sus
+  // TPS/TVQ, con la misma regla de orderTotals que usa el servidor).
+  const shippingAllIn = (fee: number): number =>
+    orderTotals(subtotal, tip, fee, discount).total -
+    orderTotals(subtotal, tip, 0, discount).total;
   // La tarjeta guardada elegida para pagar sin salir de la app (si
   // eligió una en la sección de pago).
   const selectedCard =
@@ -5049,16 +5091,64 @@ function CartPanel({
                       />
                     </div>
                     {deliveryQuote ? (
-                      <p className="rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm" aria-live="polite">
-                        <b>{t("Envío: {fee}", { fee: money(deliveryQuote.fee) })}</b>
-                        <span className="block text-[var(--dim)]">
-                          {t("{km} km desde {branch} a {rate}/km. Se calcula solo: si cambias la dirección o la sucursal, se actualiza automáticamente.", {
-                            km: deliveryQuote.km.toFixed(1),
-                            branch,
-                            rate: "$" + (DELIVERY_CENTS_PER_KM / 100).toFixed(2),
-                          })}
-                        </span>
-                      </p>
+                      <fieldset>
+                        <legend className="text-sm font-semibold">
+                          {t("Tipo de entrega")}
+                        </legend>
+                        <div
+                          className="mt-1 divide-y divide-[var(--border)]"
+                          role="radiogroup"
+                          aria-label={t("Tipo de entrega")}
+                        >
+                          <label className="flex min-h-12 cursor-pointer items-center gap-3 py-2.5">
+                            <input
+                              type="radio"
+                              name="delivery-mode"
+                              checked={deliveryMode === "basico"}
+                              onChange={() => setDeliveryMode("basico")}
+                              className="h-5 w-5 shrink-0 accent-black"
+                            />
+                            <span className="min-w-0 text-sm">
+                              <b>{t("Delivery básico")}</b>
+                              <span className="block text-[var(--dim)]">
+                                {t("Con nuestro repartidor · {km} km", {
+                                  km: deliveryQuote.km.toFixed(1),
+                                })}
+                              </span>
+                            </span>
+                            <b className="ml-auto shrink-0">
+                              {money(shippingAllIn(deliveryQuote.fee))}
+                            </b>
+                          </label>
+                          {expressAvailable ? (
+                            <label className="flex min-h-12 cursor-pointer items-center gap-3 py-2.5">
+                              <input
+                                type="radio"
+                                name="delivery-mode"
+                                checked={deliveryMode === "expres"}
+                                onChange={() => setDeliveryMode("expres")}
+                                className="h-5 w-5 shrink-0 accent-black"
+                              />
+                              <span className="min-w-0 text-sm">
+                                <b>{t("Exprés")}</b>
+                                <span className="block text-[var(--dim)]">
+                                  {expressQuote.etaMinutes != null
+                                    ? t("Llega en ~{min} min", {
+                                        min: expressQuote.etaMinutes,
+                                      })
+                                    : t("La opción rápida, con un repartidor externo")}
+                                </span>
+                              </span>
+                              <b className="ml-auto shrink-0">
+                                {money(shippingAllIn(expressQuote.fee))}
+                              </b>
+                            </label>
+                          ) : null}
+                        </div>
+                        <p className="mt-1 text-xs text-[var(--dim)]">
+                          {t("Precios de envío con impuestos incluidos. Si cambias la dirección o la sucursal, se actualizan solos.")}
+                        </p>
+                      </fieldset>
                     ) : quoteError ? (
                       <p className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]" role="alert">
                         {terr(quoteError)}
@@ -6226,6 +6316,11 @@ function KitchenTicket({
           >
             {isDelivery ? t("Entrega a domicilio") : t("Para recoger")}
           </span>
+          {isDelivery && order.deliveryMode === "expres" ? (
+            <span className="rounded-full bg-[#8a5a00] px-3 py-1.5 text-sm font-bold text-white">
+              {t("Exprés")}
+            </span>
+          ) : null}
           {compactable ? (
             <button
               type="button"
@@ -6423,7 +6518,9 @@ function KitchenTicket({
             ? order.courierName
               ? t("Entregado por {name}", { name: order.courierName })
               : t("Entregado")
-            : order.courierStatus === COURIER_STATUS.PICKED_UP
+            : order.deliveryMode === "expres"
+              ? t("Entrega exprés (repartidor externo)")
+              : order.courierStatus === COURIER_STATUS.PICKED_UP
               ? t("Repartidor: {name} · En camino", {
                   name: order.courierName ?? "",
                 })
@@ -6455,7 +6552,13 @@ function KitchenTicket({
           </figcaption>
         </figure>
       ) : null}
+      {isDelivery && order.deliveryMode === "expres" ? (
+        <p className="mt-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm font-medium text-[var(--dim)]">
+          {t("Entrega exprés: la recoge un repartidor externo en cuanto el pedido esté listo. No se asigna repartidor propio.")}
+        </p>
+      ) : null}
       {isDelivery &&
+      order.deliveryMode !== "expres" &&
       !isOrderDelivered(order) &&
       order.courierStatus !== COURIER_STATUS.PICKED_UP &&
       order.courierStatus !== COURIER_STATUS.DELIVERED ? (
@@ -16394,6 +16497,11 @@ export function App() {
   const [pickupTime, setPickupTime] = useState<string>(PICKUP_ASAP);
   const [tipPercent, setTipPercent] = useState<number>(0);
   const [fulfillment, setFulfillment] = useState<Fulfillment>("recoger");
+  // Modo de la entrega: básico (repartidores propios) o exprés
+  // (socio externo). Solo aplica si la cotización ofrece exprés y
+  // la entrega es «Lo antes posible»; el carrito lo devuelve solo
+  // a básico cuando deja de aplicar.
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("basico");
   const [deliveryAddress, setDeliveryAddress] = useState("");
   const [deliveryPostal, setDeliveryPostal] = useState("");
   // Buscador predictivo de direcciones: mientras el cliente escribe, la
@@ -16455,6 +16563,17 @@ export function App() {
     /^[A-Z]\d[A-Z]\s?\d[A-Z]\d$/.test(deliveryPostalClean);
   const activeQuote =
     deliveryQuote && quoteFor === quoteSignature ? deliveryQuote : null;
+  // Costo de envío vigente según el modo elegido (para el total del
+  // botón flotante del carrito): el exprés solo cuenta si la
+  // cotización lo ofrece y la entrega es «Lo antes posible».
+  const selectedDeliveryFee =
+    fulfillment === "entrega" && activeQuote
+      ? deliveryMode === "expres" &&
+        activeQuote.express &&
+        pickupTime === PICKUP_ASAP
+        ? activeQuote.express.fee
+        : activeQuote.fee
+      : 0;
   const currentQuoteError =
     quoteError && quoteError.signature === quoteSignature
       ? quoteError.message
@@ -17141,8 +17260,12 @@ export function App() {
   }, [cartOpen, fulfillment, deliveryAddress, suggestMutate]);
 
   const quoteDelivery = useMutation({
-    mutationFn: (args: { branch: Branch; address: string; postalCode: string }) =>
-      api.quoteDelivery(args),
+    mutationFn: (args: {
+      branch: Branch;
+      address: string;
+      postalCode: string;
+      phone?: string;
+    }) => api.quoteDelivery(args),
     onSuccess: (data, variables) => {
       // Solo se aplica si el cliente no cambió la dirección mientras se
       // cotizaba; una respuesta vieja se ignora y el efecto vuelve a
@@ -17150,7 +17273,17 @@ export function App() {
       const signature =
         variables.branch + "|" + variables.address + "|" + variables.postalCode;
       if (quoteSignatureRef.current !== signature) return;
-      setDeliveryQuote({ km: data.distanceKm, fee: data.feeCents });
+      setDeliveryQuote({
+        km: data.distanceKm,
+        fee: data.feeCents,
+        express: data.express
+          ? {
+              fee: data.express.feeCents,
+              feeWithTaxes: data.express.feeWithTaxesCents,
+              etaMinutes: data.express.etaMinutes,
+            }
+          : null,
+      });
       setQuoteFor(signature);
       setQuoteError(null);
     },
@@ -17185,6 +17318,10 @@ export function App() {
         branch,
         address: deliveryAddress.trim(),
         postalCode: deliveryPostalClean,
+        // El teléfono que el cliente ya escribió: el socio exprés
+        // lo pide para cotizar (sin él se cotiza igual, con el
+        // teléfono del negocio).
+        phone: phone.replace(/[^0-9]/g, "") || undefined,
       });
     }, 700);
     return () => window.clearTimeout(timer);
@@ -17199,6 +17336,7 @@ export function App() {
     branch,
     deliveryAddress,
     deliveryPostalClean,
+    phone,
   ]);
 
   // «Calculando…» mientras la cotización automática está en curso o a
@@ -17504,6 +17642,7 @@ export function App() {
       pickupTime: string;
       tipPercent: number;
       fulfillment: Fulfillment;
+      deliveryMode?: DeliveryMode;
       deliveryAddress?: string;
       deliveryPostalCode?: string;
       deliveryUnit?: string;
@@ -17550,6 +17689,7 @@ export function App() {
       pickupTime: string;
       tipPercent: number;
       fulfillment: Fulfillment;
+      deliveryMode?: DeliveryMode;
       deliveryAddress?: string;
       deliveryPostalCode?: string;
       deliveryUnit?: string;
@@ -17609,6 +17749,7 @@ export function App() {
       pickupTime: string;
       tipPercent: number;
       fulfillment: Fulfillment;
+      deliveryMode?: DeliveryMode;
       deliveryAddress?: string;
       deliveryPostalCode?: string;
       deliveryUnit?: string;
@@ -17766,6 +17907,9 @@ export function App() {
       pickupTime,
       tipPercent,
       fulfillment,
+      // Modo de entrega elegido (solo aplica en entrega; con hora
+      // programada el servidor solo acepta el básico).
+      deliveryMode: isDelivery ? deliveryMode : "basico",
       deliveryAddress: isDelivery ? deliveryAddress.trim() : undefined,
       deliveryPostalCode: isDelivery
         ? deliveryPostal.trim().toUpperCase()
@@ -19028,6 +19172,31 @@ export function App() {
                   trackedOrder.courierStatus === COURIER_STATUS.PICKED_UP) ? (
                   <CourierMap order={trackedOrder} />
                 ) : null}
+                {trackedIsDelivery &&
+                trackedOrder.deliveryMode === "expres" ? (
+                  <div className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3.5 shadow-[0_2px_16px_rgba(0,0,0,0.06)]">
+                    <p className="font-bold leading-snug">
+                      {t("Entrega exprés")}
+                    </p>
+                    <p className="mt-1 text-sm text-[var(--dim)]">
+                      {t("Un repartidor exprés lleva tu pedido: sigue su recorrido en vivo con el enlace de seguimiento.")}
+                    </p>
+                    {trackedOrder.expressTrackingUrl ? (
+                      <a
+                        href={trackedOrder.expressTrackingUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-3 flex min-h-11 items-center justify-center rounded-lg bg-black px-4 font-semibold text-white"
+                      >
+                        {t("Seguir mi entrega")}
+                      </a>
+                    ) : (
+                      <p className="mt-2 text-sm text-[var(--dim)]">
+                        {t("El enlace de seguimiento aparece en cuanto tu repartidor exprés salga por tu pedido.")}
+                      </p>
+                    )}
+                  </div>
+                ) : null}
                 {trackedIsDelivery && trackedOrder.deliveryPhotoUrl ? (
                   <figure className="mt-4">
                     <img
@@ -19608,7 +19777,7 @@ export function App() {
                   orderTotals(
                     cartSubtotal,
                     0,
-                    fulfillment === "entrega" && deliveryQuote ? deliveryQuote.fee : 0,
+                    selectedDeliveryFee,
                   ).total,
                 ),
               })}
@@ -19623,7 +19792,7 @@ export function App() {
                   orderTotals(
                     cartSubtotal,
                     0,
-                    fulfillment === "entrega" && deliveryQuote ? deliveryQuote.fee : 0,
+                    selectedDeliveryFee,
                   ).total,
                 )}
               </span>
@@ -19708,6 +19877,8 @@ export function App() {
           setTipPercent={setTipPercent}
           fulfillment={fulfillment}
           setFulfillment={setFulfillment}
+          deliveryMode={deliveryMode}
+          setDeliveryMode={setDeliveryMode}
           deliveryAddress={deliveryAddress}
           setDeliveryAddress={(value) => {
             setDeliveryAddress(value);
