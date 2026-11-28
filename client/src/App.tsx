@@ -17575,11 +17575,18 @@ export function App() {
                 aria-label={t("Portada")}
                 className="relative mt-4 overflow-hidden rounded-3xl"
               >
-                <img
-                  src={content?.heroImageUrl ?? tacosImg}
-                  alt=""
-                  className="h-64 w-full object-cover sm:h-72"
-                />
+                {content ? (
+                  <img
+                    src={content.heroImageUrl ?? tacosImg}
+                    alt=""
+                    className="h-64 w-full bg-neutral-900 object-cover sm:h-72"
+                  />
+                ) : (
+                  <div
+                    aria-hidden="true"
+                    className="h-64 w-full animate-pulse bg-neutral-900 sm:h-72"
+                  />
+                )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
                 <div className="absolute inset-x-0 bottom-0 p-5 text-white">
                   <h1 className="max-w-lg text-3xl font-extrabold leading-tight sm:text-4xl">
