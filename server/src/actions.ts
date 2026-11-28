@@ -1052,6 +1052,89 @@ async function toAdminPromotion(
   };
 }
 
+// Portada del carrusel de Inicio (una fila de hero_slides). Los
+// textos del dueño se muestran tal como los escribió, sin traducir.
+const heroSlideSchema = z.object({
+  id: z.number(),
+  position: z.number(),
+  imageUrl: z.string().nullable(),
+  title: z.string(),
+  subtitle: z.string(),
+  itemKey: z.string().nullable(),
+  active: z.boolean(),
+});
+
+type HeroSlideRow = typeof schema.heroSlides.$inferSelect;
+
+async function toHeroSlide(
+  ctx: Ctx,
+  row: HeroSlideRow,
+): Promise<z.infer<typeof heroSlideSchema>> {
+  return {
+    id: row.id,
+    position: row.position,
+    imageUrl: row.imageBlobKey
+      ? await ctx.blobs.getUrl(row.imageBlobKey)
+      : null,
+    title: row.title,
+    subtitle: row.subtitle,
+    itemKey: row.itemKey,
+    active: row.active === 1,
+  };
+}
+
+// Las portadas se guardan en orden 1, 2, 3… sin huecos; al borrar o
+// reordenar se vuelve a numerar.
+async function renumberHeroSlides(ctx: Ctx): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.heroSlides)
+    .orderBy(asc(schema.heroSlides.position), asc(schema.heroSlides.id));
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (row.position !== i + 1) {
+      await db
+        .update(schema.heroSlides)
+        .set({ position: i + 1, updatedAt: new Date() })
+        .where(eq(schema.heroSlides.id, row.id));
+    }
+  }
+}
+
+async function listHeroSlideRows(
+  ctx: Ctx,
+  onlyActive: boolean,
+): Promise<HeroSlideRow[]> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.heroSlides)
+    .orderBy(asc(schema.heroSlides.position), asc(schema.heroSlides.id));
+  return onlyActive ? rows.filter((row) => row.active === 1) : rows;
+}
+
+async function validateHeroSlideItemKey(
+  ctx: Ctx,
+  itemKey: string | null,
+): Promise<void> {
+  if (!itemKey) return;
+  const rows = await loadMenuRows(ctx);
+  if (!rows.some((row) => row.itemKey === itemKey)) {
+    throw new Error("El platillo de la portada ya no está en el menú.");
+  }
+}
+
+// Campos que el dueño edita de una portada (crear o editar): título,
+// subtítulo y platillo opcional. La foto se sube aparte con
+// setHeroSlideImage, como las demás fotos del Portal.
+const heroSlideInputSchema = z.object({
+  staffToken: z.string().min(1).max(200).optional(),
+  title: z.string().trim().min(1).max(80),
+  subtitle: z.string().trim().max(140).default(""),
+  itemKey: z.string().max(80).nullable().default(null),
+});
+
 async function findPromotionByCode(
   ctx: Ctx,
   code: string,
@@ -3375,6 +3458,280 @@ export const Actions = {
         .set({ logoBlobKey: null, updatedAt: new Date() });
       ctx.invalidateQueries();
       return { content: await buildSiteContent(ctx) };
+    },
+  }),
+
+  // Carrusel de portadas de Inicio: la lee cualquier cliente al
+  // abrir la app (solo las activas, en orden); el dueño las maneja
+  // en Marketing (sección «Portadas»).
+  listHeroSlides: defineAction({
+    description:
+      "Devuelve las portadas activas del carrusel de Inicio, en orden: foto, título, subtítulo y el platillo que abre su botón (o null, y el botón baja al menú). Es pública: la lee cualquier cliente al abrir la app.",
+    request: z.object({}),
+    response: z.object({ slides: z.array(heroSlideSchema) }),
+    async handler(ctx) {
+      const rows = await listHeroSlideRows(ctx, true);
+      return {
+        slides: await Promise.all(rows.map((row) => toHeroSlide(ctx, row))),
+      };
+    },
+  }),
+
+  listAdminHeroSlides: defineAction({
+    description:
+      "Lista todas las portadas del carrusel para la sección «Portadas» de Marketing, incluidas las ocultas, en orden, con su foto, título, subtítulo, platillo y si está activa.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ slides: z.array(heroSlideSchema) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const rows = await listHeroSlideRows(ctx, false);
+      return {
+        slides: await Promise.all(rows.map((row) => toHeroSlide(ctx, row))),
+      };
+    },
+  }),
+
+  createHeroSlide: defineAction({
+    description:
+      "Crea una portada nueva del carrusel desde Marketing: título, subtítulo y platillo opcional. Queda al final del carrusel y activa; su foto se sube aparte con setHeroSlideImage.",
+    request: heroSlideInputSchema,
+    response: z.object({ slide: heroSlideSchema }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await validateHeroSlideItemKey(ctx, args.itemKey);
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select({ position: schema.heroSlides.position })
+        .from(schema.heroSlides);
+      const position =
+        existing.reduce((max, row) => Math.max(max, row.position), 0) + 1;
+      const inserted = await db
+        .insert(schema.heroSlides)
+        .values({
+          position,
+          imageBlobKey: null,
+          title: args.title,
+          subtitle: args.subtitle,
+          itemKey: args.itemKey,
+          active: 1,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .returning();
+      const row = inserted[0];
+      if (!row) throw new Error("No se pudo crear la portada.");
+      ctx.invalidateQueries();
+      return { slide: await toHeroSlide(ctx, row) };
+    },
+  }),
+
+  updateHeroSlide: defineAction({
+    description:
+      "Guarda los textos de una portada del carrusel desde Marketing: título, subtítulo, platillo y si está activa. La foto, el orden y si está activa se cambian con sus propias acciones.",
+    request: heroSlideInputSchema.extend({
+      id: z.number().int().positive(),
+      active: z.boolean().default(true),
+    }),
+    response: z.object({ slide: heroSlideSchema }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await validateHeroSlideItemKey(ctx, args.itemKey);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.heroSlides)
+        .where(eq(schema.heroSlides.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("Esa portada ya no existe.");
+      await db
+        .update(schema.heroSlides)
+        .set({
+          title: args.title,
+          subtitle: args.subtitle,
+          itemKey: args.itemKey,
+          active: args.active ? 1 : 0,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.heroSlides.id, args.id));
+      ctx.invalidateQueries();
+      const updated = await db
+        .select()
+        .from(schema.heroSlides)
+        .where(eq(schema.heroSlides.id, args.id))
+        .limit(1);
+      const updatedRow = updated[0];
+      if (!updatedRow) throw new Error("Esa portada ya no existe.");
+      return { slide: await toHeroSlide(ctx, updatedRow) };
+    },
+  }),
+
+  setHeroSlideImage: defineAction({
+    description:
+      "Sube la foto de una portada del carrusel desde la sección «Portadas» de Marketing (JPEG, PNG o WebP, hasta unos 4 MB): queda como fondo de esa portada en Inicio, en lugar de la que tuviera o del rojo de la marca si no tenía foto.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      image: z.object({
+        dataBase64: z.string().min(1),
+        mimeType: z.string(),
+      }),
+    }),
+    response: z.object({ slide: heroSlideSchema }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const { bytes, extension } = decodePortalImage(args.image);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.heroSlides)
+        .where(eq(schema.heroSlides.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("Esa portada ya no existe.");
+      const imageBlobKey =
+        "site/hero-slide-" + Date.now().toString(36) + "." + extension;
+      await ctx.blobs.put(imageBlobKey, bytes, {
+        contentType: args.image.mimeType,
+      });
+      await db
+        .update(schema.heroSlides)
+        .set({ imageBlobKey, updatedAt: new Date() })
+        .where(eq(schema.heroSlides.id, args.id));
+      ctx.invalidateQueries();
+      const updated = await db
+        .select()
+        .from(schema.heroSlides)
+        .where(eq(schema.heroSlides.id, args.id))
+        .limit(1);
+      const updatedRow = updated[0];
+      if (!updatedRow) throw new Error("Esa portada ya no existe.");
+      return { slide: await toHeroSlide(ctx, updatedRow) };
+    },
+  }),
+
+  removeHeroSlideImage: defineAction({
+    description:
+      "Quita la foto de una portada del carrusel desde la sección «Portadas» de Marketing: la portada se muestra sobre el rojo de la marca, con su título y subtítulo en grande.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ slide: heroSlideSchema }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.heroSlides)
+        .set({ imageBlobKey: null, updatedAt: new Date() })
+        .where(eq(schema.heroSlides.id, args.id));
+      ctx.invalidateQueries();
+      const rows = await db
+        .select()
+        .from(schema.heroSlides)
+        .where(eq(schema.heroSlides.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("Esa portada ya no existe.");
+      return { slide: await toHeroSlide(ctx, row) };
+    },
+  }),
+
+  deleteHeroSlide: defineAction({
+    description:
+      "Borra una portada del carrusel desde Marketing y vuelve a numerar las que quedan.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.heroSlides)
+        .where(eq(schema.heroSlides.id, args.id));
+      await renumberHeroSlides(ctx);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  reorderHeroSlides: defineAction({
+    description:
+      "Cambia el orden de las portadas del carrusel de Inicio desde Marketing: recibe los ids en el orden deseado y reescribe la posición de cada portada según ese orden. Las portadas no incluidas conservan su posición relativa.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      ids: z.array(z.number().int().positive()).min(1).max(20),
+    }),
+    response: z.object({ slides: z.array(heroSlideSchema) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select({ id: schema.heroSlides.id })
+        .from(schema.heroSlides);
+      const current = new Set(rows.map((row) => row.id));
+      if (args.ids.some((id) => !current.has(id))) {
+        throw new Error(
+          "Las portadas cambiaron: vuelve a cargar la lista e inténtalo de nuevo.",
+        );
+      }
+      // Las portadas del orden nuevo quedan primero (1, 2, 3…); las no
+      // incluidas conservan su orden relativo detrás de ellas.
+      const rest = rows
+        .map((row) => row.id)
+        .filter((id) => !args.ids.includes(id));
+      const ordered = [...args.ids, ...rest];
+      for (let i = 0; i < ordered.length; i += 1) {
+        await db
+          .update(schema.heroSlides)
+          .set({ position: i + 1, updatedAt: new Date() })
+          .where(eq(schema.heroSlides.id, ordered[i]!));
+      }
+      ctx.invalidateQueries();
+      const orderedRows = await listHeroSlideRows(ctx, false);
+      return {
+        slides: await Promise.all(orderedRows.map((row) => toHeroSlide(ctx, row))),
+      };
+    },
+  }),
+
+  setHeroSlideActive: defineAction({
+    description:
+      "Enciende o apaga una portada del carrusel desde Marketing: apagada no se muestra en Inicio, pero no se borra.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      active: z.boolean(),
+    }),
+    response: z.object({ slide: heroSlideSchema }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.heroSlides)
+        .set({ active: args.active ? 1 : 0, updatedAt: new Date() })
+        .where(eq(schema.heroSlides.id, args.id));
+      ctx.invalidateQueries();
+      const rows = await db
+        .select()
+        .from(schema.heroSlides)
+        .where(eq(schema.heroSlides.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("Esa portada ya no existe.");
+      return { slide: await toHeroSlide(ctx, row) };
     },
   }),
 

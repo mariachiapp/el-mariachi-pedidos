@@ -365,6 +365,31 @@ export const siteSettings = sqliteTable("site_settings", {
     .$defaultFn(() => new Date()),
 });
 
+// Portadas del carrusel de Inicio: varias fotos con título,
+// subtítulo y platillo opcional, en el orden que el dueño deja en
+// Marketing. `position` = 1, 2, 3… (sin huecos); `active` = 0 la
+// oculta en Inicio sin borrarla. La foto vive en blobs
+// (`image_blob_key`, p. ej. `site/hero-….png`); null = la portada se
+// muestra sobre el degradado rojo de la marca. La portada única de
+// `site_settings` (hero_*) quedó en desuso y no se borra.
+export const heroSlides = sqliteTable("hero_slides", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  position: integer("position").notNull().default(0),
+  imageBlobKey: text("image_blob_key"),
+  title: text("title").notNull().default(""),
+  subtitle: text("subtitle").notNull().default(""),
+  // Clave del platillo que abre el botón de la portada
+  // (menu_items.item_key); null = el botón baja al menú.
+  itemKey: text("item_key"),
+  active: integer("active").notNull().default(1),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // Cupones de descuento de la sección «Marketing» del Portal. El
 // cliente escribe el código en el carrito y el servidor lo valida y
 // calcula el descuento al crear el pedido (el cliente nunca pone el

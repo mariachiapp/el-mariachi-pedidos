@@ -229,7 +229,13 @@ async function handleFiles(pathname: string): Promise<Response> {
   const stored = await blobs.read(key);
   if (!stored) return new Response("not found", { status: 404 });
   return new Response(stored.bytes, {
-    headers: { "content-type": stored.contentType },
+    headers: {
+      "content-type": stored.contentType,
+      // Las fotos se guardan con clave nueva en cada subida, así que
+      // la URL nunca cambia de contenido: el navegador puede
+      // guardarla un año y la portada sale al instante al volver.
+      "cache-control": "public, max-age=31536000, immutable",
+    },
   });
 }
 

@@ -4180,6 +4180,78 @@ Object.assign(STRINGS, {
     en: "Back to the app's logo",
   },
   "Foto de la portada": { fr: "Photo de la couverture", en: "Cover photo" },
+  // Carrusel de portadas de Inicio
+  "Portadas": { fr: "Couvertures", en: "Covers" },
+  "Las portadas que ve el cliente al abrir Inicio: arrastra o usa las flechas para cambiar de portada. La primera es la que se ve al abrir la app.":
+    {
+      fr: "Les couvertures que le client voit en ouvrant l'Accueil : glisse ou utilise les flèches pour changer de couverture. La première est celle qu'on voit en ouvrant l'app.",
+      en: "The covers the customer sees when opening Home: swipe or use the arrows to change covers. The first one is what shows when opening the app.",
+    },
+  "Portada anterior": { fr: "Couverture précédente", en: "Previous cover" },
+  "Portada siguiente": { fr: "Couverture suivante", en: "Next cover" },
+  "Desliza para ver más": { fr: "Glisse pour voir plus", en: "Swipe to see more" },
+  "Agregar portada": { fr: "Ajouter une couverture", en: "Add cover" },
+  "Nueva portada": { fr: "Nouvelle couverture", en: "New cover" },
+  "Editar portada": { fr: "Modifier la couverture", en: "Edit cover" },
+  "Guardar portada": { fr: "Enregistrer la couverture", en: "Save cover" },
+  "Eliminar portada": { fr: "Supprimer la couverture", en: "Delete cover" },
+  "¿Eliminar esta portada?": {
+    fr: "Supprimer cette couverture ?",
+    en: "Delete this cover?",
+  },
+  "Título": { fr: "Titre", en: "Title" },
+  "Título de la portada": { fr: "Titre de la couverture", en: "Cover title" },
+  "El botón de esta portada abre": {
+    fr: "Le bouton de cette couverture ouvre",
+    en: "This cover's button opens",
+  },
+  "Cargando las portadas…": {
+    fr: "Chargement des couvertures…",
+    en: "Loading covers…",
+  },
+  "No se pudieron cargar las portadas.": {
+    fr: "Impossible de charger les couvertures.",
+    en: "Could not load the covers.",
+  },
+  "Portada guardada.": { fr: "Couverture enregistrée.", en: "Cover saved." },
+  "Portada eliminada.": { fr: "Couverture supprimée.", en: "Cover deleted." },
+  "No se pudo guardar la portada.": {
+    fr: "Impossible d'enregistrer la couverture.",
+    en: "Could not save the cover.",
+  },
+  "Escribe el título de la portada.": {
+    fr: "Écris le titre de la couverture.",
+    en: "Write the cover title.",
+  },
+  "Mover arriba": { fr: "Monter", en: "Move up" },
+  "Mover abajo": { fr: "Descendre", en: "Move down" },
+  "Oculta": { fr: "Masquée", en: "Hidden" },
+  "Mostrar": { fr: "Afficher", en: "Show" },
+  "Ocultar": { fr: "Masquer", en: "Hide" },
+  "Favoritos y banner de oferta": {
+    fr: "Favoris et bannière d'offre",
+    en: "Favorites and offer banner",
+  },
+  "Carrusel": { fr: "Carrousel", en: "Carousel" },
+  "Ver la portada {n}": { fr: "Voir la couverture {n}", en: "See cover {n}" },
+  "Sin foto: la portada se muestra sobre el rojo de la marca.": {
+    fr: "Sans photo : la couverture s'affiche sur le rouge de la marque.",
+    en: "Without a photo: the cover shows on the brand's red.",
+  },
+  "Foto quitada: la portada se muestra sobre el rojo de la marca.": {
+    fr: "Photo retirée : la couverture s'affiche sur le rouge de la marque.",
+    en: "Photo removed: the cover shows on the brand's red.",
+  },
+  "Quitar la foto": { fr: "Retirer la photo", en: "Remove photo" },
+  "Quitando…": { fr: "Retrait…", en: "Removing…" },
+  "No se pudo quitar la foto.": {
+    fr: "Impossible de retirer la photo.",
+    en: "Could not remove the photo.",
+  },
+  "Guardado: Inicio ya muestra tus favoritos y tu banner de oferta.": {
+    fr: "Enregistré : l'Accueil montre déjà tes favoris et ta bannière d'offre.",
+    en: "Saved: Home already shows your favorites and your offer banner.",
+  },
   "La foto grande del banner de Inicio, detrás del título de tu promoción. Sin foto propia se usa la de tacos de la app.":
     {
       fr: "La grande photo de la bannière de l'Accueil, derrière le titre de ta promotion. Sans photo propre, on utilise celle de tacos de l'app.",
