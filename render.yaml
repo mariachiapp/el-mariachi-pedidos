@@ -8,7 +8,7 @@ services:
   - type: web
     name: el-mariachi-pedidos
     runtime: docker
-    plan: standard
+    plan: 1c-2g
     region: oregon
     dockerfilePath: ./Dockerfile
     healthCheckPath: /healthz
