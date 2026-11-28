@@ -381,6 +381,9 @@ export const FIELDS = {
     "postalCode": {
       "name": "postalCode",
       "required": true
+    },
+    "phone": {
+      "name": "phone"
     }
   },
   "suggestAddresses": {
@@ -446,6 +449,9 @@ export const FIELDS = {
     },
     "fulfillment": {
       "name": "fulfillment"
+    },
+    "deliveryMode": {
+      "name": "deliveryMode"
     },
     "deliveryAddress": {
       "name": "deliveryAddress"
@@ -623,6 +629,9 @@ export const FIELDS = {
     "fulfillment": {
       "name": "fulfillment"
     },
+    "deliveryMode": {
+      "name": "deliveryMode"
+    },
     "deliveryAddress": {
       "name": "deliveryAddress"
     },
@@ -760,6 +769,9 @@ export const FIELDS = {
     },
     "fulfillment": {
       "name": "fulfillment"
+    },
+    "deliveryMode": {
+      "name": "deliveryMode"
     },
     "deliveryAddress": {
       "name": "deliveryAddress"
