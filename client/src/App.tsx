@@ -1462,6 +1462,48 @@ const DISH_PHOTOS: Record<string, string> = {
 // menú vigente que el dueño dejó en el portal del restaurante.
 type MenuItemData = ApiResponse<typeof api, "getMenu">["items"][number];
 
+// Una portada del carrusel de Inicio (acción listHeroSlides).
+type HeroSlideData = ApiResponse<
+  typeof api,
+  "listHeroSlides"
+>["slides"][number];
+
+// Las portadas se guardan en el dispositivo para que la primera
+// portada salga en la primera pintura al volver a abrir la app,
+// mientras llega la lista fresca del servidor. La foto misma la
+// guarda el navegador (el servidor la sirve con caché inmutable).
+const HERO_SLIDES_CACHE_KEY = "mariachi-hero-slides-v1";
+
+function readCachedHeroSlides(): HeroSlideData[] | null {
+  try {
+    const raw = window.localStorage.getItem(HERO_SLIDES_CACHE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const slides = parsed.filter(
+      (value): value is HeroSlideData =>
+        typeof value === "object" &&
+        value !== null &&
+        typeof (value as { id?: unknown }).id === "number" &&
+        typeof (value as { title?: unknown }).title === "string",
+    );
+    return slides.length > 0 ? slides : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedHeroSlides(slides: HeroSlideData[]): void {
+  try {
+    window.localStorage.setItem(
+      HERO_SLIDES_CACHE_KEY,
+      JSON.stringify(slides),
+    );
+  } catch {
+    // Sin almacenamiento: la app sigue igual, solo sin caché.
+  }
+}
+
 // Un pedido del historial tal como lo devuelve el servidor (acción
 // getMyOrders): trae sus líneas ya cotizadas y guardadas, su sucursal,
 // su forma de entrega, su domicilio y su propina — todo lo que
@@ -10681,6 +10723,7 @@ function AdminMarketing({
       ) : (
         <>
           <MarketingBrandCard content={content} onNotice={onNotice} />
+          <MarketingSlidesSection items={items} onNotice={onNotice} />
           <MarketingCoverForm
             key={JSON.stringify([
               content.heroTitle,
@@ -10714,7 +10757,6 @@ function MarketingBrandCard({
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
   const logoRef = useRef<HTMLInputElement>(null);
-  const heroRef = useRef<HTMLInputElement>(null);
   const invalidate = () =>
     void queryClient.invalidateQueries({ queryKey: ["site-content"] });
   const showError = (err: unknown, fallback: string) =>
@@ -10741,35 +10783,10 @@ function MarketingBrandCard({
     },
     onError: (err) => showError(err, t("No se pudo quitar el logotipo.")),
   });
-  const uploadHero = useMutation({
-    mutationFn: async (file: File) => {
-      const { dataBase64, mimeType } = await fileToBase64(file);
-      return api.setHeroImage({ staffToken, image: { dataBase64, mimeType } });
-    },
-    onSuccess: () => {
-      invalidate();
-      setError("");
-      onNotice(t("Foto de portada actualizada: ya es la del banner grande de Inicio."));
-    },
-    onError: (err) => showError(err, t("No se pudo subir la foto de portada.")),
-  });
-  const removeHero = useMutation({
-    mutationFn: () => api.removeHeroImage({ staffToken }),
-    onSuccess: () => {
-      invalidate();
-      setError("");
-      onNotice(t("Foto de portada quitada: el banner vuelve a la foto de tacos de la app."));
-    },
-    onError: (err) => showError(err, t("No se pudo quitar la foto de portada.")),
-  });
-  const busy =
-    uploadLogo.isPending ||
-    removeLogo.isPending ||
-    uploadHero.isPending ||
-    removeHero.isPending;
+  const busy = uploadLogo.isPending || removeLogo.isPending;
 
   return (
-    <section aria-label={t("Logotipo y foto de portada")} className="space-y-8">
+    <section aria-label={t("Logotipo")} className="space-y-8">
       <div>
         <h3 className="text-lg font-bold">{t("Tu logotipo")}</h3>
         <p className="mt-0.5 text-sm text-[var(--dim)]">
@@ -10820,54 +10837,6 @@ function MarketingBrandCard({
         </div>
       </div>
 
-      <div>
-        <h3 className="text-lg font-bold">{t("Foto de la portada")}</h3>
-        <p className="mt-0.5 text-sm text-[var(--dim)]">
-          {t("La foto grande del banner de Inicio, detrás del título de tu promoción. Sin foto propia se usa la de tacos de la app.")}
-        </p>
-        <img
-          src={content.heroImageUrl ?? tacosImg}
-          alt={t("Foto actual de la portada de Inicio")}
-          className="mt-3 h-44 w-full rounded-2xl object-cover"
-        />
-        <input
-          ref={heroRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          className="hidden"
-          aria-label={t("Elegir la foto de la portada")}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (file) uploadHero.mutate(file);
-          }}
-        />
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => heroRef.current?.click()}
-            className="min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
-          >
-            {uploadHero.isPending
-              ? t("Subiendo…")
-              : content.heroImageUrl
-                ? t("Cambiar la foto")
-                : t("Subir la foto de la promoción")}
-          </button>
-          {content.heroImageUrl ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => removeHero.mutate()}
-              className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2 disabled:opacity-40"
-            >
-              {t("Volver a la foto de tacos")}
-            </button>
-          ) : null}
-        </div>
-      </div>
-
       {error ? (
         <p
           role="alert"
@@ -10880,8 +10849,508 @@ function MarketingBrandCard({
   );
 }
 
-// Textos de la portada, favoritos y banner de oferta: un solo
-// formulario que se guarda con updateSiteContent.
+// Portadas del carrusel de Inicio: lista, orden, activas/ocultas,
+// foto, título, subtítulo y platillo de cada una.
+function MarketingSlidesSection({
+  items,
+  onNotice,
+}: {
+  items: MenuItemData[];
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const slidesQuery = useQuery({
+    queryKey: ["hero-slides-admin"],
+    queryFn: () => api.listAdminHeroSlides({ staffToken }),
+  });
+  const slides = slidesQuery.data?.slides ?? [];
+  const [editingId, setEditingId] = useState<number | "new" | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({
+      queryKey: ["hero-slides-admin"],
+    });
+    void queryClient.invalidateQueries({ queryKey: ["hero-slides"] });
+  };
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? err.message : fallback);
+
+  const reorder = useMutation({
+    mutationFn: (ids: number[]) =>
+      api.reorderHeroSlides({ staffToken, ids }),
+    onSuccess: () => {
+      invalidate();
+      setError("");
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo reordenar las portadas.")),
+  });
+  const setActive = useMutation({
+    mutationFn: ({ id, active }: { id: number; active: boolean }) =>
+      api.setHeroSlideActive({ staffToken, id, active }),
+    onSuccess: () => {
+      invalidate();
+      setError("");
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo cambiar la portada.")),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteHeroSlide({ staffToken, id }),
+    onSuccess: () => {
+      invalidate();
+      setError("");
+      setConfirmDeleteId(null);
+      onNotice(t("Portada eliminada."));
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo eliminar la portada.")),
+  });
+
+  const move = (index: number, direction: -1 | 1) => {
+    const next = [...slides];
+    const target = index + direction;
+    if (target < 0 || target >= next.length) return;
+    const tmp = next[index]!;
+    next[index] = next[target]!;
+    next[target] = tmp;
+    reorder.mutate(next.map((slide) => slide.id));
+  };
+
+  const busy = reorder.isPending || setActive.isPending || remove.isPending;
+
+  return (
+    <section aria-label={t("Portadas")}>
+      <h3 className="text-lg font-bold">{t("Portadas")}</h3>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">
+        {t("Las portadas que ve el cliente al abrir Inicio: arrastra o usa las flechas para cambiar de portada. La primera es la que se ve al abrir la app.")}
+      </p>
+      {slidesQuery.isPending ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("Cargando las portadas…")}
+        </p>
+      ) : slidesQuery.isError ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("No se pudieron cargar las portadas.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void slidesQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <>
+          <ul className="mt-3 space-y-3">
+            {slides.map((slide, index) => {
+              const itemName = slide.itemKey
+                ? (items.find((item) => item.key === slide.itemKey)?.name ??
+                  slide.itemKey)
+                : null;
+              return (
+                <li
+                  key={slide.id}
+                  className="rounded-2xl border border-[var(--border)] p-3"
+                >
+                  <div className="flex items-center gap-3">
+                    {slide.imageUrl ? (
+                      <img
+                        src={slide.imageUrl}
+                        alt=""
+                        className="h-14 w-20 shrink-0 rounded-lg object-cover"
+                      />
+                    ) : (
+                      <div
+                        aria-hidden="true"
+                        className="h-14 w-20 shrink-0 rounded-lg bg-gradient-to-br from-[#a31621] via-[#8c1d18] to-[#5c1210]"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold leading-snug">
+                        {index + 1}. {slide.title}
+                      </p>
+                      <p className="truncate text-xs text-[var(--dim)]">
+                        {slide.subtitle}
+                      </p>
+                      <p className="text-xs text-[var(--dim)]">
+                        {slide.active ? t("Activa") : t("Oculta")}
+                        {itemName ? " · " + tx(itemName) : ""}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-col gap-1">
+                      <button
+                        type="button"
+                        disabled={busy || index === 0}
+                        aria-label={t("Mover arriba")}
+                        onClick={() => move(index, -1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-base font-bold disabled:opacity-40"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || index === slides.length - 1}
+                        aria-label={t("Mover abajo")}
+                        onClick={() => move(index, 1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-base font-bold disabled:opacity-40"
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        setEditingId(editingId === slide.id ? null : slide.id)
+                      }
+                      className="min-h-10 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+                    >
+                      {editingId === slide.id
+                        ? t("Cancelar")
+                        : t("Editar portada")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        setActive.mutate({
+                          id: slide.id,
+                          active: !slide.active,
+                        })
+                      }
+                      className="min-h-10 rounded-full px-4 text-sm font-semibold underline underline-offset-2 disabled:opacity-40"
+                    >
+                      {slide.active ? t("Ocultar") : t("Mostrar")}
+                    </button>
+                    {confirmDeleteId === slide.id ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => remove.mutate(slide.id)}
+                        className="min-h-10 rounded-full bg-[#b02a12] px-4 text-sm font-semibold text-white disabled:opacity-40"
+                      >
+                        {t("¿Eliminar esta portada?")}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmDeleteId(slide.id)}
+                        className="min-h-10 rounded-full px-4 text-sm font-semibold underline underline-offset-2 disabled:opacity-40"
+                      >
+                        {t("Eliminar portada")}
+                      </button>
+                    )}
+                  </div>
+                  {editingId === slide.id ? (
+                    <MarketingSlideForm
+                      slide={slide}
+                      items={items}
+                      onDone={() => {
+                        setEditingId(null);
+                        invalidate();
+                      }}
+                      onNotice={onNotice}
+                    />
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+          {editingId === "new" ? (
+            <div className="mt-3 rounded-2xl border border-[var(--border)] p-3">
+              <MarketingSlideForm
+                slide={null}
+                items={items}
+                onDone={() => {
+                  setEditingId(null);
+                  invalidate();
+                }}
+                onNotice={onNotice}
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setEditingId("new")}
+              className="mt-3 min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+            >
+              {t("Agregar portada")}
+            </button>
+          )}
+        </>
+      )}
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+// Formulario para crear o editar una portada: foto, título,
+// subtítulo y platillo del botón.
+function MarketingSlideForm({
+  slide,
+  items,
+  onDone,
+  onNotice,
+}: {
+  slide: HeroSlideData | null;
+  items: MenuItemData[];
+  onDone: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const [title, setTitle] = useState(slide?.title ?? "");
+  const [subtitle, setSubtitle] = useState(slide?.subtitle ?? "");
+  const [itemKey, setItemKey] = useState(slide?.itemKey ?? "");
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const photoRef = useRef<HTMLInputElement>(null);
+  const fields = slide ? FIELDS.updateHeroSlide : FIELDS.createHeroSlide;
+  const titleId = slide ? "hero-slide-title-" + slide.id : "hero-slide-title-new";
+  const subtitleId = slide
+    ? "hero-slide-subtitle-" + slide.id
+    : "hero-slide-subtitle-new";
+  const itemId = slide ? "hero-slide-item-" + slide.id : "hero-slide-item-new";
+
+  useEffect(() => {
+    return () => {
+      if (photoPreview) URL.revokeObjectURL(photoPreview);
+    };
+  }, [photoPreview]);
+
+  const queryClient = useQueryClient();
+  const invalidateSlides = () => {
+    void queryClient.invalidateQueries({
+      queryKey: ["hero-slides-admin"],
+    });
+    void queryClient.invalidateQueries({ queryKey: ["hero-slides"] });
+  };
+
+  const save = useMutation({
+    mutationFn: async () => {
+      // Primero los textos; la foto se sube aparte, con su propia
+      // acción, sobre la portada ya guardada.
+      let saved: HeroSlideData;
+      if (slide) {
+        saved = (
+          await api.updateHeroSlide({
+            staffToken,
+            id: slide.id,
+            title: title.trim(),
+            subtitle: subtitle.trim(),
+            itemKey: itemKey || null,
+            active: slide.active,
+          })
+        ).slide;
+      } else {
+        saved = (
+          await api.createHeroSlide({
+            staffToken,
+            title: title.trim(),
+            subtitle: subtitle.trim(),
+            itemKey: itemKey || null,
+          })
+        ).slide;
+      }
+      if (photoFile) {
+        const image = await fileToBase64(photoFile);
+        saved = (
+          await api.setHeroSlideImage({ staffToken, id: saved.id, image })
+        ).slide;
+      }
+      return saved;
+    },
+    onSuccess: () => {
+      setError("");
+      onNotice(t("Portada guardada."));
+      onDone();
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo guardar la portada."),
+      ),
+  });
+
+  const removePhoto = useMutation({
+    mutationFn: () =>
+      api.removeHeroSlideImage({ staffToken, id: slide!.id }),
+    onSuccess: () => {
+      setError("");
+      setPhotoFile(null);
+      if (photoPreview) URL.revokeObjectURL(photoPreview);
+      setPhotoPreview(null);
+      invalidateSlides();
+      onNotice(t("Foto quitada: la portada se muestra sobre el rojo de la marca."));
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo quitar la foto."),
+      ),
+  });
+
+  const submit = () => {
+    if (!title.trim()) {
+      setError(t("Escribe el título de la portada."));
+      return;
+    }
+    setError("");
+    save.mutate();
+  };
+
+  const onPhotoChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (photoPreview) URL.revokeObjectURL(photoPreview);
+    setPhotoFile(file);
+    setPhotoPreview(URL.createObjectURL(file));
+  };
+
+  const inputClass =
+    "mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black";
+
+  return (
+    <div className="mt-3 space-y-4 border-t border-[var(--border)] pt-3">
+      <div>
+        <p className="text-sm font-semibold">{t("Foto")}</p>
+        {photoPreview || slide?.imageUrl ? (
+          <img
+            src={photoPreview ?? slide?.imageUrl ?? undefined}
+            alt=""
+            className="mt-1.5 h-28 w-full rounded-xl object-cover"
+          />
+        ) : (
+          <p className="mt-1.5 text-sm text-[var(--dim)]">
+            {t("Sin foto: la portada se muestra sobre el rojo de la marca.")}
+          </p>
+        )}
+        <input
+          ref={photoRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="hidden"
+          aria-label={t("Elegir la foto de la portada")}
+          onChange={onPhotoChange}
+        />
+        <button
+          type="button"
+          disabled={save.isPending}
+          onClick={() => photoRef.current?.click()}
+          className="mt-2 min-h-10 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+        >
+          {save.isPending
+            ? t("Subiendo…")
+            : photoFile || slide?.imageUrl
+              ? t("Cambiar la foto")
+              : t("Subir foto")}
+        </button>
+        {slide?.imageUrl && !photoFile ? (
+          <button
+            type="button"
+            disabled={save.isPending || removePhoto.isPending}
+            onClick={() => removePhoto.mutate()}
+            className="mt-2 min-h-10 rounded-full px-4 text-sm font-semibold underline underline-offset-2 disabled:opacity-40"
+          >
+            {removePhoto.isPending ? t("Quitando…") : t("Quitar la foto")}
+          </button>
+        ) : null}
+      </div>
+      <div>
+        <label htmlFor={titleId} className="text-sm font-semibold">
+          {t("Título de la portada")}
+        </label>
+        <input
+          id={titleId}
+          aria-label={t("Título de la portada")}
+          {...fields.title}
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+          placeholder={t("Ej. Gran Combo El Mariachi")}
+          className={inputClass}
+        />
+      </div>
+      <div>
+        <label htmlFor={subtitleId} className="text-sm font-semibold">
+          {t("Subtítulo de la portada")}
+        </label>
+        <input
+          id={subtitleId}
+          aria-label={t("Subtítulo de la portada")}
+          {...fields.subtitle}
+          value={subtitle}
+          onChange={(event) => setSubtitle(event.target.value)}
+          placeholder={t("Ej. Hechas al momento, con consomé para mojar.")}
+          className={inputClass}
+        />
+      </div>
+      <div>
+        <label htmlFor={itemId} className="text-sm font-semibold">
+          {t("El botón de esta portada abre")}
+        </label>
+        <select
+          id={itemId}
+          aria-label={t("El botón de esta portada abre")}
+          value={itemKey}
+          onChange={(event) => setItemKey(event.target.value)}
+          className={inputClass + " cursor-pointer"}
+        >
+          <option value="">{t("Sin platillo: el botón solo baja al menú")}</option>
+          {items.map((item) => (
+            <option key={item.key} value={item.key}>
+              {tx(item.name)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={save.isPending}
+          onClick={submit}
+          className="min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+        >
+          {save.isPending ? t("Guardando…") : t("Guardar portada")}
+        </button>
+        <button
+          type="button"
+          onClick={onDone}
+          className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2"
+        >
+          {t("Cancelar")}
+        </button>
+      </div>
+      {error ? (
+        <p
+          role="alert"
+          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+// Textos de favoritos y banner de oferta: un solo formulario que se
+// guarda con updateSiteContent (la portada única se reenvía tal como
+// está; las portadas las manda la sección «Portadas»).
 function MarketingCoverForm({
   content,
   items,
@@ -10896,9 +11365,6 @@ function MarketingCoverForm({
   const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, tx, terr } = useLang();
   const queryClient = useQueryClient();
-  const [heroTitle, setHeroTitle] = useState(content.heroTitle);
-  const [heroSubtitle, setHeroSubtitle] = useState(content.heroSubtitle);
-  const [heroItemKey, setHeroItemKey] = useState(content.heroItemKey ?? "");
   const [popularKeys, setPopularKeys] = useState<string[]>(content.popularKeys);
   const [offerBadge, setOfferBadge] = useState(content.offer?.badge ?? "");
   const [offerTitle, setOfferTitle] = useState(content.offer?.title ?? "");
@@ -10910,9 +11376,11 @@ function MarketingCoverForm({
     mutationFn: () =>
       api.updateSiteContent({
         staffToken,
-        heroTitle: heroTitle.trim(),
-        heroSubtitle: heroSubtitle.trim(),
-        heroItemKey: heroItemKey || null,
+        // La portada única quedó en desuso (ahora manda el carrusel
+        // de «Portadas»): se reenvía tal como está.
+        heroTitle: content.heroTitle,
+        heroSubtitle: content.heroSubtitle,
+        heroItemKey: content.heroItemKey,
         popularKeys,
         offerBadge: offerBadge.trim(),
         offerTitle: offerTitle.trim(),
@@ -10923,7 +11391,7 @@ function MarketingCoverForm({
       void queryClient.invalidateQueries({ queryKey: ["site-content"] });
       setError("");
       onNotice(
-        t("Portada guardada: Inicio ya muestra tu título, tus favoritos y tu banner de oferta."),
+        t("Guardado: Inicio ya muestra tus favoritos y tu banner de oferta."),
       );
     },
     onError: (err) =>
@@ -10933,10 +11401,6 @@ function MarketingCoverForm({
   });
 
   const submit = () => {
-    if (!heroTitle.trim()) {
-      setError(t("Escribe el título grande de la portada."));
-      return;
-    }
     setError("");
     save.mutate();
   };
@@ -10953,62 +11417,8 @@ function MarketingCoverForm({
     "mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black";
 
   return (
-    <section aria-label={t("Portada, favoritos y banner de oferta")}>
-      <h3 className="text-lg font-bold">{t("Portada de Inicio")}</h3>
-      <p className="mt-0.5 text-sm text-[var(--dim)]">
-        {t("El título y el subtítulo van en grande sobre la foto de la portada, para atrapar al cliente en cuanto abre la app.")}
-      </p>
-      <div className="mt-3 space-y-4">
-        <div>
-          <label htmlFor="marketing-hero-title" className="text-sm font-semibold">
-            {t("Título grande de la portada")}
-          </label>
-          <input
-            id="marketing-hero-title"
-            aria-label={t("Título grande de la portada")}
-            {...FIELDS.updateSiteContent.heroTitle}
-            value={heroTitle}
-            onChange={(event) => setHeroTitle(event.target.value)}
-            placeholder={t("Ej. ¡2×1 en quesabirrias toda la semana!")}
-            className={inputClass}
-          />
-        </div>
-        <div>
-          <label htmlFor="marketing-hero-subtitle" className="text-sm font-semibold">
-            {t("Subtítulo de la portada")}
-          </label>
-          <input
-            id="marketing-hero-subtitle"
-            aria-label={t("Subtítulo de la portada")}
-            {...FIELDS.updateSiteContent.heroSubtitle}
-            value={heroSubtitle}
-            onChange={(event) => setHeroSubtitle(event.target.value)}
-            placeholder={t("Ej. Hechas al momento, con consomé para mojar.")}
-            className={inputClass}
-          />
-        </div>
-        <div>
-          <label htmlFor="marketing-hero-item" className="text-sm font-semibold">
-            {t("El botón «Pedir ahora» de la portada abre")}
-          </label>
-          <select
-            id="marketing-hero-item"
-            aria-label={t("Platillo que abre el botón de la portada")}
-            value={heroItemKey}
-            onChange={(event) => setHeroItemKey(event.target.value)}
-            className={inputClass + " cursor-pointer"}
-          >
-            <option value="">{t("Sin platillo: el botón solo baja al menú")}</option>
-            {items.map((item) => (
-              <option key={item.key} value={item.key}>
-                {tx(item.name)}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <h3 className="mt-8 text-lg font-bold">{t("Los favoritos de Inicio")}</h3>
+    <section aria-label={t("Favoritos y banner de oferta")}>
+      <h3 className="text-lg font-bold">{t("Los favoritos de Inicio")}</h3>
       <p className="mt-0.5 text-sm text-[var(--dim)]">
         {t("Elige hasta 6 platillos para la fila de tarjetas grandes de Inicio, en el orden en que los tocas. Si no eliges ninguno, Inicio muestra los de siempre: tacos, quesabirrias, pozole y huarache.")}
       </p>
@@ -15633,6 +16043,268 @@ function LocationSheet({
   );
 }
 
+// Carrusel de portadas de Inicio: varias fotos que el cliente
+// arrastra (tacto o ratón), con puntos, flechas y avance automático
+// cada 6 s (se pausa al tocar y vuelve a los 10 s sin tocar nada).
+// La primera portada es la que se ve al abrir la app. Sin portadas
+// todavía, un degradado rojo de la marca — nunca negro, nunca la
+// foto de tacos de la app.
+function HeroCarousel({
+  slides,
+  availableItems,
+  menu,
+  openDish,
+}: {
+  slides: HeroSlideData[] | null;
+  availableItems: MenuItemData[];
+  menu: { variants: Record<string, number> }[];
+  openDish: (product: number, variant?: string) => void;
+}) {
+  const { t } = useLang();
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [active, setActive] = useState(0);
+  const activeRef = useRef(0);
+  const lastTouchRef = useRef(0);
+  const dragRef = useRef<{
+    startX: number;
+    startScroll: number;
+  } | null>(null);
+
+  const count = slides?.length ?? 0;
+
+  const goTo = (index: number) => {
+    const track = trackRef.current;
+    if (!track || count === 0) return;
+    const next = ((index % count) + count) % count;
+    track.scrollTo({ left: next * track.clientWidth, behavior: "smooth" });
+  };
+
+  const markInteraction = () => {
+    lastTouchRef.current = Date.now();
+  };
+
+  // Avance automático cada 6 s; se pausa al tocar/arrastrar y vuelve
+  // a los 10 s sin tocar nada, y no avanza con la pestaña oculta.
+  useEffect(() => {
+    if (count <= 1) return;
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastTouchRef.current < 10000) return;
+      if (document.hidden) return;
+      goTo(activeRef.current + 1);
+    }, 6000);
+    return () => window.clearInterval(timer);
+    // goTo lee el carrusel por ref; solo el número de portadas manda.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [count]);
+
+  const onScroll = () => {
+    const track = trackRef.current;
+    if (!track || count === 0) return;
+    const index = Math.round(track.scrollLeft / track.clientWidth);
+    const clamped = Math.max(0, Math.min(count - 1, index));
+    if (clamped !== activeRef.current) {
+      activeRef.current = clamped;
+      setActive(clamped);
+    }
+  };
+
+  // Arrastre con el ratón (en el teléfono manda el deslizamiento
+  // nativo del navegador, que ya trae el arrastre táctil).
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    markInteraction();
+    if (event.pointerType !== "mouse") return;
+    const track = trackRef.current;
+    if (!track) return;
+    dragRef.current = {
+      startX: event.clientX,
+      startScroll: track.scrollLeft,
+    };
+    track.setPointerCapture(event.pointerId);
+  };
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    const track = trackRef.current;
+    if (!drag || !track) return;
+    track.scrollLeft = drag.startScroll - (event.clientX - drag.startX);
+  };
+  const endDrag = () => {
+    dragRef.current = null;
+  };
+
+  const scrollToMenu = () => {
+    document
+      .getElementById("inicio-menu")
+      ?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  // Sin portadas todavía (primera visita, cargando): degradado rojo
+  // de la marca con el título de siempre. Nunca negro.
+  if (!slides || slides.length === 0) {
+    return (
+      <section
+        aria-label={t("Portada")}
+        className="relative mt-4 overflow-hidden rounded-3xl bg-gradient-to-br from-[#a31621] via-[#8c1d18] to-[#5c1210]"
+      >
+        <div aria-hidden="true" className="h-64 w-full sm:h-72" />
+        <div className="absolute inset-x-0 bottom-0 p-5 text-white">
+          <h1 className="max-w-lg text-3xl font-extrabold leading-tight sm:text-4xl">
+            {t("Combo de 6 tacos + bebida")}
+          </h1>
+          <p className="mt-1 max-w-md text-sm text-white/85 sm:text-base">
+            {t("Arma tu combo con tus carnes favoritas.")}
+          </p>
+          <button
+            type="button"
+            onClick={scrollToMenu}
+            className="mt-3 min-h-11 rounded-full bg-white px-5 font-semibold text-black"
+          >
+            {t("Ver el menú")}
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section aria-label={t("Portada")} className="relative mt-4">
+      <div
+        ref={trackRef}
+        onScroll={onScroll}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onWheel={markInteraction}
+        onTouchStart={markInteraction}
+        role="region"
+        aria-roledescription={t("Carrusel")}
+        aria-label={t("Portadas")}
+        className="flex snap-x snap-mandatory overflow-x-auto rounded-3xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {slides.map((slide, index) => {
+          const itemIndex = slide.itemKey
+            ? availableItems.findIndex((item) => item.key === slide.itemKey)
+            : -1;
+          const item = itemIndex >= 0 ? menu[itemIndex] ?? null : null;
+          const priceText = (() => {
+            if (!item) return "";
+            const comboPrice = item.variants["6 tacos + bebida"];
+            if (comboPrice != null) return " · " + money(comboPrice);
+            const values = Object.values(item.variants);
+            if (values.length === 1)
+              return " · " + money(values[0] ?? 0);
+            if (values.length > 1)
+              return (
+                " · " +
+                t("desde {price}", {
+                  price: money(Math.min(...values)),
+                })
+              );
+            return "";
+          })();
+          return (
+            <article
+              key={slide.id}
+              aria-label={slide.title}
+              className="relative w-full shrink-0 snap-center overflow-hidden bg-gradient-to-br from-[#a31621] via-[#8c1d18] to-[#5c1210] select-none"
+            >
+              {slide.imageUrl ? (
+                <img
+                  src={slide.imageUrl}
+                  alt=""
+                  draggable={false}
+                  fetchPriority={index === 0 ? "high" : undefined}
+                  loading="eager"
+                  className="h-64 w-full object-cover sm:h-72"
+                />
+              ) : (
+                <div aria-hidden="true" className="h-64 w-full sm:h-72" />
+              )}
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
+              <div className="absolute inset-x-0 bottom-0 p-5 text-white">
+                <h1 className="max-w-lg text-3xl font-extrabold leading-tight sm:text-4xl">
+                  {slide.title}
+                </h1>
+                <p className="mt-1 max-w-md text-sm text-white/85 sm:text-base">
+                  {slide.subtitle}
+                  {priceText}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (item && itemIndex >= 0) {
+                      openDish(
+                        itemIndex,
+                        item.variants["6 tacos + bebida"] != null
+                          ? "6 tacos + bebida"
+                          : undefined,
+                      );
+                    } else {
+                      scrollToMenu();
+                    }
+                  }}
+                  className="mt-3 min-h-11 rounded-full bg-white px-5 font-semibold text-black"
+                >
+                  {item ? t("Pedir ahora") : t("Ver el menú")}
+                </button>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+      {count > 1 ? (
+        <>
+          <button
+            type="button"
+            aria-label={t("Portada anterior")}
+            onClick={() => {
+              markInteraction();
+              goTo(active - 1);
+            }}
+            className="absolute left-2 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-black/50 text-lg font-bold text-white"
+          >
+            ‹
+          </button>
+          <button
+            type="button"
+            aria-label={t("Portada siguiente")}
+            onClick={() => {
+              markInteraction();
+              goTo(active + 1);
+            }}
+            className="absolute right-2 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-black/50 text-lg font-bold text-white"
+          >
+            ›
+          </button>
+          <div className="mt-2 flex items-center justify-center gap-2">
+            {slides.map((slide, index) => (
+              <button
+                key={slide.id}
+                type="button"
+                aria-label={t("Ver la portada {n}", { n: index + 1 })}
+                aria-current={index === active}
+                onClick={() => {
+                  markInteraction();
+                  goTo(index);
+                }}
+                className={
+                  "h-2 rounded-full transition-all " +
+                  (index === active
+                    ? "w-6 bg-[#a31621]"
+                    : "w-2 bg-[#c9c9c9]")
+                }
+              />
+            ))}
+            <span className="ml-1 text-xs text-[var(--dim)]">
+              {t("Desliza para ver más")}
+            </span>
+          </div>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
 export function App() {
   const queryClient = useQueryClient();
   // Idioma de todo el sistema (cliente, cocina, repartidor y Portal):
@@ -16022,6 +16694,24 @@ export function App() {
     staleTime: 30000,
   });
   const content = siteContent.data?.content ?? null;
+  // Portadas del carrusel de Inicio: la lista guardada en el
+  // dispositivo sale en la primera pintura y la fresca la reemplaza
+  // al llegar, así la portada no tarda ni parpadea.
+  const heroSlidesQuery = useQuery({
+    queryKey: ["hero-slides"],
+    queryFn: () => api.listHeroSlides({}),
+    placeholderData: () => {
+      const cached = readCachedHeroSlides();
+      return cached ? { slides: cached } : undefined;
+    },
+    staleTime: 30000,
+  });
+  const heroSlides = heroSlidesQuery.data?.slides ?? null;
+  useEffect(() => {
+    if (heroSlidesQuery.data) {
+      saveCachedHeroSlides(heroSlidesQuery.data.slides);
+    }
+  }, [heroSlidesQuery.data]);
   // Cupón de Marketing aplicado en este carrito: lo valida el
   // servidor (desde el carrito o tocando una promoción en Inicio) y
   // al enviar el pedido viaja solo su código.
@@ -17177,16 +17867,6 @@ export function App() {
     }
     return picks;
   }, [favoriteKeys, availableItems]);
-  // Platillo del botón del banner de portada, si el dueño lo enlazó
-  // en Marketing y se vende en esta sucursal.
-  const heroPick = useMemo(() => {
-    if (!content?.heroItemKey) return null;
-    const index = availableItems.findIndex(
-      (item) => item.key === content.heroItemKey,
-    );
-    return index >= 0 ? index : null;
-  }, [availableItems, content]);
-
   const navItems: { value: View; label: string; icon: ReactNode }[] = [
     {
       value: "menu",
@@ -17567,78 +18247,16 @@ export function App() {
               </button>
             ) : null}
 
-            {/* Banner grande de portada: lo manda Marketing (foto,
-                título, subtítulo y el platillo de su botón). Sin
-                cambios del dueño, es el combo de tacos de siempre. */}
+            {/* Carrusel de portadas: lo manda Marketing (varias fotos
+                con título, subtítulo y platillo). Se arrastra, avanza
+                solo y la primera sale al instante desde la caché. */}
             {!searching ? (
-              <section
-                aria-label={t("Portada")}
-                className="relative mt-4 overflow-hidden rounded-3xl"
-              >
-                {content ? (
-                  <img
-                    src={content.heroImageUrl ?? tacosImg}
-                    alt=""
-                    className="h-64 w-full bg-neutral-900 object-cover sm:h-72"
-                  />
-                ) : (
-                  <div
-                    aria-hidden="true"
-                    className="h-64 w-full animate-pulse bg-neutral-900 sm:h-72"
-                  />
-                )}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
-                <div className="absolute inset-x-0 bottom-0 p-5 text-white">
-                  <h1 className="max-w-lg text-3xl font-extrabold leading-tight sm:text-4xl">
-                    {content?.heroTitle ?? t("Combo de 6 tacos + bebida")}
-                  </h1>
-                  <p className="mt-1 max-w-md text-sm text-white/85 sm:text-base">
-                    {content?.heroSubtitle ??
-                      t("Arma tu combo con tus carnes favoritas.")}
-                    {(() => {
-                      const heroEntry =
-                        heroPick != null ? menu[heroPick] : null;
-                      if (!heroEntry) return null;
-                      const comboPrice =
-                        heroEntry.variants["6 tacos + bebida"];
-                      return (
-                        " · " +
-                        (comboPrice != null
-                          ? money(comboPrice)
-                          : t("desde {price}", {
-                              price: money(
-                                Math.min(
-                                  ...Object.values(heroEntry.variants),
-                                ),
-                              ),
-                            }))
-                      );
-                    })()}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (heroPick != null) {
-                        const heroEntry = menu[heroPick];
-                        openDish(
-                          heroPick,
-                          heroEntry &&
-                            heroEntry.variants["6 tacos + bebida"] != null
-                            ? "6 tacos + bebida"
-                            : undefined,
-                        );
-                      } else {
-                        document
-                          .getElementById("inicio-menu")
-                          ?.scrollIntoView({ behavior: "smooth" });
-                      }
-                    }}
-                    className="mt-3 min-h-11 rounded-full bg-white px-5 font-semibold text-black"
-                  >
-                    {heroPick != null ? t("Pedir ahora") : t("Ver el menú")}
-                  </button>
-                </div>
-              </section>
+              <HeroCarousel
+                slides={heroSlides}
+                availableItems={availableItems}
+                menu={menu}
+                openDish={openDish}
+              />
             ) : null}
 
             {/* Cupones vigentes de Marketing: tocar uno lo aplica al

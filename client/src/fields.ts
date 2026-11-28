@@ -120,6 +120,121 @@ export const FIELDS = {
       "name": "staffToken"
     }
   },
+  "listHeroSlides": {},
+  "listAdminHeroSlides": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "createHeroSlide": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "title": {
+      "name": "title",
+      "required": true
+    },
+    "subtitle": {
+      "name": "subtitle"
+    },
+    "itemKey": {
+      "name": "itemKey"
+    }
+  },
+  "updateHeroSlide": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "title": {
+      "name": "title",
+      "required": true
+    },
+    "subtitle": {
+      "name": "subtitle"
+    },
+    "itemKey": {
+      "name": "itemKey"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "active": {
+      "name": "active",
+      "type": "checkbox"
+    }
+  },
+  "setHeroSlideImage": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "image": {
+      "dataBase64": {
+        "name": "dataBase64",
+        "required": true
+      },
+      "mimeType": {
+        "name": "mimeType",
+        "required": true
+      }
+    }
+  },
+  "removeHeroSlideImage": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "deleteHeroSlide": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "reorderHeroSlides": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "ids": {
+      "name": "ids",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "setHeroSlideActive": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "active": {
+      "name": "active",
+      "required": true,
+      "type": "checkbox"
+    }
+  },
   "listPromotions": {
     "staffToken": {
       "name": "staffToken"
