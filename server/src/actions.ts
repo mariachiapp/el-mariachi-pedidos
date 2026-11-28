@@ -7,6 +7,12 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "./sdk";
 import { privileged } from "./privileged";
 import { appUrl } from "./stripe";
+import {
+  createUberDelivery,
+  getUberDelivery,
+  quoteUberDelivery,
+  uberConfigFromEnv,
+} from "./uber";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, ne } from "drizzle-orm";
 import * as schema from "./schema";
 import {
@@ -116,6 +122,12 @@ const orderSchema = z.object({
   deliveryAddress: z.string().nullable(),
   deliveryKm: z.number().nullable(),
   deliveryFee: z.number(),
+  // Modo de entrega: "basico" (repartidor propio) o "expres"
+  // (socio externo). En exprés, el enlace de seguimiento en vivo
+  // del socio: null hasta que el pago se confirma y la entrega
+  // se crea; el cliente lo abre desde su seguimiento.
+  deliveryMode: z.string(),
+  expressTrackingUrl: z.string().nullable(),
   deliveryUnit: z.string().nullable(),
   deliveryHandoff: z.string().nullable(),
   deliveryAccessCode: z.string().nullable(),
@@ -188,6 +200,8 @@ function toOrder(
     deliveryAddress: row.deliveryAddress ?? null,
     deliveryKm: row.deliveryKm ?? null,
     deliveryFee: row.deliveryFee,
+    deliveryMode: row.deliveryMode ?? "basico",
+    expressTrackingUrl: row.uberTrackingUrl ?? null,
     deliveryUnit: row.deliveryUnit ?? null,
     deliveryHandoff: row.deliveryHandoff ?? null,
     deliveryAccessCode: row.deliveryAccessCode ?? null,
@@ -1836,6 +1850,11 @@ const orderRequestSchema = z.object({
   fulfillment: z
     .enum([FULFILLMENT_PICKUP, FULFILLMENT_DELIVERY])
     .default(FULFILLMENT_PICKUP),
+  // Modo de la entrega a domicilio: "basico" (repartidores propios,
+  // $1.49/km) o "expres" (socio externo, solo «Lo antes posible»).
+  // El servidor cotiza el modo elegido al crear el pedido y guarda
+  // la cotización; el cliente nunca envía el costo de envío.
+  deliveryMode: z.enum(["basico", "expres"]).default("basico"),
   deliveryAddress: z.string().trim().min(8).max(160).optional(),
   deliveryPostalCode: z.string().trim().min(6).max(10).optional(),
   // Detalles de la entrega estilo Uber Eats (solo pedidos de entrega):
@@ -1887,6 +1906,15 @@ interface DeliveryQuote {
   address: string;
   km: number;
   fee: number;
+  // Modo cotizado: "basico" (fee = $1.49/km) o "expres" (fee = la
+  // tarifa del socio SIN impuestos; orderTotals le cobra al cliente
+  // su TPS/TVQ igual que al envío básico, así el cliente paga la
+  // tarifa + impuestos, que es justo lo que el socio le cobra al
+  // negocio según sus facturas).
+  mode: string;
+  // Solo en exprés: la cotización del socio que respalda el costo.
+  uberQuoteId: string | null;
+  uberFeeCents: number | null;
 }
 
 interface DeliveryDetails {
@@ -1929,6 +1957,87 @@ async function quoteDeliveryFor(
     address: streetAddress + ", Montréal, " + postal,
     km: quote.distanceKm,
     fee: deliveryFeeCents(quote.distanceKm),
+    mode: "basico",
+    uberQuoteId: null,
+    uberFeeCents: null,
+  };
+}
+
+// ---------- Entrega exprés (socio externo) ----------
+//
+// El cliente puede elegir «Exprés» en vez del «Delivery básico» de
+// siempre: un socio externo manda a su repartidor y el cliente paga
+// la tarifa del socio más sus impuestos (TPS/TVQ), que es lo que el
+// socio le cobra al negocio. El nombre del socio NUNCA sale hacia
+// el cliente: en la interfaz y en los textos solo existe «Exprés»
+// (el módulo ./uber guarda la integración). Sin credenciales en el
+// servidor, o si el socio no responde o no tiene repartidores, la
+// opción simplemente no se ofrece y el básico sigue igual.
+
+const DELIVERY_MODE_BASIC = "basico";
+const DELIVERY_MODE_EXPRESS = "expres";
+// Teléfono de recogida cuando la sucursal no tiene un teléfono de
+// avisos configurado: el teléfono de pedidos del negocio.
+const EXPRESS_FALLBACK_PHONE = "+15149795528";
+// Las cotizaciones del socio vencen a los 15 minutos: al crear la
+// entrega de un pedido pagado, si la suya ya venció se cotiza otra.
+const EXPRESS_QUOTE_TTL_MS = 15 * 60 * 1000;
+
+// Teléfono canadiense a formato internacional (+1…); null si no
+// tiene los dígitos de un número válido.
+function toE164Phone(value: string | null | undefined): string | null {
+  const digits = (value ?? "").replace(/[^0-9]/g, "");
+  if (digits.length === 10) return "+1" + digits;
+  if (digits.length === 11 && digits.startsWith("1")) return "+" + digits;
+  return null;
+}
+
+// Lo que el cliente paga de envío exprés, impuestos incluidos: la
+// tarifa del socio + su TPS (5%) y su TVQ (9.975%), redondeados
+// igual que en orderTotals. Es el costo total de envío que se le
+// muestra al cliente al elegir; en el pedido, la tarifa sin
+// impuestos queda como deliveryFee y los impuestos salen de
+// orderTotals como en el envío básico.
+function expressFeeWithTaxesCents(feeCents: number): number {
+  return (
+    feeCents +
+    Math.round(feeCents / 20) +
+    Math.round((feeCents * 399) / 4000)
+  );
+}
+
+interface ExpressQuote {
+  // Tarifa del socio sin impuestos: se guarda como deliveryFee.
+  fee: number;
+  // Lo que el cliente paga de envío, impuestos incluidos.
+  feeWithTaxes: number;
+  etaMinutes: number | null;
+  quoteId: string;
+}
+
+// Cotiza la entrega exprés de una sucursal a una dirección ya
+// validada. Null ante cualquier problema (sin credenciales, sin
+// repartidores, error del socio): la opción no se ofrece.
+async function quoteExpressFor(
+  branch: string,
+  dropoffAddress: string,
+  dropoffPhone: string,
+  pickupPhone: string,
+): Promise<ExpressQuote | null> {
+  const config = uberConfigFromEnv();
+  if (!config) return null;
+  const quote = await quoteUberDelivery(config, {
+    pickupAddress: branch + ", Montréal, Québec, Canada",
+    dropoffAddress,
+    pickupPhone,
+    dropoffPhone,
+  });
+  if (!quote) return null;
+  return {
+    fee: quote.feeCents,
+    feeWithTaxes: expressFeeWithTaxesCents(quote.feeCents),
+    etaMinutes: quote.dropoffEtaMinutes,
+    quoteId: quote.quoteId,
   };
 }
 
@@ -1997,12 +2106,48 @@ async function validateOrderRequest(
       "Escribe la dirección de entrega completa (número y calle).",
     );
   }
-  const delivery = await quoteDeliveryFor(
+  let delivery = await quoteDeliveryFor(
     ctx,
     args.branch,
     streetAddress,
     args.deliveryPostalCode ?? "",
   );
+  // Modo exprés: se cotiza en vivo con el socio y ESE costo manda.
+  // Solo sale «Lo antes posible» (una hora programada es siempre
+  // básica) y si el socio no puede con esta dirección ahora, el
+  // pedido se rechaza con la explicación: nunca se cambia al
+  // cliente a otro modo ni a otro precio sin que él lo elija.
+  if (args.deliveryMode === DELIVERY_MODE_EXPRESS) {
+    if (pickupTime !== PICKUP_ASAP) {
+      throw new Error(
+        translate(
+          args.lang,
+          "La entrega exprés solo está disponible para «Lo antes posible». Elige esa opción o cambia a «Delivery básico».",
+        ),
+      );
+    }
+    const express = await quoteExpressFor(
+      args.branch,
+      delivery.address,
+      toE164Phone(phone) ?? EXPRESS_FALLBACK_PHONE,
+      toE164Phone(settings.whatsappPhone) ?? EXPRESS_FALLBACK_PHONE,
+    );
+    if (!express) {
+      throw new Error(
+        translate(
+          args.lang,
+          "La entrega exprés no está disponible para esta dirección en este momento. Elige «Delivery básico» para completar tu pedido.",
+        ),
+      );
+    }
+    delivery = {
+      ...delivery,
+      fee: express.fee,
+      mode: DELIVERY_MODE_EXPRESS,
+      uberQuoteId: express.quoteId,
+      uberFeeCents: express.fee,
+    };
+  }
   const details: DeliveryDetails = {
     unit: optionalText(args.deliveryUnit),
     handoff: args.deliveryHandoff,
@@ -2191,6 +2336,9 @@ async function insertOrder(
       deliveryAddress: delivery?.address ?? null,
       deliveryKm: delivery?.km ?? null,
       deliveryFee: delivery?.fee ?? 0,
+      deliveryMode: delivery?.mode ?? DELIVERY_MODE_BASIC,
+      uberQuoteId: delivery?.uberQuoteId ?? null,
+      uberFeeCents: delivery?.uberFeeCents ?? null,
       deliveryUnit: details?.unit ?? null,
       deliveryHandoff: details?.handoff ?? null,
       deliveryAccessCode: details?.accessCode ?? null,
@@ -2208,6 +2356,181 @@ async function insertOrder(
   if (!row) throw new Error("No se pudo guardar el pedido.");
   ctx.invalidateQueries();
   return row;
+}
+
+// Crea la entrega exprés de un pedido YA PAGADO que la eligió: se
+// llama desde cada camino que confirma un pago (webhook de Stripe,
+// confirmación del pago con Checkout, pago con tarjeta guardada).
+// Si la cotización guardada ya venció (más de 15 minutos), se
+// cotiza otra antes de crear. Un fallo del socio NUNCA detiene ni
+// revierte el pago: el pedido queda pagado y visible para el
+// personal, y el problema queda escrito en el registro del servidor
+// con el número de pedido. Sin entrega creada no hay repartidor
+// exprés, pero el pedido no se pierde.
+export async function ensureExpressDelivery(
+  ctx: Ctx,
+  row: OrderRow,
+): Promise<void> {
+  try {
+    if (
+      row.deliveryMode !== DELIVERY_MODE_EXPRESS ||
+      row.fulfillment !== FULFILLMENT_DELIVERY ||
+      row.paymentStatus !== "pagado" ||
+      row.uberDeliveryId ||
+      !row.deliveryAddress
+    ) {
+      return;
+    }
+    const config = uberConfigFromEnv();
+    if (!config) {
+      console.error(
+        "[expres] El pedido #" +
+          row.id +
+          " está pagado con entrega exprés, pero el servidor no tiene las credenciales del socio: la entrega NO se creó. Hay que despacharla a mano.",
+      );
+      return;
+    }
+    const db = ctx.db<typeof schema>();
+    const settings = await loadBranchSettings(ctx, row.branch);
+    const pickupPhone =
+      toE164Phone(settings.whatsappPhone) ?? EXPRESS_FALLBACK_PHONE;
+    const dropoffPhone = toE164Phone(row.phone) ?? EXPRESS_FALLBACK_PHONE;
+    let quoteId = row.uberQuoteId;
+    let uberFeeCents = row.uberFeeCents;
+    if (
+      !quoteId ||
+      Date.now() - row.createdAt.getTime() > EXPRESS_QUOTE_TTL_MS
+    ) {
+      const fresh = await quoteExpressFor(
+        row.branch,
+        row.deliveryAddress,
+        dropoffPhone,
+        pickupPhone,
+      );
+      if (!fresh) {
+        console.error(
+          "[expres] El pedido #" +
+            row.id +
+            " está pagado con entrega exprés, pero su cotización venció y el socio no dio otra: la entrega NO se creó. Hay que despacharla a mano.",
+        );
+        return;
+      }
+      quoteId = fresh.quoteId;
+      uberFeeCents = fresh.fee;
+      await db
+        .update(schema.orders)
+        .set({ uberQuoteId: quoteId, uberFeeCents })
+        .where(eq(schema.orders.id, row.id));
+    }
+    let lines: PricedLine[] = [];
+    try {
+      const parsed: unknown = JSON.parse(row.linesJson);
+      if (Array.isArray(parsed)) lines = parsed as PricedLine[];
+    } catch {
+      lines = [];
+    }
+    const notes = [
+      row.deliveryUnit ? "Depto " + row.deliveryUnit : null,
+      row.deliveryAccessCode
+        ? "Clave de acceso: " + row.deliveryAccessCode
+        : null,
+      row.deliveryHandoff === "persona"
+        ? "Entregar en persona"
+        : "Dejar en la puerta",
+      row.deliveryNotes,
+    ]
+      .filter((part): part is string => part != null && part !== "")
+      .join(" · ");
+    const created = await createUberDelivery(config, {
+      quoteId,
+      pickupName: "El Mariachi",
+      pickupAddress: row.branch + ", Montréal, Québec, Canada",
+      pickupPhone,
+      dropoffName: row.customerName,
+      dropoffAddress: row.deliveryAddress,
+      dropoffPhone,
+      dropoffNotes: notes || undefined,
+      manifestItems: lines.map((line) => ({
+        name: String(line.label),
+        quantity: Number(line.count),
+        price: Number(line.cents),
+      })),
+      manifestTotalValue: row.subtotal,
+      externalId: row.orderKey,
+    });
+    if (!created) {
+      console.error(
+        "[expres] El pedido #" +
+          row.id +
+          " está pagado con entrega exprés, pero el socio no aceptó la creación: la entrega NO se creó. Hay que despacharla a mano.",
+      );
+      return;
+    }
+    await db
+      .update(schema.orders)
+      .set({
+        uberDeliveryId: created.deliveryId,
+        uberTrackingUrl: created.trackingUrl,
+      })
+      .where(eq(schema.orders.id, row.id));
+    ctx.invalidateQueries();
+  } catch (error) {
+    console.error(
+      "[expres] Error creando la entrega exprés del pedido #" +
+        row.id +
+        ":",
+      error,
+    );
+  }
+}
+
+// Última consulta del estado exprés por pedido (en memoria): el
+// seguimiento del cliente se refresca cada pocos segundos y no
+// hay que preguntarle al socio en cada refresco.
+const expressStatusCheckedAt = new Map<number, number>();
+const EXPRESS_STATUS_POLL_MS = 45 * 1000;
+
+// Refleja el estado de la entrega exprés en el pedido cuando el
+// cliente consulta su seguimiento: si el socio ya la entregó, el
+// pedido pasa a su etapa final con su hora de entrega (así el
+// seguimiento dice «Entregado» y el recuadro de inicio se cierra,
+// igual que con repartidor propio). También refresca el enlace de
+// seguimiento si el socio lo cambió. Mejor esfuerzo: cualquier
+// fallo deja el pedido tal como está.
+async function syncExpressDeliveryStatus(
+  ctx: Ctx,
+  row: OrderRow,
+): Promise<OrderRow> {
+  if (
+    row.deliveryMode !== DELIVERY_MODE_EXPRESS ||
+    !row.uberDeliveryId ||
+    row.stage >= DELIVERY_FINAL_STAGE
+  ) {
+    return row;
+  }
+  const last = expressStatusCheckedAt.get(row.id) ?? 0;
+  if (Date.now() - last < EXPRESS_STATUS_POLL_MS) return row;
+  expressStatusCheckedAt.set(row.id, Date.now());
+  const config = uberConfigFromEnv();
+  if (!config) return row;
+  const status = await getUberDelivery(config, row.uberDeliveryId);
+  if (!status) return row;
+  const patch: Partial<OrderRow> = {};
+  if (status.trackingUrl && status.trackingUrl !== row.uberTrackingUrl) {
+    patch.uberTrackingUrl = status.trackingUrl;
+  }
+  if (status.status === "delivered") {
+    patch.stage = DELIVERY_FINAL_STAGE;
+    patch.deliveredAt = new Date();
+  }
+  if (Object.keys(patch).length === 0) return row;
+  const db = ctx.db<typeof schema>();
+  await db
+    .update(schema.orders)
+    .set(patch)
+    .where(eq(schema.orders.id, row.id));
+  ctx.invalidateQueries();
+  return { ...row, ...patch };
 }
 
 // ---------- Avisos SMS automáticos al cliente (Twilio) ----------
@@ -3917,15 +4240,28 @@ export const Actions = {
 
   quoteDelivery: defineAction({
     description:
-      "Cotiza la entrega a domicilio desde una sucursal: geocodifica la dirección del cliente, calcula los kilómetros por carretera y devuelve la distancia y el costo de envío a $1.49/km. El cliente la llama automáticamente en cuanto completa su dirección y código postal, y el costo siempre se muestra en el carrito antes de enviar; al crear el pedido el servidor recalcula el costo.",
+      "Cotiza la entrega a domicilio desde una sucursal: geocodifica la dirección del cliente, calcula los kilómetros por carretera y devuelve la distancia y el costo de envío básico a $1.49/km. Si el socio de entrega exprés está conectado y puede con la dirección, devuelve también su tarifa (sin impuestos y con impuestos incluidos) y su tiempo estimado: el cliente elige entre «Delivery básico» y «Exprés» antes de pagar. El cliente la llama automáticamente en cuanto completa su dirección y código postal, y el costo siempre se muestra en el carrito antes de enviar; al crear el pedido el servidor recalcula el costo del modo elegido.",
     request: z.object({
       branch: z.enum(BRANCHES),
       address: z.string().trim().min(8).max(160),
       postalCode: z.string().trim().min(6).max(10),
+      // Teléfono del cliente, si ya lo escribió: el socio lo pide
+      // para cotizar. Sin teléfono se cotiza con el del negocio.
+      phone: z.string().trim().max(20).optional(),
     }),
     response: z.object({
       distanceKm: z.number(),
       feeCents: z.number(),
+      // Entrega exprés disponible para esta dirección, o null si el
+      // socio no está conectado, no responde o no tiene
+      // repartidores: en ese caso solo existe el envío básico.
+      express: z
+        .object({
+          feeCents: z.number(),
+          feeWithTaxesCents: z.number(),
+          etaMinutes: z.number().nullable(),
+        })
+        .nullable(),
     }),
     privileged: [privileged.deliveryQuote],
     async handler(ctx, args) {
@@ -3935,7 +4271,24 @@ export const Actions = {
         args.address,
         args.postalCode,
       );
-      return { distanceKm: quote.km, feeCents: quote.fee };
+      const settings = await loadBranchSettings(ctx, args.branch);
+      const express = await quoteExpressFor(
+        args.branch,
+        quote.address,
+        toE164Phone(args.phone) ?? EXPRESS_FALLBACK_PHONE,
+        toE164Phone(settings.whatsappPhone) ?? EXPRESS_FALLBACK_PHONE,
+      );
+      return {
+        distanceKm: quote.km,
+        feeCents: quote.fee,
+        express: express
+          ? {
+              feeCents: express.fee,
+              feeWithTaxesCents: express.feeWithTaxes,
+              etaMinutes: express.etaMinutes,
+            }
+          : null,
+      };
     },
   }),
 
@@ -4348,7 +4701,12 @@ export const Actions = {
       }));
       if (priced.totals.deliveryFee > 0) {
         checkoutLines.push({
-          name: translate(args.lang, "Entrega a domicilio"),
+          name: translate(
+            args.lang,
+            args.deliveryMode === DELIVERY_MODE_EXPRESS
+              ? "Entrega exprés"
+              : "Entrega a domicilio",
+          ),
           unitAmount: priced.totals.deliveryFee,
           quantity: 1,
         });
@@ -4459,6 +4817,9 @@ export const Actions = {
         // «recibido»: es cuando el pedido queda confirmado (los de
         // entrega solo existen pagados). Nunca detiene el flujo.
         await notifyOrderSms(ctx, paidRow, "recibido");
+        // Si eligió entrega exprés, aquí se crea con el socio (con
+        // el pago ya confirmado): un fallo no toca el pago.
+        await ensureExpressDelivery(ctx, paidRow);
         return { order: toOrder(paidRow) };
       }
       if (session.status === "expired") {
@@ -4815,6 +5176,9 @@ export const Actions = {
         // Como en el pago con Checkout: el aviso de «recibido» sale
         // cuando el cobro quedó confirmado.
         await notifyOrderSms(ctx, row, "recibido");
+        // Si eligió entrega exprés, se crea con el socio ahora que
+        // el cobro pasó: un fallo no toca el pago.
+        await ensureExpressDelivery(ctx, row);
       }
       return {
         order: toOrder(row),
@@ -4858,6 +5222,9 @@ export const Actions = {
         ctx.invalidateQueries();
         const paidRow = { ...row, paymentStatus: "pagado" };
         await notifyOrderSms(ctx, paidRow, "recibido");
+        // Si eligió entrega exprés, aquí se crea con el socio (con
+        // el pago ya confirmado): un fallo no toca el pago.
+        await ensureExpressDelivery(ctx, paidRow);
         return { order: toOrder(paidRow) };
       }
       if (
@@ -4891,7 +5258,11 @@ export const Actions = {
         .where(eq(schema.orders.orderKey, args.key))
         .limit(1);
       const row = rows[0];
-      return { order: row ? await toOrderPublic(ctx, row) : null };
+      if (!row) return { order: null };
+      // En entregas exprés, el estado del socio se refleja aquí:
+      // si ya entregó, el pedido pasa a su etapa final.
+      const synced = await syncExpressDeliveryStatus(ctx, row);
+      return { order: await toOrderPublic(ctx, synced) };
     },
   }),
 
@@ -5564,7 +5935,7 @@ export const Actions = {
 
   listAvailableDeliveries: defineAction({
     description:
-      "Lista las entregas a domicilio que un repartidor puede tomar ahora: pedidos que la cocina ya marcó listos (etapa 2), con el pago en línea confirmado y todavía sin repartidor asignado, del más antiguo al más nuevo.",
+      "Lista las entregas a domicilio que un repartidor puede tomar ahora: pedidos que la cocina ya marcó listos (etapa 2), con el pago en línea confirmado y todavía sin repartidor asignado, del más antiguo al más nuevo. Las entregas exprés nunca aparecen: las recoge el repartidor del socio externo.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
     }),
@@ -5578,6 +5949,7 @@ export const Actions = {
         .where(
           and(
             eq(schema.orders.fulfillment, FULFILLMENT_DELIVERY),
+            ne(schema.orders.deliveryMode, DELIVERY_MODE_EXPRESS),
             eq(schema.orders.stage, 2),
             eq(schema.orders.paymentStatus, "pagado"),
             isNull(schema.orders.courierId),
@@ -5649,6 +6021,7 @@ export const Actions = {
           and(
             eq(schema.orders.id, args.orderId),
             eq(schema.orders.fulfillment, FULFILLMENT_DELIVERY),
+            ne(schema.orders.deliveryMode, DELIVERY_MODE_EXPRESS),
             eq(schema.orders.stage, 2),
             eq(schema.orders.paymentStatus, "pagado"),
             isNull(schema.orders.courierId),
@@ -5664,6 +6037,11 @@ export const Actions = {
           .limit(1);
         const existing = current[0];
         if (!existing) throw new Error("Ese pedido ya no existe.");
+        if (existing.deliveryMode === DELIVERY_MODE_EXPRESS) {
+          throw new Error(
+            "Esta entrega es exprés: la recoge un repartidor externo y no se puede tomar desde el portal del repartidor.",
+          );
+        }
         if (existing.courierId != null) {
           throw new Error("Otro repartidor ya tomó esta entrega.");
         }
@@ -5734,6 +6112,11 @@ export const Actions = {
       if (existing.fulfillment !== FULFILLMENT_DELIVERY) {
         throw new Error(
           "Solo los pedidos de entrega a domicilio llevan repartidor.",
+        );
+      }
+      if (existing.deliveryMode === DELIVERY_MODE_EXPRESS) {
+        throw new Error(
+          "Esta entrega es exprés: la recoge un repartidor externo, no se le asigna un repartidor propio.",
         );
       }
       if (existing.paymentStatus !== "pagado") {

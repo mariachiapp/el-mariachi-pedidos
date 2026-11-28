@@ -5944,3 +5944,57 @@ Object.assign(STRINGS, {
     en: "The image is too large: use one under 4 MB.",
   },
 });
+Object.assign(STRINGS, {
+  // Entrega exprés (socio externo) junto al «Delivery básico»
+  "Delivery básico": { fr: "Livraison de base", en: "Basic delivery" },
+  "Exprés": { fr: "Express", en: "Express" },
+  "Entrega exprés": { fr: "Livraison express", en: "Express delivery" },
+  "Tipo de entrega": {
+    fr: "Type de livraison",
+    en: "Delivery type",
+  },
+  "Con nuestro repartidor · {km} km": {
+    fr: "Avec notre livreur · {km} km",
+    en: "With our own courier · {km} km",
+  },
+  "Llega en ~{min} min": {
+    fr: "Arrivée dans ~{min} min",
+    en: "Arrives in ~{min} min",
+  },
+  "La opción rápida, con un repartidor externo": {
+    fr: "L'option rapide, avec un livreur externe",
+    en: "The fast option, with an external courier",
+  },
+  "Precios de envío con impuestos incluidos. Si cambias la dirección o la sucursal, se actualizan solos.": {
+    fr: "Prix de livraison taxes incluses. Si tu changes l'adresse ou la succursale, ils se mettent à jour tout seuls.",
+    en: "Delivery prices with taxes included. If you change the address or the branch, they update on their own.",
+  },
+  "Seguir mi entrega": {
+    fr: "Suivre ma livraison",
+    en: "Track my delivery",
+  },
+  "Un repartidor exprés lleva tu pedido: sigue su recorrido en vivo con el enlace de seguimiento.": {
+    fr: "Un livreur express apporte ta commande : suis son trajet en direct avec le lien de suivi.",
+    en: "An express courier is bringing your order: follow the trip live with the tracking link.",
+  },
+  "El enlace de seguimiento aparece en cuanto tu repartidor exprés salga por tu pedido.": {
+    fr: "Le lien de suivi apparaît dès que ton livreur express part chercher ta commande.",
+    en: "The tracking link appears as soon as your express courier heads out for your order.",
+  },
+  "Entrega exprés: la recoge un repartidor externo en cuanto el pedido esté listo. No se asigna repartidor propio.": {
+    fr: "Livraison express : un livreur externe vient la chercher dès que la commande est prête. On n'assigne pas de livreur maison.",
+    en: "Express delivery: an external courier picks it up as soon as the order is ready. No in-house courier is assigned.",
+  },
+  "Entrega exprés (repartidor externo)": {
+    fr: "Livraison express (livreur externe)",
+    en: "Express delivery (external courier)",
+  },
+  "La entrega exprés solo está disponible para «Lo antes posible». Elige esa opción o cambia a «Delivery básico».": {
+    fr: "La livraison express n'est offerte que pour « Le plus tôt possible ». Choisis cette option ou passe à la « Livraison de base ».",
+    en: "Express delivery is only available for “As soon as possible”. Pick that option or switch to “Basic delivery”.",
+  },
+  "La entrega exprés no está disponible para esta dirección en este momento. Elige «Delivery básico» para completar tu pedido.": {
+    fr: "La livraison express n'est pas offerte pour cette adresse en ce moment. Choisis la « Livraison de base » pour terminer ta commande.",
+    en: "Express delivery isn't available for this address right now. Choose “Basic delivery” to complete your order.",
+  },
+});

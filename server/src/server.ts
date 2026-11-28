@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import Stripe from "stripe";
 import { and, eq } from "drizzle-orm";
-import { Actions, notifyOrderSms } from "./actions";
+import { Actions, ensureExpressDelivery, notifyOrderSms } from "./actions";
 import * as schema from "./schema";
 import { blobs } from "./blobs";
 import { getDb } from "./db";
@@ -189,6 +189,11 @@ async function handleStripeWebhook(request: Request): Promise<Response> {
           "webhook-" + event.id,
         );
         await notifyOrderSms(ctx, row, "recibido");
+        // Si el pedido eligió entrega exprés, se crea con el socio
+        // ahora que el pago quedó confirmado. La función nunca
+        // lanza: un fallo del socio no cambia la respuesta a Stripe
+        // ni el estado del pago.
+        await ensureExpressDelivery(ctx, row);
       }
     }
   }

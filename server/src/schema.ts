@@ -76,6 +76,22 @@ export const orders = sqliteTable("orders", {
   // Costo de envío en centavos CAD: $1.49/km. Ya va incluido en `total`
   // (con su TPS/TVQ); se guarda aparte para mostrarlo en el recibo.
   deliveryFee: integer("delivery_fee").notNull().default(0),
+  // Modo de la entrega a domicilio: "basico" = repartidores propios
+  // (el costo de arriba, $1.49/km); "expres" = socio externo con
+  // tarifa cotizada en vivo (el costo de arriba es la tarifa del
+  // socio sin impuestos, y su TPS/TVQ se cobra igual que en básico,
+  // dentro de los impuestos del pedido). Los pedidos anteriores a
+  // esta función quedan en "basico".
+  deliveryMode: text("delivery_mode").notNull().default("basico"),
+  // Entrega exprés: la cotización del socio con la que se creó el
+  // pedido (su id y el costo sin impuestos que cobra al negocio).
+  // Al confirmarse el pago se crea la entrega y se guardan su id y
+  // su enlace de seguimiento en vivo, que el cliente abre desde su
+  // seguimiento. Todo null en entregas básicas y en recogida.
+  uberQuoteId: text("uber_quote_id"),
+  uberDeliveryId: text("uber_delivery_id"),
+  uberTrackingUrl: text("uber_tracking_url"),
+  uberFeeCents: integer("uber_fee_cents"),
   // Departamento / apartamento del cliente (solo pedidos de entrega).
   deliveryUnit: text("delivery_unit"),
   // Cómo recibe la entrega: "puerta" (dejar en la puerta) o "persona"
