@@ -1,0 +1,5874 @@
+// Sistema de idiomas de El Mariachi Pedidos: español (el idioma en
+// que están escritos los textos fuente), francés e inglés.
+//
+// Todo el sistema se puede ver en los tres idiomas: la interfaz del
+// cliente, el constructor, el carrito, el seguimiento, la cocina, el
+// repartidor y el portal usan `translate` (textos de interfaz, con la
+// clave = el texto en español) y `menuText` (nombres de platillos,
+// descripciones, presentaciones, grupos y opciones del menú, también
+// con la clave = el texto en español). El servidor usa las mismas
+// tablas para los SMS al cliente (en el idioma que el cliente eligió
+// al pedir, guardado en el pedido), las descripciones de las
+// promociones, las fechas de los reportes y la página de pago de
+// Stripe.
+//
+// Lo que el dueño escribe (nombres que él pone a un platillo nuevo,
+// sus descripciones, los textos de Marketing) NO se traduce: se
+// muestra tal como lo escribió. Solo se traduce el vocabulario fijo
+// del sistema y del catálogo original.
+
+export type Lang = "es" | "fr" | "en";
+export const LANGS: Lang[] = ["es", "fr", "en"];
+
+export function isLang(value: unknown): value is Lang {
+  return value === "es" || value === "fr" || value === "en";
+}
+
+export function localeFor(lang: Lang): string {
+  return lang === "fr" ? "fr-CA" : lang === "en" ? "en-CA" : "es-CA";
+}
+
+type Pair = { fr: string; en: string };
+
+// Sustituye {nombre} por vars[nombre]; lo que no venga queda igual.
+function fill(
+  template: string,
+  vars?: Record<string, string | number>,
+): string {
+  if (!vars) return template;
+  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+    vars[name] != null ? String(vars[name]) : match,
+  );
+}
+
+// Traduce un texto de interfaz. La clave es el texto en español tal
+// como está escrito en el código; en español se devuelve tal cual.
+export function translate(
+  lang: Lang,
+  spanish: string,
+  vars?: Record<string, string | number>,
+): string {
+  if (lang === "es") return fill(spanish, vars);
+  const entry = STRINGS[spanish];
+  return fill(entry ? entry[lang] : spanish, vars);
+}
+
+// Traduce un texto del menú (platillo, descripción, presentación,
+// grupo, opción, modificador, categoría). Sin traducción conocida se
+// devuelve el texto tal cual (platillos que el dueño agregó o
+// renombró en el portal: su texto manda).
+export function menuText(lang: Lang, spanish: string): string {
+  if (lang === "es") return spanish;
+  const entry = MENU_TEXT[spanish];
+  return entry ? entry[lang] : spanish;
+}
+
+// ---------- Vocabulario del menú ----------
+
+export const MENU_TEXT: Record<string, Pair> = {
+  // Categorías
+  Combos: { fr: "Combos", en: "Combos" },
+  Entradas: { fr: "Entrées", en: "Starters" },
+  Antojitos: { fr: "Petits plats mexicains", en: "Mexican snacks" },
+  Especialidades: { fr: "Spécialités", en: "Specialties" },
+  Bebidas: { fr: "Boissons", en: "Drinks" },
+  Postres: { fr: "Desserts", en: "Desserts" },
+  // Platillos
+  "Guacamole con totopos": {
+    fr: "Guacamole et totopos",
+    en: "Guacamole with totopos",
+  },
+  "Pico de gallo con totopos": {
+    fr: "Pico de gallo et totopos",
+    en: "Pico de gallo with totopos",
+  },
+  "Papas El Mariachi con salsa fuego": {
+    fr: "Frites El Mariachi, sauce fuego",
+    en: "El Mariachi fries with fuego sauce",
+  },
+  "Pozole de puerco": { fr: "Pozole au porc", en: "Pork pozole" },
+  "Pozole de pollo": { fr: "Pozole au poulet", en: "Chicken pozole" },
+  "Pozole de mixto": { fr: "Pozole mixte", en: "Mixed pozole" },
+  "5 quesabirrias + bebida": {
+    fr: "5 quesabirrias + boisson",
+    en: "5 quesabirrias + drink",
+  },
+  "5 flautas + bebida": {
+    fr: "5 flautas + boisson",
+    en: "5 flautas + drink",
+  },
+  "Arroz con leche": { fr: "Riz au lait", en: "Rice pudding" },
+  "Carlota de limón": {
+    fr: "Carlota au citron vert",
+    en: "Lime carlota",
+  },
+  Jamaica: { fr: "Jamaïque (hibiscus)", en: "Jamaica (hibiscus)" },
+  Tamarindo: { fr: "Tamarin", en: "Tamarind" },
+  "Coca-Cola Dieta": { fr: "Coca-Cola Diète", en: "Diet Coke" },
+  "Fanta fresa": { fr: "Fanta fraise", en: "Strawberry Fanta" },
+  "Fanta piña": { fr: "Fanta ananas", en: "Pineapple Fanta" },
+  "Fanta naranja": { fr: "Fanta orange", en: "Orange Fanta" },
+  // Presentaciones
+  Porción: { fr: "Portion", en: "Serving" },
+  "3 tacos + bebida": { fr: "3 tacos + boisson", en: "3 tacos + drink" },
+  "6 tacos + bebida": { fr: "6 tacos + boisson", en: "6 tacos + drink" },
+  Chico: { fr: "Petit", en: "Small" },
+  Grande: { fr: "Grand", en: "Large" },
+  Chica: { fr: "Petite", en: "Small" },
+  Jarra: { fr: "Pichet", en: "Pitcher" },
+  "1 pieza": { fr: "1 pièce", en: "1 piece" },
+  "3 piezas": { fr: "3 pièces", en: "3 pieces" },
+  // Carnes y rellenos
+  Pastor: { fr: "Porc pastor", en: "Pastor pork" },
+  Steak: { fr: "Steak (bœuf)", en: "Steak" },
+  Chorizo: { fr: "Chorizo", en: "Chorizo" },
+  Campechano: {
+    fr: "Campechano (steak + chorizo)",
+    en: "Campechano (steak + chorizo)",
+  },
+  Pollo: { fr: "Poulet", en: "Chicken" },
+  Puerco: { fr: "Porc", en: "Pork" },
+  Cerdo: { fr: "Porc", en: "Pork" },
+  Res: { fr: "Bœuf", en: "Beef" },
+  Mixto: { fr: "Mixte", en: "Mixed" },
+  Vegetariano: { fr: "Végétarien", en: "Vegetarian" },
+  "Sin carne": { fr: "Sans viande", en: "No meat" },
+  // Grupos de elección
+  Relleno: { fr: "Garniture", en: "Filling" },
+  "Elige tu carne": { fr: "Choisis ta viande", en: "Choose your meat" },
+  "Elige una carne": { fr: "Choisis une viande", en: "Choose a meat" },
+  Queso: { fr: "Fromage", en: "Cheese" },
+  Crema: { fr: "Crème", en: "Cream" },
+  Huevo: { fr: "Œuf", en: "Egg" },
+  // Opciones de los grupos
+  "Con queso mozzarella": {
+    fr: "Avec mozzarella",
+    en: "With mozzarella cheese",
+  },
+  "Sin queso mozzarella": { fr: "Sans mozzarella", en: "No mozzarella" },
+  "Con queso": { fr: "Avec fromage", en: "With cheese" },
+  "Sin queso": { fr: "Sans fromage", en: "No cheese" },
+  "Con crema": { fr: "Avec crème", en: "With cream" },
+  "Sin crema": { fr: "Sans crème", en: "No cream" },
+  "Sin huevo extra": { fr: "Sans œuf extra", en: "No extra egg" },
+  "Con huevo (+$1.99)": { fr: "Avec œuf (+1,99 $)", en: "With egg (+$1.99)" },
+  // Salsas, guarniciones y extras (modificadores)
+  "Verde jalapeño": { fr: "Verte jalapeño", en: "Green jalapeño" },
+  "Roja extra picante": { fr: "Rouge extra piquante", en: "Extra spicy red" },
+  Roja: { fr: "Rouge", en: "Red" },
+  Verde: { fr: "Verte", en: "Green" },
+  "Salsa macha": { fr: "Sauce macha", en: "Salsa macha" },
+  "Salsa de árbol extra picante": {
+    fr: "Sauce de árbol extra piquante",
+    en: "Extra spicy árbol sauce",
+  },
+  "Salsa roja": { fr: "Sauce rouge", en: "Red sauce" },
+  "Salsa verde": { fr: "Sauce verte", en: "Green sauce" },
+  "Salsa roja extra": { fr: "Sauce rouge extra", en: "Extra red sauce" },
+  "Salsa verde extra": { fr: "Sauce verte extra", en: "Extra green sauce" },
+  Cilantro: { fr: "Coriandre", en: "Cilantro" },
+  "Cilantro extra": { fr: "Coriandre extra", en: "Extra cilantro" },
+  Cebolla: { fr: "Oignon", en: "Onion" },
+  "Cebolla extra": { fr: "Oignon extra", en: "Extra onion" },
+  Limones: { fr: "Citrons verts", en: "Limes" },
+  "Limones extra": { fr: "Citrons verts extra", en: "Extra limes" },
+  Lechuga: { fr: "Laitue", en: "Lettuce" },
+  Tomate: { fr: "Tomate", en: "Tomato" },
+  Rábanos: { fr: "Radis", en: "Radishes" },
+  Tostadas: { fr: "Tostadas", en: "Tostadas" },
+  "Tostadas (3 piezas)": {
+    fr: "Tostadas (3 pièces)",
+    en: "Tostadas (3 pieces)",
+  },
+  Orégano: { fr: "Origan", en: "Oregano" },
+  ninguna: { fr: "aucune", en: "none" },
+  // Campos de la línea del pedido (ticketLine)
+  Bebida: { fr: "Boisson", en: "Drink" },
+  Presentación: { fr: "Présentation", en: "Size" },
+  Preparación: { fr: "Préparation", en: "Preparation" },
+  Extras: { fr: "Extras", en: "Extras" },
+  Salsas: { fr: "Sauces", en: "Salsas" },
+  Guarniciones: { fr: "Garnitures", en: "Toppings" },
+  Carne: { fr: "Viande", en: "Meat" },
+  // Descripciones del catálogo (describeDish / DESCRIPTIONS)
+  "Aguacate fresco preparado con tomate, cebolla, cilantro y jugo de limón. Se sirve con totopos, triángulos crujientes de tortilla de maíz.":
+    {
+      fr: "Avocat frais préparé avec tomate, oignon, coriandre et jus de citron vert. Servi avec des totopos, des triangles croustillants de tortilla de maïs.",
+      en: "Fresh avocado prepared with tomato, onion, cilantro and lime juice. Served with totopos, crispy corn tortilla triangles.",
+    },
+  "Salsa fresca de tomate, cebolla, cilantro y jalapeño picados, con un toque de limón. Se acompaña con totopos de maíz.":
+    {
+      fr: "Sauce fraîche de tomate, oignon, coriandre et jalapeño hachés, avec une touche de citron vert. Accompagnée de totopos de maïs.",
+      en: "Fresh salsa of chopped tomato, onion, cilantro and jalapeño, with a touch of lime. Served with corn totopos.",
+    },
+  "Papas fritas doradas y crujientes, acompañadas de nuestra salsa Fuego de la casa, de picor intenso.":
+    {
+      fr: "Frites dorées et croustillantes, accompagnées de notre sauce Fuego maison, bien piquante.",
+      en: "Golden, crispy fries served with our house Fuego sauce, intensely spicy.",
+    },
+  "Cinco tortillas de maíz doradas a la plancha, rellenas de carne de cocción lenta y, si lo prefieres, queso fundido. Se sirven con consomé para mojar cada bocado y una bebida a elegir.":
+    {
+      fr: "Cinq tortillas de maïs dorées à la plancha, garnies de viande mijotée et, si tu veux, de fromage fondu. Servies avec un consommé pour tremper chaque bouchée et une boisson au choix.",
+      en: "Five corn tortillas grilled golden, filled with slow-cooked meat and, if you like, melted cheese. Served with consommé for dipping every bite and a drink of your choice.",
+    },
+  "Base alargada de masa de maíz hecha a mano, cubierta con frijoles refritos y el relleno de tu elección. Puedes añadir mozzarella, lechuga, crema, queso y salsa al gusto.":
+    {
+      fr: "Base allongée de pâte de maïs faite à la main, couverte de haricots frits et de la garniture de ton choix. Tu peux ajouter mozzarella, laitue, crème, fromage et sauce au goût.",
+      en: "Handmade elongated corn masa base topped with refried beans and the filling of your choice. You can add mozzarella, lettuce, cream, cheese and sauce to taste.",
+    },
+  "Piezas de masa de maíz hecha a mano, dobladas alrededor del relleno que elijas. Se preparan con o sin mozzarella y se sirven con las guarniciones y salsas que prefieras.":
+    {
+      fr: "Pièces de pâte de maïs faite à la main, pliées autour de la garniture de ton choix. Préparées avec ou sans mozzarella et servies avec les garnitures et sauces que tu préfères.",
+      en: "Handmade corn masa pieces folded around the filling you choose. Made with or without mozzarella and served with the toppings and salsas you prefer.",
+    },
+  "Pequeñas bases redondas de masa de maíz, de borde levantado, que sostienen una capa de frijoles refritos y el relleno de tu elección. Puedes terminarlas con mozzarella, guarniciones y salsa.":
+    {
+      fr: "Petites bases rondes de pâte de maïs, au bord relevé, qui portent une couche de haricots frits et la garniture de ton choix. Tu peux les finir avec mozzarella, garnitures et sauce.",
+      en: "Small round corn masa bases with a raised edge, holding a layer of refried beans and the filling of your choice. Finish them with mozzarella, toppings and sauce.",
+    },
+  "Cinco tortillas de maíz enrolladas alrededor de un relleno de pollo, puerco o res y doradas hasta quedar crujientes. Se sirven con las guarniciones y salsas que elijas, más un refresco.":
+    {
+      fr: "Cinq tortillas de maïs enroulées autour d'une garniture de poulet, de porc ou de bœuf et dorées jusqu'à devenir croustillantes. Servies avec les garnitures et sauces de ton choix, plus une boisson gazeuse.",
+      en: "Five corn tortillas rolled around a chicken, pork or beef filling and fried until crispy. Served with the toppings and salsas you choose, plus a soda.",
+    },
+  "Tortillas de maíz bañadas en salsa roja, verde o ambas. Elige tu relleno y termina el plato con queso, crema, cebolla y cilantro a tu gusto.":
+    {
+      fr: "Tortillas de maïs nappées de sauce rouge, verte ou les deux. Choisis ta garniture et finis le plat avec fromage, crème, oignon et coriandre à ton goût.",
+      en: "Corn tortillas bathed in red sauce, green sauce or both. Choose your filling and finish the dish with cheese, cream, onion and cilantro to taste.",
+    },
+  "Totopos de maíz bañados en salsa roja o verde, o una combinación de las dos. Acompáñalos con la carne que prefieras y elige tus guarniciones.":
+    {
+      fr: "Totopos de maïs nappés de sauce rouge ou verte, ou d'une combinaison des deux. Accompagne-les de la viande que tu préfères et choisis tes garnitures.",
+      en: "Corn totopos bathed in red or green sauce, or a combination of both. Pair them with the meat you prefer and choose your toppings.",
+    },
+  "Tortillas de maíz rellenas de la carne que elijas y cubiertas con mole tradicional. Personaliza el queso, la crema, las salsas y las guarniciones.":
+    {
+      fr: "Tortillas de maïs garnies de la viande de ton choix et couvertes de mole traditionnel. Personnalise le fromage, la crème, les sauces et les garnitures.",
+      en: "Corn tortillas filled with the meat you choose and covered with traditional mole. Customize the cheese, cream, salsas and toppings.",
+    },
+  "Agua fresca de arroz con leche condensada y evaporada, perfumada con canela y vainilla.":
+    {
+      fr: "Eau fraîche de riz au lait condensé et évaporé, parfumée à la cannelle et à la vanille.",
+      en: "Rice agua fresca with condensed and evaporated milk, scented with cinnamon and vanilla.",
+    },
+  "Agua fresca preparada con flores de jamaica. Tiene un sabor floral y ligeramente ácido.":
+    {
+      fr: "Eau fraîche préparée avec des fleurs d'hibiscus. Son goût est floral et légèrement acidulé.",
+      en: "Agua fresca made with hibiscus flowers. It has a floral, slightly tart flavour.",
+    },
+  "Agua fresca de tamarindo que combina el dulzor de la bebida con la acidez característica de la fruta.":
+    {
+      fr: "Eau fraîche de tamarin qui combine la douceur de la boisson avec l'acidité caractéristique du fruit.",
+      en: "Tamarind agua fresca that combines the drink's sweetness with the fruit's characteristic tartness.",
+    },
+  "Refresco de cola clásico con gas.": {
+    fr: "Boisson gazeuse au cola classique.",
+    en: "Classic fizzy cola soda.",
+  },
+  "Refresco de cola sin azúcar, de la línea Coca-Cola Zero.": {
+    fr: "Boisson gazeuse au cola sans sucre, de la gamme Coca-Cola Zero.",
+    en: "Sugar-free cola soda, from the Coca-Cola Zero line.",
+  },
+  "Refresco de cola de la línea Diet Coke, con su característico sabor ligero.":
+    {
+      fr: "Boisson gazeuse au cola de la gamme Diet Coke, avec son goût léger caractéristique.",
+      en: "Cola soda from the Diet Coke line, with its characteristic light taste.",
+    },
+  "Refresco con gas sabor fresa.": {
+    fr: "Boisson gazeuse à la fraise.",
+    en: "Fizzy strawberry soda.",
+  },
+  "Refresco con gas sabor piña.": {
+    fr: "Boisson gazeuse à l'ananas.",
+    en: "Fizzy pineapple soda.",
+  },
+  "Refresco con gas sabor naranja.": {
+    fr: "Boisson gazeuse à l'orange.",
+    en: "Fizzy orange soda.",
+  },
+  "Refresco con gas sabor lima-limón.": {
+    fr: "Boisson gazeuse lime-citron.",
+    en: "Fizzy lemon-lime soda.",
+  },
+  "Ginger ale con gas y un suave sabor a jengibre.": {
+    fr: "Soda au gingembre pétillant, au goût de gingembre doux.",
+    en: "Fizzy ginger ale with a mild ginger flavour.",
+  },
+  "Té frío de la línea Fuze Tea.": {
+    fr: "Thé glacé de la gamme Fuze Tea.",
+    en: "Iced tea from the Fuze Tea line.",
+  },
+  "Arroz cocido lentamente en leche con canela y un toque de vainilla, hasta alcanzar una textura suave y cremosa.":
+    {
+      fr: "Riz cuit lentement dans le lait avec cannelle et une touche de vanille, jusqu'à une texture douce et crémeuse.",
+      en: "Rice slowly cooked in milk with cinnamon and a touch of vanilla, until smooth and creamy.",
+    },
+  "Postre frío mexicano de capas de galleta y crema de limón. La galleta se suaviza entre las capas y contrasta con la acidez del cítrico.":
+    {
+      fr: "Dessert froid mexicain de couches de biscuits et de crème au citron vert. Le biscuit ramollit entre les couches et contraste avec l'acidité de l'agrume.",
+      en: "Cold Mexican dessert of cookie and lime cream layers. The cookie softens between the layers and contrasts with the citrus tartness.",
+    },
+  "Postre de vainilla de textura suave y cremosa, bañado en caramelo dorado.":
+    {
+      fr: "Dessert à la vanille, à la texture douce et crémeuse, nappé de caramel doré.",
+      en: "Vanilla dessert with a smooth, creamy texture, bathed in golden caramel.",
+    },
+  "Sopa tradicional mexicana de granos de maíz pozolero en caldo de chiles rojos y especias. Elige puerco, pollo o mixto y acompáñalo con rábanos, orégano, tostadas y las demás guarniciones que prefieras.":
+    {
+      fr: "Soupe traditionnelle mexicaine de grains de maïs pozolero dans un bouillon de piments rouges et d'épices. Choisis porc, poulet ou mixte et accompagne-la de radis, origan, tostadas et des autres garnitures que tu préfères.",
+      en: "Traditional Mexican soup of pozole corn kernels in a broth of red chiles and spices. Choose pork, chicken or mixed and pair it with radishes, oregano, tostadas and the other toppings you prefer.",
+    },
+  "Una tortilla servida con el relleno que elijas. Entre las opciones están el pastor, de puerco marinado con chiles y especias, y el campechano, que combina steak y chorizo.":
+    {
+      fr: "Une tortilla servie avec la garniture de ton choix. Parmi les options : le pastor, du porc mariné aux piments et aux épices, et le campechano, qui combine steak et chorizo.",
+      en: "One tortilla served with the filling you choose. Options include pastor, pork marinated with chiles and spices, and campechano, which combines steak and chorizo.",
+    },
+  "Tres tacos con un refresco incluido. Puedes combinar carnes en la misma orden, desde pastor marinado hasta campechano de steak y chorizo, y elegir tus salsas y guarniciones.":
+    {
+      fr: "Trois tacos avec une boisson gazeuse incluse. Tu peux combiner les viandes dans la même commande, du pastor mariné au campechano de steak et chorizo, et choisir tes sauces et garnitures.",
+      en: "Three tacos with a soda included. You can mix meats in the same order, from marinated pastor to steak-and-chorizo campechano, and choose your salsas and toppings.",
+    },
+  "Seis tacos con un refresco incluido. Puedes combinar carnes en la misma orden, desde pastor marinado hasta campechano de steak y chorizo, y elegir tus salsas y guarniciones.":
+    {
+      fr: "Six tacos avec une boisson gazeuse incluse. Tu peux combiner les viandes dans la même commande, du pastor mariné au campechano de steak et chorizo, et choisir tes sauces et garnitures.",
+      en: "Six tacos with a soda included. You can mix meats in the same order, from marinated pastor to steak-and-chorizo campechano, and choose your salsas and toppings.",
+    },
+};
+
+// ---------- Etiquetas de las líneas del pedido ----------
+
+// Traduce una porción de tacos/antojitos («3 de Pastor») o el nombre
+// compuesto de flautas/quesabirrias («5 flautas de pollo + bebida»).
+function dishLabel(lang: Lang, label: string): string {
+  if (lang === "es") return label;
+  const exact = MENU_TEXT[label];
+  if (exact) return exact[lang];
+  const portion = label.match(/^(\d+) de (.+)$/);
+  if (portion) {
+    return lang === "fr"
+      ? `${portion[1]} × ${menuText(lang, portion[2] ?? "")}`
+      : `${portion[1]} × ${menuText(lang, portion[2] ?? "")}`;
+  }
+  const combo = label.match(/^5 (flautas|quesabirrias) de (\w+) \+ bebida$/);
+  if (combo) {
+    const meat = menuText(lang, combo[2] ?? "");
+    return lang === "fr"
+      ? `5 ${combo[1]} (${meat.toLowerCase()}) + boisson`
+      : `5 ${combo[1]} (${meat.toLowerCase()}) + drink`;
+  }
+  return label;
+}
+
+// Traduce la etiqueta completa que guarda el servidor en la línea
+// («Tacos · 3 de Pastor · Salsas: Verde jalapeño · Lata: Coca-Cola»)
+// separando por « · » y traduciendo cada parte: el platillo, los
+// campos («Salsas:», «Guarniciones:», «Lata:», «Extra:») y los
+// valores (opciones, carnes, porciones «N de X»).
+export function translateLabelText(lang: Lang, label: string): string {
+  if (lang === "es") return label;
+  const parts = label.split(" · ").map((part, index) => {
+    if (index === 0) return dishLabel(lang, part);
+    const field = part.match(/^(Salsas|Guarniciones|Lata|Extra): (.+)$/);
+    if (field) {
+      const fieldName =
+        field[1] === "Lata"
+          ? lang === "fr"
+            ? "Canette"
+            : "Can"
+          : field[1] === "Extra"
+            ? "Extra"
+            : menuText(lang, field[1] ?? "");
+      const value = (field[2] ?? "")
+        .split(", ")
+        .map((token) => {
+          const portion = token.match(/^(\d+) de (.+)$/);
+          if (portion) {
+            return `${portion[1]} × ${menuText(lang, portion[2] ?? "")}`;
+          }
+          return menuText(lang, token);
+        })
+        .join(", ");
+      return `${fieldName}: ${value}`;
+    }
+    return menuText(lang, part);
+  });
+  return parts.join(" · ");
+}
+
+// Traduce una parte ya separada de la comanda (ticketLine): el
+// platillo, los nombres de campo y sus valores.
+export function translateTicketPart(
+  lang: Lang,
+  kind: "dish" | "field" | "value",
+  text: string,
+): string {
+  if (lang === "es") return text;
+  if (kind === "dish") return dishLabel(lang, text);
+  if (kind === "field") return menuText(lang, text);
+  return text
+    .split(", ")
+    .map((token) => {
+      const portion = token.match(/^(\d+) de (.+)$/);
+      if (portion) return `${portion[1]} × ${menuText(lang, portion[2] ?? "")}`;
+      return menuText(lang, token);
+    })
+    .join(", ");
+}
+
+// ---------- Días, etapas, problemas y entrega ----------
+
+export const DAY_NAMES_I18N: Record<Lang, string[]> = {
+  es: ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"],
+  fr: ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"],
+  en: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+};
+
+export const MONTH_NAMES_I18N: Record<Lang, string[]> = {
+  es: [
+    "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+  ],
+  fr: [
+    "janvier", "février", "mars", "avril", "mai", "juin",
+    "juillet", "août", "septembre", "octobre", "novembre", "décembre",
+  ],
+  en: [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ],
+};
+
+export const WEEKDAY_NAMES_I18N: Record<Lang, string[]> = {
+  es: [
+    "domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado",
+  ],
+  fr: [
+    "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi",
+  ],
+  en: [
+    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+  ],
+};
+
+// «martes 4 de noviembre de 2026» en el idioma elegido, a partir de
+// una fecha "YYYY-MM-DD" de Montréal (para los reportes).
+export function longDate(lang: Lang, dateStr: string): string {
+  const parts = dateStr.split("-").map(Number);
+  const year = parts[0] ?? 0;
+  const month = parts[1] ?? 1;
+  const day = parts[2] ?? 1;
+  const weekday =
+    WEEKDAY_NAMES_I18N[lang][
+      new Date(Date.UTC(year, month - 1, day)).getUTCDay()
+    ] ?? "";
+  const monthName = MONTH_NAMES_I18N[lang][month - 1] ?? "";
+  if (lang === "fr") return `${weekday} ${day} ${monthName} ${year}`;
+  if (lang === "en") return `${weekday}, ${monthName} ${day}, ${year}`;
+  return `${weekday} ${day} de ${monthName} de ${year}`;
+}
+
+export const TRACKING_STAGES_I18N: Record<Lang, { title: string; note: string }[]> = {
+  es: [
+    {
+      title: "Recibido",
+      note: "El restaurante recibió tu pedido y lo está revisando.",
+    },
+    {
+      title: "En preparación",
+      note: "Ya estamos preparando tu pedido en la cocina.",
+    },
+    { title: "Listo para recoger", note: "Tu pedido está listo. ¡Buen provecho!" },
+    {
+      title: "Recogido",
+      note: "Ya recogiste tu pedido en el restaurante. ¡Buen provecho!",
+    },
+  ],
+  fr: [
+    {
+      title: "Reçue",
+      note: "Le restaurant a reçu ta commande et la vérifie.",
+    },
+    {
+      title: "En préparation",
+      note: "On prépare déjà ta commande en cuisine.",
+    },
+    { title: "Prête à récupérer", note: "Ta commande est prête. Bon appétit !" },
+    {
+      title: "Récupérée",
+      note: "Tu as récupéré ta commande au restaurant. Bon appétit !",
+    },
+  ],
+  en: [
+    {
+      title: "Received",
+      note: "The restaurant received your order and is reviewing it.",
+    },
+    {
+      title: "Being prepared",
+      note: "We're already preparing your order in the kitchen.",
+    },
+    { title: "Ready for pickup", note: "Your order is ready. Enjoy!" },
+    {
+      title: "Picked up",
+      note: "You picked up your order at the restaurant. Enjoy!",
+    },
+  ],
+};
+
+// Los mismos códigos de problema del catálogo (FEEDBACK_ISSUES),
+// con su etiqueta en cada idioma.
+export const FEEDBACK_ISSUES_I18N: Record<
+  Lang,
+  { code: string; label: string }[]
+> = {
+  es: [
+    { code: "falto-articulo", label: "Faltó un artículo" },
+    { code: "pedido-equivocado", label: "Llegó un pedido equivocado" },
+    { code: "comida-fria", label: "La comida llegó fría" },
+    { code: "llego-tarde", label: "Llegó tarde" },
+    { code: "danado", label: "Llegó dañado o derramado" },
+    { code: "sabor", label: "El sabor no fue el esperado" },
+    { code: "repartidor", label: "Problema con el repartidor" },
+    { code: "otro", label: "Otro problema" },
+  ],
+  fr: [
+    { code: "falto-articulo", label: "Il manquait un article" },
+    { code: "pedido-equivocado", label: "Mauvaise commande reçue" },
+    { code: "comida-fria", label: "La nourriture est arrivée froide" },
+    { code: "llego-tarde", label: "Arrivée en retard" },
+    { code: "danado", label: "Arrivé endommagé ou renversé" },
+    { code: "sabor", label: "Le goût n'était pas celui attendu" },
+    { code: "repartidor", label: "Problème avec le livreur" },
+    { code: "otro", label: "Autre problème" },
+  ],
+  en: [
+    { code: "falto-articulo", label: "An item was missing" },
+    { code: "pedido-equivocado", label: "I got the wrong order" },
+    { code: "comida-fria", label: "The food arrived cold" },
+    { code: "llego-tarde", label: "It arrived late" },
+    { code: "danado", label: "It arrived damaged or spilled" },
+    { code: "sabor", label: "The taste wasn't as expected" },
+    { code: "repartidor", label: "Problem with the courier" },
+    { code: "otro", label: "Another problem" },
+  ],
+};
+
+export function feedbackIssueLabel(lang: Lang, code: string): string {
+  return (
+    FEEDBACK_ISSUES_I18N[lang].find((issue) => issue.code === code)?.label ??
+    FEEDBACK_ISSUES_I18N.es.find((issue) => issue.code === code)?.label ??
+    code
+  );
+}
+
+export const FEEDBACK_RATING_LABELS_I18N: Record<Lang, string[]> = {
+  es: ["", "Muy mal", "Mal", "Regular", "Bien", "Excelente"],
+  fr: ["", "Très mauvais", "Mauvais", "Moyen", "Bien", "Excellent"],
+  en: ["", "Very bad", "Bad", "Okay", "Good", "Excellent"],
+};
+
+// Las opciones de la tarjeta de ayuda «¿Problemas con tu pedido?»
+// (los mismos códigos de COMPLAINT_ISSUES y COMPLAINT_WISHES del
+// catálogo), con su etiqueta en cada idioma: qué pasó y qué pide el
+// cliente para resolverlo.
+export const COMPLAINT_ISSUES_I18N: Record<
+  Lang,
+  { code: string; label: string }[]
+> = {
+  es: [
+    { code: "cocina", label: "La comida no llegó bien" },
+    { code: "falto", label: "Me faltó algo del pedido" },
+    { code: "repartidor", label: "El repartidor no entregó lo indicado" },
+    { code: "otro", label: "Otro problema" },
+  ],
+  fr: [
+    { code: "cocina", label: "La nourriture n'est pas bien arrivée" },
+    { code: "falto", label: "Il manquait quelque chose dans ma commande" },
+    {
+      code: "repartidor",
+      label: "Le livreur n'a pas livré ce qui était indiqué",
+    },
+    { code: "otro", label: "Autre problème" },
+  ],
+  en: [
+    { code: "cocina", label: "The food didn't arrive well" },
+    { code: "falto", label: "Something was missing from my order" },
+    {
+      code: "repartidor",
+      label: "The courier didn't deliver what was indicated",
+    },
+    { code: "otro", label: "Another problem" },
+  ],
+};
+
+export function complaintIssueLabel(lang: Lang, code: string): string {
+  return (
+    COMPLAINT_ISSUES_I18N[lang].find((issue) => issue.code === code)?.label ??
+    COMPLAINT_ISSUES_I18N.es.find((issue) => issue.code === code)?.label ??
+    code
+  );
+}
+
+export const COMPLAINT_WISHES_I18N: Record<
+  Lang,
+  { code: string; label: string }[]
+> = {
+  es: [
+    { code: "reembolso", label: "Un reembolso" },
+    { code: "credito", label: "Un crédito para otra compra" },
+    { code: "reenvio", label: "Que me envíen lo que faltó" },
+  ],
+  fr: [
+    { code: "reembolso", label: "Un remboursement" },
+    { code: "credito", label: "Un crédit pour un autre achat" },
+    { code: "reenvio", label: "Qu'on m'envoie ce qui manquait" },
+  ],
+  en: [
+    { code: "reembolso", label: "A refund" },
+    { code: "credito", label: "A credit toward another purchase" },
+    { code: "reenvio", label: "Send me what was missing" },
+  ],
+};
+
+export function complaintWishLabel(lang: Lang, code: string): string {
+  return (
+    COMPLAINT_WISHES_I18N[lang].find((wish) => wish.code === code)?.label ??
+    COMPLAINT_WISHES_I18N.es.find((wish) => wish.code === code)?.label ??
+    code
+  );
+}
+
+export const HANDOFF_LABELS_I18N: Record<Lang, Record<string, string>> = {
+  es: {
+    puerta: "Dejar en la puerta",
+    persona: "Entregar en persona",
+  },
+  fr: {
+    puerta: "Laisser à la porte",
+    persona: "Remettre en personne",
+  },
+  en: {
+    puerta: "Leave at the door",
+    persona: "Hand it to me",
+  },
+};
+
+// ---------- Promociones ----------
+
+// Nombres de platillos entre comillas para textos cortos:
+// «"Tacos"», «"Tacos" y "Flan"», «"Tacos", "Flan" y 2 platillos más»,
+// con la conjunción y las comillas del idioma elegido.
+export function dishNamesTextI18n(lang: Lang, names: string[]): string {
+  const localized = names.map((name) => menuText(lang, name));
+  const quoted = localized.map((name) =>
+    lang === "en" ? `“${name}”` : `«${name}»`,
+  );
+  if (quoted.length === 0) return "";
+  if (quoted.length === 1) return quoted[0] ?? "";
+  const andWord = lang === "fr" ? " et " : lang === "en" ? " and " : " y ";
+  if (quoted.length === 2) return quoted[0] + andWord + quoted[1];
+  if (quoted.length === 3) {
+    return quoted[0] + ", " + quoted[1] + andWord + quoted[2];
+  }
+  const more =
+    lang === "fr"
+      ? `${names.length - 2} plats de plus`
+      : lang === "en"
+        ? `${names.length - 2} more dishes`
+        : `${names.length - 2} platillos más`;
+  return (quoted[0] ?? "") + ", " + (quoted[1] ?? "") + andWord + more;
+}
+
+// La descripción de una promoción en el idioma elegido: reproduce el
+// texto español histórico («25% de descuento en «"Tacos"» · en
+// pedidos desde $20.00») y lo traduce para francés e inglés.
+// `money` formatea centavos (lo pasa el servidor, que ya lo hace).
+export function promotionDescription(
+  lang: Lang,
+  promo: {
+    kind: string;
+    percent: number;
+    buyQty: number;
+    getQty: number;
+    minSubtotal: number;
+  },
+  itemName: string | null,
+  scopedNames: string[],
+  money: (cents: number) => string,
+): string {
+  let base: string;
+  if (promo.kind === "percent") {
+    base =
+      scopedNames.length > 0
+        ? translate(lang, "{percent}% de descuento en {dishes}", {
+            percent: promo.percent,
+            dishes: dishNamesTextI18n(lang, scopedNames),
+          })
+        : translate(lang, "{percent}% de descuento en todo tu pedido", {
+            percent: promo.percent,
+          });
+  } else {
+    const name = itemName
+      ? menuText(lang, itemName)
+      : translate(lang, "un platillo");
+    const quoted = lang === "en" ? `“${name}”` : `«${name}»`;
+    base = translate(
+      lang,
+      "Compra {buy} y llévate {get} gratis en {dish}",
+      { buy: promo.buyQty, get: promo.getQty, dish: quoted },
+    );
+  }
+  return promo.minSubtotal > 0
+    ? base +
+        translate(lang, " · en pedidos desde {min}", {
+          min: money(promo.minSubtotal),
+        })
+    : base;
+}
+
+// ---------- SMS al cliente (Twilio) ----------
+
+export type SmsEvent =
+  | "recibido"
+  | "preparacion"
+  | "listo"
+  | "en-camino"
+  | "llego"
+  | "entregado";
+
+// El texto del SMS de cada momento del pedido, en el idioma que el
+// cliente eligió al pedir. En español reproduce palabra por palabra
+// los mensajes que ya salían; en francés e inglés dice lo mismo.
+export interface SmsBodyData {
+  id: number;
+  firstName: string;
+  branch: string;
+  total: string;
+  pickupTime: string | null;
+  isDelivery: boolean;
+  courierName: string | null;
+  address: string | null;
+}
+
+export function smsBodyForLang(
+  lang: Lang,
+  event: SmsEvent,
+  data: SmsBodyData,
+): string {
+  const home =
+    data.address ??
+    (lang === "fr" ? "chez toi" : lang === "en" ? "your home" : "tu domicilio");
+  switch (lang) {
+    case "fr":
+      switch (event) {
+        case "recibido":
+          return data.isDelivery
+            ? `El Mariachi : Bonjour ${data.firstName}, on a reçu ta commande #${data.id} pour livraison. Total : ${data.total}.` +
+                (data.pickupTime
+                  ? ` Ton heure de livraison : ${data.pickupTime}.`
+                  : "") +
+                " On te préviendra par SMS quand elle sera en route."
+            : `El Mariachi : Bonjour ${data.firstName}, on a reçu ta commande #${data.id} à ${data.branch}. Total : ${data.total}.` +
+                (data.pickupTime
+                  ? ` Ton heure de récupération : ${data.pickupTime}.`
+                  : "") +
+                " On te préviendra par SMS quand elle sera prête à récupérer.";
+        case "preparacion":
+          return `El Mariachi : Ta commande #${data.id} est déjà en préparation à ${data.branch}.`;
+        case "listo":
+          return data.isDelivery
+            ? `El Mariachi : Ta commande #${data.id} est prête et attend le livreur. On te préviendra quand elle sera en route vers chez toi.`
+            : `El Mariachi : Ta commande #${data.id} est prête à récupérer à ${data.branch} ! On t'attend.`;
+        case "en-camino":
+          return (
+            `El Mariachi : Ta commande #${data.id} est en route` +
+            (data.courierName ? ` avec ${data.courierName}` : "") +
+            `. Direction : ${home}.`
+          );
+        case "llego":
+          return `El Mariachi : Ton livreur est arrivé chez toi avec la commande #${data.id}. Viens la recevoir, s'il te plaît.`;
+        case "entregado":
+          return `El Mariachi : Ta commande #${data.id} a été livrée. Bon appétit et merci d'avoir commandé chez Pozoleria El Mariachi !`;
+      }
+      break;
+    case "en":
+      switch (event) {
+        case "recibido":
+          return data.isDelivery
+            ? `El Mariachi: Hi ${data.firstName}, we received your delivery order #${data.id}. Total: ${data.total}.` +
+                (data.pickupTime
+                  ? ` Your delivery time: ${data.pickupTime}.`
+                  : "") +
+                " We'll text you when it's on its way."
+            : `El Mariachi: Hi ${data.firstName}, we received your order #${data.id} at ${data.branch}. Total: ${data.total}.` +
+                (data.pickupTime
+                  ? ` Your pickup time: ${data.pickupTime}.`
+                  : "") +
+                " We'll text you when it's ready for pickup.";
+        case "preparacion":
+          return `El Mariachi: Your order #${data.id} is now being prepared at ${data.branch}.`;
+        case "listo":
+          return data.isDelivery
+            ? `El Mariachi: Your order #${data.id} is ready and waiting for the courier. We'll let you know when it's on its way to your home.`
+            : `El Mariachi: Your order #${data.id} is ready for pickup at ${data.branch}! See you soon.`;
+        case "en-camino":
+          return (
+            `El Mariachi: Your order #${data.id} is on its way` +
+            (data.courierName ? ` with ${data.courierName}` : "") +
+            `. Heading to ${home}.`
+          );
+        case "llego":
+          return `El Mariachi: Your courier has arrived at your home with order #${data.id}. Please come out to meet them.`;
+        case "entregado":
+          return `El Mariachi: Your order #${data.id} was delivered. Enjoy, and thanks for ordering from Pozoleria El Mariachi!`;
+      }
+      break;
+    default:
+      switch (event) {
+        case "recibido":
+          return data.isDelivery
+            ? "El Mariachi: Hola " +
+                data.firstName +
+                ", recibimos tu pedido #" +
+                data.id +
+                " de entrega a domicilio. Total: " +
+                data.total +
+                "." +
+                (data.pickupTime
+                  ? " Tu hora de entrega: " + data.pickupTime + "."
+                  : "") +
+                " Te avisaremos por SMS cuando vaya en camino."
+            : "El Mariachi: Hola " +
+                data.firstName +
+                ", recibimos tu pedido #" +
+                data.id +
+                " en " +
+                data.branch +
+                ". Total: " +
+                data.total +
+                "." +
+                (data.pickupTime
+                  ? " Tu hora de recogida: " + data.pickupTime + "."
+                  : "") +
+                " Te avisaremos por SMS cuando esté listo para recoger.";
+        case "preparacion":
+          return (
+            "El Mariachi: Tu pedido #" +
+            data.id +
+            " ya está en preparación en " +
+            data.branch +
+            "."
+          );
+        case "listo":
+          return data.isDelivery
+            ? "El Mariachi: Tu pedido #" +
+                data.id +
+                " ya está listo y espera al repartidor. Te avisaremos cuando vaya en camino a tu domicilio."
+            : "El Mariachi: ¡Tu pedido #" +
+                data.id +
+                " está listo para recoger en " +
+                data.branch +
+                "! Te esperamos.";
+        case "en-camino":
+          return (
+            "El Mariachi: Tu pedido #" +
+            data.id +
+            " va en camino" +
+            (data.courierName ? " con " + data.courierName : "") +
+            ". Va para " +
+            home +
+            "."
+          );
+        case "llego":
+          return (
+            "El Mariachi: Tu repartidor ya llegó a tu domicilio con el pedido #" +
+            data.id +
+            ". Por favor sal a recibirlo."
+          );
+        case "entregado":
+          return (
+            "El Mariachi: Tu pedido #" +
+            data.id +
+            " fue entregado. ¡Buen provecho y gracias por pedir en Pozoleria El Mariachi!"
+          );
+      }
+  }
+  return "";
+}
+
+export function testSmsBody(lang: Lang): string {
+  return translate(
+    lang,
+    "El Mariachi: este es un mensaje de prueba de Pozoleria El Mariachi. Si te llegó, los avisos automáticos de pedidos por SMS ya funcionan.",
+  );
+}
+
+// Mensajes del servidor que el cliente puede ver (errores del flujo
+// de pedido): se traducen por coincidencia exacta o por patrón.
+export function translateServerMessage(lang: Lang, message: string): string {
+  if (lang === "es") return message;
+  const optionMatch = message.match(
+    /^La opción «(.+)» no está disponible en esta sucursal\. Elige otra opción\.$/,
+  );
+  if (optionMatch) {
+    return translate(
+      lang,
+      "La opción «{option}» no está disponible en esta sucursal. Elige otra opción.",
+      { option: menuText(lang, optionMatch[1] ?? "") },
+    );
+  }
+  const couponPatterns: [RegExp, string, string[]][] = [
+    [
+      /^El cupón «(.+)» no existe\. Revisa el código e inténtalo de nuevo\.$/,
+      "El cupón «{code}» no existe. Revisa el código e inténtalo de nuevo.",
+      ["code"],
+    ],
+    [
+      /^El cupón «(.+)» no está activo ahora\.$/,
+      "El cupón «{code}» no está activo ahora.",
+      ["code"],
+    ],
+    [/^El cupón «(.+)» ya venció\.$/, "El cupón «{code}» ya venció.", ["code"]],
+    [
+      /^El cupón «(.+)» aplica en pedidos desde (.+) y tu subtotal es (.+)\.$/,
+      "El cupón «{code}» aplica en pedidos desde {min} y tu subtotal es {subtotal}.",
+      ["code", "min", "subtotal"],
+    ],
+    [
+      /^El cupón «(.+)» todavía no empieza: estará vigente desde el (.+)\.$/,
+      "El cupón «{code}» todavía no empieza: estará vigente desde el {date}.",
+      ["code", "date"],
+    ],
+    [
+      /^Cupón aplicado: (.+)\.$/,
+      "Cupón aplicado: {description}.",
+      ["description"],
+    ],
+  ];
+  for (const [pattern, key, names] of couponPatterns) {
+    const match = message.match(pattern);
+    if (match) {
+      const vars: Record<string, string> = {};
+      names.forEach((name, index) => {
+        vars[name] = match[index + 1] ?? "";
+      });
+      return translate(lang, key, vars);
+    }
+  }
+  return translate(lang, message);
+}
+
+// ---------- Textos de interfaz ----------
+// Clave = texto en español tal como aparece en el código (con
+// marcadores {nombre} donde el texto lleva valores). En español se
+// devuelve la clave misma; por eso no hace falta columna "es".
+
+export const STRINGS: Record<string, Pair> = {
+  // Generales / encabezado / navegación
+  "Idioma": { fr: "Langue", en: "Language" },
+  "Elige tu sucursal": { fr: "Choisis ta succursale", en: "Choose your branch" },
+  "Abierta": { fr: "Ouverte", en: "Open" },
+  "Cerrada": { fr: "Fermée", en: "Closed" },
+  "Abierta 24 horas": { fr: "Ouverte 24 heures", en: "Open 24 hours" },
+  "Cerrada por el momento": {
+    fr: "Fermée pour le moment",
+    en: "Closed for now",
+  },
+  "Abre a las {time}": { fr: "Ouvre à {time}", en: "Opens at {time}" },
+  "Cerró a las {time}": { fr: "A fermé à {time}", en: "Closed at {time}" },
+  "Inicio": { fr: "Accueil", en: "Home" },
+  "Pedidos": { fr: "Commandes", en: "Orders" },
+  "Cocina": { fr: "Cuisine", en: "Kitchen" },
+  "Portal": { fr: "Portail", en: "Portal" },
+  "Repartidor": { fr: "Livreur", en: "Courier" },
+  "Perfil": { fr: "Profil", en: "Profile" },
+  "Ir a tu perfil": { fr: "Aller à ton profil", en: "Go to your profile" },
+  // Perfil del cliente y su billetera
+  "Tu perfil": { fr: "Ton profil", en: "Your profile" },
+  "Favoritos": { fr: "Favoris", en: "Favorites" },
+  "Billetera": { fr: "Portefeuille", en: "Wallet" },
+  "Tus datos": { fr: "Tes coordonnées", en: "Your details" },
+  "Así te llenamos tus pedidos solos: ya no escribes tu nombre y tu teléfono en cada compra.": {
+    fr: "Comme ça, tes commandes se remplissent toutes seules : tu n'as plus à écrire ton nom et ton téléphone à chaque achat.",
+    en: "This is how we fill in your orders for you: you no longer type your name and phone on every purchase.",
+  },
+  "Nombre": { fr: "Nom", en: "Name" },
+  "Teléfono": { fr: "Téléphone", en: "Phone" },
+  "Correo electrónico (opcional)": {
+    fr: "Courriel (optionnel)",
+    en: "Email (optional)",
+  },
+  "Guardar mis datos": {
+    fr: "Enregistrer mes coordonnées",
+    en: "Save my details",
+  },
+  "Datos guardados. Tus próximos pedidos se llenan solos.": {
+    fr: "Coordonnées enregistrées. Tes prochaines commandes se rempliront toutes seules.",
+    en: "Details saved. Your next orders will be filled in for you.",
+  },
+  "No se pudieron guardar tus datos. Inténtalo de nuevo.": {
+    fr: "Impossible d'enregistrer tes coordonnées. Réessaie.",
+    en: "Couldn't save your details. Try again.",
+  },
+  "Tarjetas guardadas": {
+    fr: "Cartes enregistrées",
+    en: "Saved cards",
+  },
+  "Paga sin volver a escribir tu tarjeta: eliges tu tarjeta guardada al pagar y tu pedido entra pagado, sin salir de la app.": {
+    fr: "Paie sans réécrire ta carte : tu choisis ta carte enregistrée au paiement et ta commande entre déjà payée, sans quitter l'app.",
+    en: "Pay without re-typing your card: pick your saved card at checkout and your order goes in already paid, without leaving the app.",
+  },
+  "Agregar tarjeta": { fr: "Ajouter une carte", en: "Add a card" },
+  "Ir a guardar mi tarjeta en Stripe": {
+    fr: "Aller enregistrer ma carte sur Stripe",
+    en: "Go save my card on Stripe",
+  },
+  "Escribes tu tarjeta en la página segura de Stripe; al terminar, vuelve aquí y tu tarjeta aparece en tu billetera. La app nunca ve ni guarda el número completo.": {
+    fr: "Tu écris ta carte sur la page sécurisée de Stripe; quand tu as fini, reviens ici et ta carte apparaîtra dans ton portefeuille. L'app ne voit ni ne garde jamais le numéro complet.",
+    en: "You enter your card on Stripe's secure page; when you're done, come back here and your card will show in your wallet. The app never sees or stores the full number.",
+  },
+  "Modo de prueba: usa la tarjeta 4242 4242 4242 4242, cualquier fecha futura y cualquier CVC; ningún cargo es real.": {
+    fr: "Mode test : utilise la carte 4242 4242 4242 4242, n'importe quelle date future et n'importe quel CVC; aucun frais n'est réel.",
+    en: "Test mode: use card 4242 4242 4242 4242, any future date and any CVC; no charge is real.",
+  },
+  "Todavía no tienes tarjetas guardadas. Agrega una y paga tus próximos pedidos sin escribirla cada vez.": {
+    fr: "Tu n'as pas encore de carte enregistrée. Ajoutes-en une et paie tes prochaines commandes sans la réécrire chaque fois.",
+    en: "You don't have any saved cards yet. Add one and pay for your next orders without typing it every time.",
+  },
+  "Predeterminada": { fr: "Par défaut", en: "Default" },
+  "Hacer predeterminada": {
+    fr: "Définir par défaut",
+    en: "Set as default",
+  },
+  "Quitar tarjeta": { fr: "Retirer la carte", en: "Remove card" },
+  "¿Quitar tu tarjeta {brand} •••• {last4}? Ya no podrás pagar con ella.": {
+    fr: "Retirer ta carte {brand} •••• {last4}? Tu ne pourras plus payer avec.",
+    en: "Remove your {brand} •••• {last4} card? You won't be able to pay with it anymore.",
+  },
+  "Vence {month}/{year}": {
+    fr: "Expire {month}/{year}",
+    en: "Expires {month}/{year}",
+  },
+  "Tarjeta": { fr: "Carte", en: "Card" },
+  "La billetera se activa cuando el restaurante conecte su cuenta de Stripe.": {
+    fr: "Le portefeuille s'active quand le restaurant connectera son compte Stripe.",
+    en: "The wallet turns on when the restaurant connects its Stripe account.",
+  },
+  "Otros modos de pago": {
+    fr: "Autres moyens de paiement",
+    en: "Other payment methods",
+  },
+  "En la página de pago de Stripe también puedes pagar con Apple Pay o Google Pay si tu teléfono los tiene. Al recoger, también puedes pagar en caja con efectivo o tarjeta.": {
+    fr: "Sur la page de paiement de Stripe, tu peux aussi payer avec Apple Pay ou Google Pay si ton téléphone les a. À la cueillette, tu peux aussi payer à la caisse en espèces ou par carte.",
+    en: "On Stripe's payment page you can also pay with Apple Pay or Google Pay if your phone has them. At pickup, you can also pay at the counter with cash or card.",
+  },
+  "Todavía no guardas ningún platillo. Toca el corazón de un platillo que te encante y queda guardado aquí.": {
+    fr: "Tu n'as encore enregistré aucun plat. Touche le cœur d'un plat que tu adores et il restera ici.",
+    en: "You haven't saved any dishes yet. Tap the heart on a dish you love and it will be saved here.",
+  },
+  "Historial de pedidos": {
+    fr: "Historique des commandes",
+    en: "Order history",
+  },
+  "Todavía no tienes pedidos en este dispositivo.": {
+    fr: "Tu n'as pas encore de commandes sur cet appareil.",
+    en: "You don't have any orders on this device yet.",
+  },
+  "Ver todos mis pedidos": {
+    fr: "Voir toutes mes commandes",
+    en: "See all my orders",
+  },
+  "Administrar direcciones": {
+    fr: "Gérer les adresses",
+    en: "Manage addresses",
+  },
+  "Sin direcciones guardadas todavía. Fija tu ubicación desde Inicio y queda guardada aquí.": {
+    fr: "Aucune adresse enregistrée pour l'instant. Définis ton emplacement depuis l'accueil et il restera ici.",
+    en: "No saved addresses yet. Set your location from Home and it will be saved here.",
+  },
+  "Configuración": { fr: "Réglages", en: "Settings" },
+  "Tu perfil, tus favoritos y tu historial viven en este dispositivo; tus tarjetas las guarda Stripe de forma segura.": {
+    fr: "Ton profil, tes favoris et ton historique vivent sur cet appareil; tes cartes sont gardées par Stripe en toute sécurité.",
+    en: "Your profile, favorites and history live on this device; your cards are stored securely by Stripe.",
+  },
+  "Tarjeta guardada": { fr: "Carte enregistrée", en: "Saved card" },
+  "Otra tarjeta": { fr: "Autre carte", en: "Another card" },
+  "Pagar con {brand} •••• {last4}": {
+    fr: "Payer avec {brand} •••• {last4}",
+    en: "Pay with {brand} •••• {last4}",
+  },
+  "Cobrando tu tarjeta…": {
+    fr: "Paiement de ta carte…",
+    en: "Charging your card…",
+  },
+  "Al enviar, cobramos tu tarjeta guardada y tu pedido entra pagado, sin salir de la app. Si tu banco pide confirmación, te mostramos su enlace.": {
+    fr: "En envoyant, on débite ta carte enregistrée et ta commande entre déjà payée, sans quitter l'app. Si ta banque demande une confirmation, on te montre son lien.",
+    en: "When you send, we charge your saved card and your order goes in already paid, without leaving the app. If your bank asks for confirmation, we'll show you its link.",
+  },
+  "Tu tarjeta queda guardada en tu billetera para pagar más rápido la próxima vez.": {
+    fr: "Ta carte reste dans ton portefeuille pour payer plus vite la prochaine fois.",
+    en: "Your card is saved in your wallet so you can pay faster next time.",
+  },
+  "Tu banco pide confirmar el pago": {
+    fr: "Ta banque demande de confirmer le paiement",
+    en: "Your bank asks to confirm the payment",
+  },
+  "Tu pedido ya entró. Tu banco quiere confirmar que eres tú: toca el botón para ir a su página segura y confirmar; al terminar, vuelve aquí y tu pedido se marca como pagado solo.": {
+    fr: "Ta commande est entrée. Ta banque veut confirmer que c'est bien toi : touche le bouton pour aller sur sa page sécurisée et confirmer; quand tu as fini, reviens ici et ta commande sera marquée payée toute seule.",
+    en: "Your order is in. Your bank wants to confirm it's you: tap the button to go to its secure page and confirm; when you're done, come back here and your order will be marked as paid on its own.",
+  },
+  "Ir a confirmar con mi banco": {
+    fr: "Aller confirmer avec ma banque",
+    en: "Go confirm with my bank",
+  },
+  "Confirmar después · Ver mi pedido": {
+    fr: "Confirmer plus tard · Voir ma commande",
+    en: "Confirm later · See my order",
+  },
+  "Si no completas la confirmación, tu pedido no queda pagado: en recogida puedes pagar al recoger, y en entrega tendrás que pedir de nuevo con otra forma de pago.": {
+    fr: "Si tu ne termines pas la confirmation, ta commande n'est pas payée : à la cueillette, tu peux payer en la ramassant, et en livraison il faudra recommander avec un autre moyen de paiement.",
+    en: "If you don't finish the confirmation, your order isn't paid: at pickup you can pay when you pick it up, and for delivery you'll need to order again with another payment method.",
+  },
+  // Errores del servidor de la billetera (translateServerMessage)
+  "El pago en línea todavía no está activo en el restaurante.": {
+    fr: "Le paiement en ligne n'est pas encore actif au restaurant.",
+    en: "Online payment isn't active at the restaurant yet.",
+  },
+  "No se pudo crear tu perfil.": {
+    fr: "Impossible de créer ton profil.",
+    en: "Couldn't create your profile.",
+  },
+  "Escribe un correo válido.": {
+    fr: "Écris un courriel valide.",
+    en: "Enter a valid email.",
+  },
+  "Este dispositivo todavía no tiene billetera.": {
+    fr: "Cet appareil n'a pas encore de portefeuille.",
+    en: "This device doesn't have a wallet yet.",
+  },
+  "Esa tarjeta no está en tu billetera.": {
+    fr: "Cette carte n'est pas dans ton portefeuille.",
+    en: "That card isn't in your wallet.",
+  },
+  "No encontramos tu billetera en este dispositivo. Revisa tus tarjetas en tu perfil.": {
+    fr: "On n'a pas trouvé ton portefeuille sur cet appareil. Vérifie tes cartes dans ton profil.",
+    en: "We couldn't find your wallet on this device. Check your cards in your profile.",
+  },
+  "Esa tarjeta ya no está en tu billetera. Elige otra forma de pago.": {
+    fr: "Cette carte n'est plus dans ton portefeuille. Choisis un autre moyen de paiement.",
+    en: "That card is no longer in your wallet. Choose another payment method.",
+  },
+  "No se pudo preparar tu billetera en Stripe.": {
+    fr: "Impossible de préparer ton portefeuille sur Stripe.",
+    en: "Couldn't get your wallet ready on Stripe.",
+  },
+  "Tu tarjeta fue rechazada o el banco no aceptó el cobro. No se hizo ningún cargo: elige otra tarjeta o paga con una tarjeta nueva.": {
+    fr: "Ta carte a été refusée ou la banque n'a pas accepté le paiement. Aucuns frais n'ont été prélevés : choisis une autre carte ou paie avec une nouvelle carte.",
+    en: "Your card was declined or the bank didn't accept the charge. Nothing was charged: pick another card or pay with a new card.",
+  },
+  "Pedido El Mariachi #{key}": {
+    fr: "Commande El Mariachi #{key}",
+    en: "El Mariachi order #{key}",
+  },
+  "Carrito": { fr: "Panier", en: "Cart" },
+  "Ver carrito": { fr: "Voir le panier", en: "View cart" },
+  "Volver": { fr: "Retour", en: "Back" },
+  "Cerrar": { fr: "Fermer", en: "Close" },
+  "Guardar": { fr: "Enregistrer", en: "Save" },
+  "Cancelar": { fr: "Annuler", en: "Cancel" },
+  "Quitar": { fr: "Retirer", en: "Remove" },
+  "Agregar": { fr: "Ajouter", en: "Add" },
+  "Editar": { fr: "Modifier", en: "Edit" },
+  "Buscar": { fr: "Rechercher", en: "Search" },
+  "Cargando…": { fr: "Chargement…", en: "Loading…" },
+  "Reintentar": { fr: "Réessayer", en: "Try again" },
+  "No se pudo cargar. Revisa tu conexión e inténtalo de nuevo.": {
+    fr: "Impossible de charger. Vérifie ta connexion et réessaie.",
+    en: "Couldn't load. Check your connection and try again.",
+  },
+  "No se pudo cargar el menú. Revisa tu conexión e inténtalo de nuevo.": {
+    fr: "Impossible de charger le menu. Vérifie ta connexion et réessaie.",
+    en: "Couldn't load the menu. Check your connection and try again.",
+  },
+  "sucursal": { fr: "succursale", en: "branch" },
+  // Inicio
+  "Los favoritos": { fr: "Les favoris", en: "Favourites" },
+  "Pedir": { fr: "Commander", en: "Order" },
+  "Nuestro menú": { fr: "Notre menu", en: "Our menu" },
+  "Buscar platillos": { fr: "Rechercher des plats", en: "Search dishes" },
+  "Sin resultados para «{query}»": {
+    fr: "Aucun résultat pour « {query} »",
+    en: "No results for “{query}”",
+  },
+  "No hay platillos disponibles en esta sucursal por el momento.": {
+    fr: "Aucun plat disponible dans cette succursale pour le moment.",
+    en: "No dishes available at this branch right now.",
+  },
+  "Agotado hoy": { fr: "Épuisé aujourd'hui", en: "Sold out today" },
+  "desde": { fr: "à partir de", en: "from" },
+  "El menú puede cambiar en el restaurante.": {
+    fr: "Le menu peut changer au restaurant.",
+    en: "The menu may change at the restaurant.",
+  },
+  // Constructor del platillo
+  "Elige 1": { fr: "Choisis-en 1", en: "Choose 1" },
+  "Elige hasta {max}": {
+    fr: "Choisis jusqu'à {max}",
+    en: "Choose up to {max}",
+  },
+  "Elige tu bebida": { fr: "Choisis ta boisson", en: "Choose your drink" },
+  "Ya elegiste el máximo.": {
+    fr: "Tu as déjà choisi le maximum.",
+    en: "You've already picked the maximum.",
+  },
+  "Primero elige: {groups}": {
+    fr: "Choisis d'abord : {groups}",
+    en: "First choose: {groups}",
+  },
+  "Elige una opción de cada grupo para continuar.": {
+    fr: "Choisis une option dans chaque groupe pour continuer.",
+    en: "Choose one option in each group to continue.",
+  },
+  "Agregar al carrito · {price}": {
+    fr: "Ajouter au panier · {price}",
+    en: "Add to cart · {price}",
+  },
+  "Cantidad": { fr: "Quantité", en: "Quantity" },
+  "Quitar uno": { fr: "En retirer un", en: "Remove one" },
+  "Agregar uno": { fr: "En ajouter un", en: "Add one" },
+  "No disponible": { fr: "Non disponible", en: "Unavailable" },
+  "No disponible en esta sucursal": {
+    fr: "Non disponible dans cette succursale",
+    en: "Unavailable at this branch",
+  },
+  "Salsas": { fr: "Sauces", en: "Salsas" },
+  "Guarniciones": { fr: "Garnitures", en: "Toppings" },
+  "Extras": { fr: "Extras", en: "Extras" },
+  "Lata:": { fr: "Canette :", en: "Can:" },
+  "Extra:": { fr: "Extra :", en: "Extra:" },
+  // Carrito y pago
+  "Tu carrito está vacío": { fr: "Ton panier est vide", en: "Your cart is empty" },
+  "Agrega platillos del menú para empezar tu pedido.": {
+    fr: "Ajoute des plats du menu pour commencer ta commande.",
+    en: "Add dishes from the menu to start your order.",
+  },
+  "Ver el menú": { fr: "Voir le menu", en: "View the menu" },
+  "¿Cómo quieres tu pedido?": {
+    fr: "Comment veux-tu ta commande ?",
+    en: "How do you want your order?",
+  },
+  "Recoger en tienda": { fr: "À récupérer", en: "Pickup" },
+  "Entrega a domicilio": { fr: "Livraison", en: "Delivery" },
+  "Sucursal": { fr: "Succursale", en: "Branch" },
+  "Tu nombre": { fr: "Ton nom", en: "Your name" },
+  "Ej.: María": { fr: "Ex. : Marie", en: "E.g.: Maria" },
+  "Tu teléfono": { fr: "Ton téléphone", en: "Your phone" },
+  "Para avisarte cuando esté listo": {
+    fr: "Pour te prévenir quand ce sera prêt",
+    en: "So we can let you know when it's ready",
+  },
+  "¿A qué hora lo recoges?": {
+    fr: "À quelle heure tu le récupères ?",
+    en: "What time will you pick it up?",
+  },
+  "Lo antes posible": { fr: "Dès que possible", en: "As soon as possible" },
+  "Programar hora": { fr: "Choisir l'heure", en: "Schedule a time" },
+  "Hora de recogida": { fr: "Heure de récupération", en: "Pickup time" },
+  "Hoy la cocina abre a las {time}. Elige una hora a partir de esa.": {
+    fr: "Aujourd'hui la cuisine ouvre à {time}. Choisis une heure à partir de là.",
+    en: "Today the kitchen opens at {time}. Pick a time from then on.",
+  },
+  "Hoy la cocina cierra a las {time}. Elige una hora antes de esa.": {
+    fr: "Aujourd'hui la cuisine ferme à {time}. Choisis une heure avant.",
+    en: "Today the kitchen closes at {time}. Pick an earlier time.",
+  },
+  "Elige una hora entre las {open} y las {close}.": {
+    fr: "Choisis une heure entre {open} et {close}.",
+    en: "Pick a time between {open} and {close}.",
+  },
+  "La sucursal está cerrada ahora. Puedes pedir para recoger cuando abra.": {
+    fr: "La succursale est fermée en ce moment. Tu peux commander pour récupérer à l'ouverture.",
+    en: "The branch is closed right now. You can order for pickup when it opens.",
+  },
+  "Tu dirección": { fr: "Ton adresse", en: "Your address" },
+  "Empieza a escribir tu dirección…": {
+    fr: "Commence à écrire ton adresse…",
+    en: "Start typing your address…",
+  },
+  "Dirección de entrega": { fr: "Adresse de livraison", en: "Delivery address" },
+  "Departamento / apartamento (opcional)": {
+    fr: "Appartement (optionnel)",
+    en: "Apartment / unit (optional)",
+  },
+  "Ej.: Apto 305": { fr: "Ex. : app. 305", en: "E.g.: Apt 305" },
+  "¿Cómo te entregamos?": {
+    fr: "Comment on te livre ?",
+    en: "How should we hand it over?",
+  },
+  "Dejar en la puerta": { fr: "Laisser à la porte", en: "Leave at the door" },
+  "Entregar en persona": { fr: "Remettre en personne", en: "Hand it to me" },
+  "Clave de acceso del edificio (opcional)": {
+    fr: "Code d'accès de l'immeuble (optionnel)",
+    en: "Building access code (optional)",
+  },
+  "Ej.: 4521#": { fr: "Ex. : 4521#", en: "E.g.: 4521#" },
+  "Notas para el repartidor (opcional)": {
+    fr: "Notes pour le livreur (optionnel)",
+    en: "Notes for the courier (optional)",
+  },
+  "Ej.: Tocar el timbre dos veces": {
+    fr: "Ex. : sonner deux fois",
+    en: "E.g.: Ring the bell twice",
+  },
+  "Calculando el envío…": {
+    fr: "Calcul du frais de livraison…",
+    en: "Calculating delivery…",
+  },
+  "Envío a {km} km: {fee}": {
+    fr: "Livraison à {km} km : {fee}",
+    en: "Delivery to {km} km: {fee}",
+  },
+  "Escribe tu dirección completa para calcular el envío.": {
+    fr: "Écris ton adresse complète pour calculer la livraison.",
+    en: "Enter your full address to calculate delivery.",
+  },
+  "Código de descuento": { fr: "Code de réduction", en: "Discount code" },
+  "Ej.: BIENVENIDA": { fr: "Ex. : BIENVENUE", en: "E.g.: WELCOME" },
+  "Aplicar": { fr: "Appliquer", en: "Apply" },
+  "Aplicando…": { fr: "Application…", en: "Applying…" },
+  "Cupón aplicado: {description}": {
+    fr: "Code appliqué : {description}",
+    en: "Coupon applied: {description}",
+  },
+  "Propina para la cocina (opcional)": {
+    fr: "Pourboire pour la cuisine (optionnel)",
+    en: "Tip for the kitchen (optional)",
+  },
+  "Sin propina": { fr: "Sans pourboire", en: "No tip" },
+  "¿Cómo quieres pagar?": {
+    fr: "Comment veux-tu payer ?",
+    en: "How do you want to pay?",
+  },
+  "Pagar al recoger": { fr: "Payer à la récupération", en: "Pay at pickup" },
+  "Pagas en la sucursal cuando recojas tu pedido.": {
+    fr: "Tu paies à la succursale quand tu récupères ta commande.",
+    en: "You pay at the branch when you pick up your order.",
+  },
+  "Tarjeta en línea": { fr: "Carte en ligne", en: "Card online" },
+  "Pago seguro con Stripe. Te llevamos a su página y vuelves aquí.": {
+    fr: "Paiement sécurisé avec Stripe. On te mène à sa page et tu reviens ici.",
+    en: "Secure payment with Stripe. We'll take you to their page and back here.",
+  },
+  "Las entregas a domicilio se pagan con tarjeta en línea.": {
+    fr: "Les livraisons se paient par carte en ligne.",
+    en: "Home deliveries are paid by card online.",
+  },
+  "Confirmar pedido · {total}": {
+    fr: "Confirmer la commande · {total}",
+    en: "Place order · {total}",
+  },
+  "Confirmando…": { fr: "Confirmation…", en: "Placing order…" },
+  "Ir a pagar · {total}": {
+    fr: "Aller payer · {total}",
+    en: "Go to payment · {total}",
+  },
+  "Abriendo el pago…": { fr: "Ouverture du paiement…", en: "Opening payment…" },
+  "Escribe tu nombre para poder llamarte al entregar.": {
+    fr: "Écris ton nom pour qu'on puisse t'appeler à la livraison.",
+    en: "Enter your name so we can call you at handover.",
+  },
+  "Escribe un teléfono válido de 10 dígitos para avisarte del pedido.": {
+    fr: "Écris un numéro de téléphone valide de 10 chiffres pour les avis de commande.",
+    en: "Enter a valid 10-digit phone number for order updates.",
+  },
+  "Escribe la dirección de entrega completa, con ciudad y código postal.": {
+    fr: "Écris l'adresse de livraison complète, avec la ville et le code postal.",
+    en: "Enter the full delivery address, with city and postal code.",
+  },
+  "Espera a que se calcule el costo de envío de tu dirección.": {
+    fr: "Attends que le frais de livraison de ton adresse soit calculé.",
+    en: "Wait for the delivery fee for your address to be calculated.",
+  },
+  "Subtotal": { fr: "Sous-total", en: "Subtotal" },
+  "Descuento": { fr: "Réduction", en: "Discount" },
+  "Envío": { fr: "Livraison", en: "Delivery" },
+  "Propina ({percent}%)": {
+    fr: "Pourboire ({percent} %)",
+    en: "Tip ({percent}%)",
+  },
+  "Propina": { fr: "Pourboire", en: "Tip" },
+  "Total": { fr: "Total", en: "Total" },
+  "TPS (5%)": { fr: "TPS (5 %)", en: "GST (5%)" },
+  "TVQ (9.975%)": { fr: "TVQ (9,975 %)", en: "QST (9.975%)" },
+  "Impuestos incluidos en el total. El recibo muestra el detalle de TPS y TVQ.":
+    {
+      fr: "Taxes incluses dans le total. Le reçu montre le détail de la TPS et de la TVQ.",
+      en: "Taxes included in the total. The receipt shows the GST and QST breakdown.",
+    },
+};
+Object.assign(STRINGS, {
+  // Cuentas de clientes, base de datos y accesos del personal
+  "Hola {name}, tu código de El Mariachi es {code}. Vence en 15 minutos. Si no pediste este código, ignora este mensaje.":
+    {
+      fr: "Bonjour {name}, ton code El Mariachi est {code}. Il expire dans 15 minutes. Si tu n'as pas demandé ce code, ignore ce message.",
+      en: "Hi {name}, your El Mariachi code is {code}. It expires in 15 minutes. If you didn't request this code, ignore this message.",
+    },
+  "Tu cuenta": { fr: "Ton compte", en: "Your account" },
+  "Con tu cuenta entras con tu correo en cualquier teléfono y tu perfil, tu billetera y tus tarjetas te siguen.":
+    {
+      fr: "Avec ton compte, tu te connectes avec ton courriel sur n'importe quel téléphone et ton profil, ton portefeuille et tes cartes te suivent.",
+      en: "With your account you sign in with your email on any phone, and your profile, wallet and cards follow you.",
+    },
+  "Iniciar sesión": { fr: "Se connecter", en: "Sign in" },
+  "Crear cuenta": { fr: "Créer un compte", en: "Create account" },
+  "Correo electrónico": { fr: "Courriel", en: "Email" },
+  "Contraseña": { fr: "Mot de passe", en: "Password" },
+  "Confirmar contraseña": {
+    fr: "Confirmer le mot de passe",
+    en: "Confirm password",
+  },
+  "Nombre completo": { fr: "Nom complet", en: "Full name" },
+  "Acepto los Términos y condiciones y la Política de privacidad.":
+    {
+      fr: "J'accepte les Conditions d'utilisation et la Politique de confidentialité.",
+      en: "I accept the Terms and Conditions and the Privacy Policy.",
+    },
+  "Quiero recibir promociones y recordatorios por SMS y correo.":
+    {
+      fr: "Je veux recevoir des promotions et des rappels par texto et courriel.",
+      en: "I want to receive promotions and reminders by SMS and email.",
+    },
+  "Ver los términos y la política de privacidad": {
+    fr: "Voir les conditions et la politique de confidentialité",
+    en: "View the terms and privacy policy",
+  },
+  "Términos y condiciones": {
+    fr: "Conditions d'utilisation",
+    en: "Terms and Conditions",
+  },
+  "Política de privacidad": {
+    fr: "Politique de confidentialité",
+    en: "Privacy Policy",
+  },
+  "Las contraseñas no coinciden.": {
+    fr: "Les mots de passe ne correspondent pas.",
+    en: "The passwords don't match.",
+  },
+  "Acepta los Términos y la Política de privacidad para crear tu cuenta.":
+    {
+      fr: "Accepte les Conditions et la Politique de confidentialité pour créer ton compte.",
+      en: "Accept the Terms and the Privacy Policy to create your account.",
+    },
+  "Te mandamos un código de 6 dígitos por SMS al teléfono que termina en {hint}.":
+    {
+      fr: "On t'a envoyé un code à 6 chiffres par texto au téléphone qui se termine par {hint}.",
+      en: "We sent you a 6-digit code by SMS to the phone ending in {hint}.",
+    },
+  "No pudimos mandar el SMS con el código. Pide uno nuevo en unos minutos.":
+    {
+      fr: "On n'a pas pu envoyer le texto avec le code. Demandes-en un nouveau dans quelques minutes.",
+      en: "We couldn't send the SMS with the code. Request a new one in a few minutes.",
+    },
+  "Verifica tu cuenta": { fr: "Vérifie ton compte", en: "Verify your account" },
+  "Escribe el código de 6 dígitos que te mandamos por SMS.":
+    {
+      fr: "Entre le code à 6 chiffres qu'on t'a envoyé par texto.",
+      en: "Enter the 6-digit code we sent you by SMS.",
+    },
+  "Código de verificación": {
+    fr: "Code de vérification",
+    en: "Verification code",
+  },
+  "Verificar": { fr: "Vérifier", en: "Verify" },
+  "Reenviar código": { fr: "Renvoyer le code", en: "Resend code" },
+  "Te mandamos un código nuevo por SMS.": {
+    fr: "On t'a envoyé un nouveau code par texto.",
+    en: "We sent you a new code by SMS.",
+  },
+  "¡Cuenta verificada! Ya entraste.": {
+    fr: "Compte vérifié ! Tu es connecté.",
+    en: "Account verified! You're signed in.",
+  },
+  "Hola, {name}": { fr: "Bonjour, {name}", en: "Hi, {name}" },
+  "Cuenta verificada": { fr: "Compte vérifié", en: "Verified account" },
+  "Sin verificar": { fr: "Non vérifié", en: "Not verified" },
+  "Recibir promociones y recordatorios": {
+    fr: "Recevoir des promotions et des rappels",
+    en: "Receive promotions and reminders",
+  },
+  "Datos de la cuenta guardados.": {
+    fr: "Données du compte enregistrées.",
+    en: "Account details saved.",
+  },
+  "Cambiar contraseña": {
+    fr: "Changer le mot de passe",
+    en: "Change password",
+  },
+  "Contraseña actual": {
+    fr: "Mot de passe actuel",
+    en: "Current password",
+  },
+  "Contraseña nueva": {
+    fr: "Nouveau mot de passe",
+    en: "New password",
+  },
+  "Contraseña actualizada.": {
+    fr: "Mot de passe mis à jour.",
+    en: "Password updated.",
+  },
+  "Cerrar sesión": { fr: "Se déconnecter", en: "Sign out" },
+  "Sesión cerrada.": { fr: "Session fermée.", en: "Signed out." },
+  "¿Olvidaste tu contraseña?": {
+    fr: "Mot de passe oublié ?",
+    en: "Forgot your password?",
+  },
+  "Te mandamos un código por SMS para restablecerla.": {
+    fr: "On t'envoie un code par texto pour le réinitialiser.",
+    en: "We'll send you a code by SMS to reset it.",
+  },
+  "Restablecer contraseña": {
+    fr: "Réinitialiser le mot de passe",
+    en: "Reset password",
+  },
+  "Contraseña restablecida. Ya entraste.": {
+    fr: "Mot de passe réinitialisé. Tu es connecté.",
+    en: "Password reset. You're signed in.",
+  },
+  "Para crear tu cuenta acepta los Términos y la Política de privacidad.":
+    {
+      fr: "Pour créer ton compte, accepte les Conditions et la Politique de confidentialité.",
+      en: "To create your account, accept the Terms and the Privacy Policy.",
+    },
+  "Ya hay una cuenta con ese correo. Inicia sesión o restablece tu contraseña.":
+    {
+      fr: "Il existe déjà un compte avec ce courriel. Connecte-toi ou réinitialise ton mot de passe.",
+      en: "There's already an account with that email. Sign in or reset your password.",
+    },
+  "Este dispositivo ya tiene una cuenta. Inicia sesión con tu correo y contraseña.":
+    {
+      fr: "Cet appareil a déjà un compte. Connecte-toi avec ton courriel et ton mot de passe.",
+      en: "This device already has an account. Sign in with your email and password.",
+    },
+  "No encontramos una cuenta con ese correo.": {
+    fr: "On n'a trouvé aucun compte avec ce courriel.",
+    en: "We couldn't find an account with that email.",
+  },
+  "Tu cuenta ya está verificada. Inicia sesión con tu correo y contraseña.":
+    {
+      fr: "Ton compte est déjà vérifié. Connecte-toi avec ton courriel et ton mot de passe.",
+      en: "Your account is already verified. Sign in with your email and password.",
+    },
+  "Ese código no es correcto o ya venció. Pide uno nuevo e inténtalo de nuevo.":
+    {
+      fr: "Ce code n'est pas correct ou il a expiré. Demandes-en un nouveau et réessaie.",
+      en: "That code isn't right or it expired. Request a new one and try again.",
+    },
+  "Correo o contraseña incorrectos.": {
+    fr: "Courriel ou mot de passe incorrect.",
+    en: "Incorrect email or password.",
+  },
+  "Tu sesión venció. Inicia sesión de nuevo.": {
+    fr: "Ta session a expiré. Reconnecte-toi.",
+    en: "Your session expired. Sign in again.",
+  },
+  "La contraseña actual no es correcta.": {
+    fr: "Le mot de passe actuel n'est pas correct.",
+    en: "The current password isn't correct.",
+  },
+  "Descarga la app": { fr: "Télécharge l'app", en: "Download the app" },
+  "El Mariachi Pedidos es una app web: no necesitas tienda de aplicaciones. Agrégala a tu pantalla de inicio y se abre como una app, con su icono.":
+    {
+      fr: "El Mariachi Pedidos est une app web : pas besoin de boutique d'applications. Ajoute-la à ton écran d'accueil et elle s'ouvre comme une app, avec son icône.",
+      en: "El Mariachi Pedidos is a web app: no app store needed. Add it to your home screen and it opens like an app, with its own icon.",
+    },
+  "Instalar la app": { fr: "Installer l'app", en: "Install the app" },
+  "En iPhone: toca el botón Compartir de Safari y luego «Agregar a pantalla de inicio».":
+    {
+      fr: "Sur iPhone : touche le bouton Partager de Safari, puis « Sur l'écran d'accueil ».",
+      en: "On iPhone: tap Safari's Share button, then “Add to Home Screen.”",
+    },
+  "En Android: toca el menú ⋮ de Chrome y luego «Instalar app» o «Agregar a pantalla de inicio».":
+    {
+      fr: "Sur Android : touche le menu ⋮ de Chrome, puis « Installer l'application » ou « Ajouter à l'écran d'accueil ».",
+      en: "On Android: tap Chrome's ⋮ menu, then “Install app” or “Add to Home screen.”",
+    },
+  "En computadora: busca el icono de instalar en la barra de direcciones del navegador.":
+    {
+      fr: "Sur ordinateur : cherche l'icône d'installation dans la barre d'adresse du navigateur.",
+      en: "On a computer: look for the install icon in the browser's address bar.",
+    },
+  "Acceso del personal": {
+    fr: "Accès du personnel",
+    en: "Staff access",
+  },
+  "Esta área pide usuario y contraseña.": {
+    fr: "Cette section demande un nom d'utilisateur et un mot de passe.",
+    en: "This area requires a username and password.",
+  },
+  "Usuario": { fr: "Nom d'utilisateur", en: "Username" },
+  "Entrar": { fr: "Entrer", en: "Sign in" },
+  "Sesión: {username} ({role})": {
+    fr: "Session : {username} ({role})",
+    en: "Signed in: {username} ({role})",
+  },
+  "Esta cuenta no tiene acceso a esta área.": {
+    fr: "Ce compte n'a pas accès à cette section.",
+    en: "This account doesn't have access to this area.",
+  },
+  "Usuario o contraseña incorrectos.": {
+    fr: "Nom d'utilisateur ou mot de passe incorrect.",
+    en: "Incorrect username or password.",
+  },
+  "Inicia sesión como administrador para hacer esto.": {
+    fr: "Connecte-toi comme administrateur pour faire ça.",
+    en: "Sign in as administrator to do this.",
+  },
+  "Base de datos de clientes": {
+    fr: "Base de données de clients",
+    en: "Customer database",
+  },
+  "Accesos del personal": {
+    fr: "Accès du personnel",
+    en: "Staff access",
+  },
+  "Aquí se guardan solos los clientes que se registran con su cuenta: nombre, correo y teléfono, para tus promociones y recordatorios. Sin contraseñas (van cifradas) y sin datos de tarjetas (viven en Stripe).":
+    {
+      fr: "Les clients qui s'inscrivent avec leur compte s'enregistrent ici tout seuls : nom, courriel et téléphone, pour tes promotions et rappels. Sans mots de passe (ils sont chiffrés) et sans données de carte (elles vivent dans Stripe).",
+      en: "Customers who register with an account are saved here automatically: name, email and phone, for your promotions and reminders. No passwords (they're hashed) and no card data (it lives in Stripe).",
+    },
+  "Registrados": { fr: "Inscrits", en: "Registered" },
+  "Verificados": { fr: "Vérifiés", en: "Verified" },
+  "En la audiencia": { fr: "Dans l'audience", en: "In the audience" },
+  "Buscar por nombre, correo o teléfono": {
+    fr: "Chercher par nom, courriel ou téléphone",
+    en: "Search by name, email or phone",
+  },
+  "Todavía no hay clientes registrados. Cuando un cliente cree su cuenta desde su Perfil, aparece aquí solo.":
+    {
+      fr: "Il n'y a pas encore de clients inscrits. Quand un client crée son compte depuis son Profil, il apparaît ici tout seul.",
+      en: "There are no registered customers yet. When a customer creates their account from their Profile, they show up here automatically.",
+    },
+  "Ningún cliente coincide con tu búsqueda.": {
+    fr: "Aucun client ne correspond à ta recherche.",
+    en: "No customer matches your search.",
+  },
+  "{count} pedidos · {spent}": {
+    fr: "{count} commandes · {spent}",
+    en: "{count} orders · {spent}",
+  },
+  "Sin pedidos todavía": {
+    fr: "Aucune commande encore",
+    en: "No orders yet",
+  },
+  "Acepta promociones": {
+    fr: "Accepte les promotions",
+    en: "Accepts promotions",
+  },
+  "No acepta promociones": {
+    fr: "N'accepte pas les promotions",
+    en: "Doesn't accept promotions",
+  },
+  "Enviar promoción o recordatorio por SMS": {
+    fr: "Envoyer une promotion ou un rappel par texto",
+    en: "Send a promotion or reminder by SMS",
+  },
+  "El mensaje sale por SMS con tu conexión de Twilio, solo a la audiencia: clientes verificados que aceptaron recibir promociones ({count} ahora). Al frente va «El Mariachi:».":
+    {
+      fr: "Le message part par texto avec ta connexion Twilio, seulement à l'audience : clients vérifiés qui ont accepté les promotions ({count} en ce moment). « El Mariachi : » va devant.",
+      en: "The message goes out by SMS with your Twilio connection, only to the audience: verified customers who accepted promotions ({count} right now). “El Mariachi:” goes in front.",
+    },
+  "Escribe tu mensaje… (ej. ¡Hoy 2×1 en tacos al pastor!)": {
+    fr: "Écris ton message… (ex. Aujourd'hui, 2 pour 1 sur les tacos al pastor !)",
+    en: "Write your message… (e.g. Today, 2-for-1 tacos al pastor!)",
+  },
+  "Enviar a {count} clientes": {
+    fr: "Envoyer à {count} clients",
+    en: "Send to {count} customers",
+  },
+  "¿Seguro? Se manda en este momento y Twilio cobra por mensaje.": {
+    fr: "Tu es sûr ? Ça part tout de suite et Twilio facture chaque message.",
+    en: "Are you sure? It sends right away and Twilio charges per message.",
+  },
+  "Sí, enviar ahora": { fr: "Oui, envoyer maintenant", en: "Yes, send now" },
+  "Envío hecho: {sent} enviados, {failed} con error, de {audience} en la audiencia.":
+    {
+      fr: "Envoi fait : {sent} envoyés, {failed} en erreur, sur {audience} dans l'audience.",
+      en: "Broadcast done: {sent} sent, {failed} failed, out of {audience} in the audience.",
+    },
+  "Envíos anteriores": { fr: "Envois précédents", en: "Previous broadcasts" },
+  "{sent} de {audience} enviados": {
+    fr: "{sent} sur {audience} envoyés",
+    en: "{sent} of {audience} sent",
+  },
+  "Primero conecta Twilio en Portal → Avisos SMS: sin esa conexión no se puede enviar.":
+    {
+      fr: "Connecte d'abord Twilio dans Portail → Avis texto : sans cette connexion, on ne peut pas envoyer.",
+      en: "Connect Twilio first in Portal → SMS notices: without that connection, nothing can be sent.",
+    },
+  "Todavía no hay clientes en la audiencia: se llena con cuentas verificadas que acepten recibir promociones.":
+    {
+      fr: "Il n'y a pas encore de clients dans l'audience : elle se remplit avec les comptes vérifiés qui acceptent les promotions.",
+      en: "There are no customers in the audience yet: it fills with verified accounts that accept promotions.",
+    },
+  "Cada área entra con su propio usuario y contraseña: la tablet de cocina con el de cocina, los repartidores con el suyo, y el tuyo de administrador entra a todo y es el único que abre el Portal. Los cambios se guardan al momento.":
+    {
+      fr: "Chaque section entre avec son propre nom d'utilisateur et mot de passe : la tablette de cuisine avec celui de la cuisine, les livreurs avec le leur, et ton compte administrateur entre partout et c'est le seul qui ouvre le Portail. Les changements s'enregistrent tout de suite.",
+      en: "Each area signs in with its own username and password: the kitchen tablet with the kitchen one, couriers with theirs, and your administrator account gets in everywhere and is the only one that opens the Portal. Changes save right away.",
+    },
+  "Crear usuario": { fr: "Créer un utilisateur", en: "Create user" },
+  "Área": { fr: "Section", en: "Area" },
+  "Administrador (tú)": { fr: "Administrateur (toi)", en: "Administrator (you)" },
+  "Cocina (tablet)": { fr: "Cuisine (tablette)", en: "Kitchen (tablet)" },
+  "Repartidores": { fr: "Livreurs", en: "Couriers" },
+  "Usuario creado: {username} ({role}).": {
+    fr: "Utilisateur créé : {username} ({role}).",
+    en: "User created: {username} ({role}).",
+  },
+  "Ese usuario ya existe.": {
+    fr: "Ce nom d'utilisateur existe déjà.",
+    en: "That username already exists.",
+  },
+  "Usa solo letras, números, punto o guión en el usuario.": {
+    fr: "Utilise seulement des lettres, des chiffres, un point ou un tiret dans le nom d'utilisateur.",
+    en: "Use only letters, numbers, a dot or a dash in the username.",
+  },
+  "Activa": { fr: "Actif", en: "Active" },
+  "Desactivada": { fr: "Désactivé", en: "Deactivated" },
+  "Desactivar": { fr: "Désactiver", en: "Deactivate" },
+  "Activar": { fr: "Activer", en: "Activate" },
+  "Nueva contraseña": { fr: "Nouveau mot de passe", en: "New password" },
+  "Cambiar": { fr: "Changer", en: "Change" },
+  "Contraseña cambiada para {username}.": {
+    fr: "Mot de passe changé pour {username}.",
+    en: "Password changed for {username}.",
+  },
+  "Ese usuario ya no existe.": {
+    fr: "Ce nom d'utilisateur n'existe plus.",
+    en: "That user no longer exists.",
+  },
+  "La contraseña necesita al menos 6 caracteres.": {
+    fr: "Le mot de passe a besoin d'au moins 6 caractères.",
+    en: "The password needs at least 6 characters.",
+  },
+  "Todavía no hay usuarios del personal. Crea primero tu cuenta de administrador y luego la de cocina y la de repartidores: en cuanto existan, cada vista pedirá su usuario y contraseña.":
+    {
+      fr: "Il n'y a pas encore d'utilisateurs du personnel. Crée d'abord ton compte administrateur, puis celui de la cuisine et celui des livreurs : dès qu'ils existent, chaque vue demandera son nom d'utilisateur et son mot de passe.",
+      en: "There are no staff users yet. Create your administrator account first, then the kitchen and courier ones: as soon as they exist, each view will ask for its username and password.",
+    },
+  "Cerrar": { fr: "Fermer", en: "Close" },
+});
+Object.assign(STRINGS, {
+  // Mensajes de respaldo de cuentas, clientes y accesos
+  "¡Hola de nuevo! Ya entraste.": {
+    fr: "Bon retour ! Tu es connecté.",
+    en: "Welcome back! You're signed in.",
+  },
+  "¡Listo! La app ya está en tu pantalla de inicio.": {
+    fr: "C'est fait ! L'app est déjà sur ton écran d'accueil.",
+    en: "Done! The app is already on your home screen.",
+  },
+  "No se pudo crear tu cuenta. Inténtalo de nuevo.": {
+    fr: "On n'a pas pu créer ton compte. Réessaie.",
+    en: "We couldn't create your account. Try again.",
+  },
+  "No se pudo verificar tu cuenta. Inténtalo de nuevo.": {
+    fr: "On n'a pas pu vérifier ton compte. Réessaie.",
+    en: "We couldn't verify your account. Try again.",
+  },
+  "No se pudo reenviar el código. Inténtalo de nuevo.": {
+    fr: "On n'a pas pu renvoyer le code. Réessaie.",
+    en: "We couldn't resend the code. Try again.",
+  },
+  "No se pudo iniciar sesión. Inténtalo de nuevo.": {
+    fr: "On n'a pas pu ouvrir ta session. Réessaie.",
+    en: "We couldn't sign you in. Try again.",
+  },
+  "No se pudo cambiar la contraseña. Inténtalo de nuevo.": {
+    fr: "On n'a pas pu changer le mot de passe. Réessaie.",
+    en: "We couldn't change the password. Try again.",
+  },
+  "No se pudo mandar el código. Inténtalo de nuevo.": {
+    fr: "On n'a pas pu envoyer le code. Réessaie.",
+    en: "We couldn't send the code. Try again.",
+  },
+  "No se pudo restablecer la contraseña. Inténtalo de nuevo.": {
+    fr: "On n'a pas pu réinitialiser le mot de passe. Réessaie.",
+    en: "We couldn't reset the password. Try again.",
+  },
+  "No se pudo hacer el envío. Inténtalo de nuevo.": {
+    fr: "On n'a pas pu faire l'envoi. Réessaie.",
+    en: "We couldn't send the broadcast. Try again.",
+  },
+  "No se pudo cargar la base de datos. Inténtalo de nuevo.": {
+    fr: "On n'a pas pu charger la base de données. Réessaie.",
+    en: "We couldn't load the database. Try again.",
+  },
+  "No se pudo guardar. Inténtalo de nuevo.": {
+    fr: "On n'a pas pu enregistrer. Réessaie.",
+    en: "We couldn't save. Try again.",
+  },
+  "No se pudieron cargar los usuarios. Inténtalo de nuevo.": {
+    fr: "On n'a pas pu charger les utilisateurs. Réessaie.",
+    en: "We couldn't load the users. Try again.",
+  },
+});
+Object.assign(STRINGS, {
+  // Seguimiento del pedido
+  "Tu pedido": { fr: "Ta commande", en: "Your order" },
+  "Pedido #{id}": { fr: "Commande #{id}", en: "Order #{id}" },
+  "Recoger en": { fr: "À récupérer à", en: "Pickup at" },
+  "Entrega a domicilio": { fr: "Livraison", en: "Delivery" },
+  "Hora de recogida: {time}": {
+    fr: "Heure de récupération : {time}",
+    en: "Pickup time: {time}",
+  },
+  "Lo antes posible": { fr: "Dès que possible", en: "As soon as possible" },
+  "Pagado con tarjeta": { fr: "Payé par carte", en: "Paid by card" },
+  "Pago pendiente en Stripe": {
+    fr: "Paiement en attente dans Stripe",
+    en: "Payment pending in Stripe",
+  },
+  "Pagar al recoger": { fr: "Payer à la récupération", en: "Pay at pickup" },
+  "Tu pago sigue pendiente. Puedes terminar de pagarlo ahora:": {
+    fr: "Ton paiement est toujours en attente. Tu peux le terminer maintenant :",
+    en: "Your payment is still pending. You can finish paying now:",
+  },
+  "Terminar de pagar": { fr: "Terminer le paiement", en: "Finish paying" },
+  "Completar pago": { fr: "Compléter le paiement", en: "Complete payment" },
+  "Seguir con otro pedido": {
+    fr: "Continuer avec une autre commande",
+    en: "Continue with another order",
+  },
+  "El restaurante no ha recibido este pedido todavía porque el pago no se completó.":
+    {
+      fr: "Le restaurant n'a pas encore reçu cette commande parce que le paiement n'est pas terminé.",
+      en: "The restaurant hasn't received this order yet because the payment wasn't completed.",
+    },
+  "Recibo": { fr: "Reçu", en: "Receipt" },
+  "Avisar al restaurante por WhatsApp": {
+    fr: "Prévenir le restaurant par WhatsApp",
+    en: "Message the restaurant on WhatsApp",
+  },
+  "Nuevo pedido": { fr: "Nouvelle commande", en: "New order" },
+  "Hacer otro pedido": { fr: "Faire une autre commande", en: "Place another order" },
+  "No encontramos ese pedido. Puede que se haya hecho desde otro teléfono o navegador.":
+    {
+      fr: "On ne trouve pas cette commande. Elle a peut-être été faite depuis un autre téléphone ou navigateur.",
+      en: "We can't find that order. It may have been placed from another phone or browser.",
+    },
+  "Seguimiento de tu entrega": {
+    fr: "Suivi de ta livraison",
+    en: "Your delivery tracking",
+  },
+  "El repartidor va en camino": {
+    fr: "Le livreur est en route",
+    en: "The courier is on the way",
+  },
+  "Actualizado hace {seconds} s": {
+    fr: "Mis à jour il y a {seconds} s",
+    en: "Updated {seconds}s ago",
+  },
+  "Esperando la ubicación del repartidor…": {
+    fr: "En attente de la position du livreur…",
+    en: "Waiting for the courier's location…",
+  },
+  "Tu casa": { fr: "Chez toi", en: "Your home" },
+  "Repartidor": { fr: "Livreur", en: "Courier" },
+  "El restaurante": { fr: "Le restaurant", en: "The restaurant" },
+  "Foto de tu entrega": { fr: "Photo de ta livraison", en: "Photo of your delivery" },
+  "Así quedó tu pedido en la puerta.": {
+    fr: "Voici ta commande laissée à la porte.",
+    en: "Here's your order as it was left at the door.",
+  },
+  "Entregado": { fr: "Livrée", en: "Delivered" },
+  "En camino": { fr: "En route", en: "On the way" },
+  "El repartidor llegó al restaurante": {
+    fr: "Le livreur est arrivé au restaurant",
+    en: "The courier arrived at the restaurant",
+  },
+  "Repartidor asignado": { fr: "Livreur assigné", en: "Courier assigned" },
+  "Buscando repartidor": { fr: "Recherche d'un livreur", en: "Looking for a courier" },
+  "Tu pedido está listo y pagado. En cuanto un repartidor lo tome, sale hacia tu casa.":
+    {
+      fr: "Ta commande est prête et payée. Dès qu'un livreur la prend, elle part vers chez toi.",
+      en: "Your order is ready and paid. As soon as a courier takes it, it heads to your home.",
+    },
+  "{name} tomó tu entrega y va al restaurante por tu pedido.": {
+    fr: "{name} a pris ta livraison et s'en va au restaurant chercher ta commande.",
+    en: "{name} took your delivery and is heading to the restaurant for your order.",
+  },
+  "{name} ya está en el restaurante recogiendo tu pedido.": {
+    fr: "{name} est déjà au restaurant et récupère ta commande.",
+    en: "{name} is at the restaurant picking up your order.",
+  },
+  "{name} recogió tu pedido y va en camino a tu casa.": {
+    fr: "{name} a récupéré ta commande et est en route vers chez toi.",
+    en: "{name} picked up your order and is on the way to your home.",
+  },
+  "Tu pedido fue entregado. ¡Buen provecho!": {
+    fr: "Ta commande a été livrée. Bon appétit !",
+    en: "Your order was delivered. Enjoy!",
+  },
+  "Mapa de tu entrega": { fr: "Carte de ta livraison", en: "Your delivery map" },
+  // Opinión del cliente
+  "¿Cómo estuvo tu pedido?": {
+    fr: "Comment était ta commande ?",
+    en: "How was your order?",
+  },
+  "Toca las estrellas para calificar": {
+    fr: "Touche les étoiles pour noter",
+    en: "Tap the stars to rate",
+  },
+  "estrellas": { fr: "étoiles", en: "stars" },
+  "¿Qué salió mal? (opcional)": {
+    fr: "Qu'est-ce qui n'allait pas ? (optionnel)",
+    en: "What went wrong? (optional)",
+  },
+  "Cuéntanos más (opcional)": {
+    fr: "Dis-nous en plus (optionnel)",
+    en: "Tell us more (optional)",
+  },
+  "Ej.: El pozole llegó frío": {
+    fr: "Ex. : le pozole est arrivé froid",
+    en: "E.g.: The pozole arrived cold",
+  },
+  "Enviar mi opinión": { fr: "Envoyer mon avis", en: "Send my feedback" },
+  "Enviando…": { fr: "Envoi…", en: "Sending…" },
+  "¡Gracias por tu opinión!": {
+    fr: "Merci pour ton avis !",
+    en: "Thanks for your feedback!",
+  },
+  "El restaurante la va a revisar.": {
+    fr: "Le restaurant va la regarder.",
+    en: "The restaurant will review it.",
+  },
+  "Tu opinión": { fr: "Ton avis", en: "Your feedback" },
+  "Editar mi opinión": { fr: "Modifier mon avis", en: "Edit my feedback" },
+  "Toca una estrella para calificar tu pedido.": {
+    fr: "Touche une étoile pour noter ta commande.",
+    en: "Tap a star to rate your order.",
+  },
+  // Cocina
+  "Pedidos de cocina": { fr: "Commandes de cuisine", en: "Kitchen orders" },
+  "Nuevos": { fr: "Nouvelles", en: "New" },
+  "En preparación": { fr: "En préparation", en: "Preparing" },
+  "Listos": { fr: "Prêtes", en: "Ready" },
+  "Todas las sucursales": { fr: "Toutes les succursales", en: "All branches" },
+  "Sin pedidos nuevos.": { fr: "Aucune nouvelle commande.", en: "No new orders." },
+  "Sin pedidos en preparación.": {
+    fr: "Aucune commande en préparation.",
+    en: "No orders being prepared.",
+  },
+  "Sin pedidos listos.": { fr: "Aucune commande prête.", en: "No ready orders." },
+  "Aceptar": { fr: "Accepter", en: "Accept" },
+  "Marcar listo": { fr: "Marquer prête", en: "Mark ready" },
+  "Aceptando…": { fr: "Acceptation…", en: "Accepting…" },
+  "Marcando…": { fr: "Marquage…", en: "Marking…" },
+  "Imprimir comanda": { fr: "Imprimer le bon", en: "Print ticket" },
+  "Imprimir": { fr: "Imprimer", en: "Print" },
+  "Comanda": { fr: "Bon de cuisine", en: "Kitchen ticket" },
+  "Recibido {time}": { fr: "Reçue {time}", en: "Received {time}" },
+  "hace {minutes} min": { fr: "il y a {minutes} min", en: "{minutes} min ago" },
+  "hace un momento": { fr: "à l'instant", en: "just now" },
+  "Para recoger: {time}": {
+    fr: "À récupérer : {time}",
+    en: "Pickup: {time}",
+  },
+  "Para recoger lo antes posible": {
+    fr: "À récupérer dès que possible",
+    en: "Pickup as soon as possible",
+  },
+  "Entrega": { fr: "Livraison", en: "Delivery" },
+  "Recogida": { fr: "À récupérer", en: "Pickup" },
+  "Cliente": { fr: "Client", en: "Customer" },
+  "Teléfono": { fr: "Téléphone", en: "Phone" },
+  "Dirección": { fr: "Adresse", en: "Address" },
+  "Departamento": { fr: "Appartement", en: "Unit" },
+  "Entrega:": { fr: "Livraison :", en: "Handover:" },
+  "Clave de acceso": { fr: "Code d'accès", en: "Access code" },
+  "Notas": { fr: "Notes", en: "Notes" },
+  "Pagado": { fr: "Payée", en: "Paid" },
+  "Paga al recoger": { fr: "Paie à la récupération", en: "Pays at pickup" },
+  "Pago pendiente": { fr: "Paiement en attente", en: "Payment pending" },
+  "Avisar por WhatsApp": {
+    fr: "Prévenir par WhatsApp",
+    en: "Notify on WhatsApp",
+  },
+  "Repartidor:": { fr: "Livreur :", en: "Courier:" },
+  "Asignar repartidor": { fr: "Assigner un livreur", en: "Assign a courier" },
+  "Sin asignar": { fr: "Sans assignation", en: "Unassigned" },
+  "Va al restaurante": { fr: "S'en va au restaurant", en: "Heading to the restaurant" },
+  "En el restaurante": { fr: "Au restaurant", en: "At the restaurant" },
+  "Va en camino": { fr: "En route", en: "On the way" },
+  "Sonido de alerta": { fr: "Son d'alerte", en: "Alert sound" },
+  "Activado": { fr: "Activé", en: "On" },
+  "Silenciado": { fr: "Silencieux", en: "Muted" },
+  "Toca la pantalla una vez para activar el sonido de pedidos nuevos.": {
+    fr: "Touche l'écran une fois pour activer le son des nouvelles commandes.",
+    en: "Tap the screen once to enable the new-order sound.",
+  },
+  // Repartidor (portal)
+  "Portal del repartidor": {
+    fr: "Portail du livreur",
+    en: "Courier portal",
+  },
+  "¿Quién eres? Elige tu nombre para ver tus entregas.": {
+    fr: "Qui es-tu ? Choisis ton nom pour voir tes livraisons.",
+    en: "Who are you? Pick your name to see your deliveries.",
+  },
+  "Todavía no hay repartidores. El dueño los agrega en el Portal, en la sección Repartidores.":
+    {
+      fr: "Il n'y a pas encore de livreurs. Le propriétaire les ajoute dans le Portail, section Livreurs.",
+      en: "There are no couriers yet. The owner adds them in the Portal, in the Couriers section.",
+    },
+  "Cambiar": { fr: "Changer", en: "Change" },
+  "Entregas disponibles": { fr: "Livraisons disponibles", en: "Available deliveries" },
+  "Mis entregas": { fr: "Mes livraisons", en: "My deliveries" },
+  "No hay entregas listas esperando repartidor.": {
+    fr: "Aucune livraison prête en attente d'un livreur.",
+    en: "No ready deliveries waiting for a courier.",
+  },
+  "No tienes entregas en curso.": {
+    fr: "Tu n'as aucune livraison en cours.",
+    en: "You have no deliveries in progress.",
+  },
+  "Aceptar entrega": { fr: "Accepter la livraison", en: "Accept delivery" },
+  "Llegué al restaurante": {
+    fr: "Je suis arrivé au restaurant",
+    en: "I arrived at the restaurant",
+  },
+  "Recogí el pedido": { fr: "J'ai récupéré la commande", en: "I picked up the order" },
+  "Ya llegué: avisar al cliente por SMS": {
+    fr: "Je suis arrivé : prévenir le client par SMS",
+    en: "I'm here: text the customer",
+  },
+  "Aviso enviado": { fr: "Avis envoyé", en: "Notice sent" },
+  "Marcar entregado": { fr: "Marquer livrée", en: "Mark delivered" },
+  "Foto de la entrega": { fr: "Photo de la livraison", en: "Delivery photo" },
+  "Toma una foto del pedido en la puerta para poder marcarlo entregado.": {
+    fr: "Prends une photo de la commande à la porte pour pouvoir la marquer livrée.",
+    en: "Take a photo of the order at the door to mark it delivered.",
+  },
+  "Tomar foto": { fr: "Prendre une photo", en: "Take photo" },
+  "Subiendo foto…": { fr: "Envoi de la photo…", en: "Uploading photo…" },
+  "Foto lista": { fr: "Photo prête", en: "Photo ready" },
+  "Cambiar foto": { fr: "Changer la photo", en: "Change photo" },
+  "Cómo llegar": { fr: "Itinéraire", en: "Directions" },
+  "Ir a la dirección en Google Maps": {
+    fr: "Aller à l'adresse dans Google Maps",
+    en: "Go to the address in Google Maps",
+  },
+  "Abrir en Google Maps la ruta a la dirección del pedido #{id}": {
+    fr: "Ouvrir dans Google Maps l'itinéraire vers l'adresse de la commande #{id}",
+    en: "Open the route to order #{id}'s address in Google Maps",
+  },
+  "Llamar al cliente": { fr: "Appeler le client", en: "Call the customer" },
+  "Distancia": { fr: "Distance", en: "Distance" },
+  "Compartiendo tu ubicación con el cliente mientras vas en camino.": {
+    fr: "Ta position est partagée avec le client pendant que tu es en route.",
+    en: "Your location is shared with the customer while you're on the way.",
+  },
+  "Activa la ubicación de tu teléfono para compartir el recorrido.": {
+    fr: "Active la localisation de ton téléphone pour partager le trajet.",
+    en: "Turn on your phone's location to share the trip.",
+  },
+  "Destino": { fr: "Destination", en: "Destination" },
+  "Dejar en la puerta": { fr: "Laisser à la porte", en: "Leave at the door" },
+  "Entregar en persona": { fr: "Remettre en personne", en: "Hand it to the person" },
+});
+Object.assign(STRINGS, {
+  // Portal: navegación y sucursales
+  "Portal del restaurante": {
+    fr: "Portail du restaurant",
+    en: "Restaurant portal",
+  },
+  "Sucursales": { fr: "Succursales", en: "Branches" },
+  "Menú": { fr: "Menu", en: "Menu" },
+  "Repartidores": { fr: "Livreurs", en: "Couriers" },
+  "Reportes": { fr: "Rapports", en: "Reports" },
+  "Opiniones": { fr: "Avis", en: "Feedback" },
+  "Promociones": { fr: "Promotions", en: "Promotions" },
+  "Marketing": { fr: "Marketing", en: "Marketing" },
+  "Avisos SMS": { fr: "Avis SMS", en: "SMS notices" },
+  "Estado y horarios": { fr: "État et horaires", en: "Status and hours" },
+  "Sucursal activa": { fr: "Succursale active", en: "Branch active" },
+  "Recibe pedidos nuevos": {
+    fr: "Reçoit de nouvelles commandes",
+    en: "Accepts new orders",
+  },
+  "Cerrada por el momento (pausa)": {
+    fr: "Fermée pour le moment (pause)",
+    en: "Closed for now (paused)",
+  },
+  "Pausa temporal sin tocar el horario": {
+    fr: "Pause temporaire sans toucher aux horaires",
+    en: "Temporary pause without changing the hours",
+  },
+  "Abierto 24 horas": { fr: "Ouvert 24 heures", en: "Open 24 hours" },
+  "Este día": { fr: "Ce jour-là", en: "This day" },
+  "Cerrado este día": { fr: "Fermé ce jour-là", en: "Closed this day" },
+  "Abre": { fr: "Ouvre", en: "Opens" },
+  "Cierra": { fr: "Ferme", en: "Closes" },
+  "WhatsApp para avisos": {
+    fr: "WhatsApp pour les avis",
+    en: "WhatsApp for notices",
+  },
+  "Número de WhatsApp de la sucursal (con código de país). El cliente lo usa desde su seguimiento para avisar al restaurante.":
+    {
+      fr: "Numéro WhatsApp de la succursale (avec l'indicatif du pays). Le client l'utilise depuis son suivi pour prévenir le restaurant.",
+      en: "The branch's WhatsApp number (with country code). Customers use it from their tracking page to message the restaurant.",
+    },
+  "Ej.: 15145551234": { fr: "Ex. : 15145551234", en: "E.g.: 15145551234" },
+  "Probar": { fr: "Tester", en: "Test" },
+  "Guardado": { fr: "Enregistré", en: "Saved" },
+  "Guardando…": { fr: "Enregistrement…", en: "Saving…" },
+  "No se pudo guardar. Inténtalo de nuevo.": {
+    fr: "Impossible d'enregistrer. Réessaie.",
+    en: "Couldn't save. Try again.",
+  },
+  "Disponibilidad por sucursal": {
+    fr: "Disponibilité par succursale",
+    en: "Availability by branch",
+  },
+  "Platillos que no se venden en esta sucursal": {
+    fr: "Plats non vendus dans cette succursale",
+    en: "Dishes not sold at this branch",
+  },
+  "Opciones que no se pueden elegir en esta sucursal": {
+    fr: "Options impossibles à choisir dans cette succursale",
+    en: "Options that can't be chosen at this branch",
+  },
+  "Disponible": { fr: "Disponible", en: "Available" },
+  "No disponible": { fr: "Non disponible", en: "Unavailable" },
+  // Portal: menú editable
+  "Platillos": { fr: "Plats", en: "Dishes" },
+  "Agregar platillo": { fr: "Ajouter un plat", en: "Add dish" },
+  "Nombre": { fr: "Nom", en: "Name" },
+  "Descripción": { fr: "Description", en: "Description" },
+  "Categoría": { fr: "Catégorie", en: "Category" },
+  "Precios por presentación": {
+    fr: "Prix par présentation",
+    en: "Prices by size",
+  },
+  "Presentación": { fr: "Présentation", en: "Size" },
+  "Precio": { fr: "Prix", en: "Price" },
+  "Foto": { fr: "Photo", en: "Photo" },
+  "Subir foto": { fr: "Téléverser une photo", en: "Upload photo" },
+  "Subiendo…": { fr: "Téléversement…", en: "Uploading…" },
+  "Foto de referencia": { fr: "Photo de référence", en: "Reference photo" },
+  "Sin foto": { fr: "Sans photo", en: "No photo" },
+  "Visible para los clientes": {
+    fr: "Visible pour les clients",
+    en: "Visible to customers",
+  },
+  "Oculto": { fr: "Masqué", en: "Hidden" },
+  "Nuevo platillo": { fr: "Nouveau plat", en: "New dish" },
+  "Ej.: Sopes de tinga": { fr: "Ex. : sopes de tinga", en: "E.g.: Tinga sopes" },
+  "Describe el platillo…": {
+    fr: "Décris le plat…",
+    en: "Describe the dish…",
+  },
+  "Crear platillo": { fr: "Créer le plat", en: "Create dish" },
+  "Escribe el nombre del platillo.": {
+    fr: "Écris le nom du plat.",
+    en: "Enter the dish name.",
+  },
+  "Pon al menos una presentación con precio.": {
+    fr: "Mets au moins une présentation avec un prix.",
+    en: "Add at least one size with a price.",
+  },
+  "Quitar presentación": {
+    fr: "Retirer la présentation",
+    en: "Remove size",
+  },
+  "Agregar presentación": {
+    fr: "Ajouter une présentation",
+    en: "Add size",
+  },
+  "Ej.: Grande": { fr: "Ex. : Grand", en: "E.g.: Large" },
+  // Portal: repartidores
+  "Agregar repartidor": { fr: "Ajouter un livreur", en: "Add courier" },
+  "Nombre del repartidor": { fr: "Nom du livreur", en: "Courier name" },
+  "Ej.: Juan Pérez": { fr: "Ex. : Jean Dupont", en: "E.g.: John Smith" },
+  "Teléfono": { fr: "Téléphone", en: "Phone" },
+  "Activo": { fr: "Actif", en: "Active" },
+  "Desactivado": { fr: "Désactivé", en: "Deactivated" },
+  "Desactivar": { fr: "Désactiver", en: "Deactivate" },
+  "Activar": { fr: "Activer", en: "Activate" },
+  "Sin repartidores todavía. Agrega el primero con el formulario.": {
+    fr: "Pas encore de livreurs. Ajoute le premier avec le formulaire.",
+    en: "No couriers yet. Add the first one with the form.",
+  },
+  "Escribe el nombre y el teléfono del repartidor.": {
+    fr: "Écris le nom et le téléphone du livreur.",
+    en: "Enter the courier's name and phone.",
+  },
+  // Portal: reportes
+  "Reporte de ventas": { fr: "Rapport de ventes", en: "Sales report" },
+  "Día": { fr: "Jour", en: "Day" },
+  "Semana": { fr: "Semaine", en: "Week" },
+  "Mes": { fr: "Mois", en: "Month" },
+  "Fecha": { fr: "Date", en: "Date" },
+  "Descargar PDF": { fr: "Télécharger le PDF", en: "Download PDF" },
+  "Generando el PDF…": { fr: "Génération du PDF…", en: "Generating the PDF…" },
+  "Pedidos": { fr: "Commandes", en: "Orders" },
+  "Ventas por sucursal": { fr: "Ventes par succursale", en: "Sales by branch" },
+  "Ventas por día": { fr: "Ventes par jour", en: "Sales by day" },
+  "Pagados en línea": { fr: "Payées en ligne", en: "Paid online" },
+  "Por pagar al recoger": {
+    fr: "À payer à la récupération",
+    en: "Pay at pickup",
+  },
+  "Para recoger": { fr: "À récupérer", en: "Pickup" },
+  "A domicilio": { fr: "Livraison", en: "Delivery" },
+  "Sin ventas en este periodo.": {
+    fr: "Aucune vente dans cette période.",
+    en: "No sales in this period.",
+  },
+  "Anterior": { fr: "Précédent", en: "Previous" },
+  "Siguiente": { fr: "Suivant", en: "Next" },
+  // Portal: opiniones
+  "Opiniones de los clientes": {
+    fr: "Avis des clients",
+    en: "Customer feedback",
+  },
+  "Sin opiniones todavía.": { fr: "Pas encore d'avis.", en: "No feedback yet." },
+  "Atendida": { fr: "Traitée", en: "Handled" },
+  "Marcar atendida": { fr: "Marquer traitée", en: "Mark handled" },
+  "Sin comentario": { fr: "Sans commentaire", en: "No comment" },
+  "Problemas:": { fr: "Problèmes :", en: "Issues:" },
+  // Portal: promociones
+  "Nueva promoción": { fr: "Nouvelle promotion", en: "New promotion" },
+  "Crear promoción": { fr: "Créer la promotion", en: "Create promotion" },
+  "Tipo": { fr: "Type", en: "Type" },
+  "Porcentaje de descuento": {
+    fr: "Pourcentage de réduction",
+    en: "Percentage discount",
+  },
+  "Compra X y llévate Y (2×1)": {
+    fr: "Achète X et obtiens Y (2 pour 1)",
+    en: "Buy X get Y (BOGO)",
+  },
+  "Código": { fr: "Code", en: "Code" },
+  "Ej.: BIENVENIDA10": { fr: "Ex. : BIENVENUE10", en: "E.g.: WELCOME10" },
+  "Porcentaje (1–90)": { fr: "Pourcentage (1–90)", en: "Percentage (1–90)" },
+  "¿En qué aplica?": { fr: "Ça s'applique à quoi ?", en: "What does it apply to?" },
+  "En todo el pedido": { fr: "À toute la commande", en: "The whole order" },
+  "Solo en los platillos que elija": {
+    fr: "Seulement aux plats choisis",
+    en: "Only the dishes I pick",
+  },
+  "Elige los platillos": { fr: "Choisis les plats", en: "Pick the dishes" },
+  "Platillo del 2×1": { fr: "Plat du 2 pour 1", en: "BOGO dish" },
+  "Compra": { fr: "Achète", en: "Buy" },
+  "Llévate": { fr: "Obtiens", en: "Get" },
+  "Compra mínima (opcional)": {
+    fr: "Achat minimum (optionnel)",
+    en: "Minimum order (optional)",
+  },
+  "Sin mínimo": { fr: "Sans minimum", en: "No minimum" },
+  "Desde (opcional)": { fr: "À partir de (optionnel)", en: "Starts (optional)" },
+  "Hasta (opcional)": { fr: "Jusqu'à (optionnel)", en: "Ends (optional)" },
+  "Activa": { fr: "Active", en: "Active" },
+  "Apagada": { fr: "Éteinte", en: "Off" },
+  "Sin promociones todavía. Crea la primera con el formulario.": {
+    fr: "Pas encore de promotions. Crée la première avec le formulaire.",
+    en: "No promotions yet. Create the first one with the form.",
+  },
+  "Escribe un código para la promoción.": {
+    fr: "Écris un code pour la promotion.",
+    en: "Enter a code for the promotion.",
+  },
+  "Elige al menos un platillo para el descuento.": {
+    fr: "Choisis au moins un plat pour la réduction.",
+    en: "Pick at least one dish for the discount.",
+  },
+  "Elige el platillo del 2×1.": {
+    fr: "Choisis le plat du 2 pour 1.",
+    en: "Pick the BOGO dish.",
+  },
+  "Resumen de campañas": { fr: "Résumé des campagnes", en: "Campaign summary" },
+  "Campañas activas": { fr: "Campagnes actives", en: "Active campaigns" },
+  "Campañas": { fr: "Campagnes", en: "Campaigns" },
+  // Portal: marketing
+  "Portada e identidad": { fr: "Accueil et identité", en: "Cover and branding" },
+  "Título principal": { fr: "Titre principal", en: "Main headline" },
+  "Subtítulo": { fr: "Sous-titre", en: "Subtitle" },
+  "Platillo del botón de la portada": {
+    fr: "Plat du bouton de l'accueil",
+    en: "Cover button dish",
+  },
+  "Sin platillo (baja al menú)": {
+    fr: "Aucun plat (descend au menu)",
+    en: "No dish (scrolls to the menu)",
+  },
+  "Foto de fondo de la portada": {
+    fr: "Photo de fond de l'accueil",
+    en: "Cover background photo",
+  },
+  "Logotipo": { fr: "Logo", en: "Logo" },
+  "Subir logotipo": { fr: "Téléverser le logo", en: "Upload logo" },
+  "Platillos destacados («Los favoritos»)": {
+    fr: "Plats en vedette (« Les favoris »)",
+    en: "Featured dishes (“Favourites”)",
+  },
+  "Banner de oferta del final": {
+    fr: "Bannière d'offre de la fin",
+    en: "End-of-page offer banner",
+  },
+  "Insignia": { fr: "Badge", en: "Badge" },
+  "Título de la oferta": { fr: "Titre de l'offre", en: "Offer title" },
+  "Texto de la oferta": { fr: "Texte de l'offre", en: "Offer text" },
+  "Platillo del botón de la oferta": {
+    fr: "Plat du bouton de l'offre",
+    en: "Offer button dish",
+  },
+  "Sin botón a un platillo": {
+    fr: "Pas de bouton vers un plat",
+    en: "No dish button",
+  },
+  "Si el título va vacío, el banner no se muestra.": {
+    fr: "Si le titre est vide, la bannière ne s'affiche pas.",
+    en: "If the title is empty, the banner isn't shown.",
+  },
+  // Portal: SMS
+  "Conexión de Twilio": { fr: "Connexion Twilio", en: "Twilio connection" },
+  "Avisos automáticos encendidos": {
+    fr: "Avis automatiques activés",
+    en: "Automatic notices on",
+  },
+  "Sin conectar": { fr: "Non connecté", en: "Not connected" },
+  "Conectado": { fr: "Connecté", en: "Connected" },
+  "Número de Twilio": { fr: "Numéro Twilio", en: "Twilio number" },
+  "Ej.: +14505551234": { fr: "Ex. : +14505551234", en: "E.g.: +14505551234" },
+  "Token guardado": { fr: "Jeton enregistré", en: "Token saved" },
+  "Sin token guardado": { fr: "Aucun jeton enregistré", en: "No token saved" },
+  "Pega un token nuevo solo si lo cambiaste en Twilio.": {
+    fr: "Colle un nouveau jeton seulement si tu l'as changé dans Twilio.",
+    en: "Paste a new token only if you changed it in Twilio.",
+  },
+  "¿Qué momentos se avisan?": {
+    fr: "Quels moments sont annoncés ?",
+    en: "Which moments send a notice?",
+  },
+  "Pedido recibido": { fr: "Commande reçue", en: "Order received" },
+  "En preparación": { fr: "En préparation", en: "Being prepared" },
+  "Listo para recoger": { fr: "Prête à récupérer", en: "Ready for pickup" },
+  "En camino": { fr: "En route", en: "On the way" },
+  "El repartidor llegó": { fr: "Le livreur est arrivé", en: "Courier arrived" },
+  "Entregado": { fr: "Livrée", en: "Delivered" },
+  "Enviar SMS de prueba": { fr: "Envoyer un SMS de test", en: "Send a test SMS" },
+  "Teléfono para la prueba": {
+    fr: "Téléphone pour le test",
+    en: "Phone for the test",
+  },
+  "Enviando…": { fr: "Envoi…", en: "Sending…" },
+  "Registro de avisos": { fr: "Registre des avis", en: "Notice log" },
+  "Sin avisos todavía.": { fr: "Pas encore d'avis.", en: "No notices yet." },
+  "Enviado": { fr: "Envoyé", en: "Sent" },
+  "Error": { fr: "Erreur", en: "Error" },
+  "Omitido": { fr: "Omis", en: "Skipped" },
+  "Prueba": { fr: "Test", en: "Test" },
+  // Textos del servidor reutilizados
+  "2×1": { fr: "2 pour 1", en: "Buy one get one" },
+  "Compra {buy} y llévate {get}": {
+    fr: "Achète {buy} et obtiens {get}",
+    en: "Buy {buy} get {get}",
+  },
+  "en": { fr: "sur", en: "on" },
+  "{percent}% de descuento": {
+    fr: "{percent} % de réduction",
+    en: "{percent}% off",
+  },
+  "en todo el pedido": { fr: "sur toute la commande", en: "on the whole order" },
+  "El Mariachi: este es un mensaje de prueba de Pozoleria El Mariachi. Si te llegó, los avisos automáticos de pedidos por SMS ya funcionan.":
+    {
+      fr: "El Mariachi : ceci est un message de test de Pozoleria El Mariachi. Si tu l'as reçu, les avis automatiques de commandes par SMS fonctionnent déjà.",
+      en: "El Mariachi: this is a test message from Pozoleria El Mariachi. If you got it, the automatic order SMS notices are working.",
+    },
+  "Cupón aplicado: {description}.": {
+    fr: "Code appliqué : {description}.",
+    en: "Coupon applied: {description}.",
+  },
+  "El cupón «{code}» no existe. Revisa el código e inténtalo de nuevo.": {
+    fr: "Le code « {code} » n'existe pas. Vérifie le code et réessaie.",
+    en: "The coupon “{code}” doesn't exist. Check the code and try again.",
+  },
+  "El cupón «{code}» no está activo ahora.": {
+    fr: "Le code « {code} » n'est pas actif en ce moment.",
+    en: "The coupon “{code}” isn't active right now.",
+  },
+  "El cupón «{code}» ya venció.": {
+    fr: "Le code « {code} » est expiré.",
+    en: "The coupon “{code}” has expired.",
+  },
+  "El cupón «{code}» aplica en pedidos desde {min} y tu subtotal es {subtotal}.": {
+    fr: "Le code « {code} » s'applique aux commandes dès {min} et ton sous-total est {subtotal}.",
+    en: "The coupon “{code}” applies to orders from {min} and your subtotal is {subtotal}.",
+  },
+  "El cupón «{code}» todavía no empieza: estará vigente desde el {date}.": {
+    fr: "Le code « {code} » n'a pas encore commencé : il sera valide à partir du {date}.",
+    en: "The coupon “{code}” hasn't started yet: it will be valid from {date}.",
+  },
+  "Twilio aceptó el mensaje (estado: {status}). Revisa ese teléfono: debe llegar en segundos.":
+    {
+      fr: "Twilio a accepté le message (état : {status}). Vérifie ce téléphone : il doit arriver en quelques secondes.",
+      en: "Twilio accepted the message (status: {status}). Check that phone: it should arrive in seconds.",
+    },
+  "Twilio no mandó el mensaje: {detail}": {
+    fr: "Twilio n'a pas envoyé le message : {detail}",
+    en: "Twilio didn't send the message: {detail}",
+  },
+  "Twilio no mandó el aviso: {detail}": {
+    fr: "Twilio n'a pas envoyé l'avis : {detail}",
+    en: "Twilio didn't send the notice: {detail}",
+  },
+  "Aviso enviado por SMS: el cliente sabe que ya llegaste.": {
+    fr: "Avis envoyé par SMS : le client sait que tu es arrivé.",
+    en: "Notice sent by SMS: the customer knows you've arrived.",
+  },
+  "Los avisos SMS están apagados en el Portal. Llama al cliente o avísale por WhatsApp.":
+    {
+      fr: "Les avis SMS sont éteints dans le Portail. Appelle le client ou préviens-le par WhatsApp.",
+      en: "SMS notices are off in the Portal. Call the customer or message them on WhatsApp.",
+    },
+  "El aviso de «ya llegué» está apagado en el Portal. Llama al cliente o avísale por WhatsApp.":
+    {
+      fr: "L'avis « je suis arrivé » est éteint dans le Portail. Appelle le client ou préviens-le par WhatsApp.",
+      en: "The “I'm here” notice is off in the Portal. Call the customer or message them on WhatsApp.",
+    },
+  "Falta conectar Twilio en el Portal: el aviso no salió. Llama al cliente.": {
+    fr: "Il manque la connexion Twilio dans le Portail : l'avis n'est pas parti. Appelle le client.",
+    en: "Twilio isn't connected in the Portal: the notice didn't go out. Call the customer.",
+  },
+  "El teléfono del cliente no sirve para SMS. Llama al cliente.": {
+    fr: "Le téléphone du client ne sert pas pour les SMS. Appelle le client.",
+    en: "The customer's phone can't receive SMS. Call the customer.",
+  },
+  "La opción «{option}» no está disponible en esta sucursal. Elige otra opción.":
+    {
+      fr: "L'option « {option} » n'est pas disponible dans cette succursale. Choisis-en une autre.",
+      en: "The option “{option}” isn't available at this branch. Please choose another one.",
+    },
+  "Esa sucursal está desactivada y no recibe pedidos.": {
+    fr: "Cette succursale est désactivée et ne reçoit pas de commandes.",
+    en: "That branch is deactivated and isn't taking orders.",
+  },
+  "Esa sucursal está cerrada por el momento. Inténtalo más tarde.": {
+    fr: "Cette succursale est fermée pour le moment. Réessaie plus tard.",
+    en: "That branch is closed for now. Please try again later.",
+  },
+  "Esa sucursal está fuera de su horario. Ábrela o ajusta el horario en el portal si quieres recibir este pedido.":
+    {
+      fr: "Cette succursale est hors de ses heures d'ouverture. Ouvre-la ou ajuste les horaires dans le portail si tu veux recevoir cette commande.",
+      en: "That branch is outside its opening hours. Open it or adjust the hours in the portal if you want to take this order.",
+    },
+  "Esa selección ya no está en el menú. Actualiza la página e inténtalo de nuevo.":
+    {
+      fr: "Cette sélection n'est plus au menu. Actualise la page et réessaie.",
+      en: "That selection is no longer on the menu. Refresh the page and try again.",
+    },
+  "Ese platillo no se vende en esta sucursal. Elige otra sucursal o quítalo del pedido.":
+    {
+      fr: "Ce plat n'est pas vendu dans cette succursale. Choisis une autre succursale ou retire-le de la commande.",
+      en: "That dish isn't sold at this branch. Choose another branch or remove it from the order.",
+    },
+  "Esa selección no es válida para este platillo.": {
+    fr: "Cette sélection n'est pas valide pour ce plat.",
+    en: "That selection isn't valid for this dish.",
+  },
+  "El cupón no existe o ya no está activo.": {
+    fr: "Le code n'existe pas ou n'est plus actif.",
+    en: "The coupon doesn't exist or is no longer active.",
+  },
+  "Ese cupón todavía no empieza.": {
+    fr: "Ce code n'a pas encore commencé.",
+    en: "That coupon hasn't started yet.",
+  },
+  "Ese cupón ya venció.": { fr: "Ce code est expiré.", en: "That coupon has expired." },
+  "Ese cupón pide un pedido mínimo de {min}.": {
+    fr: "Ce code demande une commande minimale de {min}.",
+    en: "That coupon requires a minimum order of {min}.",
+  },
+  "Escribe el código del cupón.": {
+    fr: "Écris le code du coupon.",
+    en: "Enter the coupon code.",
+  },
+  // Mensajes de WhatsApp (plantillas)
+  "Hola, soy {name}. Mi pedido #{id} de El Mariachi: {summary}.": {
+    fr: "Bonjour, je suis {name}. Ma commande #{id} chez El Mariachi : {summary}.",
+    en: "Hi, I'm {name}. My El Mariachi order #{id}: {summary}.",
+  },
+  "Total: {total}.": { fr: "Total : {total}.", en: "Total: {total}." },
+  "Recibimos tu pedido": { fr: "On a reçu ta commande", en: "We received your order" },
+  "Ya está en preparación": {
+    fr: "Elle est déjà en préparation",
+    en: "It's already being prepared",
+  },
+  "Ya está listo para recoger": {
+    fr: "Elle est prête à récupérer",
+    en: "It's ready for pickup",
+  },
+  "Ya va en camino": { fr: "Elle est en route", en: "It's on its way" },
+  "Ya fue entregado": { fr: "Elle a été livrée", en: "It was delivered" },
+  "Hola {name}, tu pedido #{id} de El Mariachi: {stage}.": {
+    fr: "Bonjour {name}, ta commande #{id} chez El Mariachi : {stage}.",
+    en: "Hi {name}, your El Mariachi order #{id}: {stage}.",
+  },
+});
+Object.assign(STRINGS, {
+  "{percent}% de descuento en {dishes}": {
+    fr: "{percent} % de réduction sur {dishes}",
+    en: "{percent}% off {dishes}",
+  },
+  "{percent}% de descuento en todo tu pedido": {
+    fr: "{percent} % de réduction sur toute ta commande",
+    en: "{percent}% off your whole order",
+  },
+  "Compra {buy} y llévate {get} gratis en {dish}": {
+    fr: "Achète {buy} et obtiens {get} gratuit sur {dish}",
+    en: "Buy {buy} get {get} free on {dish}",
+  },
+  "un platillo": { fr: "un plat", en: "a dish" },
+  " · en pedidos desde {min}": {
+    fr: " · pour les commandes dès {min}",
+    en: " · on orders from {min}",
+  },
+});
+Object.assign(STRINGS, {
+  "Combo de 6 tacos + bebida": {
+    fr: "Combo de 6 tacos + boisson",
+    en: "6-taco combo + drink",
+  },
+  "Arma tu combo con tus carnes favoritas. El sabor de México en Montréal.":
+    {
+      fr: "Compose ton combo avec tes viandes préférées. Le goût du Mexique à Montréal.",
+      en: "Build your combo with your favourite meats. The taste of Mexico in Montréal.",
+    },
+});
+Object.assign(STRINGS, {
+  "Cupón {code}": { fr: "Code {code}", en: "Coupon {code}" },
+});
+Object.assign(STRINGS, {
+  // Avisos de WhatsApp (cocina → cliente)
+  "Avisarle que ya se entregó": {
+    fr: "Le prévenir que c'est livré",
+    en: "Let them know it's delivered",
+  },
+  "Avisarle que va en camino": {
+    fr: "Le prévenir que c'est en route",
+    en: "Let them know it's on the way",
+  },
+  "Avisarle que está listo": {
+    fr: "Le prévenir que c'est prêt",
+    en: "Let them know it's ready",
+  },
+  "Avisarle que se está preparando": {
+    fr: "Le prévenir que ça se prépare",
+    en: "Let them know it's being prepared",
+  },
+  "Avisarle que lo recibimos": {
+    fr: "Le prévenir qu'on l'a reçu",
+    en: "Let them know we received it",
+  },
+  "Avisarle que está listo para recoger": {
+    fr: "Le prévenir que c'est prêt à récupérer",
+    en: "Let them know it's ready for pickup",
+  },
+  "Hola{first}, te escribimos de Pozolería El Mariachi ({branch}) por tu pedido #{id}: ":
+    {
+      fr: "Bonjour{first}, on t'écrit de Pozolería El Mariachi ({branch}) pour ta commande #{id} : ",
+      en: "Hi{first}, we're writing from Pozolería El Mariachi ({branch}) about your order #{id}: ",
+    },
+  "tu pedido ya fue entregado. ¡Gracias por tu compra! Esperamos que lo disfrutes.":
+    {
+      fr: "ta commande a déjà été livrée. Merci pour ton achat ! On espère que tu vas te régaler.",
+      en: "your order has already been delivered. Thanks for your purchase! We hope you enjoy it.",
+    },
+  "tu pedido ya salió del restaurante y va en camino a {address}. Puedes seguirlo en vivo en la app, en «Mi pedido».":
+    {
+      fr: "ta commande a quitté le restaurant et est en route vers {address}. Tu peux la suivre en direct dans l'app, dans « Ma commande ».",
+      en: "your order has left the restaurant and is on its way to {address}. You can follow it live in the app, under “My order”.",
+    },
+  "tu dirección": { fr: "ton adresse", en: "your address" },
+  "tu pedido ya está listo en el restaurante y en cuanto salga el repartidor va en camino a {address}.":
+    {
+      fr: "ta commande est déjà prête au restaurant et dès que le livreur partira, elle sera en route vers {address}.",
+      en: "your order is already ready at the restaurant and as soon as the courier leaves, it will be on its way to {address}.",
+    },
+  "ya estamos preparando tu pedido.": {
+    fr: "on prépare déjà ta commande.",
+    en: "we're already preparing your order.",
+  },
+  "recibimos tu pedido y lo empezamos a preparar. Total: {total}.": {
+    fr: "on a reçu ta commande et on commence à la préparer. Total : {total}.",
+    en: "we received your order and are starting to prepare it. Total: {total}.",
+  },
+  "¡tu pedido ya está listo para recoger! Te esperamos en {branch}.": {
+    fr: "ta commande est prête à récupérer ! On t'attend à {branch}.",
+    en: "your order is ready for pickup! We'll be waiting at {branch}.",
+  },
+  "ya estamos preparando tu pedido{when}.": {
+    fr: "on prépare déjà ta commande{when}.",
+    en: "we're already preparing your order{when}.",
+  },
+  " para recogerlo hoy a las {time}": {
+    fr: " à récupérer aujourd'hui à {time}",
+    en: " for pickup today at {time}",
+  },
+  "recibimos tu pedido{when}. Total: {total}{pay}.": {
+    fr: "on a reçu ta commande{when}. Total : {total}{pay}.",
+    en: "we received your order{when}. Total: {total}{pay}.",
+  },
+  " para recoger hoy a las {time}": {
+    fr: " à récupérer aujourd'hui à {time}",
+    en: " for pickup today at {time}",
+  },
+  " (pagado en línea)": { fr: " (payée en ligne)", en: " (paid online)" },
+  " (se paga al recoger)": {
+    fr: " (à payer à la récupération)",
+    en: " (pay at pickup)",
+  },
+  // Aviso de WhatsApp (cliente → restaurante)
+  "Hola, soy {name}. Hice el pedido #{id} en la app de Pozolería El Mariachi ({branch}):\n{lines}\nTotal: {total}":
+    {
+      fr: "Bonjour, je suis {name}. J'ai fait la commande #{id} dans l'app de Pozolería El Mariachi ({branch}) :\n{lines}\nTotal : {total}",
+      en: "Hi, I'm {name}. I placed order #{id} in the Pozolería El Mariachi app ({branch}):\n{lines}\nTotal: {total}",
+    },
+  "\nEntrega a domicilio: {address}": {
+    fr: "\nLivraison : {address}",
+    en: "\nHome delivery: {address}",
+  },
+  "\nPara recoger{when}": {
+    fr: "\nÀ récupérer{when}",
+    en: "\nFor pickup{when}",
+  },
+  " hoy a las {time}": { fr: " aujourd'hui à {time}", en: " today at {time}" },
+  " lo antes posible": { fr: " dès que possible", en: " as soon as possible" },
+  "\nEstado en la app: {state}.\nLes aviso por WhatsApp por si no lo vieron en cocina. ¡Gracias!":
+    {
+      fr: "\nÉtat dans l'app : {state}.\nJe vous préviens par WhatsApp au cas où vous ne l'auriez pas vue en cuisine. Merci !",
+      en: "\nStatus in the app: {state}.\nI'm messaging on WhatsApp in case you didn't see it in the kitchen. Thanks!",
+    },
+  "Listo para recoger": { fr: "Prête à récupérer", en: "Ready for pickup" },
+  "Recibido": { fr: "Reçue", en: "Received" },
+});
+Object.assign(STRINGS, {
+  "Obligatorio": { fr: "Obligatoire", en: "Required" },
+  "Selección inválida": { fr: "Sélection invalide", en: "Invalid selection" },
+  "Agregar al pedido": { fr: "Ajouter à la commande", en: "Add to order" },
+  "Completa tu selección": {
+    fr: "Complète ta sélection",
+    en: "Complete your selection",
+  },
+  "Elige {n} taco(s) más": {
+    fr: "Choisis encore {n} taco(s)",
+    en: "Choose {n} more taco(s)",
+  },
+  "Elige tu salsa": { fr: "Choisis ta sauce", en: "Choose your salsa" },
+  "Elige una o dos salsas": {
+    fr: "Choisis une ou deux sauces",
+    en: "Choose one or two salsas",
+  },
+  "Elige tu refresco": {
+    fr: "Choisis ta boisson gazeuse",
+    en: "Choose your soda",
+  },
+  "Foto de {name}": { fr: "Photo de {name}", en: "Photo of {name}" },
+  "Promoción en este platillo: {description}": {
+    fr: "Promotion sur ce plat : {description}",
+    en: "Promotion on this dish: {description}",
+  },
+  "El cupón «{code}» ya está aplicado: el descuento se verá en tu carrito.": {
+    fr: "Le code « {code} » est déjà appliqué : la réduction apparaîtra dans ton panier.",
+    en: "Coupon “{code}” is already applied: the discount will show in your cart.",
+  },
+  "Aplica el cupón «{code}» y el descuento se verá en tu carrito.": {
+    fr: "Applique le code « {code} » et la réduction apparaîtra dans ton panier.",
+    en: "Apply coupon “{code}” and the discount will show in your cart.",
+  },
+  "Aplicar el cupón {code}": {
+    fr: "Appliquer le code {code}",
+    en: "Apply coupon {code}",
+  },
+  "Elige tu tamaño": { fr: "Choisis ta taille", en: "Choose your size" },
+  "Elige tu presentación": {
+    fr: "Choisis ta présentation",
+    en: "Choose your size",
+  },
+  "Elige tu combo": { fr: "Choisis ton combo", en: "Choose your combo" },
+  "Elige una carne para las cinco piezas.": {
+    fr: "Choisis une viande pour les cinq pièces.",
+    en: "Choose one meat for all five pieces.",
+  },
+  "Elige tus carnes": { fr: "Choisis tes viandes", en: "Choose your meats" },
+  "Reparte los {size} tacos como quieras. Puedes repetir carne.": {
+    fr: "Répartis les {size} tacos comme tu veux. Tu peux répéter une viande.",
+    en: "Split the {size} tacos however you like. You can repeat a meat.",
+  },
+  "{n} de {size} tacos elegidos": {
+    fr: "{n} tacos sur {size} choisis",
+    en: "{n} of {size} tacos chosen",
+  },
+  "Quitar un taco de {meat}": {
+    fr: "Retirer un taco de {meat}",
+    en: "Remove a {meat} taco",
+  },
+  "Agregar un taco de {meat}": {
+    fr: "Ajouter un taco de {meat}",
+    en: "Add a {meat} taco",
+  },
+  "¿Cómo quieres tus 5 quesabirrias?": {
+    fr: "Comment veux-tu tes 5 quesabirrias ?",
+    en: "How do you want your 5 quesabirrias?",
+  },
+  "Elige tus salsas": { fr: "Choisis tes sauces", en: "Choose your salsas" },
+  "Una salsa incluida.": { fr: "Une sauce incluse.", en: "One salsa included." },
+  "Incluidas. Elige una o las dos.": {
+    fr: "Incluses. Choisis-en une ou les deux.",
+    en: "Included. Choose one or both.",
+  },
+  "Elige tus guarniciones": {
+    fr: "Choisis tes garnitures",
+    en: "Choose your toppings",
+  },
+  "Incluidas. Marca todas las que quieras.": {
+    fr: "Incluses. Coche toutes celles que tu veux.",
+    en: "Included. Check all you want.",
+  },
+  "Una lata incluida.": { fr: "Une canette incluse.", en: "One can included." },
+  "Agrega extras": { fr: "Ajoute des extras", en: "Add extras" },
+  "Porciones adicionales.": {
+    fr: "Portions supplémentaires.",
+    en: "Extra servings.",
+  },
+  "Quitar una unidad": { fr: "Retirer une unité", en: "Remove one unit" },
+  "Agregar una unidad": { fr: "Ajouter une unité", en: "Add one unit" },
+});
+Object.assign(STRINGS, {
+  " (cupón {code})": { fr: " (code {code})", en: " (coupon {code})" },
+  "Envío a domicilio": { fr: "Livraison", en: "Home delivery" },
+  "Base de impuestos (subtotal{d}{e})": {
+    fr: "Base de taxes (sous-total{d}{e})",
+    en: "Tax base (subtotal{d}{e})",
+  },
+  " − descuento": { fr: " − réduction", en: " − discount" },
+  " + envío": { fr: " + livraison", en: " + delivery" },
+  "Total de impuestos (TPS + TVQ)": {
+    fr: "Total des taxes (TPS + TVQ)",
+    en: "Total taxes (GST + QST)",
+  },
+  " ({percent}% del subtotal)": {
+    fr: " ({percent} % du sous-total)",
+    en: " ({percent}% of the subtotal)",
+  },
+  "Impuestos calculados sobre {money} (subtotal{d}{e}). La propina no lleva impuestos.":
+    {
+      fr: "Taxes calculées sur {money} (sous-total{d}{e}). Le pourboire n'est pas taxé.",
+      en: "Taxes calculated on {money} (subtotal{d}{e}). The tip is not taxed.",
+    },
+  "Calificación: {value} de 5 estrellas": {
+    fr: "Note : {value} sur 5 étoiles",
+    en: "Rating: {value} out of 5 stars",
+  },
+  "Cargando tu opinión…": {
+    fr: "Chargement de ton avis…",
+    en: "Loading your feedback…",
+  },
+  "Tu opinión sobre este pedido": {
+    fr: "Ton avis sur cette commande",
+    en: "Your feedback on this order",
+  },
+  "¡Gracias! Nos alegra que todo haya llegado bien": {
+    fr: "Merci ! On est contents que tout soit bien arrivé",
+    en: "Thanks! We're glad everything arrived well",
+  },
+  "Gracias por contarnos cómo llegó tu pedido": {
+    fr: "Merci de nous dire comment ta commande est arrivée",
+    en: "Thanks for telling us how your order arrived",
+  },
+  "Tu opinión ya llegó al restaurante.": {
+    fr: "Ton avis est déjà arrivé au restaurant.",
+    en: "Your feedback already reached the restaurant.",
+  },
+  "Tu reporte ya llegó al restaurante: el equipo lo revisa en su Portal.": {
+    fr: "Ton rapport est déjà arrivé au restaurant : l'équipe le regarde dans son Portail.",
+    en: "Your report already reached the restaurant: the team reviews it in their Portal.",
+  },
+  "Califica tu pedido y reporta cómo llegó": {
+    fr: "Note ta commande et dis comment elle est arrivée",
+    en: "Rate your order and report how it arrived",
+  },
+  "¿Cómo llegó tu pedido?": {
+    fr: "Comment ta commande est-elle arrivée ?",
+    en: "How did your order arrive?",
+  },
+  "Califícalo y, si algo salió mal, repórtalo aquí: tu opinión llega directo al restaurante.":
+    {
+      fr: "Note-la et, si quelque chose n'allait pas, signale-le ici : ton avis arrive directement au restaurant.",
+      en: "Rate it and, if something went wrong, report it here: your feedback goes straight to the restaurant.",
+    },
+  "Tu calificación en estrellas": {
+    fr: "Ta note en étoiles",
+    en: "Your star rating",
+  },
+  "Dar {star} estrella: {label}": {
+    fr: "Donner {star} étoile : {label}",
+    en: "Give {star} star: {label}",
+  },
+  "Dar {star} estrellas: {label}": {
+    fr: "Donner {star} étoiles : {label}",
+    en: "Give {star} stars: {label}",
+  },
+  "¿Algo salió mal? Marca lo que pasó (opcional)": {
+    fr: "Quelque chose n'allait pas ? Coche ce qui s'est passé (optionnel)",
+    en: "Did something go wrong? Check what happened (optional)",
+  },
+  "Ej. Faltó la bebida de mi combo…": {
+    fr: "Ex. Il manquait la boisson de mon combo…",
+    en: "E.g. My combo's drink was missing…",
+  },
+  "No se pudo enviar tu opinión. Inténtalo de nuevo.": {
+    fr: "Impossible d'envoyer ton avis. Réessaie.",
+    en: "Couldn't send your feedback. Try again.",
+  },
+  "Elige una calificación de 1 a 5 estrellas.": {
+    fr: "Choisis une note de 1 à 5 étoiles.",
+    en: "Choose a rating from 1 to 5 stars.",
+  },
+});
+Object.assign(STRINGS, {
+  "Guardar mi opinión": { fr: "Enregistrer mon avis", en: "Save my feedback" },
+  "Enviar opinión": { fr: "Envoyer l'avis", en: "Send feedback" },
+});
+Object.assign(STRINGS, {
+  // Ayuda con un pedido: queja, reembolso o crédito. La queja se
+  // envía desde la propia app (sin abrir el correo) y llega a la
+  // sección «Quejas» del Portal; el teléfono queda como alternativa.
+  "Ayuda con este pedido: quejas, reembolsos y crédito": {
+    fr: "Aide pour cette commande : plaintes, remboursements et crédit",
+    en: "Help with this order: complaints, refunds and credit",
+  },
+  "¿Problemas con tu pedido?": {
+    fr: "Un problème avec ta commande ?",
+    en: "Problems with your order?",
+  },
+  "Si algo salió mal con tu pedido — la comida no llegó bien o te faltó algo — cuéntanos aquí mismo y lo resolvemos: puedes pedir un reembolso, un crédito para tu próxima compra o que te enviemos lo que faltó. Tu queja llega directo al restaurante, sin salir de la app; si prefieres, también puedes llamarnos.":
+    {
+      fr: "Si quelque chose n'allait pas avec ta commande — la nourriture n'est pas bien arrivée ou il te manquait quelque chose — dis-le-nous ici même et on règle ça : tu peux demander un remboursement, un crédit pour ton prochain achat ou qu'on t'envoie ce qui manquait. Ta plainte arrive directement au restaurant, sans quitter l'application ; si tu préfères, tu peux aussi nous appeler.",
+      en: "If something went wrong with your order — the food didn't arrive well or something was missing — tell us right here and we'll make it right: you can ask for a refund, a credit toward your next purchase, or for us to send what was missing. Your complaint goes straight to the restaurant, without leaving the app; if you prefer, you can also call us.",
+    },
+  "¿Qué pasó? (opcional)": {
+    fr: "Qu'est-ce qui s'est passé ? (optionnel)",
+    en: "What happened? (optional)",
+  },
+  "¿Qué te gustaría? (opcional)": {
+    fr: "Qu'est-ce que tu aimerais ? (optionnel)",
+    en: "What would you like? (optional)",
+  },
+  "La comida no llegó bien": {
+    fr: "La nourriture n'est pas bien arrivée",
+    en: "The food didn't arrive well",
+  },
+  "Me faltó algo del pedido": {
+    fr: "Il manquait quelque chose dans ma commande",
+    en: "Something was missing from my order",
+  },
+  "El repartidor no entregó lo indicado": {
+    fr: "Le livreur n'a pas livré ce qui était indiqué",
+    en: "The courier didn't deliver what was indicated",
+  },
+  "Otro problema": { fr: "Autre problème", en: "Another problem" },
+  "Un reembolso": { fr: "Un remboursement", en: "A refund" },
+  "Un crédito para otra compra": {
+    fr: "Un crédit pour un autre achat",
+    en: "A credit toward another purchase",
+  },
+  "Que me envíen lo que faltó": {
+    fr: "Qu'on m'envoie ce qui manquait",
+    en: "Send me what was missing",
+  },
+  "Llamar al {phone}": {
+    fr: "Appeler le {phone}",
+    en: "Call {phone}",
+  },
+  "Llamar a El Mariachi al {phone} por tu pedido #{id}": {
+    fr: "Appeler El Mariachi au {phone} pour ta commande #{id}",
+    en: "Call El Mariachi at {phone} about your order #{id}",
+  },
+  // Enviar la queja desde la propia tarjeta (sin abrir el correo):
+  // el cliente escribe los detalles y la queja queda guardada en la
+  // app, en la sección «Quejas» del Portal.
+  "Cuéntanos los detalles": {
+    fr: "Dis-nous les détails",
+    en: "Tell us the details",
+  },
+  "Cuéntanos qué pasó en los detalles para poder ayudarte.": {
+    fr: "Dis-nous ce qui s'est passé dans les détails pour qu'on puisse t'aider.",
+    en: "Tell us what happened in the details so we can help you.",
+  },
+  "Enviar mi queja": { fr: "Envoyer ma plainte", en: "Send my complaint" },
+  "Enviar mi queja al restaurante por mi pedido #{id}": {
+    fr: "Envoyer ma plainte au restaurant pour ma commande #{id}",
+    en: "Send my complaint to the restaurant about my order #{id}",
+  },
+  "Guardar mi queja": {
+    fr: "Enregistrer ma plainte",
+    en: "Save my complaint",
+  },
+  "Editar mi queja": { fr: "Modifier ma plainte", en: "Edit my complaint" },
+  "No se pudo enviar tu queja. Inténtalo de nuevo.": {
+    fr: "Impossible d'envoyer ta plainte. Réessaie.",
+    en: "Couldn't send your complaint. Try again.",
+  },
+  "Tu queja ya llegó al restaurante": {
+    fr: "Ta plainte est déjà arrivée au restaurant",
+    en: "Your complaint already reached the restaurant",
+  },
+  "El equipo la revisa en su Portal y te contacta a tu teléfono {phone} si hace falta.":
+    {
+      fr: "L'équipe la consulte dans son portail et te contacte à ton numéro {phone} au besoin.",
+      en: "The team reviews it in their Portal and will contact you at your phone {phone} if needed.",
+    },
+  "Cargando tu queja…": {
+    fr: "Chargement de ta plainte…",
+    en: "Loading your complaint…",
+  },
+  // Sección «Quejas» del Portal: las quejas que los clientes envían
+  // desde la tarjeta de ayuda de su pedido.
+  "Quejas": { fr: "Plaintes", en: "Complaints" },
+  "Quejas de los clientes": {
+    fr: "Plaintes des clients",
+    en: "Customer complaints",
+  },
+  "Abrir Quejas: los problemas que los clientes reportan con sus pedidos y lo que piden para resolverlos":
+    {
+      fr: "Ouvrir Plaintes : les problèmes que les clients signalent avec leurs commandes et ce qu'ils demandent pour les régler",
+      en: "Open Complaints: the problems customers report with their orders and what they ask for to make it right",
+    },
+  "Los problemas que los clientes reportan con sus pedidos y lo que piden para resolverlos":
+    {
+      fr: "Les problèmes que les clients signalent avec leurs commandes et ce qu'ils demandent pour les régler",
+      en: "The problems customers report with their orders and what they ask for to make it right",
+    },
+  "Cuando un cliente reporta un problema con su pedido desde «Pedidos» — la comida no llegó bien, le faltó algo o el repartidor no entregó lo indicado — su queja llega aquí con lo que pide (reembolso, crédito o que le envíen lo que faltó), para que puedas atenderla.":
+    {
+      fr: "Quand un client signale un problème avec sa commande depuis « Commandes » — la nourriture n'est pas bien arrivée, il manquait quelque chose ou le livreur n'a pas livré ce qui était indiqué — sa plainte arrive ici avec ce qu'il demande (remboursement, crédit ou qu'on lui envoie ce qui manquait), pour que tu puisses la traiter.",
+      en: "When a customer reports a problem with their order from “Orders” — the food didn't arrive well, something was missing, or the courier didn't deliver what was indicated — their complaint lands here with what they're asking for (a refund, a credit, or sending what was missing), so you can handle it.",
+    },
+  "Cargando quejas…": {
+    fr: "Chargement des plaintes…",
+    en: "Loading complaints…",
+  },
+  "No se pudieron cargar las quejas.": {
+    fr: "Impossible de charger les plaintes.",
+    en: "Couldn't load the complaints.",
+  },
+  "Todavía no hay quejas. Cuando un cliente reporte un problema con su pedido desde «Pedidos», su queja aparecerá aquí.":
+    {
+      fr: "Il n'y a pas encore de plaintes. Quand un client signalera un problème avec sa commande depuis « Commandes », sa plainte apparaîtra ici.",
+      en: "No complaints yet. When a customer reports a problem with their order from “Orders”, their complaint will show up here.",
+    },
+  "Pide: {wish}": { fr: "Demande : {wish}", en: "Asking for: {wish}" },
+  "Sin detallar qué pasó": {
+    fr: "Sans préciser ce qui s'est passé",
+    en: "Didn't say what happened",
+  },
+  "Marca cuando ya hayas atendido esta queja": {
+    fr: "Coche quand tu as déjà traité cette plainte",
+    en: "Check when you've already handled this complaint",
+  },
+  "Ya atendiste esta queja": {
+    fr: "Tu as déjà traité cette plainte",
+    en: "You've already handled this complaint",
+  },
+  "No se guardó el cambio. Inténtalo de nuevo.": {
+    fr: "Le changement n'a pas été enregistré. Réessaie.",
+    en: "Couldn't save the change. Try again.",
+  },
+  "Cuéntanos qué pasó con tu pedido para poder ayudarte.": {
+    fr: "Dis-nous ce qui s'est passé avec ta commande pour qu'on puisse t'aider.",
+    en: "Tell us what happened with your order so we can help you.",
+  },
+  "No se pudo guardar tu queja. Inténtalo de nuevo.": {
+    fr: "Impossible d'enregistrer ta plainte. Réessaie.",
+    en: "Couldn't save your complaint. Try again.",
+  },
+  "Esa queja ya no existe.": {
+    fr: "Cette plainte n'existe plus.",
+    en: "That complaint no longer exists.",
+  },
+});
+Object.assign(STRINGS, {
+  // Carrito (segunda parte)
+  "Cerrar el carrito": { fr: "Fermer le panier", en: "Close the cart" },
+  "Cuando agregues platillos, aparecerán aquí.": {
+    fr: "Quand tu ajouteras des plats, ils apparaîtront ici.",
+    en: "When you add dishes, they'll show up here.",
+  },
+  "Entrega o recogida": { fr: "Livraison ou récupération", en: "Delivery or pickup" },
+  "{branch}, Montréal · Sin costo": {
+    fr: "{branch}, Montréal · Sans frais",
+    en: "{branch}, Montréal · No fee",
+  },
+  "{price} por kilómetro desde la sucursal que elegiste.": {
+    fr: "{price} par kilomètre depuis la succursale que tu as choisie.",
+    en: "{price} per kilometre from the branch you chose.",
+  },
+  "Empieza a escribir y toca tu dirección en la lista: el código postal se llena solo.":
+    {
+      fr: "Commence à écrire et touche ton adresse dans la liste : le code postal se remplit tout seul.",
+      en: "Start typing and tap your address in the list: the postal code fills in by itself.",
+    },
+  "Direcciones sugeridas": { fr: "Adresses suggérées", en: "Suggested addresses" },
+  "Usar la dirección {label}": {
+    fr: "Utiliser l'adresse {label}",
+    en: "Use the address {label}",
+  },
+  ", código postal {code}": {
+    fr: ", code postal {code}",
+    en: ", postal code {code}",
+  },
+  "Código postal": { fr: "Code postal", en: "Postal code" },
+  "Departamento / apartamento": { fr: "Appartement", en: "Unit / apartment" },
+  "(opcional)": { fr: "(optionnel)", en: "(optional)" },
+  "Departamento o apartamento": { fr: "Appartement", en: "Unit or apartment" },
+  "Ej. Apto 4, piso 2": { fr: "Ex. App. 4, 2e étage", en: "E.g. Apt 4, 2nd floor" },
+  "¿Cómo te entregamos el pedido?": {
+    fr: "Comment on te livre la commande ?",
+    en: "How should we hand over the order?",
+  },
+  "El repartidor deja tu pedido en la puerta y te avisa.": {
+    fr: "Le livreur laisse ta commande à la porte et te prévient.",
+    en: "The courier leaves your order at the door and lets you know.",
+  },
+  "El repartidor te lo entrega en la mano.": {
+    fr: "Le livreur te la remet en main propre.",
+    en: "The courier hands it to you in person.",
+  },
+  "Clave de acceso del edificio": {
+    fr: "Code d'accès de l'immeuble",
+    en: "Building access code",
+  },
+  "Ej. 4521# o timbre 204": {
+    fr: "Ex. 4521# ou sonnette 204",
+    en: "E.g. 4521# or buzzer 204",
+  },
+  "Instrucciones para el repartidor": {
+    fr: "Instructions pour le livreur",
+    en: "Instructions for the courier",
+  },
+  "Ej. Entrada por el costado, deja el pedido junto a la planta": {
+    fr: "Ex. Entrée par le côté, laisse la commande près de la plante",
+    en: "E.g. Side entrance, leave the order by the plant",
+  },
+  "Envío: {fee}": { fr: "Livraison : {fee}", en: "Delivery: {fee}" },
+  "{km} km desde {branch} a {rate}/km. Se calcula solo: si cambias la dirección o la sucursal, se actualiza automáticamente.":
+    {
+      fr: "{km} km de {branch} à {rate}/km. Ça se calcule tout seul : si tu changes l'adresse ou la succursale, ça se met à jour automatiquement.",
+      en: "{km} km from {branch} at {rate}/km. It's calculated automatically: if you change the address or the branch, it updates on its own.",
+    },
+  "El costo de envío se calcula solo en cuanto escribas tu dirección y tu código postal.":
+    {
+      fr: "Le frais de livraison se calcule tout seul dès que tu écris ton adresse et ton code postal.",
+      en: "The delivery fee is calculated automatically as soon as you enter your address and postal code.",
+    },
+  "{count} × {price} c/u": {
+    fr: "{count} × {price} ch.",
+    en: "{count} × {price} ea.",
+  },
+  "Con el cupón {code}: te ahorras {amount} en este platillo": {
+    fr: "Avec le code {code} : tu économises {amount} sur ce plat",
+    en: "With coupon {code}: you save {amount} on this dish",
+  },
+  "Quitar una unidad de {dish}": {
+    fr: "Retirer une unité de {dish}",
+    en: "Remove one unit of {dish}",
+  },
+  "Agregar una unidad de {dish}": {
+    fr: "Ajouter une unité de {dish}",
+    en: "Add one unit of {dish}",
+  },
+  "No se pudo revisar el cupón. Inténtalo de nuevo.": {
+    fr: "Impossible de vérifier le code. Réessaie.",
+    en: "Couldn't check the coupon. Try again.",
+  },
+  "Eliminar": { fr: "Retirer", en: "Remove" },
+  "Opcional, sobre el subtotal. Gracias por apoyar al equipo.": {
+    fr: "Optionnel, sur le sous-total. Merci de soutenir l'équipe.",
+    en: "Optional, on the subtotal. Thanks for supporting the team.",
+  },
+  "Elige tu propina": { fr: "Choisis ton pourboire", en: "Choose your tip" },
+  "Propina del {percent}%: {amount}": {
+    fr: "Pourboire de {percent} % : {amount}",
+    en: "Tip of {percent}%: {amount}",
+  },
+  "Cupón de descuento": { fr: "Code de réduction", en: "Discount coupon" },
+  " · Te ahorras {amount}": {
+    fr: " · Tu économises {amount}",
+    en: " · You save {amount}",
+  },
+  "Este cupón aplica en pedidos desde {min}: agrega {rest} más para usarlo.": {
+    fr: "Ce code s'applique aux commandes dès {min} : ajoute encore {rest} pour l'utiliser.",
+    en: "This coupon applies to orders from {min}: add {rest} more to use it.",
+  },
+  "Agrega al menos {n} piezas de «{name}» para que aplique la promoción.": {
+    fr: "Ajoute au moins {n} pièces de « {name} » pour que la promotion s'applique.",
+    en: "Add at least {n} pieces of “{name}” for the promotion to apply.",
+  },
+  "el platillo": { fr: "le plat", en: "the dish" },
+  "Este cupón solo descuenta en los platillos de la promoción ({names}): agrega alguno para que aplique.":
+    {
+      fr: "Ce code ne réduit que les plats de la promotion ({names}) : ajoutes-en un pour qu'il s'applique.",
+      en: "This coupon only discounts the promotion dishes ({names}): add one for it to apply.",
+    },
+  "Quitar el cupón {code}": {
+    fr: "Retirer le code {code}",
+    en: "Remove coupon {code}",
+  },
+  "Código del cupón": { fr: "Code du coupon", en: "Coupon code" },
+  "Revisando…": { fr: "Vérification…", en: "Checking…" },
+  "Si tienes un código de promoción, escríbelo y toca Aplicar: el descuento se ve en el recibo antes de pagar.":
+    {
+      fr: "Si tu as un code de promotion, écris-le et touche Appliquer : la réduction apparaît sur le reçu avant de payer.",
+      en: "If you have a promo code, enter it and tap Apply: the discount shows on the receipt before you pay.",
+    },
+  "Calculando…": { fr: "Calcul…", en: "Calculating…" },
+  "Por calcular": { fr: "À calculer", en: "To be calculated" },
+  "Nombre": { fr: "Nom", en: "Name" },
+  "Nombre para recoger": {
+    fr: "Nom pour la récupération",
+    en: "Name for pickup",
+  },
+  "Tu nombre": { fr: "Ton nom", en: "Your name" },
+  "La cocina lo prepara en cuanto entra el pedido.": {
+    fr: "La cuisine le prépare dès que la commande arrive.",
+    en: "The kitchen prepares it as soon as the order comes in.",
+  },
+  "A una hora": { fr: "À une heure précise", en: "At a set time" },
+  "Elige la hora de hoy a la que pasas por tu pedido.": {
+    fr: "Choisis l'heure d'aujourd'hui à laquelle tu passes chercher ta commande.",
+    en: "Pick today's time when you'll come for your order.",
+  },
+  "Hoy ya no quedan horas de recogida disponibles en esta sucursal.": {
+    fr: "Il ne reste plus d'heures de récupération aujourd'hui dans cette succursale.",
+    en: "There are no pickup times left today at this branch.",
+  },
+  "Hora de entrega": { fr: "Heure de livraison", en: "Delivery time" },
+  "Elige la hora de hoy a la que quieres que llegue tu pedido.": {
+    fr: "Choisis l'heure d'aujourd'hui à laquelle tu veux que ta commande arrive.",
+    en: "Pick today's time when you want your order to arrive.",
+  },
+  "Hoy ya no quedan horas de entrega disponibles en esta sucursal.": {
+    fr: "Il ne reste plus d'heures de livraison aujourd'hui dans cette succursale.",
+    en: "There are no delivery times left today at this branch.",
+  },
+  "Esa hora de entrega ya no está disponible. Elige otra hora o «Lo antes posible».": {
+    fr: "Cette heure de livraison n'est plus disponible. Choisis une autre heure ou « Dès que possible ».",
+    en: "That delivery time is no longer available. Pick another time or “As soon as possible”.",
+  },
+  "Hoy a las {slot}": { fr: "Aujourd'hui à {slot}", en: "Today at {slot}" },
+  "Pago": { fr: "Paiement", en: "Payment" },
+  "La entrega a domicilio se paga solo con tarjeta en línea.": {
+    fr: "La livraison se paie seulement par carte en ligne.",
+    en: "Home delivery is paid only by card online.",
+  },
+  "Efectivo o tarjeta en caja al recoger tu pedido.": {
+    fr: "Comptant ou carte à la caisse quand tu récupères ta commande.",
+    en: "Cash or card at the till when you pick up your order.",
+  },
+  "Consultando Stripe…": {
+    fr: "Vérification de Stripe…",
+    en: "Checking Stripe…",
+  },
+  "Todavía no está activo: se habilita cuando el restaurante conecte su cuenta de Stripe.":
+    {
+      fr: "Pas encore actif : il s'activera quand le restaurant connectera son compte Stripe.",
+      en: "Not active yet: it turns on when the restaurant connects its Stripe account.",
+    },
+  "Paga ahora en la página segura de Stripe y tu pedido entra a cocina ya pagado.":
+    {
+      fr: "Paie maintenant sur la page sécurisée de Stripe et ta commande entre en cuisine déjà payée.",
+      en: "Pay now on Stripe's secure page and your order goes to the kitchen already paid.",
+    },
+  "Paga ahora en la página segura de Stripe. La cuenta está en modo de prueba: ningún cargo es real (tarjeta de prueba 4242 4242 4242 4242, cualquier fecha futura y CVC).":
+    {
+      fr: "Paie maintenant sur la page sécurisée de Stripe. Le compte est en mode test : aucun frais n'est réel (carte de test 4242 4242 4242 4242, n'importe quelle date future et CVC).",
+      en: "Pay now on Stripe's secure page. The account is in test mode: no charge is real (test card 4242 4242 4242 4242, any future date and CVC).",
+    },
+  "Creando el pago…": { fr: "Création du paiement…", en: "Creating the payment…" },
+  "Pagar con tarjeta": { fr: "Payer par carte", en: "Pay by card" },
+  "Enviar pedido": { fr: "Envoyer la commande", en: "Place order" },
+  "Al enviar, aparece el botón para ir a la página segura de Stripe y pagar. Al terminar, vuelve aquí: tu pedido se confirma solo.":
+    {
+      fr: "En envoyant, le bouton pour aller à la page sécurisée de Stripe et payer apparaît. Quand tu auras fini, reviens ici : ta commande se confirme toute seule.",
+      en: "When you submit, the button to go to Stripe's secure page and pay appears. When you're done, come back here: your order confirms itself.",
+    },
+  "Pagas al recibir tu pedido en tu dirección.": {
+    fr: "Tu paies quand tu reçois ta commande à ton adresse.",
+    en: "You pay when your order arrives at your address.",
+  },
+  "Pagas al recoger en {branch}.": {
+    fr: "Tu paies à la récupération à {branch}.",
+    en: "You pay at pickup at {branch}.",
+  },
+  // Titular del seguimiento de entrega
+  "Entregado a las {time}": { fr: "Livrée à {time}", en: "Delivered at {time}" },
+  "Tu pedido ya fue entregado": {
+    fr: "Ta commande a déjà été livrée",
+    en: "Your order has already been delivered",
+  },
+  "Tu repartidor {name} va en camino con tu pedido": {
+    fr: "Ton livreur {name} est en route avec ta commande",
+    en: "Your courier {name} is on the way with your order",
+  },
+  "Tu repartidor va en camino con tu pedido": {
+    fr: "Ton livreur est en route avec ta commande",
+    en: "Your courier is on the way with your order",
+  },
+  "Tu repartidor es {name}": {
+    fr: "Ton livreur est {name}",
+    en: "Your courier is {name}",
+  },
+  "Ya tienes repartidor asignado": {
+    fr: "Tu as déjà un livreur assigné",
+    en: "You already have a courier assigned",
+  },
+  "Listo · esperando repartidor": {
+    fr: "Prête · en attente d'un livreur",
+    en: "Ready · waiting for a courier",
+  },
+  "Tu pedido está listo en el restaurante y espera repartidor": {
+    fr: "Ta commande est prête au restaurant et attend un livreur",
+    en: "Your order is ready at the restaurant and is waiting for a courier",
+  },
+  "Estamos preparando tu pedido": {
+    fr: "On prépare ta commande",
+    en: "We're preparing your order",
+  },
+  "Recibimos tu pedido": {
+    fr: "On a reçu ta commande",
+    en: "We received your order",
+  },
+  // Mapa del seguimiento
+  "Restaurante": { fr: "Restaurant", en: "Restaurant" },
+  "Tu casa": { fr: "Chez toi", en: "Your home" },
+  "Tu repartidor": { fr: "Ton livreur", en: "Your courier" },
+  "Tu repartidor va en camino; su ubicación aparece en cuanto el teléfono la comparta":
+    {
+      fr: "Ton livreur est en route ; sa position apparaîtra dès que son téléphone la partagera",
+      en: "Your courier is on the way; their location appears as soon as their phone shares it",
+    },
+  "Tu repartidor ya está en el restaurante recogiendo tu pedido": {
+    fr: "Ton livreur est déjà au restaurant et récupère ta commande",
+    en: "Your courier is already at the restaurant picking up your order",
+  },
+  "Tu repartidor va al restaurante por tu pedido": {
+    fr: "Ton livreur s'en va au restaurant chercher ta commande",
+    en: "Your courier is heading to the restaurant for your order",
+  },
+  "Mapa en vivo de tu entrega: restaurante, tu casa{c}{u}": {
+    fr: "Carte en direct de ta livraison : restaurant, chez toi{c}{u}",
+    en: "Live map of your delivery: restaurant, your home{c}{u}",
+  },
+  " y tu repartidor": { fr: " et ton livreur", en: " and your courier" },
+  ", ubicación del repartidor reportada a las {time}": {
+    fr: ", position du livreur signalée à {time}",
+    en: ", courier location reported at {time}",
+  },
+  "En vivo": { fr: "En direct", en: "Live" },
+  "Tu entrega": { fr: "Ta livraison", en: "Your delivery" },
+  "A {label} de tu casa": {
+    fr: "À {label} de chez toi",
+    en: "{label} from your home",
+  },
+  "Destino: {address}": { fr: "Destination : {address}", en: "Destination: {address}" },
+  " · Depto {unit}": { fr: " · App. {unit}", en: " · Unit {unit}" },
+  "Ubicación actualizada {elapsed} ({time})": {
+    fr: "Position mise à jour {elapsed} ({time})",
+    en: "Location updated {elapsed} ({time})",
+  },
+  "Tu repartidor está a {label} de tu casa": {
+    fr: "Ton livreur est à {label} de chez toi",
+    en: "Your courier is {label} from your home",
+  },
+  "El mapa aparece en cuanto se confirma la dirección de entrega; el estado de tu pedido se sigue actualizando aquí.":
+    {
+      fr: "La carte apparaît dès que l'adresse de livraison est confirmée ; l'état de ta commande continue de se mettre à jour ici.",
+      en: "The map appears as soon as the delivery address is confirmed; your order status keeps updating here.",
+    },
+  "En este dispositivo el mapa en vivo no se puede mostrar; el estado de tu entrega, la distancia y la última ubicación se siguen actualizando aquí.":
+    {
+      fr: "Sur cet appareil, la carte en direct ne peut pas s'afficher ; l'état de ta livraison, la distance et la dernière position continuent de se mettre à jour ici.",
+      en: "On this device the live map can't be shown; your delivery status, distance and last location keep updating here.",
+    },
+  "ahora mismo": { fr: "à l'instant", en: "just now" },
+  "hace {h} h": { fr: "il y a {h} h", en: "{h} h ago" },
+  "hace {h} h {rest} min": {
+    fr: "il y a {h} h {rest} min",
+    en: "{h} h {rest} min ago",
+  },
+});
+Object.assign(STRINGS, {
+  "Calculando el envío…": {
+    fr: "Calcul de la livraison…",
+    en: "Calculating the delivery fee…",
+  },
+  "Enviando…": { fr: "Envoi…", en: "Sending…" },
+  // Tarjeta de cocina
+  "Depto:": { fr: "App. :", en: "Unit:" },
+  "{km} km desde la sucursal · envío {fee}": {
+    fr: "{km} km depuis la succursale · livraison {fee}",
+    en: "{km} km from the branch · delivery {fee}",
+  },
+  "Recoger a las {time}": { fr: "À récupérer à {time}", en: "Pickup at {time}" },
+  "Subtotal {amount}": { fr: "Sous-total {amount}", en: "Subtotal {amount}" },
+  " · Descuento {code}−{amount}": {
+    fr: " · Réduction {code}−{amount}",
+    en: " · Discount {code}−{amount}",
+  },
+  " · Envío {amount}": { fr: " · Livraison {amount}", en: " · Delivery {amount}" },
+  " · TPS {tps} · TVQ {tvq}": {
+    fr: " · TPS {tps} · TVQ {tvq}",
+    en: " · GST {tps} · QST {tvq}",
+  },
+  " · Propina {amount}": {
+    fr: " · Pourboire {amount}",
+    en: " · Tip {amount}",
+  },
+  "Entregado por {name}": { fr: "Livrée par {name}", en: "Delivered by {name}" },
+  "Repartidor: {name} · En camino": {
+    fr: "Livreur : {name} · En route",
+    en: "Courier: {name} · On the way",
+  },
+  "Repartidor: {name} · Ya está en el restaurante": {
+    fr: "Livreur : {name} · Déjà au restaurant",
+    en: "Courier: {name} · Already at the restaurant",
+  },
+  "Repartidor: {name} · Asignado": {
+    fr: "Livreur : {name} · Assigné",
+    en: "Courier: {name} · Assigned",
+  },
+  "Sin repartidor asignado": {
+    fr: "Aucun livreur assigné",
+    en: "No courier assigned",
+  },
+  "Foto de confirmación de la entrega del pedido #{id}": {
+    fr: "Photo de confirmation de la livraison de la commande #{id}",
+    en: "Delivery confirmation photo for order #{id}",
+  },
+  "Foto de confirmación de la entrega": {
+    fr: "Photo de confirmation de la livraison",
+    en: "Delivery confirmation photo",
+  },
+  "El repartidor se asigna desde aquí en cuanto el pago con tarjeta quede confirmado: la entrega a domicilio solo sale pagada.":
+    {
+      fr: "Le livreur s'assigne d'ici dès que le paiement par carte est confirmé : la livraison ne part que payée.",
+      en: "The courier is assigned from here as soon as the card payment is confirmed: home delivery only leaves once paid.",
+    },
+  "Para asignar un repartidor desde cocina, primero agrégalo en Portal → Repartidores.":
+    {
+      fr: "Pour assigner un livreur depuis la cuisine, ajoute-le d'abord dans Portail → Livreurs.",
+      en: "To assign a courier from the kitchen, first add them in Portal → Couriers.",
+    },
+  "Todos los repartidores están desactivados: activa uno en Portal → Repartidores para poder asignar la entrega.":
+    {
+      fr: "Tous les livreurs sont désactivés : actives-en un dans Portail → Livreurs pour pouvoir assigner la livraison.",
+      en: "All couriers are deactivated: activate one in Portal → Couriers to assign the delivery.",
+    },
+  "Cambiar repartidor": { fr: "Changer de livreur", en: "Change courier" },
+  "Repartidor para el pedido #{id}": {
+    fr: "Livreur pour la commande #{id}",
+    en: "Courier for order #{id}",
+  },
+  " (desactivado)": { fr: " (désactivé)", en: " (deactivated)" },
+  "Asignar": { fr: "Assigner", en: "Assign" },
+  "La entrega pasa al repartidor elegido y su avance anterior se reinicia.": {
+    fr: "La livraison passe au livreur choisi et son avancement précédent repart à zéro.",
+    en: "The delivery moves to the chosen courier and its previous progress resets.",
+  },
+  "El repartidor elegido la ve en su pestaña «Repartidor» y la lleva paso a paso hasta entregarla.":
+    {
+      fr: "Le livreur choisi la voit dans son onglet « Livreur » et la mène étape par étape jusqu'à la livraison.",
+      en: "The chosen courier sees it in their “Courier” tab and takes it step by step until delivered.",
+    },
+  "En camino con el repartidor": {
+    fr: "En route avec le livreur",
+    en: "On the way with the courier",
+  },
+  "Listo · repartidor asignado": {
+    fr: "Prête · livreur assigné",
+    en: "Ready · courier assigned",
+  },
+  "Aceptado a las {time}": { fr: "Acceptée à {time}", en: "Accepted at {time}" },
+  "Aceptar pedido": { fr: "Accepter la commande", en: "Accept order" },
+  "Marcar como listo": { fr: "Marquer comme prête", en: "Mark as ready" },
+  "Marcar recogido": {
+    fr: "Marquer comme récupérée",
+    en: "Mark as picked up",
+  },
+  "Ver detalles": { fr: "Voir les détails", en: "View details" },
+  "Ocultar detalles": { fr: "Masquer les détails", en: "Hide details" },
+  "Ver toda la información del pedido #{id}": {
+    fr: "Voir toutes les informations de la commande nº {id}",
+    en: "View all information for order #{id}",
+  },
+  "Ocultar la información del pedido #{id}": {
+    fr: "Masquer les informations de la commande nº {id}",
+    en: "Hide information for order #{id}",
+  },
+  "1 artículo": { fr: "1 article", en: "1 item" },
+  "{n} artículos": { fr: "{n} articles", en: "{n} items" },
+  "Recogido": { fr: "Récupérée", en: "Picked up" },
+  "Recogidos": { fr: "Récupérées", en: "Picked up" },
+  "Avisarle que ya recogió su pedido": {
+    fr: "Lui dire qu'elle a récupéré sa commande",
+    en: "Tell them they already picked up their order",
+  },
+  "ya recogiste tu pedido. ¡Gracias por tu compra! Esperamos que lo disfrutes.":
+    {
+      fr: "tu as récupéré ta commande. Merci pour ton achat ! On espère que tu te régaleras.",
+      en: "you picked up your order. Thanks for your purchase! We hope you enjoy it.",
+    },
+  "{n} pedido recogido de hace más de 12 horas no se muestra.": {
+    fr: "{n} commande récupérée il y a plus de 12 heures n'est pas affichée.",
+    en: "{n} picked-up order from over 12 hours ago isn't shown.",
+  },
+  "{n} pedidos recogidos de hace más de 12 horas no se muestran.": {
+    fr: "{n} commandes récupérées il y a plus de 12 heures ne sont pas affichées.",
+    en: "{n} picked-up orders from over 12 hours ago aren't shown.",
+  },
+  "Este pedido es de entrega a domicilio: lo cierra el repartidor al entregarlo.":
+    {
+      fr: "Cette commande est en livraison : c'est le livreur qui la ferme en la livrant.",
+      en: "This is a delivery order: the courier closes it when they deliver it.",
+    },
+  "Este pedido todavía no está listo para recoger. Actualiza la cocina.": {
+    fr: "Cette commande n'est pas encore prête à récupérer. Actualise la cuisine.",
+    en: "This order isn't ready for pickup yet. Refresh the kitchen.",
+  },
+  "· impresa {time}": { fr: "· imprimé {time}", en: "· printed {time}" },
+  "Avisar por WhatsApp a {name} (pedido #{id}): {hint}. Se abre WhatsApp con el mensaje ya escrito.":
+    {
+      fr: "Prévenir par WhatsApp {name} (commande #{id}) : {hint}. WhatsApp s'ouvre avec le message déjà écrit.",
+      en: "Notify {name} on WhatsApp (order #{id}): {hint}. WhatsApp opens with the message already written.",
+    },
+  "llegó {elapsed}": { fr: "arrivée {elapsed}", en: "arrived {elapsed}" },
+  // Comanda impresa
+  "Comanda de cocina": { fr: "Bon de cuisine", en: "Kitchen ticket" },
+  "ENTREGA A DOMICILIO": { fr: "LIVRAISON", en: "HOME DELIVERY" },
+  "PARA RECOGER": { fr: "À RÉCUPÉRER", en: "PICKUP" },
+  " · a las {time}": { fr: " · à {time}", en: " · at {time}" },
+  " · lo antes posible": {
+    fr: " · dès que possible",
+    en: " · as soon as possible",
+  },
+  "{count} × {price} c/u = {total}": {
+    fr: "{count} × {price} ch. = {total}",
+    en: "{count} × {price} ea. = {total}",
+  },
+  "Pagar al recibir": { fr: "Payer à la réception", en: "Pay on delivery" },
+  "Pagar al recoger": { fr: "Payer à la récupération", en: "Pay at pickup" },
+  "Si la impresora no abre desde la app, abre esta página en el navegador de la tablet y vuelve a tocar «Imprimir».":
+    {
+      fr: "Si l'imprimante ne s'ouvre pas depuis l'app, ouvre cette page dans le navigateur de la tablette et touche « Imprimer » de nouveau.",
+      en: "If the printer doesn't open from the app, open this page in the tablet's browser and tap “Print” again.",
+    },
+  // Tablero de cocina
+  "No se guardó el cambio. Vuelve a intentarlo.": {
+    fr: "Le changement n'a pas été enregistré. Réessaie.",
+    en: "The change wasn't saved. Try again.",
+  },
+  "No se pudo asignar el repartidor. Vuelve a intentarlo.": {
+    fr: "Impossible d'assigner le livreur. Réessaie.",
+    en: "Couldn't assign the courier. Try again.",
+  },
+  "Sonido activado": { fr: "Son activé", en: "Sound on" },
+  "Pantalla siempre encendida mientras Cocina está abierta": {
+    fr: "Écran toujours allumé pendant que la Cuisine est ouverte",
+    en: "Screen stays on while the Kitchen board is open",
+  },
+  "Sonido silenciado": { fr: "Son coupé", en: "Sound muted" },
+  "Toca la pantalla una vez para activar el sonido: cuando entre un pedido nuevo, la cocina suena hasta que lo atiendan.":
+    {
+      fr: "Touche l'écran une fois pour activer le son : quand une nouvelle commande arrive, la cuisine sonne jusqu'à ce qu'on s'en occupe.",
+      en: "Tap the screen once to turn the sound on: when a new order comes in, the kitchen rings until someone takes it.",
+    },
+  "{notice} Los pedidos nuevos quedan rechazados hasta que la sucursal vuelva a estar abierta en el portal.":
+    {
+      fr: "{notice} Les nouvelles commandes sont refusées jusqu'à ce que la succursale soit rouverte dans le portail.",
+      en: "{notice} New orders are rejected until the branch is open again in the portal.",
+    },
+  "Cargando pedidos…": { fr: "Chargement des commandes…", en: "Loading orders…" },
+  "Sin conexión con cocina.": {
+    fr: "Pas de connexion avec la cuisine.",
+    en: "No connection to the kitchen.",
+  },
+  "Sin pedidos": { fr: "Aucune commande", en: "No orders" },
+  "{n} pedido listo de hace más de 12 horas no se muestra.": {
+    fr: "{n} commande prête de plus de 12 heures n'est pas affichée.",
+    en: "{n} ready order older than 12 hours isn't shown.",
+  },
+  "{n} pedidos listos de hace más de 12 horas no se muestran.": {
+    fr: "{n} commandes prêtes de plus de 12 heures ne sont pas affichées.",
+    en: "{n} ready orders older than 12 hours aren't shown.",
+  },
+  "¡{n} pedidos nuevos!": {
+    fr: "{n} nouvelles commandes !",
+    en: "{n} new orders!",
+  },
+  "¡Pedido nuevo!": { fr: "Nouvelle commande !", en: "New order!" },
+  "Para recoger a las {time}": {
+    fr: "À récupérer à {time}",
+    en: "Pickup at {time}",
+  },
+  "Para recoger · lo antes posible": {
+    fr: "À récupérer · dès que possible",
+    en: "Pickup · as soon as possible",
+  },
+  "Toca para ver el pedido": {
+    fr: "Touche pour voir la commande",
+    en: "Tap to see the order",
+  },
+  // Disponibilidad de platillos desde la propia cocina y contacto
+  // con el repartidor cuando el pedido ya está listo y no llega.
+  "Disponibilidad de platillos": {
+    fr: "Disponibilité des plats",
+    en: "Dish availability",
+  },
+  "1 platillo no disponible aquí": {
+    fr: "1 plat indisponible ici",
+    en: "1 dish unavailable here",
+  },
+  "{n} platillos no disponibles aquí": {
+    fr: "{n} plats indisponibles ici",
+    en: "{n} dishes unavailable here",
+  },
+  "¿El repartidor no llega?": {
+    fr: "Le livreur n'arrive pas ?",
+    en: "Courier running late?",
+  },
+  "El pedido ya está listo: llámalo o escríbele por WhatsApp para saber cómo va.":
+    {
+      fr: "La commande est déjà prête : appelle-le ou écris-lui sur WhatsApp pour savoir où il en est.",
+      en: "The order is already ready: call him or message him on WhatsApp to see how he's doing.",
+    },
+  "Llamar a {name}": { fr: "Appeler {name}", en: "Call {name}" },
+  "Llamar al repartidor {name} al {phone} por el pedido #{id}": {
+    fr: "Appeler le livreur {name} au {phone} pour la commande #{id}",
+    en: "Call courier {name} at {phone} about order #{id}",
+  },
+  "WhatsApp al repartidor": {
+    fr: "WhatsApp au livreur",
+    en: "WhatsApp the courier",
+  },
+  "Escribir por WhatsApp al repartidor {name} por el pedido #{id}: se abre WhatsApp con el mensaje ya escrito.":
+    {
+      fr: "Écrire sur WhatsApp au livreur {name} pour la commande #{id} : WhatsApp s'ouvre avec le message déjà écrit.",
+      en: "Message courier {name} on WhatsApp about order #{id}: WhatsApp opens with the message already written.",
+    },
+  "Hola {name}, te escribo de la cocina de Pozolería El Mariachi ({branch}): el pedido #{id} ya está listo y te está esperando en la sucursal para entregarlo en {address}. ¿Ya vienes en camino?":
+    {
+      fr: "Bonjour {name}, je t'écris de la cuisine de Pozolería El Mariachi ({branch}) : la commande #{id} est prête et t'attend à la succursale pour la livrer à {address}. Es-tu déjà en route ?",
+      en: "Hi {name}, this is the kitchen at Pozolería El Mariachi ({branch}): order #{id} is ready and waiting for you at the branch to deliver it to {address}. Are you on your way?",
+    },
+  // Alarma verde del repartidor (entrega nueva o asignada)
+  "Entrega nueva": { fr: "Nouvelle livraison", en: "New delivery" },
+  "¡Entrega nueva!": {
+    fr: "Nouvelle livraison !",
+    en: "New delivery!",
+  },
+  "¡{n} entregas nuevas!": {
+    fr: "{n} nouvelles livraisons !",
+    en: "{n} new deliveries!",
+  },
+  "¡Entrega asignada!": {
+    fr: "Livraison assignée !",
+    en: "Delivery assigned to you!",
+  },
+  "Hay una entrega lista esperando repartidor.": {
+    fr: "Une livraison est prête et attend un livreur.",
+    en: "A delivery is ready and waiting for a courier.",
+  },
+  "La cocina te asignó esta entrega: ve al restaurante por el pedido.": {
+    fr: "La cuisine t'a assigné cette livraison : va chercher la commande au restaurant.",
+    en: "The kitchen assigned this delivery to you: head to the restaurant to pick up the order.",
+  },
+  "Voy por el pedido": {
+    fr: "Je vais chercher la commande",
+    en: "I'm going to pick it up",
+  },
+  "Ver después": { fr: "Voir plus tard", en: "See it later" },
+  "Toca la pantalla una vez para activar el sonido: cuando haya una entrega nueva, tu teléfono suena hasta que la aceptes.":
+    {
+      fr: "Touche l'écran une fois pour activer le son : quand une nouvelle livraison arrive, ton téléphone sonne jusqu'à ce que tu l'acceptes.",
+      en: "Tap the screen once to turn the sound on: when a new delivery comes in, your phone rings until you accept it.",
+    },
+  "Pantalla siempre encendida mientras Repartidor está abierta": {
+    fr: "Écran toujours allumé tant que Livreur est ouvert",
+    en: "Screen stays on while Courier is open",
+  },
+  // Tarjeta del repartidor
+  "Recoger en": { fr: "À récupérer à", en: "Pickup at" },
+  " · listo {elapsed}": { fr: " · prête {elapsed}", en: " · ready {elapsed}" },
+  "Total (ya pagado en línea)": {
+    fr: "Total (déjà payé en ligne)",
+    en: "Total (already paid online)",
+  },
+});
+Object.assign(STRINGS, {
+  // Tarjeta del repartidor (pasos)
+  "Llegué al restaurante": {
+    fr: "Je suis arrivé au restaurant",
+    en: "I'm at the restaurant",
+  },
+  "Recogí el pedido": {
+    fr: "J'ai récupéré la commande",
+    en: "I picked up the order",
+  },
+  "Avisar por SMS que ya llegué al domicilio del pedido #{id}": {
+    fr: "Prévenir par SMS que je suis arrivé au domicile de la commande #{id}",
+    en: "Text the customer that I've arrived at the home for order #{id}",
+  },
+  "Enviando el aviso…": { fr: "Envoi de l'avis…", en: "Sending the notice…" },
+  "Ya llegué: avisar al cliente por SMS": {
+    fr: "Je suis arrivé : prévenir le client par SMS",
+    en: "I've arrived: text the customer",
+  },
+  "Foto lista": { fr: "Photo prête", en: "Photo ready" },
+  "Ya puedes marcar «Entregado».": {
+    fr: "Tu peux maintenant marquer « Livrée ».",
+    en: "You can now mark it “Delivered”.",
+  },
+  "Al llegar al domicilio, toma la foto del pedido entregado: es la confirmación de la entrega y sin ella no se puede cerrar.":
+    {
+      fr: "En arrivant au domicile, prends la photo de la commande livrée : c'est la confirmation de la livraison et sans elle on ne peut pas fermer.",
+      en: "When you arrive at the home, take the photo of the delivered order: it's the delivery confirmation and without it you can't close it.",
+    },
+  "Cambiar la foto": { fr: "Changer la photo", en: "Change photo" },
+  "Tomar la foto": { fr: "Prendre la photo", en: "Take the photo" },
+  "{action} de confirmación de la entrega del pedido #{id}": {
+    fr: "{action} de confirmation de la livraison de la commande #{id}",
+    en: "{action} for the delivery confirmation of order #{id}",
+  },
+  "Elegir la foto de confirmación de la entrega del pedido #{id}": {
+    fr: "Choisir la photo de confirmation de la livraison de la commande #{id}",
+    en: "Choose the delivery confirmation photo for order #{id}",
+  },
+  "Subiendo la foto…": { fr: "Envoi de la photo…", en: "Uploading the photo…" },
+  "Cambiar foto": { fr: "Changer la photo", en: "Change photo" },
+  "Tomar foto de confirmación": {
+    fr: "Prendre la photo de confirmation",
+    en: "Take confirmation photo",
+  },
+  "Primero toma la foto de confirmación para poder marcar «Entregado».": {
+    fr: "Prends d'abord la photo de confirmation pour pouvoir marquer « Livrée ».",
+    en: "First take the confirmation photo to be able to mark it “Delivered”.",
+  },
+  "Entregada": { fr: "Livrée", en: "Delivered" },
+  "Entregada a las {time}": { fr: "Livrée à {time}", en: "Delivered at {time}" },
+  "No se pudo mandar el aviso. Llama al cliente.": {
+    fr: "Impossible d'envoyer l'avis. Appelle le client.",
+    en: "Couldn't send the notice. Call the customer.",
+  },
+});
+Object.assign(STRINGS, {
+  // Vista Repartidor
+  "Compartiendo tu ubicación: el cliente ve dónde va su pedido.": {
+    fr: "Partage de ta position : le client voit où s'en va sa commande.",
+    en: "Sharing your location: the customer sees where their order is.",
+  },
+  "Tu ubicación no se está compartiendo: el cliente no verá el mapa. Revisa el permiso de ubicación de tu teléfono; la entrega sigue normal.":
+    {
+      fr: "Ta position n'est pas partagée : le client ne verra pas la carte. Vérifie l'autorisation de localisation de ton téléphone ; la livraison continue normalement.",
+      en: "Your location isn't being shared: the customer won't see the map. Check your phone's location permission; the delivery continues as normal.",
+    },
+  "Activando la ubicación…": {
+    fr: "Activation de la localisation…",
+    en: "Turning on location…",
+  },
+  "Cargando repartidores…": {
+    fr: "Chargement des livreurs…",
+    en: "Loading couriers…",
+  },
+  "No se pudo cargar la lista de repartidores.": {
+    fr: "Impossible de charger la liste des livreurs.",
+    en: "Couldn't load the courier list.",
+  },
+  "Todavía no hay repartidores registrados. El dueño los agrega en Portal → Repartidores con su nombre y teléfono; en cuanto haya uno, aquí podrá elegir su nombre y empezar a entregar.":
+    {
+      fr: "Il n'y a pas encore de livreurs enregistrés. Le propriétaire les ajoute dans Portail → Livreurs avec leur nom et téléphone ; dès qu'il y en aura un, il pourra choisir son nom ici et commencer à livrer.",
+      en: "There are no couriers registered yet. The owner adds them in Portal → Couriers with their name and phone; as soon as there's one, they can pick their name here and start delivering.",
+    },
+  "Elegir repartidor": { fr: "Choisir le livreur", en: "Choose courier" },
+  "¿Quién eres?": { fr: "Qui es-tu ?", en: "Who are you?" },
+  "Elige tu nombre para ver las entregas. Tu elección se guarda en este teléfono.":
+    {
+      fr: "Choisis ton nom pour voir les livraisons. Ton choix est gardé sur ce téléphone.",
+      en: "Pick your name to see the deliveries. Your choice is saved on this phone.",
+    },
+  "Soy {name}": { fr: "Je suis {name}", en: "I'm {name}" },
+  "Desactivado": { fr: "Désactivé", en: "Deactivated" },
+  "Hola, {name}": { fr: "Salut, {name}", en: "Hi, {name}" },
+  "Estás desactivado: no puedes tomar entregas nuevas. El dueño puede activarte en Portal → Repartidores.":
+    {
+      fr: "Tu es désactivé : tu ne peux pas prendre de nouvelles livraisons. Le propriétaire peut te réactiver dans Portail → Livreurs.",
+      en: "You're deactivated: you can't take new deliveries. The owner can reactivate you in Portal → Couriers.",
+    },
+  "Entregas disponibles": {
+    fr: "Livraisons disponibles",
+    en: "Available deliveries",
+  },
+  "Buscando entregas…": {
+    fr: "Recherche de livraisons…",
+    en: "Looking for deliveries…",
+  },
+  "No hay entregas listas esperando repartidor ahora. Esta lista se actualiza sola cada pocos segundos.":
+    {
+      fr: "Il n'y a aucune livraison prête en attente d'un livreur en ce moment. Cette liste se met à jour toute seule toutes les quelques secondes.",
+      en: "There are no ready deliveries waiting for a courier right now. This list updates itself every few seconds.",
+    },
+  "Mis entregas": { fr: "Mes livraisons", en: "My deliveries" },
+  "Cargando tus entregas…": {
+    fr: "Chargement de tes livraisons…",
+    en: "Loading your deliveries…",
+  },
+  "No tienes entregas en curso. Toma una de «Entregas disponibles» cuando haya.":
+    {
+      fr: "Tu n'as aucune livraison en cours. Prends-en une dans « Livraisons disponibles » quand il y en aura.",
+      en: "You have no deliveries in progress. Take one from “Available deliveries” when there is one.",
+    },
+  "Entregadas hoy": { fr: "Livrées aujourd'hui", en: "Delivered today" },
+  // Fila del menú
+  "Ver {name}": { fr: "Voir {name}", en: "View {name}" },
+  "Agregar {name}": { fr: "Ajouter {name}", en: "Add {name}" },
+});
+Object.assign(STRINGS, {
+  // Portal: estados de sucursal
+  "Abierta ahora": { fr: "Ouverte maintenant", en: "Open now" },
+  "Cerrada por el momento": {
+    fr: "Fermée pour le moment",
+    en: "Closed for now",
+  },
+  "Desactivada": { fr: "Désactivée", en: "Deactivated" },
+  "Fuera de horario": { fr: "Hors horaire", en: "Outside hours" },
+  // Portal: tarjeta de sucursal
+  "Sucursal {branch}": { fr: "Succursale {branch}", en: "Branch {branch}" },
+  "Sucursal activa": { fr: "Succursale active", en: "Active branch" },
+  "Si la apagas, esta sucursal deja de recibir pedidos de todo tipo hasta que la vuelvas a activar.":
+    {
+      fr: "Si tu l'éteins, cette succursale arrête de recevoir des commandes de tout type jusqu'à ce que tu la réactives.",
+      en: "If you turn it off, this branch stops receiving orders of any kind until you turn it back on.",
+    },
+  "Sucursal activa: {branch}": {
+    fr: "Succursale active : {branch}",
+    en: "Active branch: {branch}",
+  },
+  "Pausa temporal, como en Uber Eats: no entran pedidos nuevos pero el horario se queda como está, y reabres con el mismo interruptor.":
+    {
+      fr: "Pause temporaire, comme sur Uber Eats : aucune nouvelle commande n'entre mais l'horaire reste tel quel, et tu rouvres avec le même interrupteur.",
+      en: "Temporary pause, like on Uber Eats: no new orders come in but the hours stay as they are, and you reopen with the same switch.",
+    },
+  "Cerrada por el momento: {branch}": {
+    fr: "Fermée pour le moment : {branch}",
+    en: "Closed for now: {branch}",
+  },
+  "Abierto 24 horas": { fr: "Ouvert 24 heures", en: "Open 24 hours" },
+  "La sucursal recibe pedidos a cualquier hora, todos los días, sin tener que poner el horario día por día. Al apagarlo, cada día vuelve a su hora de apertura y cierre de abajo.":
+    {
+      fr: "La succursale reçoit des commandes à toute heure, tous les jours, sans avoir à mettre l'horaire jour par jour. En l'éteignant, chaque jour revient à ses heures d'ouverture et de fermeture ci-dessous.",
+      en: "The branch takes orders at any time, every day, without setting the hours day by day. When you turn it off, each day goes back to the opening and closing times below.",
+    },
+  "Abierto 24 horas: {branch}": {
+    fr: "Ouvert 24 heures : {branch}",
+    en: "Open 24 hours: {branch}",
+  },
+  "WhatsApp para avisos": {
+    fr: "WhatsApp pour les avis",
+    en: "WhatsApp for notices",
+  },
+  "El número de WhatsApp de esta sucursal. Con él, el cliente ve en su seguimiento el botón «Avisar al restaurante por WhatsApp» y te llega su pedido con el resumen ya escrito, por si no lo viste en cocina. Al personal no le hace falta: en Cocina cada pedido ya trae su propio botón para avisarle al cliente por WhatsApp cuando está listo. Si lo dejas vacío, el botón del cliente no aparece en esta sucursal.":
+    {
+      fr: "Le numéro WhatsApp de cette succursale. Avec lui, le client voit dans son suivi le bouton « Prévenir le restaurant par WhatsApp » et tu reçois sa commande avec le résumé déjà écrit, au cas où tu ne l'aurais pas vue en cuisine. Le personnel n'en a pas besoin : en Cuisine, chaque commande a déjà son propre bouton pour prévenir le client par WhatsApp quand elle est prête. Si tu le laisses vide, le bouton du client n'apparaît pas dans cette succursale.",
+      en: "This branch's WhatsApp number. With it, the customer sees the “Notify the restaurant on WhatsApp” button in their tracking and you get their order with the summary already written, in case you missed it in the kitchen. Staff don't need it: in the Kitchen each order already has its own button to notify the customer on WhatsApp when it's ready. If you leave it empty, the customer's button doesn't appear at this branch.",
+    },
+  "Con código de país si no es de Canadá o EE. UU. (ej. 52 para México). Se guarda en solo dígitos.":
+    {
+      fr: "Avec l'indicatif du pays si ce n'est pas le Canada ou les É.-U. (ex. 52 pour le Mexique). Il est gardé en chiffres seulement.",
+      en: "With the country code if it's not Canada or the US (e.g. 52 for Mexico). It's saved as digits only.",
+    },
+  "Hola, esta es una prueba del aviso por WhatsApp de Pozolería El Mariachi ({branch}).":
+    {
+      fr: "Bonjour, ceci est un test de l'avis WhatsApp de Pozolería El Mariachi ({branch}).",
+      en: "Hi, this is a test of the WhatsApp notice from Pozolería El Mariachi ({branch}).",
+    },
+  "Probar este WhatsApp": {
+    fr: "Tester ce WhatsApp",
+    en: "Test this WhatsApp",
+  },
+  "Horario de la semana": {
+    fr: "Horaire de la semaine",
+    en: "Weekly hours",
+  },
+  "Fuera de este horario no entran pedidos «lo antes posible» ni entregas; el cliente solo puede programar su recogida dentro del horario.":
+    {
+      fr: "En dehors de cet horaire, aucune commande « dès que possible » ni livraison n'entre ; le client peut seulement programmer sa récupération dans l'horaire.",
+      en: "Outside these hours, no “as soon as possible” orders or deliveries come in; the customer can only schedule their pickup within the hours.",
+    },
+  "Cerrado el {day}": { fr: "Fermé le {day}", en: "Closed on {day}" },
+  "Cerrado": { fr: "Fermé", en: "Closed" },
+  "Apertura del {day}": { fr: "Ouverture du {day}", en: "Opening on {day}" },
+  "Cierre del {day}": { fr: "Fermeture du {day}", en: "Closing on {day}" },
+  "«{branch}» quedó guardada: {detail}": {
+    fr: "« {branch} » enregistrée : {detail}",
+    en: "“{branch}” saved: {detail}",
+  },
+  "la sucursal está desactivada y no recibe pedidos.": {
+    fr: "la succursale est désactivée et ne reçoit pas de commandes.",
+    en: "the branch is deactivated and isn't taking orders.",
+  },
+  "la sucursal quedó marcada como cerrada por el momento.": {
+    fr: "la succursale est marquée fermée pour le moment.",
+    en: "the branch is marked closed for now.",
+  },
+  "la sucursal quedó activa con su horario actualizado.": {
+    fr: "la succursale est active avec son horaire mis à jour.",
+    en: "the branch is active with its hours updated.",
+  },
+  "No se guardó la sucursal. Inténtalo de nuevo.": {
+    fr: "La succursale n'a pas été enregistrée. Réessaie.",
+    en: "The branch wasn't saved. Try again.",
+  },
+  "Guardando…": { fr: "Enregistrement…", en: "Saving…" },
+  "Guardar sucursal": {
+    fr: "Enregistrer la succursale",
+    en: "Save branch",
+  },
+  // Portal: disponibilidad por sucursal
+  "«{name}» ya se vende otra vez en {branch}.": {
+    fr: "« {name} » se vend de nouveau à {branch}.",
+    en: "“{name}” is on sale again at {branch}.",
+  },
+  "«{name}» quedó no disponible solo en {branch}: en las demás sucursales se sigue vendiendo.":
+    {
+      fr: "« {name} » est maintenant indisponible seulement à {branch} : il continue de se vendre dans les autres succursales.",
+      en: "“{name}” is now unavailable only at {branch}: it keeps selling at the other branches.",
+    },
+  "La opción «{option}» de «{name}» ya se puede elegir otra vez en {branch}.": {
+    fr: "L'option « {option} » de « {name} » peut de nouveau se choisir à {branch}.",
+    en: "The “{option}” option of “{name}” can be chosen again at {branch}.",
+  },
+  "La opción «{option}» de «{name}» quedó no disponible solo en {branch}: el platillo se sigue vendiendo ahí con las demás opciones.":
+    {
+      fr: "L'option « {option} » de « {name} » est maintenant indisponible seulement à {branch} : le plat continue de s'y vendre avec les autres options.",
+      en: "The “{option}” option of “{name}” is now unavailable only at {branch}: the dish keeps selling there with the other options.",
+    },
+  "No se guardó el cambio. Inténtalo de nuevo.": {
+    fr: "Le changement n'a pas été enregistré. Réessaie.",
+    en: "The change wasn't saved. Try again.",
+  },
+  "Platillos en esta sucursal": {
+    fr: "Plats dans cette succursale",
+    en: "Dishes at this branch",
+  },
+  "Si algo se acaba solo aquí, apágalo en esta lista: desaparece del menú de esta sucursal y en las demás se sigue vendiendo. Y si lo que se acabó es solo una carne, apágala bajo su platillo: el platillo se sigue vendiendo aquí con las demás carnes. Todo se guarda al momento.":
+    {
+      fr: "Si quelque chose manque seulement ici, éteins-le dans cette liste : il disparaît du menu de cette succursale et continue de se vendre dans les autres. Et si ce qui manque est seulement une viande, éteins-la sous son plat : le plat continue de se vendre ici avec les autres viandes. Tout s'enregistre tout de suite.",
+      en: "If something runs out only here, turn it off in this list: it disappears from this branch's menu and keeps selling at the others. And if what ran out is just one meat, turn it off under its dish: the dish keeps selling here with the other meats. Everything saves right away.",
+    },
+  "Cargando los platillos…": {
+    fr: "Chargement des plats…",
+    en: "Loading the dishes…",
+  },
+  "No se pudieron cargar los platillos.": {
+    fr: "Impossible de charger les plats.",
+    en: "Couldn't load the dishes.",
+  },
+  "Oculto en todas las sucursales (se enciende en «Menú»)": {
+    fr: "Masqué dans toutes les succursales (il s'allume dans « Menu »)",
+    en: "Hidden at all branches (turn it on in “Menu”)",
+  },
+  "No disponible en esta sucursal": {
+    fr: "Indisponible dans cette succursale",
+    en: "Unavailable at this branch",
+  },
+  "Se vende en esta sucursal": {
+    fr: "Se vend dans cette succursale",
+    en: "On sale at this branch",
+  },
+  "Se puede elegir en esta sucursal": {
+    fr: "Peut se choisir dans cette succursale",
+    en: "Can be chosen at this branch",
+  },
+  // Portal: repartidores
+  "Repartidores": { fr: "Livreurs", en: "Couriers" },
+  "Son tus repartidores: cada uno abre la pestaña «Repartidor» en su teléfono, elige su nombre de esta lista y toma las entregas listas. Desactiva a quien ya no reparta para que no pueda tomar entregas nuevas.":
+    {
+      fr: "Ce sont tes livreurs : chacun ouvre l'onglet « Livreur » sur son téléphone, choisit son nom dans cette liste et prend les livraisons prêtes. Désactive celui qui ne livre plus pour qu'il ne puisse plus prendre de nouvelles livraisons.",
+      en: "These are your couriers: each one opens the “Courier” tab on their phone, picks their name from this list and takes the ready deliveries. Deactivate anyone who no longer delivers so they can't take new deliveries.",
+    },
+  "Agregar repartidor": { fr: "Ajouter un livreur", en: "Add courier" },
+  "Agregando…": { fr: "Ajout…", en: "Adding…" },
+  "No se pudieron cargar los repartidores.": {
+    fr: "Impossible de charger les livreurs.",
+    en: "Couldn't load the couriers.",
+  },
+  "Todavía no hay repartidores. Agrega el primero con el formulario de arriba: en cuanto exista, podrá elegir su nombre en la pestaña «Repartidor» y tomar entregas.":
+    {
+      fr: "Il n'y a pas encore de livreurs. Ajoute le premier avec le formulaire ci-dessus : dès qu'il existera, il pourra choisir son nom dans l'onglet « Livreur » et prendre des livraisons.",
+      en: "There are no couriers yet. Add the first one with the form above: as soon as they exist, they can pick their name in the “Courier” tab and take deliveries.",
+    },
+  "{phone} · Activo: puede tomar entregas": {
+    fr: "{phone} · Actif : peut prendre des livraisons",
+    en: "{phone} · Active: can take deliveries",
+  },
+  "{phone} · Desactivado: no puede tomar entregas": {
+    fr: "{phone} · Désactivé : ne peut pas prendre de livraisons",
+    en: "{phone} · Deactivated: can't take deliveries",
+  },
+  "«{name}» ya es repartidor: puede elegir su nombre en la pestaña «Repartidor» y tomar entregas.":
+    {
+      fr: "« {name} » est maintenant livreur : il peut choisir son nom dans l'onglet « Livreur » et prendre des livraisons.",
+      en: "“{name}” is now a courier: they can pick their name in the “Courier” tab and take deliveries.",
+    },
+  "«{name}» quedó activo: ya puede tomar entregas.": {
+    fr: "« {name} » est actif : il peut prendre des livraisons.",
+    en: "“{name}” is active: they can take deliveries.",
+  },
+  "«{name}» quedó desactivado: ya no puede tomar entregas nuevas.": {
+    fr: "« {name} » est désactivé : il ne peut plus prendre de nouvelles livraisons.",
+    en: "“{name}” is deactivated: they can't take new deliveries anymore.",
+  },
+  "No se pudo agregar al repartidor. Inténtalo de nuevo.": {
+    fr: "Impossible d'ajouter le livreur. Réessaie.",
+    en: "Couldn't add the courier. Try again.",
+  },
+  "Escribe el nombre del repartidor.": {
+    fr: "Écris le nom du livreur.",
+    en: "Enter the courier's name.",
+  },
+  "Escribe un teléfono de 10 u 11 dígitos.": {
+    fr: "Écris un téléphone de 10 ou 11 chiffres.",
+    en: "Enter a 10- or 11-digit phone number.",
+  },
+});
+Object.assign(STRINGS, {
+  // Portal: reportes de ventas
+  "Reportes de ventas": { fr: "Rapports de ventes", en: "Sales reports" },
+  "Las ventas de tus restaurantes con el desglose de impuestos, listas para tu contadora. Elige el periodo y la fecha, revisa el resumen y descarga el PDF.":
+    {
+      fr: "Les ventes de tes restaurants avec le détail des taxes, prêtes pour ta comptable. Choisis la période et la date, regarde le résumé et télécharge le PDF.",
+      en: "Your restaurants' sales with the tax breakdown, ready for your accountant. Pick the period and date, check the summary and download the PDF.",
+    },
+  "Periodo del reporte": { fr: "Période du rapport", en: "Report period" },
+  "Día": { fr: "Jour", en: "Day" },
+  "Semana": { fr: "Semaine", en: "Week" },
+  "Mes": { fr: "Mois", en: "Month" },
+  "día": { fr: "jour", en: "day" },
+  "semana": { fr: "semaine", en: "week" },
+  "mes": { fr: "mois", en: "month" },
+  "Anterior {step}": { fr: "Précédent : {step}", en: "Previous {step}" },
+  "Siguiente {step}": { fr: "Suivant : {step}", en: "Next {step}" },
+  "Fecha del reporte": { fr: "Date du rapport", en: "Report date" },
+  "Hoy": { fr: "Aujourd'hui", en: "Today" },
+  "Cargando el reporte…": {
+    fr: "Chargement du rapport…",
+    en: "Loading the report…",
+  },
+  "No se pudo cargar el reporte.": {
+    fr: "Impossible de charger le rapport.",
+    en: "Couldn't load the report.",
+  },
+  "Del {start} al {end}": { fr: "Du {start} au {end}", en: "From {start} to {end}" },
+  " · Hora de Montréal": {
+    fr: " · Heure de Montréal",
+    en: " · Montréal time",
+  },
+  "Generando el PDF…": { fr: "Génération du PDF…", en: "Generating the PDF…" },
+  "Descargar PDF para la contadora": {
+    fr: "Télécharger le PDF pour la comptable",
+    en: "Download PDF for the accountant",
+  },
+  "No se pudo preparar el PDF. Inténtalo de nuevo.": {
+    fr: "Impossible de préparer le PDF. Réessaie.",
+    en: "Couldn't prepare the PDF. Try again.",
+  },
+  "No se pudo generar el PDF. Inténtalo de nuevo.": {
+    fr: "Impossible de générer le PDF. Réessaie.",
+    en: "Couldn't generate the PDF. Try again.",
+  },
+  "PDF listo: {name}": { fr: "PDF prêt : {name}", en: "PDF ready: {name}" },
+  "Guardar o compartir el PDF": {
+    fr: "Enregistrer ou partager le PDF",
+    en: "Save or share the PDF",
+  },
+  "Descargar el archivo": {
+    fr: "Télécharger le fichier",
+    en: "Download the file",
+  },
+  "Con «Guardar o compartir» lo guardas en tus Archivos o se lo mandas a tu contadora.":
+    {
+      fr: "Avec « Enregistrer ou partager », tu le gardes dans tes Fichiers ou tu l'envoies à ta comptable.",
+      en: "With “Save or share” you keep it in your Files or send it to your accountant.",
+    },
+  "No hay pedidos en este periodo. El PDF se puede descargar igual: saldrá con los totales en cero.":
+    {
+      fr: "Il n'y a aucune commande dans cette période. Le PDF peut se télécharger quand même : il sortira avec des totaux à zéro.",
+      en: "There are no orders in this period. The PDF can still be downloaded: it will come out with zero totals.",
+    },
+  "Pedidos": { fr: "Commandes", en: "Orders" },
+  "Ventas (subtotal)": { fr: "Ventes (sous-total)", en: "Sales (subtotal)" },
+  "Descuentos por cupones": {
+    fr: "Réductions par codes",
+    en: "Coupon discounts",
+  },
+  "Envíos": { fr: "Livraisons", en: "Delivery fees" },
+  "Propinas": { fr: "Pourboires", en: "Tips" },
+  "Total del periodo": { fr: "Total de la période", en: "Period total" },
+  "{a} pagados en línea ({ta}) · {b} por cobrar al recoger ({tb})": {
+    fr: "{a} payées en ligne ({ta}) · {b} à percevoir à la récupération ({tb})",
+    en: "{a} paid online ({ta}) · {b} to collect at pickup ({tb})",
+  },
+  "{a} para recoger · {b} a domicilio": {
+    fr: "{a} à récupérer · {b} en livraison",
+    en: "{a} for pickup · {b} for delivery",
+  },
+  "Incluye los pedidos pagados en línea y los de pagar al recoger. Los pagos en línea que nunca se confirmaron no cuentan como ventas. El TPS y la TVQ son los de cada pedido, ya redondeados al cobrar.":
+    {
+      fr: "Inclut les commandes payées en ligne et celles à payer à la récupération. Les paiements en ligne jamais confirmés ne comptent pas comme des ventes. La TPS et la TVQ sont celles de chaque commande, déjà arrondies à l'encaissement.",
+      en: "Includes orders paid online and pay-at-pickup ones. Online payments that were never confirmed don't count as sales. The GST and QST are each order's own, already rounded when charged.",
+    },
+  "Por sucursal": { fr: "Par succursale", en: "By branch" },
+  "{n} pedidos · TPS {tps} · TVQ {tvq}": {
+    fr: "{n} commandes · TPS {tps} · TVQ {tvq}",
+    en: "{n} orders · GST {tps} · QST {tvq}",
+  },
+  "Por día": { fr: "Par jour", en: "By day" },
+  "Pedidos del periodo ({n})": {
+    fr: "Commandes de la période ({n})",
+    en: "Orders in the period ({n})",
+  },
+  "A domicilio": { fr: "En livraison", en: "Delivery" },
+  " · Descuento −{amount}": {
+    fr: " · Réduction −{amount}",
+    en: " · Discount −{amount}",
+  },
+  "…y {n} pedidos más: todos vienen en el PDF.": {
+    fr: "…et {n} commandes de plus : elles sont toutes dans le PDF.",
+    en: "…and {n} more orders: they're all in the PDF.",
+  },
+});
+Object.assign(STRINGS, {
+  // Portal: opiniones
+  "Opiniones de los clientes": { fr: "Avis des clients", en: "Customer reviews" },
+  "Cuando un cliente recibe su pedido, puede calificarlo y reportar si algo salió mal desde su seguimiento. Aquí ves esas opiniones para atender cada reporte y cuidar la confianza de tus clientes.":
+    {
+      fr: "Quand un client reçoit sa commande, il peut la noter et signaler si quelque chose n'allait pas depuis son suivi. Ici tu vois ces avis pour traiter chaque signalement et garder la confiance de tes clients.",
+      en: "When a customer receives their order, they can rate it and report if something went wrong from their tracking. Here you see those reviews to handle each report and keep your customers' trust.",
+    },
+  "Cargando opiniones…": { fr: "Chargement des avis…", en: "Loading reviews…" },
+  "No se pudieron cargar las opiniones.": {
+    fr: "Impossible de charger les avis.",
+    en: "Couldn't load the reviews.",
+  },
+  "Todavía no hay opiniones. Cuando un cliente reciba su pedido y lo califique desde «Pedidos», su opinión aparecerá aquí.":
+    {
+      fr: "Il n'y a pas encore d'avis. Quand un client recevra sa commande et la notera depuis « Commandes », son avis apparaîtra ici.",
+      en: "There are no reviews yet. When a customer receives their order and rates it from “Orders”, their review will appear here.",
+    },
+  "Promedio": { fr: "Moyenne", en: "Average" },
+  "Opiniones": { fr: "Avis", en: "Reviews" },
+  "Con problema": { fr: "Avec problème", en: "With an issue" },
+  " · {n} sin atender": {
+    fr: " · {n} sans traiter",
+    en: " · {n} unhandled",
+  },
+  "Pedido #{id}": { fr: "Commande #{id}", en: "Order #{id}" },
+  "Atendida": { fr: "Traitée", en: "Handled" },
+  "Sin atender": { fr: "Sans traiter", en: "Unhandled" },
+  "Todo bien": { fr: "Tout va bien", en: "All good" },
+  "Teléfono del cliente:": {
+    fr: "Téléphone du client :",
+    en: "Customer phone:",
+  },
+  "· Total del pedido {total}": {
+    fr: "· Total de la commande {total}",
+    en: "· Order total {total}",
+  },
+  "Ya revisaste esta opinión": {
+    fr: "Tu as déjà vu cet avis",
+    en: "You've already reviewed this one",
+  },
+  "Marca cuando ya hayas revisado este reporte": {
+    fr: "Marque-le quand tu auras traité ce signalement",
+    en: "Mark it when you've handled this report",
+  },
+});
+Object.assign(STRINGS, {
+  // Portal: Marketing
+  "Aquí controlas la cara de tu app: tu logotipo en grande, la portada con la promoción del momento, los favoritos y el banner de oferta. Lo que guardes aquí se ve en Inicio al momento. Los descuentos y el 2×1 se crean en la sección «Promociones».":
+    {
+      fr: "Ici tu contrôles le visage de ton app : ton logotype en grand, la couverture avec la promotion du moment, les favoris et la bannière d'offre. Ce que tu enregistres ici se voit sur l'Accueil tout de suite. Les réductions et le 2×1 se créent dans la section « Promotions ».",
+      en: "Here you control your app's face: your logo big, the cover with the current promotion, the favorites and the offer banner. What you save here shows on Home right away. Discounts and the 2-for-1 are created in the “Promotions” section.",
+    },
+  "Cargando el contenido…": {
+    fr: "Chargement du contenu…",
+    en: "Loading the content…",
+  },
+  "No se pudo cargar el contenido de Marketing.": {
+    fr: "Impossible de charger le contenu de Marketing.",
+    en: "Couldn't load the Marketing content.",
+  },
+  "Logotipo actualizado: ya es el que se ve en grande en Inicio.": {
+    fr: "Logotype mis à jour : c'est celui qu'on voit en grand sur l'Accueil.",
+    en: "Logo updated: it's now the one shown big on Home.",
+  },
+  "No se pudo subir el logotipo.": {
+    fr: "Impossible d'envoyer le logotype.",
+    en: "Couldn't upload the logo.",
+  },
+  "Logotipo quitado: Inicio vuelve al logotipo incluido en la app.": {
+    fr: "Logotype retiré : l'Accueil revient au logotype inclus dans l'app.",
+    en: "Logo removed: Home goes back to the logo included in the app.",
+  },
+  "No se pudo quitar el logotipo.": {
+    fr: "Impossible de retirer le logotype.",
+    en: "Couldn't remove the logo.",
+  },
+  "Foto de portada actualizada: ya es la del banner grande de Inicio.": {
+    fr: "Photo de couverture mise à jour : c'est celle de la grande bannière de l'Accueil.",
+    en: "Cover photo updated: it's now the one in Home's big banner.",
+  },
+  "No se pudo subir la foto de portada.": {
+    fr: "Impossible d'envoyer la photo de couverture.",
+    en: "Couldn't upload the cover photo.",
+  },
+  "Foto de portada quitada: el banner vuelve a la foto de tacos de la app.": {
+    fr: "Photo de couverture retirée : la bannière revient à la photo de tacos de l'app.",
+    en: "Cover photo removed: the banner goes back to the app's tacos photo.",
+  },
+  "No se pudo quitar la foto de portada.": {
+    fr: "Impossible de retirer la photo de couverture.",
+    en: "Couldn't remove the cover photo.",
+  },
+  "Logotipo y foto de portada": {
+    fr: "Logotype et photo de couverture",
+    en: "Logo and cover photo",
+  },
+  "Tu logotipo": { fr: "Ton logotype", en: "Your logo" },
+  "Es el que se ve en grande en el encabezado de Inicio, como el de las cadenas internacionales. El de ahora es el que entregaste para la app; si subes otro, el nuevo lo reemplaza.":
+    {
+      fr: "C'est celui qu'on voit en grand dans l'en-tête de l'Accueil, comme celui des chaînes internationales. Celui de maintenant est celui que tu as remis pour l'app ; si tu en envoies un autre, le nouveau le remplace.",
+      en: "It's the one shown big in Home's header, like the international chains'. The current one is the one you handed over for the app; if you upload another, the new one replaces it.",
+    },
+  "Logotipo actual de El Mariachi": {
+    fr: "Logotype actuel d'El Mariachi",
+    en: "Current El Mariachi logo",
+  },
+  "Elegir la imagen del logotipo": {
+    fr: "Choisir l'image du logotype",
+    en: "Choose the logo image",
+  },
+  "Subiendo…": { fr: "Envoi…", en: "Uploading…" },
+  "Cambiar logotipo": { fr: "Changer le logotype", en: "Change logo" },
+  "Subir otro logotipo": {
+    fr: "Envoyer un autre logotype",
+    en: "Upload another logo",
+  },
+  "Volver al logotipo de la app": {
+    fr: "Revenir au logotype de l'app",
+    en: "Back to the app's logo",
+  },
+  "Foto de la portada": { fr: "Photo de la couverture", en: "Cover photo" },
+  "La foto grande del banner de Inicio, detrás del título de tu promoción. Sin foto propia se usa la de tacos de la app.":
+    {
+      fr: "La grande photo de la bannière de l'Accueil, derrière le titre de ta promotion. Sans photo propre, on utilise celle de tacos de l'app.",
+      en: "The big photo in Home's banner, behind your promotion's title. Without your own photo, the app's tacos photo is used.",
+    },
+  "Foto actual de la portada de Inicio": {
+    fr: "Photo actuelle de la couverture de l'Accueil",
+    en: "Current Home cover photo",
+  },
+  "Elegir la foto de la portada": {
+    fr: "Choisir la photo de la couverture",
+    en: "Choose the cover photo",
+  },
+  "Subir la foto de la promoción": {
+    fr: "Envoyer la photo de la promotion",
+    en: "Upload the promotion photo",
+  },
+  "Volver a la foto de tacos": {
+    fr: "Revenir à la photo de tacos",
+    en: "Back to the tacos photo",
+  },
+  "Portada guardada: Inicio ya muestra tu título, tus favoritos y tu banner de oferta.":
+    {
+      fr: "Couverture enregistrée : l'Accueil montre déjà ton titre, tes favoris et ta bannière d'offre.",
+      en: "Cover saved: Home now shows your title, your favorites and your offer banner.",
+    },
+  "No se guardó la portada.": {
+    fr: "La couverture n'a pas été enregistrée.",
+    en: "The cover wasn't saved.",
+  },
+  "Escribe el título grande de la portada.": {
+    fr: "Écris le grand titre de la couverture.",
+    en: "Enter the cover's big title.",
+  },
+  "Portada, favoritos y banner de oferta": {
+    fr: "Couverture, favoris et bannière d'offre",
+    en: "Cover, favorites and offer banner",
+  },
+  "Portada de Inicio": { fr: "Couverture de l'Accueil", en: "Home cover" },
+  "El título y el subtítulo van en grande sobre la foto de la portada, para atrapar al cliente en cuanto abre la app.":
+    {
+      fr: "Le titre et le sous-titre vont en grand sur la photo de la couverture, pour accrocher le client dès qu'il ouvre l'app.",
+      en: "The title and subtitle go big over the cover photo, to catch the customer as soon as they open the app.",
+    },
+  "Título grande de la portada": {
+    fr: "Grand titre de la couverture",
+    en: "Cover's big title",
+  },
+  "Ej. ¡2×1 en quesabirrias toda la semana!": {
+    fr: "Ex. 2×1 sur les quesabirrias toute la semaine !",
+    en: "E.g. 2-for-1 quesabirrias all week!",
+  },
+  "Subtítulo de la portada": {
+    fr: "Sous-titre de la couverture",
+    en: "Cover subtitle",
+  },
+  "Ej. Hechas al momento, con consomé para mojar.": {
+    fr: "Ex. Faites sur le moment, avec le consommé pour tremper.",
+    en: "E.g. Made fresh, with consommé for dipping.",
+  },
+  "El botón «Pedir ahora» de la portada abre": {
+    fr: "Le bouton « Commander » de la couverture ouvre",
+    en: "The cover's “Order now” button opens",
+  },
+  "Platillo que abre el botón de la portada": {
+    fr: "Plat qu'ouvre le bouton de la couverture",
+    en: "Dish the cover button opens",
+  },
+  "Sin platillo: el botón solo baja al menú": {
+    fr: "Sans plat : le bouton descend seulement au menu",
+    en: "No dish: the button just scrolls to the menu",
+  },
+  "Los favoritos de Inicio": {
+    fr: "Les favoris de l'Accueil",
+    en: "Home favorites",
+  },
+  "Elige hasta 6 platillos para la fila de tarjetas grandes de Inicio, en el orden en que los tocas. Si no eliges ninguno, Inicio muestra los de siempre: tacos, quesabirrias, pozole y huarache.":
+    {
+      fr: "Choisis jusqu'à 6 plats pour la rangée de grandes cartes de l'Accueil, dans l'ordre où tu les touches. Si tu n'en choisis aucun, l'Accueil montre ceux de toujours : tacos, quesabirrias, pozole et huarache.",
+      en: "Pick up to 6 dishes for Home's row of big cards, in the order you tap them. If you pick none, Home shows the usual ones: tacos, quesabirrias, pozole and huarache.",
+    },
+  "Cargando el menú…": { fr: "Chargement du menu…", en: "Loading the menu…" },
+  "Destacar «{name}» en Los favoritos de Inicio": {
+    fr: "Mettre « {name} » dans Les favoris de l'Accueil",
+    en: "Feature “{name}” in Home favorites",
+  },
+  " · oculto en el menú": {
+    fr: " · masqué dans le menu",
+    en: " · hidden in the menu",
+  },
+  "Banner de oferta": { fr: "Bannière d'offre", en: "Offer banner" },
+  "El banner que cierra Inicio, bajo el menú. Con el título vacío no se muestra; úsalo para la oferta fuerte del momento.":
+    {
+      fr: "La bannière qui ferme l'Accueil, sous le menu. Avec le titre vide, elle ne s'affiche pas ; utilise-la pour l'offre forte du moment.",
+      en: "The banner that closes Home, below the menu. With an empty title it isn't shown; use it for the moment's big offer.",
+    },
+  "Insignia (el círculo de la oferta)": {
+    fr: "Badge (le cercle de l'offre)",
+    en: "Badge (the offer's circle)",
+  },
+  "Insignia del banner de oferta": {
+    fr: "Badge de la bannière d'offre",
+    en: "Offer banner badge",
+  },
+  "Título de la oferta": { fr: "Titre de l'offre", en: "Offer title" },
+  "Título del banner de oferta": {
+    fr: "Titre de la bannière d'offre",
+    en: "Offer banner title",
+  },
+  "Ej. Martes de tacos: 2×1 en la orden de 6": {
+    fr: "Ex. Mardi tacos : 2×1 sur la commande de 6",
+    en: "E.g. Taco Tuesday: 2-for-1 on the order of 6",
+  },
+  "Texto de la oferta": { fr: "Texte de l'offre", en: "Offer text" },
+  "Texto del banner de oferta": {
+    fr: "Texte de la bannière d'offre",
+    en: "Offer banner text",
+  },
+  "Ej. Solo en St-Michel, para recoger. Menciona el cupón MARTES2X1.": {
+    fr: "Ex. Seulement à St-Michel, à récupérer. Mentionne le code MARTES2X1.",
+    en: "E.g. St-Michel only, pickup. Mention coupon MARTES2X1.",
+  },
+  "El botón de la oferta abre": {
+    fr: "Le bouton de l'offre ouvre",
+    en: "The offer button opens",
+  },
+  "Platillo que abre el botón del banner de oferta": {
+    fr: "Plat qu'ouvre le bouton de la bannière d'offre",
+    en: "Dish the offer banner button opens",
+  },
+  "Sin botón (solo el anuncio)": {
+    fr: "Sans bouton (seulement l'annonce)",
+    en: "No button (announcement only)",
+  },
+  "Guardar la portada": {
+    fr: "Enregistrer la couverture",
+    en: "Save the cover",
+  },
+});
+Object.assign(STRINGS, {
+  // Portal: promociones
+  "Promoción creada y activa: el precio rebajado ya se ve en los platillos y los clientes pueden usar el código.":
+    {
+      fr: "Promotion créée et active : le prix réduit se voit déjà sur les plats et les clients peuvent utiliser le code.",
+      en: "Promotion created and active: the discounted price already shows on the dishes and customers can use the code.",
+    },
+  "No se pudo crear la promoción.": {
+    fr: "Impossible de créer la promotion.",
+    en: "Couldn't create the promotion.",
+  },
+  "Promoción guardada: el cambio ya aplica en los pedidos nuevos.": {
+    fr: "Promotion enregistrée : le changement s'applique déjà aux nouvelles commandes.",
+    en: "Promotion saved: the change already applies to new orders.",
+  },
+  "No se pudo guardar la promoción.": {
+    fr: "Impossible d'enregistrer la promotion.",
+    en: "Couldn't save the promotion.",
+  },
+  "La promoción «{code}» quedó apagada: ya no aplica en pedidos nuevos.": {
+    fr: "La promotion « {code} » est éteinte : elle ne s'applique plus aux nouvelles commandes.",
+    en: "Promotion “{code}” is off: it no longer applies to new orders.",
+  },
+  "La promoción «{code}» quedó activa otra vez.": {
+    fr: "La promotion « {code} » est de nouveau active.",
+    en: "Promotion “{code}” is active again.",
+  },
+  "No se pudo cambiar la promoción.": {
+    fr: "Impossible de modifier la promotion.",
+    en: "Couldn't change the promotion.",
+  },
+  "Promoción eliminada: ya no aplica en pedidos nuevos.": {
+    fr: "Promotion supprimée : elle ne s'applique plus aux nouvelles commandes.",
+    en: "Promotion deleted: it no longer applies to new orders.",
+  },
+  "No se pudo eliminar la promoción.": {
+    fr: "Impossible de supprimer la promotion.",
+    en: "Couldn't delete the promotion.",
+  },
+  "Escribe el código de la promoción (mínimo 3 caracteres, sin espacios).": {
+    fr: "Écris le code de la promotion (minimum 3 caractères, sans espaces).",
+    en: "Enter the promotion code (at least 3 characters, no spaces).",
+  },
+  "Escribe el porcentaje de descuento (1 a 90%).": {
+    fr: "Écris le pourcentage de réduction (1 à 90 %).",
+    en: "Enter the discount percentage (1 to 90%).",
+  },
+  "Marca al menos un platillo para el descuento, o elige «En todo el pedido».": {
+    fr: "Marque au moins un plat pour la réduction, ou choisis « Sur toute la commande ».",
+    en: "Mark at least one dish for the discount, or choose “On the whole order”.",
+  },
+  "Elige el platillo del 2×1.": {
+    fr: "Choisis le plat du 2×1.",
+    en: "Choose the 2-for-1 dish.",
+  },
+  "Revisa el subtotal mínimo: escribe un monto como 30.00 o déjalo vacío.": {
+    fr: "Vérifie le sous-total minimum : écris un montant comme 30.00 ou laisse-le vide.",
+    en: "Check the minimum subtotal: enter an amount like 30.00 or leave it empty.",
+  },
+  "Desde el {date}": { fr: "Depuis le {date}", en: "From {date}" },
+  "Hasta el {date}": { fr: "Jusqu'au {date}", en: "Until {date}" },
+  "Sin fecha límite": { fr: "Sans date limite", en: "No end date" },
+  "Apagada": { fr: "Éteinte", en: "Off" },
+  "Programada": { fr: "Programmée", en: "Scheduled" },
+  "Vencida": { fr: "Expirée", en: "Expired" },
+  "Activa ahora": { fr: "Active maintenant", en: "Active now" },
+  "Las campañas de descuento de tu restaurante. Cuando una promoción de porcentaje está activa, el precio rebajado se ve en el platillo mismo — en el menú, en «Los favoritos» y en el carrito — y el cliente aplica el código tocando la promoción en Inicio o escribiéndolo en su carrito.":
+    {
+      fr: "Les campagnes de réduction de ton restaurant. Quand une promotion en pourcentage est active, le prix réduit se voit sur le plat même — dans le menu, dans « Les favoris » et dans le panier — et le client applique le code en touchant la promotion sur l'Accueil ou en l'écrivant dans son panier.",
+      en: "Your restaurant's discount campaigns. When a percent promotion is active, the discounted price shows on the dish itself — in the menu, in “Favorites” and in the cart — and the customer applies the code by tapping the promotion on Home or typing it in their cart.",
+    },
+  "Cargando las promociones…": {
+    fr: "Chargement des promotions…",
+    en: "Loading the promotions…",
+  },
+  "No se pudieron cargar las promociones.": {
+    fr: "Impossible de charger les promotions.",
+    en: "Couldn't load the promotions.",
+  },
+  "Promociones": { fr: "Promotions", en: "Promotions" },
+  "Activas ahora": { fr: "Actives maintenant", en: "Active now" },
+  "Apagadas o vencidas": {
+    fr: "Éteintes ou expirées",
+    en: "Off or expired",
+  },
+  "Todavía no hay promociones. Crea la primera aquí abajo: por ejemplo un 25% en los tacos y las quesabirrias, o un 2×1 en quesabirrias.":
+    {
+      fr: "Il n'y a pas encore de promotions. Crée la première ici-bas : par exemple un 25 % sur les tacos et les quesabirrias, ou un 2×1 sur les quesabirrias.",
+      en: "There are no promotions yet. Create the first one below: for example 25% off tacos and quesabirrias, or a 2-for-1 on quesabirrias.",
+    },
+  "Promoción activa": { fr: "Promotion active", en: "Active promotion" },
+  "Promoción apagada": { fr: "Promotion éteinte", en: "Promotion off" },
+  "Los clientes la pueden usar ahora.": {
+    fr: "Les clients peuvent l'utiliser maintenant.",
+    en: "Customers can use it now.",
+  },
+  "Nadie la puede usar mientras esté apagada.": {
+    fr: "Personne ne peut l'utiliser tant qu'elle est éteinte.",
+    en: "Nobody can use it while it's off.",
+  },
+  "Editar": { fr: "Modifier", en: "Edit" },
+  "¿Eliminar esta promoción?": {
+    fr: "Supprimer cette promotion ?",
+    en: "Delete this promotion?",
+  },
+  "Sí, eliminar": { fr: "Oui, supprimer", en: "Yes, delete" },
+  "No": { fr: "Non", en: "No" },
+  "Editar la promoción": {
+    fr: "Modifier la promotion",
+    en: "Edit the promotion",
+  },
+  "Crear una promoción": {
+    fr: "Créer une promotion",
+    en: "Create a promotion",
+  },
+  "Tipo de promoción": { fr: "Type de promotion", en: "Promotion type" },
+  "Elige cómo descuenta.": {
+    fr: "Choisis comment elle réduit.",
+    en: "Choose how it discounts.",
+  },
+  "Porcentaje de descuento": {
+    fr: "Pourcentage de réduction",
+    en: "Discount percentage",
+  },
+  "Un % que baja el precio de los platillos que elijas (o de todo el pedido).": {
+    fr: "Un % qui baisse le prix des plats que tu choisis (ou de toute la commande).",
+    en: "A % that lowers the price of the dishes you choose (or the whole order).",
+  },
+  "Compra X y llévate Y gratis": {
+    fr: "Achète X et reçois Y gratuit",
+    en: "Buy X, get Y free",
+  },
+  "El clásico 2×1: compra 1 y llévate 1 gratis en un platillo.": {
+    fr: "Le classique 2×1 : achète 1 et reçois 1 gratuit sur un plat.",
+    en: "The classic 2-for-1: buy 1 and get 1 free on one dish.",
+  },
+  "El descuento y sus platillos": {
+    fr: "La réduction et ses plats",
+    en: "The discount and its dishes",
+  },
+  "El platillo de la promoción": {
+    fr: "Le plat de la promotion",
+    en: "The promotion dish",
+  },
+  "El precio de esos platillos baja en el menú en cuanto la promoción esté activa.":
+    {
+      fr: "Le prix de ces plats baisse dans le menu dès que la promotion est active.",
+      en: "Those dishes' price drops in the menu as soon as the promotion is active.",
+    },
+  "Las piezas gratis se calculan por cada grupo completo en el pedido.": {
+    fr: "Les pièces gratuites se calculent par groupe complet dans la commande.",
+    en: "The free pieces are calculated per complete group in the order.",
+  },
+  "% de descuento": { fr: "% de réduction", en: "% off" },
+  "¿En qué aplica el descuento?": {
+    fr: "À quoi s'applique la réduction ?",
+    en: "What does the discount apply to?",
+  },
+  "Solo en los platillos que elija": {
+    fr: "Seulement sur les plats que je choisis",
+    en: "Only on the dishes I choose",
+  },
+  "Su precio baja en el menú; lo demás se cobra normal.": {
+    fr: "Leur prix baisse dans le menu ; le reste se paie normalement.",
+    en: "Their price drops in the menu; everything else is charged normally.",
+  },
+  "En todo el pedido": {
+    fr: "Sur toute la commande",
+    en: "On the whole order",
+  },
+  "El % se aplica al subtotal completo del pedido.": {
+    fr: "Le % s'applique au sous-total complet de la commande.",
+    en: "The % applies to the order's full subtotal.",
+  },
+  "Ningún platillo elegido todavía": {
+    fr: "Aucun plat choisi pour l'instant",
+    en: "No dish chosen yet",
+  },
+  "{n} platillo elegido": { fr: "{n} plat choisi", en: "{n} dish chosen" },
+  "{n} platillos elegidos": {
+    fr: "{n} plats choisis",
+    en: "{n} dishes chosen",
+  },
+  "Elegir todos": { fr: "Tout choisir", en: "Select all" },
+  "Quitar todos": { fr: "Tout retirer", en: "Clear all" },
+  "Aplicar el descuento en {name}": {
+    fr: "Appliquer la réduction à {name}",
+    en: "Apply the discount to {name}",
+  },
+  " (oculto en el menú)": {
+    fr: " (masqué dans le menu)",
+    en: " (hidden in the menu)",
+  },
+  "Desde {price}": { fr: "Dès {price}", en: "From {price}" },
+  " → {price} con la promoción": {
+    fr: " → {price} avec la promotion",
+    en: " → {price} with the promotion",
+  },
+  "El menú todavía no cargó: espera un momento y vuelve a abrir esta sección.":
+    {
+      fr: "Le menu n'a pas encore chargé : attends un moment et rouvre cette section.",
+      en: "The menu hasn't loaded yet: wait a moment and reopen this section.",
+    },
+  "Platillo de la promoción": {
+    fr: "Plat de la promotion",
+    en: "Promotion dish",
+  },
+  "Elige el platillo…": { fr: "Choisis le plat…", en: "Choose the dish…" },
+  "El cliente paga": { fr: "Le client paie", en: "The customer pays" },
+  "Piezas que el cliente paga": {
+    fr: "Pièces que le client paie",
+    en: "Pieces the customer pays",
+  },
+  "Y se lleva gratis": {
+    fr: "Et reçoit gratuitement",
+    en: "And gets free",
+  },
+  "Piezas gratis": { fr: "Pièces gratuites", en: "Free pieces" },
+  "Para el 2×1 clásico: paga 1 y se lleva 1 gratis. El descuento se calcula por cada grupo completo de piezas del platillo en el pedido.":
+    {
+      fr: "Pour le 2×1 classique : paie 1 et reçois 1 gratuit. La réduction se calcule par groupe complet de pièces du plat dans la commande.",
+      en: "For the classic 2-for-1: pay 1 and get 1 free. The discount is calculated per complete group of the dish's pieces in the order.",
+    },
+  "Código y condiciones": { fr: "Code et conditions", en: "Code and conditions" },
+  "El código que el cliente toca en Inicio o escribe en su carrito.": {
+    fr: "Le code que le client touche sur l'Accueil ou écrit dans son panier.",
+    en: "The code the customer taps on Home or types in their cart.",
+  },
+  "Código de la promoción": {
+    fr: "Code de la promotion",
+    en: "Promotion code",
+  },
+  "Subtotal mínimo para que aplique": {
+    fr: "Sous-total minimum pour qu'elle s'applique",
+    en: "Minimum subtotal for it to apply",
+  },
+  "Subtotal mínimo en dólares": {
+    fr: "Sous-total minimum en dollars",
+    en: "Minimum subtotal in dollars",
+  },
+  "Sin mínimo": { fr: "Sans minimum", en: "No minimum" },
+  "Vigente desde": { fr: "Valide depuis", en: "Valid from" },
+  "Fecha de inicio de la promoción": {
+    fr: "Date de début de la promotion",
+    en: "Promotion start date",
+  },
+  "Hasta": { fr: "Jusqu'à", en: "Until" },
+  "Fecha de fin de la promoción": {
+    fr: "Date de fin de la promotion",
+    en: "Promotion end date",
+  },
+  "Apagada, ningún cliente la puede usar.": {
+    fr: "Éteinte, aucun client ne peut l'utiliser.",
+    en: "Off, no customer can use it.",
+  },
+  "Vista previa de la promoción": {
+    fr: "Aperçu de la promotion",
+    en: "Promotion preview",
+  },
+  "Vista previa · así lo ve el cliente": {
+    fr: "Aperçu · voici ce que voit le client",
+    en: "Preview · what the customer sees",
+  },
+  "{p}% de descuento en {names}": {
+    fr: "{p} % de réduction sur {names}",
+    en: "{p}% off {names}",
+  },
+  "{p}% de descuento en los platillos que elijas": {
+    fr: "{p} % de réduction sur les plats que tu choisis",
+    en: "{p}% off the dishes you choose",
+  },
+  "{p}% de descuento en todo el pedido": {
+    fr: "{p} % de réduction sur toute la commande",
+    en: "{p}% off the whole order",
+  },
+  " y {n} más": { fr: " et {n} de plus", en: " and {n} more" },
+  "Compra {buy} y llévate {get} gratis{suffix}": {
+    fr: "Achète {buy} et reçois {get} gratuit{suffix}",
+    en: "Buy {buy} and get {get} free{suffix}",
+  },
+  " en «{name}»": { fr: " sur « {name} »", en: " on “{name}”" },
+  " con el código {code}": {
+    fr: " avec le code {code}",
+    en: " with the code {code}",
+  },
+  " con el código que escribas": {
+    fr: " avec le code que tu écriras",
+    en: " with the code you enter",
+  },
+  " · en pedidos desde ${min}": {
+    fr: " · sur les commandes dès ${min}",
+    en: " · on orders from ${min}",
+  },
+  "En cuanto la promoción esté activa, el precio rebajado se anuncia en el menú y en «Los favoritos», y el descuento se aplica antes de los impuestos.":
+    {
+      fr: "Dès que la promotion est active, le prix réduit s'annonce dans le menu et dans « Les favoris », et la réduction s'applique avant les taxes.",
+      en: "As soon as the promotion is active, the discounted price is shown in the menu and in “Favorites”, and the discount applies before taxes.",
+    },
+  "Guardar la promoción": {
+    fr: "Enregistrer la promotion",
+    en: "Save the promotion",
+  },
+  "Crear la promoción": {
+    fr: "Créer la promotion",
+    en: "Create the promotion",
+  },
+  "Cancelar la edición": {
+    fr: "Annuler la modification",
+    en: "Cancel editing",
+  },
+});
+
+Object.assign(STRINGS, {
+  // Portal: Avisos SMS (AdminSms)
+  "Avisos SMS automáticos": {
+    fr: "Avis SMS automatiques",
+    en: "Automatic SMS notices",
+  },
+  "Avisos SMS automáticos (Twilio)": {
+    fr: "Avis SMS automatiques (Twilio)",
+    en: "Automatic SMS notices (Twilio)",
+  },
+  "Como en Uber Eats: el cliente recibe un mensaje de texto solo, sin que nadie toque nada, cuando su pedido se recibe, está en preparación, está listo, va en camino y se entrega — y el repartidor puede avisar «ya llegué a tu domicilio» con un botón. Los manda Twilio con tu cuenta: Twilio cobra centavos por cada mensaje que sale, y ese cobro es de tu cuenta de Twilio, no de esta app. Sin pedidos no salen mensajes y no hay cobro.":
+    {
+      fr: "Comme sur Uber Eats : le client reçoit un texto tout seul, sans que personne touche à rien, quand sa commande est reçue, en préparation, prête, en route et livrée — et le livreur peut annoncer « je suis arrivé chez toi » avec un bouton. C'est Twilio qui les envoie avec ton compte : Twilio facture quelques cents par message envoyé, et ces frais sont sur ton compte Twilio, pas sur cette app. Sans commandes, aucun message ne part et il n'y a aucuns frais.",
+      en: "Like Uber Eats: the customer gets a text message on its own, with nobody touching anything, when their order is received, being prepared, ready, on the way and delivered — and the courier can announce “I've arrived at your home” with a button. Twilio sends them with your account: Twilio charges a few cents for each message that goes out, and that charge is on your Twilio account, not this app. With no orders, no messages go out and there's no charge.",
+    },
+  "Cargando la conexión de SMS…": {
+    fr: "Chargement de la connexion SMS…",
+    en: "Loading the SMS connection…",
+  },
+  "No se pudo cargar la conexión de SMS.": {
+    fr: "Impossible de charger la connexion SMS.",
+    en: "Couldn't load the SMS connection.",
+  },
+  "Sin conectar: ningún SMS sale": {
+    fr: "Non connecté : aucun SMS ne part",
+    en: "Not connected: no SMS goes out",
+  },
+  "Avisos encendidos": {
+    fr: "Avis activés",
+    en: "Notices on",
+  },
+  "Conectado · avisos apagados": {
+    fr: "Connecté · avis éteints",
+    en: "Connected · notices off",
+  },
+  "Tu conexión de Twilio": {
+    fr: "Ta connexion Twilio",
+    en: "Your Twilio connection",
+  },
+  "Crea tu cuenta en twilio.com (o inicia sesión).": {
+    fr: "Crée ton compte sur twilio.com (ou connecte-toi).",
+    en: "Create your account at twilio.com (or sign in).",
+  },
+  "Compra un número de Twilio con SMS (Phone Numbers → Buy a number): ese número es el que manda los avisos.":
+    {
+      fr: "Achète un numéro Twilio avec SMS (Phone Numbers → Buy a number) : c'est ce numéro qui envoie les avis.",
+      en: "Buy a Twilio number with SMS (Phone Numbers → Buy a number): that number is the one that sends the notices.",
+    },
+  "En la consola de Twilio (Console Dashboard) copia tu Account SID y tu Auth Token.":
+    {
+      fr: "Dans la console Twilio (Console Dashboard), copie ton Account SID et ton Auth Token.",
+      en: "In the Twilio console (Console Dashboard), copy your Account SID and your Auth Token.",
+    },
+  "Pégalos aquí con tu número de Twilio y guarda.": {
+    fr: "Colle-les ici avec ton numéro Twilio et enregistre.",
+    en: "Paste them here with your Twilio number and save.",
+  },
+  "Guardado — déjalo vacío para no cambiarlo": {
+    fr: "Enregistré — laisse-le vide pour ne pas le changer",
+    en: "Saved — leave it empty to keep it unchanged",
+  },
+  "Pega tu Auth Token de Twilio": {
+    fr: "Colle ton Auth Token Twilio",
+    en: "Paste your Twilio Auth Token",
+  },
+  "Es la llave secreta de tu cuenta de Twilio: se guarda solo en el servidor y nunca se muestra. No la mandes por chat ni por correo.":
+    {
+      fr: "C'est la clé secrète de ton compte Twilio : elle est gardée seulement sur le serveur et n'est jamais affichée. Ne l'envoie pas par clavardage ni par courriel.",
+      en: "It's the secret key of your Twilio account: it's stored only on the server and never shown. Don't send it by chat or email.",
+    },
+  "Quitar el Auth Token guardado": {
+    fr: "Retirer l'Auth Token enregistré",
+    en: "Remove the saved Auth Token",
+  },
+  "Tu número de Twilio": {
+    fr: "Ton numéro Twilio",
+    en: "Your Twilio number",
+  },
+  "El número que compraste en Twilio, con código de país. Es el número que el cliente verá como remitente.":
+    {
+      fr: "Le numéro que tu as acheté chez Twilio, avec l'indicatif du pays. C'est le numéro que le client verra comme expéditeur.",
+      en: "The number you bought from Twilio, with country code. It's the number the customer will see as the sender.",
+    },
+  "Encendido: cada momento encendido de un pedido manda un SMS al cliente, solo.":
+    {
+      fr: "Activé : chaque moment activé d'une commande envoie un SMS au client, tout seul.",
+      en: "On: each enabled moment of an order sends an SMS to the customer, on its own.",
+    },
+  "Qué momentos avisan": {
+    fr: "Quels moments envoient un avis",
+    en: "Which moments send a notice",
+  },
+  "Cada momento encendido es un mensaje por pedido: apaga los que no quieras pagar.":
+    {
+      fr: "Chaque moment activé est un message par commande : éteins ceux que tu ne veux pas payer.",
+      en: "Each enabled moment is one message per order: turn off the ones you don't want to pay for.",
+    },
+  "Cuando el pedido entra. Si paga con tarjeta, el aviso sale cuando el pago se confirma.":
+    {
+      fr: "Quand la commande arrive. Si le client paie par carte, l'avis part quand le paiement est confirmé.",
+      en: "When the order comes in. If they pay by card, the notice goes out when the payment is confirmed.",
+    },
+  "Cuando la cocina acepta el pedido.": {
+    fr: "Quand la cuisine accepte la commande.",
+    en: "When the kitchen accepts the order.",
+  },
+  "Listo para recoger; en entrega, listo esperando al repartidor.": {
+    fr: "Prête à récupérer ; en livraison, prête en attendant le livreur.",
+    en: "Ready for pickup; for delivery, ready and waiting for the courier.",
+  },
+  "Cuando el repartidor recoge el pedido y sale hacia el domicilio.": {
+    fr: "Quand le livreur récupère la commande et part vers le domicile.",
+    en: "When the courier picks up the order and heads to the home.",
+  },
+  "Cuando el repartidor toca «Ya llegué a tu domicilio» en su pestaña.": {
+    fr: "Quand le livreur touche « Je suis arrivé chez toi » dans son onglet.",
+    en: "When the courier taps “I've arrived at your home” in their tab.",
+  },
+  "Cuando el repartidor marca la entrega como entregada.": {
+    fr: "Quand le livreur marque la livraison comme livrée.",
+    en: "When the courier marks the delivery as delivered.",
+  },
+  "Repartidor llegó": {
+    fr: "Le livreur est arrivé",
+    en: "Courier arrived",
+  },
+  "Repartidor llegó al domicilio": {
+    fr: "Le livreur est arrivé au domicile",
+    en: "Courier arrived at the home",
+  },
+  "Listo": { fr: "Prête", en: "Ready" },
+  "SMS de prueba": { fr: "SMS de test", en: "Test SMS" },
+  "Guardar la conexión de SMS": {
+    fr: "Enregistrer la connexion SMS",
+    en: "Save the SMS connection",
+  },
+  "Avisos SMS encendidos: el cliente recibirá un mensaje de texto en cada momento encendido de su pedido.":
+    {
+      fr: "Avis SMS activés : le client recevra un texto à chaque moment activé de sa commande.",
+      en: "SMS notices on: the customer will get a text message at each enabled moment of their order.",
+    },
+  "Conexión de Twilio guardada. Los avisos automáticos están apagados.": {
+    fr: "Connexion Twilio enregistrée. Les avis automatiques sont éteints.",
+    en: "Twilio connection saved. The automatic notices are off.",
+  },
+  "No se guardó la conexión. Inténtalo de nuevo.": {
+    fr: "La connexion n'a pas été enregistrée. Réessaie.",
+    en: "The connection wasn't saved. Try again.",
+  },
+  "No se pudo mandar la prueba. Inténtalo de nuevo.": {
+    fr: "Impossible d'envoyer le test. Réessaie.",
+    en: "Couldn't send the test. Try again.",
+  },
+  "Para encender los avisos escribe tu Account SID de Twilio (está en tu consola de Twilio).":
+    {
+      fr: "Pour activer les avis, écris ton Account SID Twilio (il est dans ta console Twilio).",
+      en: "To turn the notices on, enter your Twilio Account SID (it's in your Twilio console).",
+    },
+  "Para encender los avisos escribe tu número de Twilio: el número que compraste para mandar los SMS.":
+    {
+      fr: "Pour activer les avis, écris ton numéro Twilio : le numéro que tu as acheté pour envoyer les SMS.",
+      en: "To turn the notices on, enter your Twilio number: the number you bought to send the SMS.",
+    },
+  "Marcaste quitar el Auth Token guardado: escribe el nuevo o desmarca la casilla para poder encender los avisos.":
+    {
+      fr: "Tu as coché de retirer l'Auth Token enregistré : écris le nouveau ou décoche la case pour pouvoir activer les avis.",
+      en: "You checked removing the saved Auth Token: enter the new one or uncheck the box to turn the notices on.",
+    },
+  "Para encender los avisos escribe tu Auth Token de Twilio (está en tu consola, junto al Account SID).":
+    {
+      fr: "Pour activer les avis, écris ton Auth Token Twilio (il est dans ta console, à côté de l'Account SID).",
+      en: "To turn the notices on, enter your Twilio Auth Token (it's in your console, next to the Account SID).",
+    },
+  "Manda una prueba con la conexión guardada a tu propio teléfono, para comprobar que todo funciona antes de que salga un aviso de verdad. Funciona aunque los avisos automáticos estén apagados.":
+    {
+      fr: "Envoie un test avec la connexion enregistrée à ton propre téléphone, pour vérifier que tout fonctionne avant qu'un vrai avis parte. Ça fonctionne même si les avis automatiques sont éteints.",
+      en: "Send a test with the saved connection to your own phone, to check everything works before a real notice goes out. It works even if the automatic notices are off.",
+    },
+  "Escribe el teléfono al que quieres mandar la prueba.": {
+    fr: "Écris le téléphone auquel tu veux envoyer le test.",
+    en: "Enter the phone you want to send the test to.",
+  },
+  "Primero guarda la conexión completa (Account SID, Auth Token y número de Twilio).":
+    {
+      fr: "Enregistre d'abord la connexion complète (Account SID, Auth Token et numéro Twilio).",
+      en: "First save the full connection (Account SID, Auth Token and Twilio number).",
+    },
+  "Últimos SMS": { fr: "Derniers SMS", en: "Latest SMS" },
+  "Todavía no se ha intentado mandar ningún SMS. Cuando entre un pedido con los avisos encendidos, o mandes una prueba, cada intento aparecerá aquí con su resultado.":
+    {
+      fr: "Aucun SMS n'a encore été tenté. Quand une commande entrera avec les avis activés, ou que tu enverras un test, chaque tentative apparaîtra ici avec son résultat.",
+      en: "No SMS has been attempted yet. When an order comes in with the notices on, or you send a test, each attempt will appear here with its result.",
+    },
+  " · Pedido #{id}": {
+    fr: " · Commande nº {id}",
+    en: " · Order #{id}",
+  },
+  "No salió": { fr: "Pas parti", en: "Didn't go out" },
+});
+
+Object.assign(STRINGS, {
+  // Portal: navegación e inicio (AdminPortal)
+  "Restaurantes": { fr: "Restaurants", en: "Restaurants" },
+  "Secciones del portal": {
+    fr: "Sections du portail",
+    en: "Portal sections",
+  },
+  "Menú del portal": { fr: "Menu du portail", en: "Portal menu" },
+  "Cerrar el menú del portal": {
+    fr: "Fermer le menu du portail",
+    en: "Close the portal menu",
+  },
+  "Abrir el menú del portal": {
+    fr: "Ouvrir le menu du portail",
+    en: "Open the portal menu",
+  },
+  "{branch}. Estado: {state}": {
+    fr: "{branch}. État : {state}",
+    en: "{branch}. Status: {state}",
+  },
+  "El estado de tus restaurantes en este momento.": {
+    fr: "L'état de tes restaurants en ce moment.",
+    en: "The status of your restaurants right now.",
+  },
+  "Cargando las sucursales…": {
+    fr: "Chargement des succursales…",
+    en: "Loading the branches…",
+  },
+  "No se pudieron cargar las sucursales.": {
+    fr: "Impossible de charger les succursales.",
+    en: "Couldn't load the branches.",
+  },
+  "Abrir {branch}: estado y horarios. Estado actual: {state}": {
+    fr: "Ouvrir {branch} : état et horaires. État actuel : {state}",
+    en: "Open {branch}: status and hours. Current status: {state}",
+  },
+  "Hoy no abre": { fr: "Fermé aujourd'hui", en: "Closed today" },
+  "Hoy abierto 24 horas": {
+    fr: "Ouvert 24 heures aujourd'hui",
+    en: "Open 24 hours today",
+  },
+  "Hoy {open}–{close}": {
+    fr: "Aujourd'hui {open}–{close}",
+    en: "Today {open}–{close}",
+  },
+  "Abrir el menú: precios, fotos y descripciones": {
+    fr: "Ouvrir le menu : prix, photos et descriptions",
+    en: "Open the menu: prices, photos and descriptions",
+  },
+  "{n} platillos visibles": {
+    fr: "{n} plats visibles",
+    en: "{n} dishes visible",
+  },
+  " · {n} ocultos": {
+    fr: " · {n} cachés",
+    en: " · {n} hidden",
+  },
+  "Abrir Pedidos: el tablero de cocina": {
+    fr: "Ouvrir Commandes : le tableau de cuisine",
+    en: "Open Orders: the kitchen board",
+  },
+  "El tablero de cocina: por preparar, en preparación y listos": {
+    fr: "Le tableau de cuisine : à préparer, en préparation et prêts",
+    en: "The kitchen board: to prepare, being prepared and ready",
+  },
+  "Abrir Repartidores: dar de alta y activar repartidores": {
+    fr: "Ouvrir Livreurs : ajouter et activer des livreurs",
+    en: "Open Couriers: add and activate couriers",
+  },
+  "Tus repartidores: dar de alta, activar y desactivar": {
+    fr: "Tes livreurs : ajouter, activer et désactiver",
+    en: "Your couriers: add, activate and deactivate",
+  },
+  "Abrir Reportes: ventas por día, semana y mes con el desglose de impuestos, en PDF para la contadora": {
+    fr: "Ouvrir Rapports : ventes par jour, semaine et mois avec le détail des taxes, en PDF pour la comptable",
+    en: "Open Reports: sales by day, week and month with the tax breakdown, in PDF for the accountant",
+  },
+  "Ventas por día, semana y mes con TPS y TVQ, en PDF para tu contadora": {
+    fr: "Ventes par jour, semaine et mois avec TPS et TVQ, en PDF pour ta comptable",
+    en: "Sales by day, week and month with GST and QST, in PDF for your accountant",
+  },
+  "Abrir Opiniones: calificaciones y reportes de los clientes al recibir su pedido": {
+    fr: "Ouvrir Avis : notes et signalements des clients à la réception de leur commande",
+    en: "Open Reviews: ratings and reports from customers when they receive their order",
+  },
+  "Calificaciones y reportes de los clientes al recibir su pedido": {
+    fr: "Notes et signalements des clients à la réception de leur commande",
+    en: "Ratings and reports from customers when they receive their order",
+  },
+  "Abrir Promociones: descuentos por porcentaje en los platillos que elijas y 2×1": {
+    fr: "Ouvrir Promotions : réductions en pourcentage sur les plats que tu choisis et 2 pour 1",
+    en: "Open Promotions: percentage discounts on the dishes you choose and buy-one-get-one",
+  },
+  "Descuentos por porcentaje en los platillos que elijas y 2×1, con su vigencia": {
+    fr: "Réductions en pourcentage sur les plats que tu choisis et 2 pour 1, avec leur validité",
+    en: "Percentage discounts on the dishes you choose and buy-one-get-one, with their validity",
+  },
+  "Abrir Marketing: logotipo, portada de Inicio, favoritos y banner de oferta": {
+    fr: "Ouvrir Marketing : logo, page d'accueil, favoris et bannière d'offre",
+    en: "Open Marketing: logo, home cover, favorites and offer banner",
+  },
+  "Logotipo, portada de Inicio, favoritos y banner de oferta": {
+    fr: "Logo, page d'accueil, favoris et bannière d'offre",
+    en: "Logo, home cover, favorites and offer banner",
+  },
+  "Abrir Avisos SMS: mensajes de texto automáticos al cliente en cada momento de su pedido, con Twilio": {
+    fr: "Ouvrir Avis SMS : textos automatiques au client à chaque moment de sa commande, avec Twilio",
+    en: "Open SMS notices: automatic text messages to the customer at each moment of their order, with Twilio",
+  },
+  "Mensajes de texto automáticos al cliente en cada momento de su pedido, con tu cuenta de Twilio": {
+    fr: "Textos automatiques au client à chaque moment de sa commande, avec ton compte Twilio",
+    en: "Automatic text messages to the customer at each moment of their order, with your Twilio account",
+  },
+  "Cargando la sucursal…": {
+    fr: "Chargement de la succursale…",
+    en: "Loading the branch…",
+  },
+  "No se pudo cargar esta sucursal.": {
+    fr: "Impossible de charger cette succursale.",
+    en: "Couldn't load this branch.",
+  },
+  "Elige una sucursal en «Restaurantes» del menú lateral.": {
+    fr: "Choisis une succursale dans « Restaurants » du menu latéral.",
+    en: "Pick a branch under “Restaurants” in the side menu.",
+  },
+});
+
+Object.assign(STRINGS, {
+  // Portal: editor de platillos (AdminItemEditor / AdminNewItem / AdminMenu)
+  "Guardar cambios": {
+    fr: "Enregistrer les changements",
+    en: "Save changes",
+  },
+  "«{name}» quedó guardado: el menú de los clientes ya muestra el cambio.": {
+    fr: "« {name} » est enregistré : le menu des clients montre déjà le changement.",
+    en: "“{name}” is saved: the customers' menu already shows the change.",
+  },
+  "No se guardó el cambio. Inténtalo de nuevo.": {
+    fr: "Le changement n'a pas été enregistré. Réessaie.",
+    en: "The change wasn't saved. Try again.",
+  },
+  "«{name}» ya se vende otra vez en {branch}.": {
+    fr: "« {name} » se vend de nouveau à {branch}.",
+    en: "“{name}” is sold again at {branch}.",
+  },
+  "«{name}» quedó no disponible solo en {branch}: en las demás sucursales se sigue vendiendo.":
+    {
+      fr: "« {name} » est maintenant non disponible seulement à {branch} : il continue de se vendre dans les autres succursales.",
+      en: "“{name}” is now unavailable only at {branch}: it keeps selling at the other branches.",
+    },
+  "No se guardó la disponibilidad. Inténtalo de nuevo.": {
+    fr: "La disponibilité n'a pas été enregistrée. Réessaie.",
+    en: "The availability wasn't saved. Try again.",
+  },
+  "La opción «{option}» de «{name}» ya se puede elegir otra vez en {branch}.": {
+    fr: "L'option « {option} » de « {name} » peut de nouveau être choisie à {branch}.",
+    en: "The “{option}” option of “{name}” can be chosen again at {branch}.",
+  },
+  "La opción «{option}» de «{name}» quedó no disponible solo en {branch}: el platillo se sigue vendiendo ahí con las demás opciones.":
+    {
+      fr: "L'option « {option} » de « {name} » est maintenant non disponible seulement à {branch} : le plat continue de se vendre là avec les autres options.",
+      en: "The “{option}” option of “{name}” is now unavailable only at {branch}: the dish keeps selling there with the other options.",
+    },
+  "No se guardó la opción. Inténtalo de nuevo.": {
+    fr: "L'option n'a pas été enregistrée. Réessaie.",
+    en: "The option wasn't saved. Try again.",
+  },
+  "Foto actualizada: ya es la que ven los clientes en «{name}».": {
+    fr: "Photo mise à jour : c'est déjà celle que les clients voient sur « {name} ».",
+    en: "Photo updated: it's already the one customers see on “{name}”.",
+  },
+  "No se pudo subir la foto. Inténtalo de nuevo.": {
+    fr: "Impossible de téléverser la photo. Réessaie.",
+    en: "Couldn't upload the photo. Try again.",
+  },
+  "Foto quitada: «{name}» vuelve a la foto de referencia.": {
+    fr: "Photo retirée : « {name} » revient à la photo de référence.",
+    en: "Photo removed: “{name}” goes back to the reference photo.",
+  },
+  "No se pudo quitar la foto. Inténtalo de nuevo.": {
+    fr: "Impossible de retirer la photo. Réessaie.",
+    en: "Couldn't remove the photo. Try again.",
+  },
+  "«{name}» se eliminó del menú.": {
+    fr: "« {name} » a été retiré du menu.",
+    en: "“{name}” was removed from the menu.",
+  },
+  "No se pudo eliminar el platillo.": {
+    fr: "Impossible de supprimer le plat.",
+    en: "Couldn't delete the dish.",
+  },
+  "Escribe el nombre del platillo.": {
+    fr: "Écris le nom du plat.",
+    en: "Enter the dish name.",
+  },
+  "Escribe la categoría del platillo.": {
+    fr: "Écris la catégorie du plat.",
+    en: "Enter the dish category.",
+  },
+  "Revisa el precio de «{label}»: escribe un monto como 12.50.": {
+    fr: "Vérifie le prix de « {label} » : écris un montant comme 12.50.",
+    en: "Check the price of “{label}”: enter an amount like 12.50.",
+  },
+  "Foto actual de {name}": {
+    fr: "Photo actuelle de {name}",
+    en: "Current photo of {name}",
+  },
+  "Foto del platillo": { fr: "Photo du plat", en: "Dish photo" },
+  "Es tu foto propia, la que ven los clientes.": {
+    fr: "C'est ta propre photo, celle que les clients voient.",
+    en: "It's your own photo, the one customers see.",
+  },
+  "Por ahora se ve la foto de referencia. Sube la tuya cuando la tengas.": {
+    fr: "Pour l'instant, on voit la photo de référence. Téléverse la tienne quand tu l'auras.",
+    en: "For now the reference photo is shown. Upload yours when you have it.",
+  },
+  "Cambiar foto": { fr: "Changer la photo", en: "Change photo" },
+  "Subir mi foto": { fr: "Téléverser ma photo", en: "Upload my photo" },
+  "Quitar foto": { fr: "Retirer la photo", en: "Remove photo" },
+  "Elegir la foto de {name}": {
+    fr: "Choisir la photo de {name}",
+    en: "Choose the photo of {name}",
+  },
+  "Precios por presentación": {
+    fr: "Prix par présentation",
+    en: "Prices per serving size",
+  },
+  "Las presentaciones no cambian desde aquí, solo sus precios.": {
+    fr: "Les présentations ne changent pas d'ici, seulement leurs prix.",
+    en: "Serving sizes can't be changed here, only their prices.",
+  },
+  "Disponible para pedir": {
+    fr: "Disponible à commander",
+    en: "Available to order",
+  },
+  "Encendido: se vende en las sucursales marcadas abajo.": {
+    fr: "Activé : il se vend dans les succursales marquées ci-dessous.",
+    en: "On: it's sold at the branches marked below.",
+  },
+  "Apagado: no se vende en NINGUNA sucursal.": {
+    fr: "Éteint : il ne se vend dans AUCUNE succursale.",
+    en: "Off: it's not sold at ANY branch.",
+  },
+  "Disponibilidad por sucursal": {
+    fr: "Disponibilité par succursale",
+    en: "Availability by branch",
+  },
+  "Apaga el platillo solo donde no haya: en las demás sucursales se sigue vendiendo. Cada interruptor se guarda al momento, sin tocar «Guardar cambios».":
+    {
+      fr: "Éteins le plat seulement là où il n'y en a pas : il continue de se vendre dans les autres succursales. Chaque interrupteur s'enregistre tout de suite, sans toucher « Enregistrer les changements ».",
+      en: "Turn the dish off only where it's out: it keeps selling at the other branches. Each switch saves right away, without touching “Save changes”.",
+    },
+  "El platillo está apagado en todas las sucursales.": {
+    fr: "Le plat est éteint dans toutes les succursales.",
+    en: "The dish is off at all branches.",
+  },
+  "No disponible en esta sucursal.": {
+    fr: "Non disponible dans cette succursale.",
+    en: "Not available at this branch.",
+  },
+  "Se vende en esta sucursal.": {
+    fr: "Il se vend dans cette succursale.",
+    en: "It's sold at this branch.",
+  },
+  "Carnes y opciones por sucursal": {
+    fr: "Viandes et options par succursale",
+    en: "Meats and options by branch",
+  },
+  "Si en una sucursal se acaba una carne, apágala solo ahí: el platillo se sigue vendiendo en esa sucursal con las demás opciones, y en las demás sucursales no cambia nada. Cada interruptor se guarda al momento.":
+    {
+      fr: "Si une viande vient à manquer dans une succursale, éteins-la seulement là : le plat continue de se vendre dans cette succursale avec les autres options, et rien ne change dans les autres succursales. Chaque interrupteur s'enregistre tout de suite.",
+      en: "If a branch runs out of a meat, turn it off only there: the dish keeps selling at that branch with the other options, and nothing changes at the other branches. Each switch saves right away.",
+    },
+  "El platillo no se vende en esta sucursal.": {
+    fr: "Le plat ne se vend pas dans cette succursale.",
+    en: "The dish isn't sold at this branch.",
+  },
+  "Se puede elegir en esta sucursal.": {
+    fr: "On peut la choisir dans cette succursale.",
+    en: "It can be chosen at this branch.",
+  },
+  "¿Eliminar «{name}» del menú? No se puede deshacer.": {
+    fr: "Supprimer « {name} » du menu ? C'est irréversible.",
+    en: "Remove “{name}” from the menu? This can't be undone.",
+  },
+  "Eliminando…": { fr: "Suppression…", en: "Deleting…" },
+  "Eliminar platillo": { fr: "Supprimer le plat", en: "Delete dish" },
+  "Es un platillo del menú original: para quitarlo de la venta, apaga «Disponible para pedir», o apágalo solo en la sucursal donde no haya, en «Disponibilidad por sucursal».":
+    {
+      fr: "C'est un plat du menu original : pour le retirer de la vente, éteins « Disponible à commander », ou éteins-le seulement dans la succursale où il n'y en a pas, dans « Disponibilité par succursale ».",
+      en: "It's a dish from the original menu: to take it off sale, turn off “Available to order”, or turn it off only at the branch that's out, under “Availability by branch”.",
+    },
+  "«{name}» ya está en el menú y los clientes lo pueden pedir. Si tienes su foto, súbela desde Editar.":
+    {
+      fr: "« {name} » est déjà dans le menu et les clients peuvent le commander. Si tu as sa photo, téléverse-la depuis Modifier.",
+      en: "“{name}” is already on the menu and customers can order it. If you have its photo, upload it from Edit.",
+    },
+  "No se pudo agregar el platillo.": {
+    fr: "Impossible d'ajouter le plat.",
+    en: "Couldn't add the dish.",
+  },
+  "Cada presentación necesita un nombre, como «Porción» o «Grande».": {
+    fr: "Chaque présentation a besoin d'un nom, comme « Portion » ou « Grande ».",
+    en: "Each serving size needs a name, like “Serving” or “Large”.",
+  },
+  "Platillo nuevo": { fr: "Nouveau plat", en: "New dish" },
+  "Combo nuevo": { fr: "Nouveau combo", en: "New combo" },
+  "Es un platillo sencillo: el cliente lo agrega tal cual, sin preparación guiada.":
+    {
+      fr: "C'est un plat simple : le client l'ajoute tel quel, sans préparation guidée.",
+      en: "It's a simple dish: the customer adds it as is, with no guided preparation.",
+    },
+  "Es un combo sencillo: el cliente lo agrega tal cual, sin preparación guiada.":
+    {
+      fr: "C'est un combo simple : le client l'ajoute tel quel, sans préparation guidée.",
+      en: "It's a simple combo: the customer adds it as is, with no guided preparation.",
+    },
+  "Ej. Agua de pepino": {
+    fr: "Ex. Eau de concombre",
+    en: "E.g. Cucumber water",
+  },
+  "Ej. Gran Combo El Mariachi": {
+    fr: "Ex. Gran Combo El Mariachi",
+    en: "E.g. Gran Combo El Mariachi",
+  },
+  "Presentaciones y precios": {
+    fr: "Présentations et prix",
+    en: "Serving sizes and prices",
+  },
+  "Nombre de la presentación {n}": {
+    fr: "Nom de la présentation {n}",
+    en: "Name of serving size {n}",
+  },
+  "Precio de la presentación {n}": {
+    fr: "Prix de la présentation {n}",
+    en: "Price of serving size {n}",
+  },
+  "Quitar la presentación {label}": {
+    fr: "Retirer la présentation {label}",
+    en: "Remove serving size {label}",
+  },
+  "+ Otra presentación": {
+    fr: "+ Autre présentation",
+    en: "+ Another serving size",
+  },
+  "Agregando…": { fr: "Ajout…", en: "Adding…" },
+  "Agregar al menú": { fr: "Ajouter au menu", en: "Add to the menu" },
+  "Los precios, las descripciones y las fotos son los mismos para las tres sucursales, pero la disponibilidad no tiene que serlo: en cada platillo puedes apagarlo solo en la sucursal donde no haya, o apagar solo una carne u opción donde se haya acabado, y también desde la página de cada sucursal en «Restaurantes». Todo se aplica al momento en el menú que ven los clientes.":
+    {
+      fr: "Les prix, les descriptions et les photos sont les mêmes pour les trois succursales, mais la disponibilité n'a pas à l'être : sur chaque plat, tu peux l'éteindre seulement dans la succursale où il n'y en a pas, ou éteindre seulement une viande ou une option là où elle est épuisée, et aussi depuis la page de chaque succursale dans « Restaurants ». Tout s'applique tout de suite dans le menu que voient les clients.",
+      en: "Prices, descriptions and photos are the same for all three branches, but availability doesn't have to be: on each dish you can turn it off only at the branch that's out, or turn off just one meat or option where it ran out, and also from each branch's page under “Restaurants”. Everything applies right away in the menu customers see.",
+    },
+  "+ Platillo": { fr: "+ Plat", en: "+ Dish" },
+  "+ Combo": { fr: "+ Combo", en: "+ Combo" },
+  "No se pudo cargar el menú.": {
+    fr: "Impossible de charger le menu.",
+    en: "Couldn't load the menu.",
+  },
+  " · Agregado por ti": { fr: " · Ajouté par toi", en: " · Added by you" },
+  " · Oculto en todas las sucursales": {
+    fr: " · Caché dans toutes les succursales",
+    en: " · Hidden at all branches",
+  },
+  " · No disponible en {branches}": {
+    fr: " · Non disponible à {branches}",
+    en: " · Not available at {branches}",
+  },
+  " · Sin {list}": { fr: " · Sans {list}", en: " · Out of {list}" },
+  "{option} en {branch}": {
+    fr: "{option} à {branch}",
+    en: "{option} at {branch}",
+  },
+});
+
+Object.assign(STRINGS, {
+  // App principal: encabezado, inicio y seguimiento
+  "Recoger": { fr: "À récupérer", en: "Pickup" },
+  "Pedir ahora": { fr: "Commander", en: "Order now" },
+  "Resultados": { fr: "Résultats", en: "Results" },
+  "Mi pedido": { fr: "Ma commande", en: "My order" },
+  "Ver el carrito": { fr: "Voir le panier", en: "View cart" },
+  "Navegación principal": {
+    fr: "Navigation principale",
+    en: "Main navigation",
+  },
+  "Categorías": { fr: "Catégories", en: "Categories" },
+  "Promociones para ti": {
+    fr: "Promotions pour toi",
+    en: "Promotions for you",
+  },
+  "desde {price}": { fr: "dès {price}", en: "from {price}" },
+  "A domicilio · ${price}/km": {
+    fr: "À domicile · {price} $/km",
+    en: "Delivery · ${price}/km",
+  },
+  "Recogida y entrega a domicilio": {
+    fr: "Récupération et livraison à domicile",
+    en: "Pickup and home delivery",
+  },
+  "Tu pedido sale de": {
+    fr: "Ta commande part de",
+    en: "Your order leaves from",
+  },
+  "Abrir el carrito": { fr: "Ouvrir le panier", en: "Open the cart" },
+  "Abrir el carrito, {n} artículos": {
+    fr: "Ouvrir le panier, {n} articles",
+    en: "Open the cart, {n} items",
+  },
+  "¡Hola! ¿Qué se te antoja hoy?": {
+    fr: "Salut ! De quoi as-tu envie aujourd'hui ?",
+    en: "Hi! What are you craving today?",
+  },
+  "Logotipo de El Mariachi": {
+    fr: "Logo de El Mariachi",
+    en: "El Mariachi logo",
+  },
+  "Cerrar el aviso": { fr: "Fermer l'avis", en: "Close the notice" },
+  "Esta sucursal está cerrada por el momento.": {
+    fr: "Cette succursale est fermée pour le moment.",
+    en: "This branch is closed for now.",
+  },
+  "Esta sucursal no está recibiendo pedidos por ahora.": {
+    fr: "Cette succursale ne reçoit pas de commandes pour l'instant.",
+    en: "This branch isn't taking orders right now.",
+  },
+  "Hoy esta sucursal está cerrada.": {
+    fr: "Cette succursale est fermée aujourd'hui.",
+    en: "This branch is closed today.",
+  },
+  "Esta sucursal está fuera de su horario ahora (hoy abre {open}–{close}).": {
+    fr: "Cette succursale est hors de ses heures en ce moment (aujourd'hui elle ouvre {open}–{close}).",
+    en: "This branch is outside its hours right now (today it opens {open}–{close}).",
+  },
+  "Puedes programar tu recogida dentro del horario.": {
+    fr: "Tu peux programmer ta récupération pendant les heures d'ouverture.",
+    en: "You can schedule your pickup within opening hours.",
+  },
+  "Puedes programar tu recogida o tu entrega dentro del horario.": {
+    fr: "Tu peux programmer ta récupération ou ta livraison pendant les heures d'ouverture.",
+    en: "You can schedule your pickup or your delivery within opening hours.",
+  },
+  "Entrega a las {time}": {
+    fr: "Livraison à {time}",
+    en: "Delivery at {time}",
+  },
+  "Entrega a domicilio a las {time}": {
+    fr: "Livraison à {time}",
+    en: "Delivery at {time}",
+  },
+  "Entrega programada para hoy a las {time}": {
+    fr: "Livraison prévue aujourd'hui à {time}",
+    en: "Delivery scheduled for today at {time}",
+  },
+  "Prueba con otra sucursal.": {
+    fr: "Essaie une autre succursale.",
+    en: "Try another branch.",
+  },
+  "Buscar en El Mariachi": {
+    fr: "Rechercher chez El Mariachi",
+    en: "Search El Mariachi",
+  },
+  "Pedido #{id}": { fr: "Commande nº {id}", en: "Order #{id}" },
+  "Ver": { fr: "Voir", en: "View" },
+  "Recoger a las {time}": {
+    fr: "Récupération à {time}",
+    en: "Pickup at {time}",
+  },
+  "Promociones vigentes": {
+    fr: "Promotions en cours",
+    en: "Current promotions",
+  },
+  "Toca una promoción para aplicarla en tu carrito.": {
+    fr: "Touche une promotion pour l'appliquer à ton panier.",
+    en: "Tap a promotion to apply it to your cart.",
+  },
+  "Aplicar el cupón {code}: {description}": {
+    fr: "Appliquer le code {code} : {description}",
+    en: "Apply coupon {code}: {description}",
+  },
+  "Aplicado: se verá en tu carrito.": {
+    fr: "Appliqué : ça se verra dans ton panier.",
+    en: "Applied: you'll see it in your cart.",
+  },
+  "Calificación de los clientes: {avg} de 5, con {n} opiniones": {
+    fr: "Note des clients : {avg} sur 5, avec {n} avis",
+    en: "Customer rating: {avg} out of 5, with {n} reviews",
+  },
+  "opinión": { fr: "avis", en: "review" },
+  "opiniones": { fr: "avis", en: "reviews" },
+  "Ver {name}": { fr: "Voir {name}", en: "View {name}" },
+  "Foto de {name}": { fr: "Photo de {name}", en: "Photo of {name}" },
+  "-{p}% en este platillo": {
+    fr: "-{p} % sur ce plat",
+    en: "-{p}% on this dish",
+  },
+  "{badge} en este platillo": {
+    fr: "{badge} sur ce plat",
+    en: "{badge} on this dish",
+  },
+  "Combo {variant}": { fr: "Combo {variant}", en: "Combo {variant}" },
+  "Tacos con cilantro, cebolla y limón": {
+    fr: "Tacos avec coriandre, oignon et citron vert",
+    en: "Tacos with cilantro, onion and lime",
+  },
+  "Nada coincide con tu búsqueda. Prueba con «tacos», «pozole» o «flan».": {
+    fr: "Rien ne correspond à ta recherche. Essaie « tacos », « pozole » ou « flan ».",
+    en: "Nothing matches your search. Try “tacos”, “pozole” or “flan”.",
+  },
+  "En esta sucursal no hay platillos de esta categoría por ahora. Prueba con otra categoría u otra sucursal.":
+    {
+      fr: "Cette succursale n'a pas de plats de cette catégorie pour l'instant. Essaie une autre catégorie ou une autre succursale.",
+      en: "This branch has no dishes in this category right now. Try another category or another branch.",
+    },
+  "Portada": { fr: "Page d'accueil", en: "Cover" },
+  "Oferta: {title}": { fr: "Offre : {title}", en: "Offer: {title}" },
+  "Todavía no haces un pedido desde este dispositivo. Cuando envíes uno, aquí verás si ya está en preparación o listo para recoger.":
+    {
+      fr: "Tu n'as pas encore commandé depuis cet appareil. Quand tu en enverras une, tu verras ici si elle est en préparation ou prête à récupérer.",
+      en: "You haven't ordered from this device yet. When you place one, you'll see here whether it's being prepared or ready for pickup.",
+    },
+  "Consultando el estado de tu pedido…": {
+    fr: "Vérification de l'état de ta commande…",
+    en: "Checking your order status…",
+  },
+  "¡Tu pedido fue entregado!": {
+    fr: "Ta commande a été livrée !",
+    en: "Your order was delivered!",
+  },
+  "Recibimos tu pedido": {
+    fr: "On a reçu ta commande",
+    en: "We received your order",
+  },
+  "¡Tu pedido está listo!": {
+    fr: "Ta commande est prête !",
+    en: "Your order is ready!",
+  },
+  "Estamos preparando tu pedido": {
+    fr: "On prépare ta commande",
+    en: "We're preparing your order",
+  },
+  "Estado: {state}": { fr: "État : {state}", en: "Status: {state}" },
+  "Pedido": { fr: "Commande", en: "Order" },
+  " · Depto {unit}": { fr: " · App. {unit}", en: " · Unit {unit}" },
+  "Modo de entrega": { fr: "Mode de livraison", en: "Delivery method" },
+  "Notas al repartidor": {
+    fr: "Notes pour le livreur",
+    en: "Notes for the courier",
+  },
+  "Sale de": { fr: "Part de", en: "Leaves from" },
+  "Última ubicación": { fr: "Dernière position", en: "Last location" },
+  "Reportada a las {time}": {
+    fr: "Signalée à {time}",
+    en: "Reported at {time}",
+  },
+  "Hora de recogida": { fr: "Heure de récupération", en: "Pickup time" },
+  "Hoy a las {time}": { fr: "Aujourd'hui à {time}", en: "Today at {time}" },
+  "Foto de confirmación de la entrega tomada por el repartidor al entregar tu pedido":
+    {
+      fr: "Photo de confirmation de la livraison prise par le livreur en livrant ta commande",
+      en: "Delivery confirmation photo taken by the courier when delivering your order",
+    },
+  ", tomada a las {time}": {
+    fr: ", prise à {time}",
+    en: ", taken at {time}",
+  },
+  " por {name}": { fr: " par {name}", en: " by {name}" },
+  "Tu pago está en proceso.": {
+    fr: "Ton paiement est en cours.",
+    en: "Your payment is being processed.",
+  },
+  "Completa el pago en la página de Stripe; esta pantalla se actualiza sola cuando el cargo se confirma.": {
+    fr: "Termine le paiement sur la page de Stripe ; cet écran se met à jour tout seul quand le paiement est confirmé.",
+    en: "Complete the payment on the Stripe page; this screen updates on its own when the charge is confirmed.",
+  },
+  "La entrega a domicilio se paga solo con tarjeta: sin el pago confirmado, tu pedido no sale a entrega.":
+    {
+      fr: "La livraison à domicile se paie seulement par carte : sans le paiement confirmé, ta commande ne part pas en livraison.",
+      en: "Home delivery is card-only: without a confirmed payment, your order doesn't go out for delivery.",
+    },
+  "Si no completas el pago, tu pedido queda como «pagar al recoger».": {
+    fr: "Si tu ne termines pas le paiement, ta commande reste en « payer à la récupération ».",
+    en: "If you don't complete the payment, your order stays as “pay at pickup”.",
+  },
+  "Completar el pago en Stripe": {
+    fr: "Terminer le paiement sur Stripe",
+    en: "Complete the payment on Stripe",
+  },
+  "Avisar al restaurante por WhatsApp de tu pedido #{id}: se abre WhatsApp con el resumen ya escrito":
+    {
+      fr: "Prévenir le restaurant par WhatsApp de ta commande nº {id} : WhatsApp s'ouvre avec le résumé déjà écrit",
+      en: "Message the restaurant on WhatsApp about your order #{id}: WhatsApp opens with the summary already written",
+    },
+  "Avisar al restaurante por WhatsApp": {
+    fr: "Prévenir le restaurant par WhatsApp",
+    en: "Message the restaurant on WhatsApp",
+  },
+  "Abre WhatsApp con el resumen de tu pedido ya escrito, dirigido a esta sucursal; solo falta tocar enviar.":
+    {
+      fr: "Ouvre WhatsApp avec le résumé de ta commande déjà écrit, adressé à cette succursale ; il ne reste qu'à toucher envoyer.",
+      en: "Opens WhatsApp with your order summary already written, addressed to this branch; you just tap send.",
+    },
+  "Recibo detallado": { fr: "Reçu détaillé", en: "Detailed receipt" },
+  "No encontramos ese pedido. Si acabas de enviarlo, espera unos segundos y vuelve a abrir esta pestaña.":
+    {
+      fr: "On n'a pas trouvé cette commande. Si tu viens de l'envoyer, attends quelques secondes et rouvre cet onglet.",
+      en: "We couldn't find that order. If you just sent it, wait a few seconds and reopen this tab.",
+    },
+  "Ver el carrito, {n} artículos, total {total}": {
+    fr: "Voir le panier, {n} articles, total {total}",
+    en: "View cart, {n} items, total {total}",
+  },
+  "Tu pedido ya entró a cocina": {
+    fr: "Ta commande est déjà en cuisine",
+    en: "Your order is already in the kitchen",
+  },
+  "Falta el pago. Toca el botón para abrir la página segura de Stripe y pagar con tu tarjeta; al terminar, vuelve aquí y tu pedido se marca como pagado solo.":
+    {
+      fr: "Il manque le paiement. Touche le bouton pour ouvrir la page sécurisée de Stripe et payer avec ta carte ; quand tu auras fini, reviens ici et ta commande se marquera payée toute seule.",
+      en: "Payment is still missing. Tap the button to open the secure Stripe page and pay with your card; when you're done, come back here and your order will be marked as paid on its own.",
+    },
+  " La cuenta está en modo de prueba: usa la tarjeta 4242 4242 4242 4242, cualquier fecha futura y cualquier CVC; ningún cargo es real.":
+    {
+      fr: " Le compte est en mode test : utilise la carte 4242 4242 4242 4242, n'importe quelle date future et n'importe quel CVC ; aucun frais n'est réel.",
+      en: " The account is in test mode: use card 4242 4242 4242 4242, any future date and any CVC; no charge is real.",
+    },
+  "Ir a pagar a Stripe": {
+    fr: "Aller payer sur Stripe",
+    en: "Go pay on Stripe",
+  },
+  "Pagar después · Ver mi pedido": {
+    fr: "Payer plus tard · Voir ma commande",
+    en: "Pay later · View my order",
+  },
+  "La entrega a domicilio se paga solo con tarjeta: sin el pago confirmado, tu pedido no sale a entrega. El enlace también queda en tu seguimiento.":
+    {
+      fr: "La livraison à domicile se paie seulement par carte : sans le paiement confirmé, ta commande ne part pas en livraison. Le lien reste aussi dans ton suivi.",
+      en: "Home delivery is card-only: without a confirmed payment, your order doesn't go out for delivery. The link also stays in your tracking.",
+    },
+  "Si no completas el pago, tu pedido queda como «pagar al recoger»; el enlace también queda en tu seguimiento.":
+    {
+      fr: "Si tu ne termines pas le paiement, ta commande reste en « payer à la récupération » ; le lien reste aussi dans ton suivi.",
+      en: "If you don't complete the payment, your order stays as “pay at pickup”; the link also stays in your tracking.",
+    },
+  // App principal: mensajes al enviar el pedido
+  "Cambiaste de sucursal y el carrito se vació: esta sucursal tiene otros platillos u otras opciones disponibles.":
+    {
+      fr: "Tu as changé de succursale et le panier s'est vidé : cette succursale a d'autres plats ou d'autres options disponibles.",
+      en: "You switched branches and the cart was emptied: this branch has other dishes or other options available.",
+    },
+  "No se pudo calcular el envío. Revisa la dirección.": {
+    fr: "Impossible de calculer la livraison. Vérifie l'adresse.",
+    en: "Couldn't calculate delivery. Check the address.",
+  },
+  "No se confirmó el envío. Reintenta con el mismo pedido.": {
+    fr: "L'envoi n'a pas été confirmé. Réessaie avec la même commande.",
+    en: "The order wasn't confirmed. Try again with the same order.",
+  },
+  "No se pudo abrir el pago con tarjeta. Vuelve a intentarlo: la entrega se paga solo en línea.":
+    {
+      fr: "Impossible d'ouvrir le paiement par carte. Réessaie : la livraison se paie seulement en ligne.",
+      en: "Couldn't open card payment. Try again: delivery is paid online only.",
+    },
+  "No se pudo abrir el pago con tarjeta. Reintenta o paga al recoger.": {
+    fr: "Impossible d'ouvrir le paiement par carte. Réessaie ou paie à la récupération.",
+    en: "Couldn't open card payment. Try again or pay at pickup.",
+  },
+  "Esta sucursal está cerrada por el momento. Elige otra sucursal o vuelve más tarde.":
+    {
+      fr: "Cette succursale est fermée pour le moment. Choisis une autre succursale ou reviens plus tard.",
+      en: "This branch is closed for now. Pick another branch or come back later.",
+    },
+  "Esta sucursal está desactivada y no está recibiendo pedidos. Elige otra sucursal.":
+    {
+      fr: "Cette succursale est désactivée et ne reçoit pas de commandes. Choisis une autre succursale.",
+      en: "This branch is deactivated and isn't taking orders. Pick another branch.",
+    },
+  "Hoy esta sucursal está cerrada. Elige otra sucursal o vuelve otro día.": {
+    fr: "Cette succursale est fermée aujourd'hui. Choisis une autre succursale ou reviens un autre jour.",
+    en: "This branch is closed today. Pick another branch or come back another day.",
+  },
+  " (hoy abre {open}–{close})": {
+    fr: " (aujourd'hui elle ouvre {open}–{close})",
+    en: " (today it opens {open}–{close})",
+  },
+  "Esta sucursal está fuera de su horario ahora{hours} y no puede preparar tu entrega. Elige otra sucursal o vuelve dentro del horario.":
+    {
+      fr: "Cette succursale est hors de ses heures en ce moment{hours} et ne peut pas préparer ta livraison. Choisis une autre succursale ou reviens pendant les heures d'ouverture.",
+      en: "This branch is outside its hours right now{hours} and can't prepare your delivery. Pick another branch or come back during opening hours.",
+    },
+  "Esta sucursal está fuera de su horario ahora{hours}. Elige una hora de recogida dentro del horario.":
+    {
+      fr: "Cette succursale est hors de ses heures en ce moment{hours}. Choisis une heure de récupération pendant les heures d'ouverture.",
+      en: "This branch is outside its hours right now{hours}. Pick a pickup time within opening hours.",
+    },
+  "Escribe un nombre y un teléfono de 10 u 11 dígitos.": {
+    fr: "Écris un nom et un téléphone de 10 ou 11 chiffres.",
+    en: "Enter a name and a 10- or 11-digit phone number.",
+  },
+  "Espera un momento: el costo de envío se está calculando.": {
+    fr: "Attends un moment : le coût de livraison est en train de se calculer.",
+    en: "Wait a moment: the delivery cost is being calculated.",
+  },
+  "Escribe tu dirección de entrega y tu código postal: el costo de envío se calcula solo.":
+    {
+      fr: "Écris ton adresse de livraison et ton code postal : le coût de livraison se calcule tout seul.",
+      en: "Enter your delivery address and postal code: the delivery cost is calculated automatically.",
+    },
+});
+
+Object.assign(STRINGS, {
+  "Combo de 6 tacos + bebida": {
+    fr: "Combo de 6 tacos + boisson",
+    en: "6-taco combo + drink",
+  },
+  "Arma tu combo con tus carnes favoritas.": {
+    fr: "Compose ton combo avec tes viandes préférées.",
+    en: "Build your combo with your favorite meats.",
+  },
+});
+
+Object.assign(STRINGS, {
+  "Revisa el WhatsApp para avisos: debe tener entre 10 y 15 dígitos, con código de país (ej. 514 555 1234), o ir vacío.":
+    {
+      fr: "Vérifie le WhatsApp pour les avis : il doit avoir entre 10 et 15 chiffres, avec l'indicatif du pays (ex. 514 555 1234), ou être vide.",
+      en: "Check the WhatsApp for notices: it must have between 10 and 15 digits, with country code (e.g. 514 555 1234), or be empty.",
+    },
+  "Revisa el horario de {day}: elige la hora de apertura y la de cierre.": {
+    fr: "Vérifie l'horaire de {day} : choisis l'heure d'ouverture et celle de fermeture.",
+    en: "Check the hours for {day}: pick the opening and closing times.",
+  },
+  "Revisa el horario de {day}: la hora de cierre debe ser después de la de apertura.":
+    {
+      fr: "Vérifie l'horaire de {day} : l'heure de fermeture doit être après celle d'ouverture.",
+      en: "Check the hours for {day}: the closing time must be after the opening time.",
+    },
+});
+
+Object.assign(STRINGS, {
+  "Ej. Juan Pérez": { fr: "Ex. Juan Pérez", en: "E.g. Juan Pérez" },
+  "Ej. 2×1 o −25%": { fr: "Ex. 2 pour 1 ou −25 %", en: "E.g. BOGO or −25%" },
+});
+
+Object.assign(STRINGS, {
+  "El cupón «{code}» no existe. Revisa el código o quítalo para continuar.": {
+    fr: "Le code « {code} » n'existe pas. Vérifie le code ou retire-le pour continuer.",
+    en: "The coupon “{code}” doesn't exist. Check the code or remove it to continue.",
+  },
+  "El cupón «{code}» es compra {buy} y llévate {get} gratis en «{name}»: agrega al menos {n} piezas de ese platillo para que aplique.":
+    {
+      fr: "Le code « {code} » est achète {buy} et obtiens {get} gratuit sur « {name} » : ajoute au moins {n} pièces de ce plat pour qu'il s'applique.",
+      en: "The coupon “{code}” is buy {buy} get {get} free on “{name}”: add at least {n} pieces of that dish for it to apply.",
+    },
+  "El cupón «{code}» solo descuenta en {names}. Agrega alguno de esos platillos para que aplique.":
+    {
+      fr: "Le code « {code} » ne réduit que sur {names}. Ajoute un de ces plats pour qu'il s'applique.",
+      en: "The coupon “{code}” only discounts {names}. Add one of those dishes for it to apply.",
+    },
+  "los platillos de la promoción": {
+    fr: "les plats de la promotion",
+    en: "the promotion's dishes",
+  },
+  "el platillo de la promoción": {
+    fr: "le plat de la promotion",
+    en: "the promotion's dish",
+  },
+  "El cupón «{code}» no descuenta nada en este pedido.": {
+    fr: "Le code « {code} » ne réduit rien sur cette commande.",
+    en: "The coupon “{code}” doesn't discount anything on this order.",
+  },
+});
+
+Object.assign(MENU_TEXT, {
+  "1 taco": { fr: "1 taco", en: "1 taco" },
+});
+
+Object.assign(STRINGS, {
+  "Pagado en línea": { fr: "Payée en ligne", en: "Paid online" },
+  "Pago al recibir": {
+    fr: "Payer à la livraison",
+    en: "Pay on delivery",
+  },
+  "Pago en línea en proceso": {
+    fr: "Paiement en ligne en cours",
+    en: "Online payment in progress",
+  },
+  "Pedido nuevo": { fr: "Nouvelle commande", en: "New order" },
+  "hace {n} min": { fr: "il y a {n} min", en: "{n} min ago" },
+});
+
+Object.assign(STRINGS, {
+  "Ej. 2X1QUESABIRRIA": {
+    fr: "Ex. 2X1QUESABIRRIA",
+    en: "E.g. 2X1QUESABIRRIA",
+  },
+});
+
+// Compartir un platillo y «Me encanta» / Mis favoritos (cliente).
+Object.assign(STRINGS, {
+  "Mis favoritos": { fr: "Mes favoris", en: "My favorites" },
+  "Los platillos que te encantaron, guardados en este dispositivo para pedirlos rápido.": {
+    fr: "Les plats que tu as adorés, enregistrés sur cet appareil pour les commander vite.",
+    en: "The dishes you loved, saved on this device so you can order them fast.",
+  },
+  "Me encanta": { fr: "J'adore", en: "Love it" },
+  "Guardar {name} en Mis favoritos": {
+    fr: "Enregistrer {name} dans Mes favoris",
+    en: "Save {name} to My favorites",
+  },
+  "Quitar {name} de Mis favoritos": {
+    fr: "Retirer {name} de Mes favoris",
+    en: "Remove {name} from My favorites",
+  },
+  "Guardado en Mis favoritos": {
+    fr: "Enregistré dans Mes favoris",
+    en: "Saved to My favorites",
+  },
+  "Compartir": { fr: "Partager", en: "Share" },
+  "Compartir {name}": { fr: "Partager {name}", en: "Share {name}" },
+  "Compartir este platillo": {
+    fr: "Partager ce plat",
+    en: "Share this dish",
+  },
+  "Te recomiendo {name} de El Mariachi (Montréal) — {price}. {description}": {
+    fr: "Je te recommande {name} chez El Mariachi (Montréal) — {price}. {description}",
+    en: "I recommend {name} from El Mariachi (Montréal) — {price}. {description}",
+  },
+  "Compartir por WhatsApp": {
+    fr: "Partager par WhatsApp",
+    en: "Share via WhatsApp",
+  },
+  "Compartir {name} por WhatsApp": {
+    fr: "Partager {name} par WhatsApp",
+    en: "Share {name} via WhatsApp",
+  },
+  "Copiar la recomendación": {
+    fr: "Copier la recommandation",
+    en: "Copy the recommendation",
+  },
+  "¡Copiado! Pégalo donde quieras.": {
+    fr: "Copié ! Colle-le où tu veux.",
+    en: "Copied! Paste it wherever you like.",
+  },
+  "Más opciones para compartir": {
+    fr: "Plus d'options de partage",
+    en: "More sharing options",
+  },
+});
+
+// Historial compacto de «Pedidos» y «Volver a pedir» (edit 2026-11-27:
+// el cliente repite en un toque un pedido que ya le gustó, y cada
+// pedido de la lista se despliega al tocarlo con el detalle completo
+// de su compra).
+Object.assign(STRINGS, {
+  "Volver a pedir": {
+    fr: "Commander à nouveau",
+    en: "Order again",
+  },
+  "Lo que ya pediste y te gustó, otra vez en un toque: se carga en tu carrito tal como lo pediste.": {
+    fr: "Ce que tu as déjà commandé et aimé, encore en un toucher : tout se charge dans ton panier exactement comme tu l'avais commandé.",
+    en: "What you already ordered and loved, again in one tap: it loads into your cart exactly as you ordered it.",
+  },
+  "Volver a pedir el pedido #{id}: se carga en tu carrito tal como lo pediste": {
+    fr: "Commander à nouveau la commande n° {id} : elle se charge dans ton panier exactement comme tu l'avais commandée",
+    en: "Order order #{id} again: it loads into your cart exactly as you ordered it",
+  },
+  "Tus pedidos": {
+    fr: "Tes commandes",
+    en: "Your orders",
+  },
+  "Toca un pedido para ver todos los detalles de tu compra.": {
+    fr: "Touche une commande pour voir tous les détails de ton achat.",
+    en: "Tap an order to see all the details of your purchase.",
+  },
+  "Ver los detalles del pedido #{id}": {
+    fr: "Voir les détails de la commande n° {id}",
+    en: "See the details of order #{id}",
+  },
+  "Ocultar los detalles del pedido #{id}": {
+    fr: "Masquer les détails de la commande n° {id}",
+    en: "Hide the details of order #{id}",
+  },
+  "Cerrar aviso": {
+    fr: "Fermer l'avis",
+    en: "Dismiss notice",
+  },
+  "Ese pedido ya no se puede repetir: sus platillos ya no están disponibles. Revisa el menú y arma uno nuevo.": {
+    fr: "Cette commande ne peut plus être répétée : ses plats ne sont plus disponibles. Consulte le menu et compose-en une nouvelle.",
+    en: "That order can't be repeated anymore: its dishes are no longer available. Check the menu and build a new one.",
+  },
+  "Algunos platillos de ese pedido ya no están disponibles y no se agregaron al carrito.": {
+    fr: "Certains plats de cette commande ne sont plus disponibles et n'ont pas été ajoutés au panier.",
+    en: "Some dishes from that order are no longer available and weren't added to your cart.",
+  },
+});
+Object.assign(STRINGS, {
+  // Ubicación del cliente y sucursal más cercana (hoja de «Direcciones»)
+  "Direcciones": { fr: "Adresses", en: "Addresses" },
+  "Pon tu ubicación y te cambiamos solo a tu sucursal más cercana.": {
+    fr: "Ajoute ton adresse et on te bascule automatiquement vers ta succursale la plus proche.",
+    en: "Add your location and we'll switch you to your nearest branch automatically.",
+  },
+  "Busca una dirección": {
+    fr: "Recherche une adresse",
+    en: "Search an address",
+  },
+  "Usar mi ubicación actual": {
+    fr: "Utiliser ma position actuelle",
+    en: "Use my current location",
+  },
+  "Buscando tu ubicación…": {
+    fr: "Recherche de ta position…",
+    en: "Finding your location…",
+  },
+  "Mi ubicación actual": {
+    fr: "Ma position actuelle",
+    en: "My current location",
+  },
+  "La ubicación de tu teléfono": {
+    fr: "La position de ton téléphone",
+    en: "Your phone's location",
+  },
+  "Explorar cerca de ti": {
+    fr: "Explorer près de chez toi",
+    en: "Explore near you",
+  },
+  "a {km} km": { fr: "à {km} km", en: "{km} km away" },
+  "La más cercana": { fr: "La plus proche", en: "Nearest" },
+  "Elegir la sucursal {branch}": {
+    fr: "Choisir la succursale {branch}",
+    en: "Choose the {branch} branch",
+  },
+  "Direcciones guardadas": {
+    fr: "Adresses enregistrées",
+    en: "Saved addresses",
+  },
+  "Quitar la dirección guardada {label}": {
+    fr: "Retirer l'adresse enregistrée {label}",
+    en: "Remove the saved address {label}",
+  },
+  "Pon tu ubicación": {
+    fr: "Ajoute ton adresse",
+    en: "Add your location",
+  },
+  "Te cambiamos solo a tu sucursal más cercana": {
+    fr: "On te bascule vers ta succursale la plus proche",
+    en: "We switch you to your nearest branch",
+  },
+  "Tu sucursal más cercana: {branch} · a {km} km": {
+    fr: "Ta succursale la plus proche : {branch} · à {km} km",
+    en: "Your nearest branch: {branch} · {km} km away",
+  },
+  "Poner tu ubicación y cambiar a tu sucursal más cercana": {
+    fr: "Ajouter ton adresse et passer à ta succursale la plus proche",
+    en: "Add your location and switch to your nearest branch",
+  },
+  "Cambiamos a tu sucursal más cercana: {branch}, a {km} km de ti.": {
+    fr: "On t'a basculé vers ta succursale la plus proche : {branch}, à {km} km de chez toi.",
+    en: "We switched you to your nearest branch: {branch}, {km} km from you.",
+  },
+  "Ya estás en tu sucursal más cercana: {branch}, a {km} km de ti.": {
+    fr: "Tu es déjà à ta succursale la plus proche : {branch}, à {km} km de chez toi.",
+    en: "You're already at your nearest branch: {branch}, {km} km from you.",
+  },
+  "No pudimos ubicar esa dirección. Prueba de nuevo o usa tu ubicación actual.": {
+    fr: "Impossible de localiser cette adresse. Réessaie ou utilise ta position actuelle.",
+    en: "We couldn't locate that address. Try again or use your current location.",
+  },
+  "Este dispositivo no puede compartir tu ubicación. Busca tu dirección.": {
+    fr: "Cet appareil ne peut pas partager ta position. Recherche ton adresse.",
+    en: "This device can't share your location. Search for your address.",
+  },
+  "No pudimos obtener tu ubicación. Revisa el permiso de ubicación de tu teléfono o busca tu dirección.": {
+    fr: "Impossible d'obtenir ta position. Vérifie l'autorisation de localisation de ton téléphone ou recherche ton adresse.",
+    en: "We couldn't get your location. Check your phone's location permission or search for your address.",
+  },
+});
+
+// Envíos masivos con imagen promocional (MMS) y la dirección pública
+// de la app en Avisos SMS.
+Object.assign(STRINGS, {
+  "Imagen promocional (opcional)": {
+    fr: "Image promotionnelle (optionnel)",
+    en: "Promotional image (optional)",
+  },
+  "Con imagen, el mensaje sale como MMS: a cada cliente le llega el texto con la foto junta. Cuesta un poco más por mensaje que el SMS solo.":
+    {
+      fr: "Avec une image, le message part en MMS : chaque client reçoit le texte avec la photo ensemble. Ça coûte un peu plus par message que le texto seul.",
+      en: "With an image, the message goes out as MMS: each customer gets the text with the photo together. It costs a bit more per message than SMS alone.",
+    },
+  "Elegir la imagen promocional del envío": {
+    fr: "Choisir l'image promotionnelle de l'envoi",
+    en: "Choose the broadcast's promotional image",
+  },
+  "Imagen promocional elegida para el envío": {
+    fr: "Image promotionnelle choisie pour l'envoi",
+    en: "Promotional image chosen for the broadcast",
+  },
+  "Cambiar imagen": { fr: "Changer l'image", en: "Change image" },
+  "Quitar imagen": { fr: "Retirer l'image", en: "Remove image" },
+  "Agregar imagen": { fr: "Ajouter une image", en: "Add image" },
+  "¿Seguro? Se manda en este momento, con la imagen (MMS), y Twilio cobra por mensaje.":
+    {
+      fr: "Tu es sûr ? Ça part tout de suite, avec l'image (MMS), et Twilio facture chaque message.",
+      en: "Are you sure? It sends right away, with the image (MMS), and Twilio charges per message.",
+    },
+  "Imagen promocional de este envío": {
+    fr: "Image promotionnelle de cet envoi",
+    en: "Promotional image of this broadcast",
+  },
+  "Dirección pública de la app": {
+    fr: "Adresse publique de l'app",
+    en: "The app's public address",
+  },
+  "La dirección de tu página cuando esté publicada. Twilio la necesita para descargar la imagen de los envíos masivos con foto (MMS): sin ella, un envío con imagen no puede salir. Los avisos de pedidos no la usan.":
+    {
+      fr: "L'adresse de ta page quand elle sera publiée. Twilio en a besoin pour télécharger l'image des envois massifs avec photo (MMS) : sans elle, un envoi avec image ne peut pas partir. Les avis de commandes ne l'utilisent pas.",
+      en: "Your page's address once it's published. Twilio needs it to download the image of photo broadcasts (MMS): without it, a broadcast with an image can't go out. Order notices don't use it.",
+    },
+  "Para enviar la imagen falta la dirección pública de la app: escríbela en Portal → Avisos SMS (es la dirección de tu página cuando esté publicada) y vuelve a intentar el envío.":
+    {
+      fr: "Pour envoyer l'image, il manque l'adresse publique de l'app : écris-la dans Portail → Avis texto (c'est l'adresse de ta page quand elle sera publiée) et réessaie l'envoi.",
+      en: "To send the image, the app's public address is missing: enter it in Portal → SMS notices (it's your page's address once published) and try the broadcast again.",
+    },
+  "Revisa la dirección pública de la app: debe ser la dirección completa de tu página, como https://tudominio.com.":
+    {
+      fr: "Vérifie l'adresse publique de l'app : ça doit être l'adresse complète de ta page, comme https://tudomaine.com.",
+      en: "Check the app's public address: it must be your page's full address, like https://yourdomain.com.",
+    },
+  "Esa imagen no sirve: usa una foto JPG, PNG o WebP.": {
+    fr: "Cette image ne marche pas : utilise une photo JPG, PNG ou WebP.",
+    en: "That image doesn't work: use a JPG, PNG or WebP photo.",
+  },
+  "No se pudo leer esa imagen. Elige otra foto.": {
+    fr: "Impossible de lire cette image. Choisis une autre photo.",
+    en: "That image couldn't be read. Pick another photo.",
+  },
+  "La imagen es demasiado grande: usa una de menos de 4 MB.": {
+    fr: "L'image est trop grande : utilises-en une de moins de 4 Mo.",
+    en: "The image is too large: use one under 4 MB.",
+  },
+});

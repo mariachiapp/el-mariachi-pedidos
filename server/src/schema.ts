@@ -1,0 +1,683 @@
+// Drizzle schema for this space.
+//
+// This file declares the typed shape of your tables — the runtime view
+// your action handlers query against. The SQL files under drizzle/ are
+// the operations that, applied in order at build time, land app.db at
+// that shape. Migrations are not auto-generated from this file (rename
+// vs drop-and-create is ambiguous, and we keep migration semantics
+// explicit), so when you change the schema you also write the
+// corresponding SQL in a new migration.
+
+import {
+integer,
+real,
+sqliteTable,
+text,
+uniqueIndex,
+} from "drizzle-orm/sqlite-core";
+
+// Un pedido para recoger. `linesJson` guarda las líneas ya cotizadas por
+// el servidor ({label, count, cents}); los montos van en centavos CAD.
+export const orders = sqliteTable("orders", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Clave generada por el cliente para que un reintento no duplique el pedido.
+  orderKey: text("order_key").notNull().unique(),
+  branch: text("branch").notNull(),
+  customerName: text("customer_name").notNull(),
+  phone: text("phone").notNull(),
+  linesJson: text("lines_json").notNull(),
+  subtotal: integer("subtotal").notNull(),
+  tps: integer("tps").notNull(),
+  tvq: integer("tvq").notNull(),
+  total: integer("total").notNull(),
+  // 0 = Por preparar, 1 = En preparación, 2 = Listos,
+  // 3 = cerrado: «Recogido» en recogida (lo marca la cocina al
+  // entregar el pedido al cliente en el mostrador) o entregado en
+  // entrega a domicilio (lo pone el repartidor al entregar).
+  stage: integer("stage").notNull().default(0),
+  // Momentos del flujo de cocina estilo tablet de pedidos: cuándo el
+  // personal aceptó el pedido (pasa a En preparación), cuándo lo marcó
+  // listo (o entregado, en entregas) y cuándo se imprimió la comanda
+  // por última vez. Null mientras no ha pasado.
+  acceptedAt: integer("accepted_at", { mode: "timestamp_ms" }),
+  readyAt: integer("ready_at", { mode: "timestamp_ms" }),
+  printedAt: integer("printed_at", { mode: "timestamp_ms" }),
+  // Cuándo el cliente recogió su pedido en tienda (solo recogida):
+  // lo guarda la cocina al marcar «Recogido» (etapa 3). Null en
+  // entregas a domicilio y mientras el pedido sigue esperando.
+  pickedUpAt: integer("picked_up_at", { mode: "timestamp_ms" }),
+  // Propina en centavos CAD: porcentaje del subtotal elegido por el
+  // cliente al pagar (0, 10, 15 o 20%). Sin impuestos.
+  tip: integer("tip").notNull().default(0),
+  // Descuento en centavos CAD aplicado por un cupón de Marketing
+  // (promotions): lo calcula el servidor al crear el pedido y reduce
+  // la base de impuestos (TPS/TVQ se cobran sobre subtotal −
+  // descuento + envío). 0 en los pedidos sin cupón y en todos los
+  // pedidos anteriores a esta función.
+  discount: integer("discount").notNull().default(0),
+  // Código del cupón que produjo el descuento, tal como lo creó el
+  // dueño en Marketing. Null si el pedido no llevó cupón.
+  couponCode: text("coupon_code"),
+  // Hora programada elegida por el cliente: "ASAP" (lo antes posible) o
+  // "HH:MM" de hoy en hora de Montréal. En recogida es la hora a la que
+  // pasa por su pedido; en entrega, la hora a la que quiere que llegue
+  // a su domicilio. Los pedidos anteriores a esta función quedan en
+  // null y se tratan como ASAP.
+  pickupTime: text("pickup_time"),
+  // "recoger" (en tienda) o "entrega" (a domicilio). Los pedidos
+  // anteriores a esta función quedan en null y se leen como "recoger".
+  fulfillment: text("fulfillment"),
+  // Dirección de entrega tal como la escribió el cliente, con ciudad y
+  // código postal (solo pedidos de entrega).
+  deliveryAddress: text("delivery_address"),
+  // Distancia por carretera en km desde la sucursal elegida hasta la
+  // dirección, calculada por el servidor al cotizar el envío.
+  deliveryKm: real("delivery_km"),
+  // Costo de envío en centavos CAD: $1.49/km. Ya va incluido en `total`
+  // (con su TPS/TVQ); se guarda aparte para mostrarlo en el recibo.
+  deliveryFee: integer("delivery_fee").notNull().default(0),
+  // Departamento / apartamento del cliente (solo pedidos de entrega).
+  deliveryUnit: text("delivery_unit"),
+  // Cómo recibe la entrega: "puerta" (dejar en la puerta) o "persona"
+  // (entregar en persona). Null en recogida y en pedidos anteriores.
+  deliveryHandoff: text("delivery_handoff"),
+  // Clave de acceso del edificio, si el cliente la indicó.
+  deliveryAccessCode: text("delivery_access_code"),
+  // Instrucciones libres del cliente para el repartidor.
+  deliveryNotes: text("delivery_notes"),
+  // Idioma que el cliente eligió al pedir ("es" | "fr" | "en"): los
+  // SMS de aviso y la página de pago de Stripe salen en ese idioma.
+  // Los pedidos anteriores a esta función quedan en "es".
+  lang: text("lang").notNull().default("es"),
+  // "pendiente" = paga al recoger; "procesando" = Checkout de Stripe
+  // creado y esperando el pago; "pagado" cuando Stripe confirma el cargo.
+  paymentStatus: text("payment_status").notNull().default("pendiente"),
+  // Sesión de Stripe Checkout asociada al pedido (solo pagos en línea).
+  stripeSessionId: text("stripe_session_id"),
+  stripeCheckoutUrl: text("stripe_checkout_url"),
+  // Cliente del perfil/billetera (customers.id) cuando el pedido se
+  // hizo con el perfil de este dispositivo. Null en los pedidos sin
+  // perfil (todos los anteriores a la billetera).
+  customerId: integer("customer_id"),
+  // PaymentIntent de Stripe cuando el pedido se pagó (o se está
+  // pagando) con una tarjeta guardada de la billetera, sin pasar por
+  // la página de Checkout. Null en pagos con Checkout y al recoger.
+  stripePaymentIntentId: text("stripe_payment_intent_id"),
+  // 1 si la sesión se creó en la cuenta real (livemode), 0 en la de prueba.
+  stripeLivemode: integer("stripe_livemode"),
+  // Repartidor asignado a la entrega (drivers.id). Null mientras
+  // ninguna entrega tiene repartidor (y en todos los pedidos de
+  // recogida). Lo toma el propio repartidor desde el portal del
+  // repartidor (claimDelivery) sobre un pedido ya listo y pagado.
+  courierId: integer("courier_id"),
+  // Estado de la entrega con repartidor: 0 = sin repartidor,
+  // 1 = asignado (el repartidor tomó la entrega, va al restaurante),
+  // 2 = llegó al restaurante, 3 = recogió el pedido y va en camino,
+  // 4 = entregado. Solo avanza el repartidor asignado.
+  courierStatus: integer("courier_status").notNull().default(0),
+  // Momentos del flujo del repartidor. Null mientras no ha pasado.
+  courierAssignedAt: integer("courier_assigned_at", {
+    mode: "timestamp_ms",
+  }),
+  courierArrivedAt: integer("courier_arrived_at", { mode: "timestamp_ms" }),
+  courierPickedUpAt: integer("courier_picked_up_at", {
+    mode: "timestamp_ms",
+  }),
+  deliveredAt: integer("delivered_at", { mode: "timestamp_ms" }),
+  // Última ubicación del teléfono del repartidor mientras va en
+  // camino (courier_status = 3): latitud/longitud y cuándo se
+  // reportó. El cliente la ve en su seguimiento; nunca se comparte
+  // el teléfono del repartidor.
+  courierLat: real("courier_lat"),
+  courierLng: real("courier_lng"),
+  courierLocationAt: integer("courier_location_at", {
+    mode: "timestamp_ms",
+  }),
+  // Coordenadas del domicilio de entrega, geocodificadas por el
+  // servidor cuando el repartidor toma la entrega (o en su primera
+  // ubicación): son el pin de destino del mapa del cliente. Null si
+  // la dirección no se pudo geocodificar.
+  deliveryDestLat: real("delivery_dest_lat"),
+  deliveryDestLng: real("delivery_dest_lng"),
+  // Foto de confirmación de la entrega: el repartidor la toma al
+  // llegar al domicilio (blob propio) y sin ella no puede marcar
+  // «Entregado». Null mientras la entrega no tiene foto.
+  deliveryPhotoBlobKey: text("delivery_photo_blob_key"),
+  deliveryPhotoAt: integer("delivery_photo_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Repartidores propios del restaurante. Los crea el dueño en el
+// Portal («Repartidores»): nombre y teléfono, sin cuentas ni
+// contraseñas — en el portal del repartidor, cada quien elige su
+// nombre de la lista para ver y tomar entregas. La tabla nace vacía:
+// no se siembra ningún repartidor. `active` = 0 apaga al repartidor
+// (ya no puede tomar entregas nuevas; conserva su historial).
+export const drivers = sqliteTable("drivers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  phone: text("phone").notNull(),
+  // 1 = puede tomar entregas; 0 = desactivado en el portal.
+  active: integer("active").notNull().default(1),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Menú editable del portal del restaurante. Cada fila es un platillo:
+// el dueño cambia nombre, descripción, precios por presentación y foto,
+// lo oculta o lo muestra, y agrega platillos nuevos. La tabla se siembra
+// una sola vez desde el catálogo original (server/src/catalog.ts) la
+// primera vez que se pide el menú; desde entonces esta tabla es el menú
+// vigente y el servidor cotiza los pedidos con ella. `variants_json` y
+// `choices_json` guardan los mapas del catálogo ({etiqueta: centavos} y
+// {grupo: [opciones]}). `photo_blob_key` apunta a la foto propia que el
+// dueño subió (blob); sin foto se usa la foto de referencia del catálogo.
+export const menuItems = sqliteTable("menu_items", {  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Clave estable del platillo (del nombre original); no cambia aunque
+  // el dueño renombre el platillo.
+  itemKey: text("item_key").notNull().unique(),
+  category: text("category").notNull(),
+  name: text("name").notNull(),
+  // Tipo de preparación del catálogo (plain, tacos, pozole, ...). Los
+  // platillos agregados en el portal son siempre "plain".
+  kind: text("kind").notNull().default("plain"),
+  variantsJson: text("variants_json").notNull(),
+  choicesJson: text("choices_json").notNull().default("{}"),
+  meat: text("meat"),
+  description: text("description").notNull().default(""),
+  photoBlobKey: text("photo_blob_key"),
+  // 1 = se ofrece a los clientes; 0 = oculto (no se puede pedir).
+  available: integer("available").notNull().default(1),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Disponibilidad de cada platillo POR sucursal. El interruptor
+// `available` de `menu_items` es global (oculta el platillo en las
+// tres sucursales); esta tabla guarda la excepción por sucursal: una
+// fila (item_key, branch, available = 0) significa «este platillo no
+// se vende en esta sucursal, pero sí en las demás». Sin fila para un
+// par platillo/sucursal, el platillo sigue al interruptor global. Así
+// el dueño puede marcar «hoy no hay pozole en Frontenac» sin quitarlo
+// de St-Michel ni de Bélanger.
+export const menuItemAvailability = sqliteTable(
+  "menu_item_availability",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Clave estable del platillo (menu_items.item_key).
+    itemKey: text("item_key").notNull(),
+    // Dirección de la sucursal, tal como aparece en BRANCHES.
+    branch: text("branch").notNull(),
+    // 1 = se vende en esta sucursal; 0 = no disponible solo aquí.
+    available: integer("available").notNull().default(1),
+  },
+  (table) => [
+    uniqueIndex("menu_item_availability_item_branch").on(
+      table.itemKey,
+      table.branch,
+    ),
+  ],
+);
+
+// Disponibilidad de cada OPCIÓN de un platillo POR sucursal: una
+// carne o una opción de un grupo de elección («Elige tu carne»,
+// «Relleno», la presentación-carne de especialidades, flautas y
+// quesabirrias) puede no estar disponible solo en una sucursal sin
+// quitar el platillo completo. Una fila (item_key, branch,
+// group_name, option_value, available = 0) significa «esta opción no
+// se puede elegir en esta sucursal». Sin fila, la opción se puede
+// elegir si el platillo se vende en la sucursal. `group_name` es el
+// nombre del grupo tal como está en choices_json («Relleno»,
+// «Elige tu carne», …) o «__variant__» cuando la opción es la
+// presentación del platillo (la carne en Enchiladas, Chilaquiles,
+// Enmoladas, flautas y quesabirrias, donde la carne ES la
+// presentación).
+export const menuItemOptionAvailability = sqliteTable(
+  "menu_item_option_availability",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    itemKey: text("item_key").notNull(),
+    branch: text("branch").notNull(),
+    groupName: text("group_name").notNull(),
+    optionValue: text("option_value").notNull(),
+    // 1 = se puede elegir en esta sucursal; 0 = no disponible solo aquí.
+    available: integer("available").notNull().default(1),
+  },
+  (table) => [
+    uniqueIndex("menu_item_option_availability_item_branch_group_option").on(
+      table.itemKey,
+      table.branch,
+      table.groupName,
+      table.optionValue,
+    ),
+  ],
+);
+
+// Opinión del cliente sobre un pedido ya recibido, estilo Uber Eats:
+// cuando el pedido se entregó (o quedó listo para recoger), el cliente
+// lo califica con estrellas (1–5) y puede marcar qué salió mal
+// (`issues_json`: códigos de FEEDBACK_ISSUES en server/src/catalog.ts)
+// y escribir un comentario. Una sola fila por pedido (índice único en
+// `order_id`): si el cliente vuelve a enviar su opinión, se actualiza
+// la misma fila. El dueño las lee en la sección «Opiniones» del Portal
+// y marca `handled` = 1 cuando ya atendió el reporte (p. ej. llamó al
+// cliente). La tabla nace vacía: solo se llena con opiniones reales de
+// clientes.
+export const orderFeedback = sqliteTable(
+  "order_feedback",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Pedido calificado (orders.id).
+    orderId: integer("order_id").notNull(),
+    // Calificación con estrellas: 1 (muy mal) a 5 (excelente).
+    rating: integer("rating").notNull(),
+    // Códigos de problema marcados por el cliente, en JSON. "[]" cuando
+    // todo llegó bien.
+    issuesJson: text("issues_json").notNull().default("[]"),
+    // Comentario libre del cliente (puede ir vacío).
+    comment: text("comment").notNull().default(""),
+    // 1 = el restaurante ya revisó/atendió esta opinión en el Portal.
+    handled: integer("handled").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [uniqueIndex("order_feedback_order_id").on(table.orderId)],
+);
+
+// Queja del cliente sobre un pedido, enviada DESDE la propia app
+// (tarjeta «¿Problemas con tu pedido?» de la pestaña «Pedidos»): qué
+// pasó (`issue`: código de COMPLAINT_ISSUES en server/src/catalog.ts,
+// "" si no marcó nada), qué pide para resolverlo (`wish`: código de
+// COMPLAINT_WISHES — reembolso, crédito o que le envíen lo que
+// faltó) y los detalles que escribió (`details`). Una sola fila por
+// pedido (índice único en `order_id`): si el cliente vuelve a
+// enviarla, se actualiza la misma fila y vuelve a quedar sin
+// atender. El dueño las lee en la sección «Quejas» del Portal y
+// marca `handled` = 1 cuando ya la atendió (p. ej. llamó al cliente
+// al teléfono que el propio pedido guarda). La tabla nace vacía:
+// solo se llena con quejas reales de clientes. Antes la queja salía
+// por correo (Gmail/mailto:) y el dueño pidió que se enviara sin
+// salir de la app, porque no hay cuentas de cliente: la queja se
+// identifica con la clave de seguimiento del pedido, como la
+// opinión.
+export const orderComplaints = sqliteTable(
+  "order_complaints",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Pedido del que se queja el cliente (orders.id).
+    orderId: integer("order_id").notNull(),
+    // Código de lo que pasó ("" = no marcó ninguna opción).
+    issue: text("issue").notNull().default(""),
+    // Código de lo que pide ("" = no marcó ninguna opción).
+    wish: text("wish").notNull().default(""),
+    // Detalles escritos por el cliente en la propia tarjeta.
+    details: text("details").notNull().default(""),
+    // 1 = el restaurante ya revisó/atendió esta queja en el Portal.
+    handled: integer("handled").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [uniqueIndex("order_complaints_order_id").on(table.orderId)],
+);
+
+// Contenido de la portada de Inicio y de la marca, editable en la
+// sección «Marketing» del Portal: el título y el subtítulo grandes
+// del banner principal, su foto de fondo (blob propio; sin foto se
+// usa la foto de tacos de siempre), el logotipo de la empresa (blob
+// propio; sin logo subido se usa el logotipo que el dueño entregó,
+// incluido en la app), los platillos destacados de «Los favoritos»
+// (claves de menu_items, en orden) y el banner de oferta del final
+// de Inicio (insignia, título, texto y platillo opcional al que lleva
+// su botón). Una sola fila (id = 1) que se crea con los textos por
+// defecto la primera vez que se lee; la tabla nace vacía.
+export const siteSettings = sqliteTable("site_settings", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  heroTitle: text("hero_title").notNull().default(""),
+  heroSubtitle: text("hero_subtitle").notNull().default(""),
+  // Platillo al que lleva el botón del banner de portada (opcional):
+  // null = el botón baja al menú.
+  heroItemKey: text("hero_item_key"),
+  heroImageBlobKey: text("hero_image_blob_key"),
+  logoBlobKey: text("logo_blob_key"),
+  // Claves de platillos destacados en Inicio, en JSON. "[]" = la app
+  // elige los favoritos de siempre (tacos, quesabirrias, pozole…).
+  popularKeysJson: text("popular_keys_json").notNull().default("[]"),
+  // Banner de oferta de Inicio: si el título va vacío, no se muestra.
+  offerBadge: text("offer_badge").notNull().default(""),
+  offerTitle: text("offer_title").notNull().default(""),
+  offerText: text("offer_text").notNull().default(""),
+  offerItemKey: text("offer_item_key"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Cupones de descuento de la sección «Marketing» del Portal. El
+// cliente escribe el código en el carrito y el servidor lo valida y
+// calcula el descuento al crear el pedido (el cliente nunca pone el
+// monto): `kind` = "percent" (porcentaje sobre el subtotal, o solo
+// sobre los platillos de `item_keys_json` cuando el dueño eligió en
+// cuáles aplica) o "bogo"
+// (en el platillo `item_key`, por cada `buy_qty` piezas el cliente se
+// lleva `get_qty` gratis: el clásico 2×1 es buy_qty 1 y get_qty 1;
+// «compra 2 y llévate 1» es buy_qty 2 y get_qty 1).
+// `min_subtotal` es el subtotal mínimo en centavos para
+// que el cupón aplique (0 = sin mínimo). `starts_at`/`ends_at`
+// acotan la vigencia (null = sin límite en ese extremo). La tabla
+// nace vacía: los cupones solo existen cuando el dueño los crea.
+export const promotions = sqliteTable(
+  "promotions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Código que escribe el cliente, en mayúsculas (único).
+    code: text("code").notNull(),
+    kind: text("kind").notNull().default("percent"),
+    // Porcentaje de descuento (1–90) cuando kind = "percent".
+    percent: integer("percent").notNull().default(0),
+    // Platillos a los que aplica el porcentaje, en JSON (claves de
+    // menu_items): "[]" = aplica a todo el pedido, como siempre; con
+    // claves, el porcentaje solo descuenta las líneas de esos
+    // platillos y su precio rebajado se anuncia en el menú.
+    itemKeysJson: text("item_keys_json").notNull().default("[]"),
+    // Platillo del 2×1 cuando kind = "bogo" (menu_items.item_key).
+    itemKey: text("item_key"),
+    buyQty: integer("buy_qty").notNull().default(2),
+    getQty: integer("get_qty").notNull().default(1),
+    minSubtotal: integer("min_subtotal").notNull().default(0),
+    // 1 = el cupón se puede usar; 0 = apagado en el portal.
+    active: integer("active").notNull().default(1),
+    startsAt: integer("starts_at", { mode: "timestamp_ms" }),
+    endsAt: integer("ends_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [uniqueIndex("promotions_code").on(table.code)],
+);
+
+// Estado y horario de cada sucursal, editable en el portal del
+// restaurante (estilo Uber Eats): `active` = la sucursal recibe
+// pedidos; `paused` = «cerrada por el momento» sin tocar el horario;
+// `hours_json` guarda el horario de los 7 días de la semana
+// ([{open, close, closed}], índice 0 = domingo … 6 = sábado, ver
+// server/src/catalog.ts). La tabla se siembra una sola vez con las
+// tres sucursales activas y el horario de siempre (11:00–22:00) la
+// primera vez que se pide la configuración; desde entonces esta tabla
+// manda: el servidor rechaza pedidos de sucursales desactivadas, en
+// pausa o fuera de horario.
+export const branchSettings = sqliteTable("branch_settings", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Dirección de la sucursal, tal como aparece en BRANCHES del catálogo.
+  branch: text("branch").notNull().unique(),
+  // 1 = la sucursal está activa y puede recibir pedidos.
+  active: integer("active").notNull().default(1),
+  // 1 = cerrada por el momento (pausa temporal del dueño).
+  paused: integer("paused").notNull().default(0),
+  // Número de WhatsApp de la sucursal para los avisos (solo dígitos,
+  // con código de país): el cliente lo usa desde su seguimiento para
+  // avisar al restaurante por WhatsApp con el resumen de su pedido ya
+  // escrito (enlace wa.me). Null o vacío = la sucursal no tiene
+  // WhatsApp configurado y ese botón no aparece. Lo pone el dueño en
+  // el portal, en la misma tarjeta de estado y horarios.
+  whatsappPhone: text("whatsapp_phone"),
+  hoursJson: text("hours_json").notNull().default("[]"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Perfil del cliente y su billetera. La app NO tiene cuentas de
+// cliente: cada dispositivo guarda una clave de perfil opaca
+// (`profile_key`, en su localStorage, como las claves de seguimiento
+// de sus pedidos) y esta tabla guarda los datos que el cliente
+// escribió en su Perfil (nombre, teléfono y correo, para llenar sus
+// pedidos solos) y su cliente de Stripe (`stripe_customer_id`), al
+// que cuelgan las tarjetas de su billetera. La fila nace cuando el
+// cliente guarda su perfil o agrega su primera tarjeta; los datos de
+// contacto se quedan aunque nunca pague en línea.
+export const customers = sqliteTable(
+  "customers",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Clave opaca del dispositivo (única por teléfono/navegador).
+    profileKey: text("profile_key").notNull(),
+    name: text("name").notNull().default(""),
+    phone: text("phone").notNull().default(""),
+    email: text("email"),
+    // ---- Cuenta registrada (correo + contraseña) ----
+    // La fila del dispositivo se vuelve CUENTA cuando el cliente se
+    // registra: guarda su contraseña con hash scrypt con sal (el
+    // texto plano nunca toca la base), si ya verificó su cuenta con
+    // el código de 6 dígitos que se le manda por SMS al teléfono de
+    // la cuenta, cuándo aceptó los términos y la política de
+    // privacidad vigentes, y si aceptó recibir promociones (ese
+    // consentimiento es el que usa la base de datos de clientes del
+    // Portal para los envíos masivos). Null / 0 en los perfiles de
+    // dispositivo que nunca se registraron.
+    passwordHash: text("password_hash"),
+    // 1 = cuenta verificada con el código; 0 = registro pendiente.
+    emailVerified: integer("email_verified").notNull().default(0),
+    // Hash SHA-256 del código vigente (verificación de cuenta o
+    // restablecer contraseña) y su vencimiento (15 minutos). El
+    // código en sí solo viaja en el SMS; nunca se guarda en claro.
+    verifyCodeHash: text("verify_code_hash"),
+    verifyCodeExpiresAt: integer("verify_code_expires_at", {
+      mode: "timestamp_ms",
+    }),
+    // Cuándo aceptó los Términos y la Política de privacidad y qué
+    // versión aceptó (LEGAL_VERSION en server/src/actions.ts).
+    termsAcceptedAt: integer("terms_accepted_at", {
+      mode: "timestamp_ms",
+    }),
+    termsVersion: text("terms_version"),
+    // 1 = aceptó recibir promociones y recordatorios por SMS/correo.
+    marketingConsent: integer("marketing_consent").notNull().default(0),
+    // Sesión de la cuenta en este dispositivo: se guarda el hash
+    // SHA-256 del token (el token en claro solo vive en el teléfono
+    // del cliente) y su vencimiento (90 días). Null = sin sesión.
+    sessionTokenHash: text("session_token_hash"),
+    sessionExpiresAt: integer("session_expires_at", {
+      mode: "timestamp_ms",
+    }),
+    // Cliente de Stripe del dueño al que se guardan las tarjetas.
+    // Null hasta que el cliente agrega una tarjeta o paga en línea
+    // con su perfil.
+    stripeCustomerId: text("stripe_customer_id"),
+    // 1 si el cliente de Stripe vive en la cuenta real, 0 en la de
+    // prueba. Un cliente de prueba no sirve en la cuenta real: si el
+    // modo cambia, se crea otro cliente de Stripe.
+    stripeLivemode: integer("stripe_livemode"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [uniqueIndex("customers_profile_key").on(table.profileKey)],
+);
+
+// Tarjetas guardadas en la billetera del cliente. La tarjeta REAL
+// vive en Stripe (adjunta a su cliente de Stripe): aquí solo se
+// guarda lo que se puede mostrar — marca, últimos 4 dígitos y
+// vencimiento — y cuál es la predeterminada. El número completo, el
+// CVC y el cargo viven siempre en Stripe; la app nunca los ve. La
+// lista se sincroniza con Stripe cada vez que el cliente abre su
+// billetera: lo que Stripe ya no tenga se borra de aquí, y lo nuevo
+// entra solo. `is_default` manda en la app y en el cliente de Stripe
+// (invoice_settings.default_payment_method).
+export const walletCards = sqliteTable(
+  "wallet_cards",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Cliente dueño de la tarjeta (customers.id).
+    customerId: integer("customer_id").notNull(),
+    // PaymentMethod de Stripe (pm_…) adjunto a su cliente.
+    stripePaymentMethodId: text("stripe_payment_method_id").notNull(),
+    // Marca tal como la devuelve Stripe (visa, mastercard, amex…).
+    brand: text("brand").notNull().default("card"),
+    last4: text("last4").notNull().default(""),
+    expMonth: integer("exp_month").notNull().default(0),
+    expYear: integer("exp_year").notNull().default(0),
+    // 1 = la tarjeta con la que paga por defecto.
+    isDefault: integer("is_default").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("wallet_cards_customer_pm").on(
+      table.customerId,
+      table.stripePaymentMethodId,
+    ),
+  ],
+);
+
+// Avisos SMS automáticos al cliente con Twilio (como Uber Eats):
+// cuando el pedido cambia de momento — recibido, en preparación,
+// listo, en camino, el repartidor llegó al domicilio, entregado — el
+// servidor manda solo un mensaje de texto al teléfono que el cliente
+// dejó en su pedido. Una sola fila (id = 1) con la conexión del dueño:
+// su Account SID de Twilio, su Auth Token (secreto: vive solo en el
+// servidor, ninguna respuesta lo devuelve al cliente; el portal solo
+// dice si ya hay uno guardado), el número de Twilio que envía (en
+// formato internacional +1…) y qué avisos están encendidos. La fila
+// nace la primera vez que se lee, con todo apagado y sin credenciales:
+// sin la conexión del dueño ningún SMS sale. Twilio cobra centavos
+// por mensaje al dueño de la cuenta.
+export const smsSettings = sqliteTable("sms_settings", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // 1 = los avisos automáticos están encendidos (además hacen falta
+  // las credenciales y el número de Twilio).
+  enabled: integer("enabled").notNull().default(0),
+  accountSid: text("account_sid").notNull().default(""),
+  // Auth Token de Twilio. NUNCA sale del servidor.
+  authToken: text("auth_token").notNull().default(""),
+  // Número de Twilio que envía los SMS, en formato internacional.
+  fromNumber: text("from_number").notNull().default(""),
+  // Dirección pública de la app (ej. https://tudominio.com), tal como
+  // la escribió el dueño en Portal → Avisos SMS: Twilio necesita una
+  // dirección pública para descargar la imagen de un MMS, así que la
+  // URL de la imagen promocional de un envío masivo se arma con esta
+  // base + la ruta del blob. Vacía = sin dirección pública guardada
+  // (los envíos con imagen no pueden salir).
+  publicUrl: text("public_url").notNull().default(""),
+  // Interruptores por momento del pedido (1 = se avisa).
+  onReceived: integer("on_received").notNull().default(1),
+  onPreparing: integer("on_preparing").notNull().default(1),
+  onReady: integer("on_ready").notNull().default(1),
+  onWay: integer("on_way").notNull().default(1),
+  onArrived: integer("on_arrived").notNull().default(1),
+  onDelivered: integer("on_delivered").notNull().default(1),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Usuarios del personal con usuario y contraseña, para que cada
+// área entre solo a lo suyo: la tablet de cocina (rol «cocina»), los
+// repartidores (rol «repartidor») y el dueño (rol «admin»: entra a
+// todas las áreas y es el único que abre el Portal cuando ya hay
+// cuentas). Los crea y administra el dueño en Portal → Accesos del
+// personal. La contraseña se guarda con hash scrypt con sal; el
+// texto plano nunca toca la base. La tabla nace vacía: mientras no
+// exista ninguna cuenta, las vistas quedan abiertas como antes y el
+// Portal muestra el paso para crear las cuentas; en cuanto el dueño
+// crea la cuenta de un área, esa vista pide su usuario y contraseña.
+export const staffUsers = sqliteTable(
+  "staff_users",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Nombre de usuario, en minúsculas y único («cocina»,
+    // «reparto»… lo elige el dueño).
+    username: text("username").notNull(),
+    passwordHash: text("password_hash").notNull(),
+    // cocina | repartidor | admin
+    role: text("role").notNull(),
+    // 1 = puede entrar; 0 = desactivado en el portal (no puede
+    // entrar, pero su fila queda para el historial).
+    active: integer("active").notNull().default(1),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [uniqueIndex("staff_users_username").on(table.username)],
+);
+
+// Sesiones del personal: al entrar con usuario y contraseña, el
+// dispositivo recibe un token que vive en su localStorage; aquí
+// solo se guarda su hash SHA-256 y el vencimiento (30 días). Al
+// cerrar sesión o desactivar la cuenta, la fila se borra y el token
+// deja de servir.
+export const staffSessions = sqliteTable("staff_sessions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  tokenHash: text("token_hash").notNull().unique(),
+  staffUserId: integer("staff_user_id").notNull(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Registro de los envíos masivos de promociones y recordatorios que
+// el dueño manda desde Portal → Base de datos de clientes: el texto
+// tal como lo escribió, a cuántos clientes de la audiencia
+// (registrados, verificados y con consentimiento de promociones)
+// salió, cuántos aceptó Twilio y cuántos fallaron. Cada SMS
+// individual queda además en sms_log con el evento «promocion».
+// Solo se llena con envíos reales del dueño; nace vacío.
+export const broadcastLog = sqliteTable("broadcast_log", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  body: text("body").notNull(),
+  // Imagen promocional del envío (blob propio), cuando el dueño la
+  // adjuntó en el compositor: el mensaje salió como MMS (texto +
+  // imagen). Null en los envíos de solo texto.
+  imageBlobKey: text("image_blob_key"),
+  audience: integer("audience").notNull().default(0),
+  sent: integer("sent").notNull().default(0),
+  failed: integer("failed").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Registro de cada SMS que la app intentó mandar por Twilio: a qué
+// teléfono, por qué momento del pedido, el texto exacto, si Twilio lo
+// aceptó («enviado»), si Twilio lo rechazó («error», con el motivo en
+// `detail`) o si no salió («omitido»: avisos apagados, ese momento
+// apagado, falta la conexión o el teléfono del cliente no sirve). El
+// dueño lo revisa en Portal → Avisos SMS para confirmar que los
+// avisos salen y cuánto se está avisando. Solo se llena con intentos
+// reales del sistema; nace vacío.
+export const smsLog = sqliteTable("sms_log", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Pedido del aviso (null en el SMS de prueba del portal).
+  orderId: integer("order_id"),
+  // Teléfono destino en formato internacional (+1…).
+  toPhone: text("to_phone").notNull(),
+  // Momento: recibido | preparacion | listo | en-camino | llego |
+  // entregado | prueba.
+  event: text("event").notNull(),
+  body: text("body").notNull(),
+  // enviado | error | omitido
+  status: text("status").notNull(),
+  // Motivo cuando no salió o Twilio lo rechazó; el estado de Twilio
+  // (queued/sent) cuando sí salió.
+  detail: text("detail").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
