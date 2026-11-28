@@ -16307,6 +16307,33 @@ function HeroCarousel({
 
 export function App() {
   const queryClient = useQueryClient();
+  // Pantalla de bienvenida animada al abrir la app desde el ícono de
+  // inicio: el logotipo aparece con un zoom suave (94 % → 100 %) y el
+  // velo blanco se desvanece en ~1 s. Solo en el primer arranque de
+  // la sesión (sessionStorage, marcado de inmediato en el primer
+  // montaje): al volver del carrito, de Stripe o de WhatsApp no vuelve
+  // a aparecer ni reinicia nada. Es solo un velo visual sobre la app:
+  // el menú y los demás datos empiezan a cargar en este mismo montaje,
+  // sin esperar al splash.
+  const [showSplash, setShowSplash] = useState(() => {
+    try {
+      if (sessionStorage.getItem("mariachi-splash-shown")) return false;
+      sessionStorage.setItem("mariachi-splash-shown", "1");
+      return true;
+    } catch {
+      return true;
+    }
+  });
+  const [splashFading, setSplashFading] = useState(false);
+  useEffect(() => {
+    if (!showSplash) return;
+    const fadeTimer = window.setTimeout(() => setSplashFading(true), 700);
+    const doneTimer = window.setTimeout(() => setShowSplash(false), 1050);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(doneTimer);
+    };
+  }, [showSplash]);
   // Idioma de todo el sistema (cliente, cocina, repartidor y Portal):
   // se guarda en el dispositivo y viaja en cada pedido.
   const [lang, setLangState] = useState<Lang>(() => initialLang());
@@ -19927,6 +19954,21 @@ export function App() {
                 : t("Copiar la recomendación")}
             </button>
           </div>
+        </div>
+      ) : null}
+      {showSplash ? (
+        <div
+          role="presentation"
+          aria-hidden="true"
+          className="splash-overlay fixed inset-0 z-[100] flex items-center justify-center bg-white"
+          style={{ pointerEvents: splashFading ? "none" : "auto" }}
+        >
+          <img
+            src={logoImg}
+            alt=""
+            draggable={false}
+            className="splash-logo h-auto w-[72%] max-w-[340px]"
+          />
         </div>
       ) : null}
     </div>

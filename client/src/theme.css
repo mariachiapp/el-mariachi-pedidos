@@ -80,3 +80,48 @@
     margin: 10mm;
   }
 }
+
+/* Pantalla de bienvenida (splash) al abrir la app desde el ícono de
+   inicio: el logotipo aparece con un zoom suave del 94 % al 100 % y
+   luego todo el velo blanco se desvanece. Efecto completo ~1 s. El
+   splash es solo un velo visual sobre la app: el menú carga por debajo
+   desde el primer momento, sin esperar a la animación. El velo es
+   blanco, nunca negro. */
+@keyframes splash-logo-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes splash-logo-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes splash-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.splash-logo {
+  animation: splash-logo-in 0.55s ease-out both;
+}
+.splash-overlay {
+  animation: splash-fade-out 0.3s ease 0.7s both;
+}
+/* Reducir movimiento: el logo solo se desvanece, sin zoom. */
+@media (prefers-reduced-motion: reduce) {
+  .splash-logo {
+    animation-name: splash-logo-fade;
+  }
+}
