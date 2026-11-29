@@ -1171,6 +1171,10 @@ export const STRINGS: Record<string, Pair> = {
     en: "El Mariachi order #{key}",
   },
   "Carrito": { fr: "Panier", en: "Cart" },
+  "Completa tu pedido": {
+    fr: "Complétez votre commande",
+    en: "Complete your order",
+  },
   "Ver carrito": { fr: "Voir le panier", en: "View cart" },
   "Volver": { fr: "Retour", en: "Back" },
   "Cerrar": { fr: "Fermer", en: "Close" },

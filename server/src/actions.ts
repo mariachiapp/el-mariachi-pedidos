@@ -54,6 +54,7 @@ defaultWeekHours,
 deliveryFeeCents,
 describeDish,
 hhmmToMinutes,
+isMeatVariantKind,
 menuKey,
 optionGroupsFor,
 orderTotals,
@@ -1676,6 +1677,152 @@ async function findMenuItem(
     .where(eq(schema.menuItems.id, id))
     .limit(1);
   return rows[0];
+}
+
+// ---------- Sugerencias del carrito («Completa tu pedido») ----------
+//
+// Qué platillo es cada línea guardada de un pedido: las líneas solo
+// guardan su etiqueta ya cotizada, y casi todas empiezan con el
+// nombre del platillo («Flan · Porción»). Dos formas del constructor
+// no: los tacos empiezan con su presentación («3 tacos + bebida ·
+// 2 de Pastor, 1 de Chorizo · …») y los platillos cuya presentación
+// ES la carne dicen «5 quesabirrias de cerdo + bebida · …» cuando el
+// platillo se llama «5 quesabirrias + bebida». Sin coincidencia, la
+// línea no cuenta para nadie.
+function itemKeyForOrderLabel(
+  label: string,
+  entries: MenuEntry[],
+): string | null {
+  if (!label) return null;
+  let best: MenuEntry | null = null;
+  for (const entry of entries) {
+    if (label === entry.name || label.startsWith(entry.name + " · ")) {
+      if (!best || entry.name.length > best.name.length) best = entry;
+    }
+  }
+  if (best) return best.key;
+  for (const entry of entries) {
+    if (entry.kind === "tacos") {
+      for (const variant of Object.keys(entry.variants)) {
+        if (label === variant || label.startsWith(variant + " · ")) {
+          return entry.key;
+        }
+      }
+    }
+    if (isMeatVariantKind(entry.kind)) {
+      const base = entry.name.replace(/ \+ bebida$/, "");
+      if (base !== entry.name && label.startsWith(base + " de ")) {
+        return entry.key;
+      }
+    }
+  }
+  return null;
+}
+
+// Cuántas piezas de cada platillo se han pedido de verdad: suma los
+// `count` de las líneas de todos los pedidos guardados, atribuidas
+// por su etiqueta. Es la popularidad real con la que se ordenan las
+// sugerencias (nada de números inventados).
+async function orderItemCounts(
+  ctx: Ctx,
+  entries: MenuEntry[],
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select({ linesJson: schema.orders.linesJson })
+    .from(schema.orders);
+  for (const row of rows) {
+    let lines: PricedLine[] = [];
+    try {
+      const parsed: unknown = JSON.parse(row.linesJson);
+      if (Array.isArray(parsed)) lines = parsed as PricedLine[];
+    } catch {
+      continue;
+    }
+    for (const line of lines) {
+      const key = itemKeyForOrderLabel(String(line.label ?? ""), entries);
+      if (!key) continue;
+      const n = Number(line.count);
+      counts.set(key, (counts.get(key) ?? 0) + (Number.isFinite(n) && n > 0 ? n : 1));
+    }
+  }
+  return counts;
+}
+
+// Orden de «lo mejor» para sugerir: primero lo más pedido de verdad;
+// en empate (o sin historial), el orden de favoritos que el dueño
+// puso en Marketing; al final, el orden del menú.
+function rankSuggestionCandidates(
+  entries: MenuEntry[],
+  counts: Map<string, number>,
+  popularKeys: string[],
+): MenuEntry[] {
+  const popularIndex = new Map(popularKeys.map((key, i) => [key, i]));
+  return entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => {
+      const byCount =
+        (counts.get(b.entry.key) ?? 0) - (counts.get(a.entry.key) ?? 0);
+      if (byCount !== 0) return byCount;
+      const byPopular =
+        (popularIndex.get(a.entry.key) ?? Number.MAX_SAFE_INTEGER) -
+        (popularIndex.get(b.entry.key) ?? Number.MAX_SAFE_INTEGER);
+      if (byPopular !== 0) return byPopular;
+      return a.index - b.index;
+    })
+    .map(({ entry }) => entry);
+}
+
+// Las hasta 3 claves sugeridas para un carrito en una sucursal:
+// nunca lo que ya trae el carrito, nunca ocultos ni no disponibles
+// en esa sucursal (eso ya lo filtra loadMenuEntries). Prioridad de
+// acompañamiento: si hay comida pero no bebida, la mejor bebida; si
+// no hay postre, el mejor postre; el resto de huecos, con los más
+// vendidos en general.
+async function cartSuggestionKeys(
+  ctx: Ctx,
+  branch: string,
+  cartKeys: string[],
+): Promise<string[]> {
+  const entries = await loadMenuEntries(ctx, branch);
+  if (entries.length === 0) return [];
+  const rows = await loadMenuRows(ctx);
+  const categoryByKey = new Map(
+    rows.map((row) => [row.itemKey, row.category] as const),
+  );
+  const cartCategories = cartKeys
+    .map((key) => categoryByKey.get(key))
+    .filter((category): category is string => category != null);
+  const hasFood = cartCategories.some(
+    (category) => category !== "Bebidas" && category !== "Postres",
+  );
+  const hasDrink = cartCategories.includes("Bebidas");
+  const hasDessert = cartCategories.includes("Postres");
+  const counts = await orderItemCounts(ctx, entries);
+  const settings = await loadSiteSettings(ctx);
+  const popularKeys = parsePopularKeys(settings.popularKeysJson);
+  const inCart = new Set(cartKeys);
+  const ranked = rankSuggestionCandidates(
+    entries.filter((entry) => !inCart.has(entry.key)),
+    counts,
+    popularKeys,
+  );
+  const picked: string[] = [];
+  const pick = (entry: MenuEntry | undefined) => {
+    if (entry && !picked.includes(entry.key)) picked.push(entry.key);
+  };
+  if (hasFood && !hasDrink) {
+    pick(ranked.find((entry) => entry.category === "Bebidas"));
+  }
+  if (!hasDessert) {
+    pick(ranked.find((entry) => entry.category === "Postres"));
+  }
+  for (const entry of ranked) {
+    if (picked.length >= 3) break;
+    pick(entry);
+  }
+  return picked.slice(0, 3);
 }
 
 const variantInputSchema = z.object({
@@ -4349,6 +4496,29 @@ export const Actions = {
             }
           : null,
       };
+    },
+  }),
+
+  getCartSuggestions: defineAction({
+    description:
+      "Sugiere hasta 3 platillos para «Completa tu pedido» en el carrito de una sucursal, a partir de las claves de los platillos que el carrito ya trae: si hay comida pero no bebida, la bebida más pedida; si no hay postre, el postre más pedido; y los huecos que queden, con los más vendidos en general (conteo real de las líneas de los pedidos guardados; en empate, los favoritos de Marketing del dueño y luego el orden del menú). Nunca sugiere lo que ya va en el carrito, ni platillos ocultos o no disponibles en esa sucursal. Devuelve solo las claves: el cliente muestra foto, nombre y precio desde el menú que ya cargó. Ante cualquier problema (sucursal desconocida incluida) devuelve la lista vacía: las sugerencias nunca rompen el carrito.",
+    request: z.object({
+      branch: z.string().trim().min(1).max(160),
+      items: z.array(z.string().min(1).max(80)).max(60).default([]),
+    }),
+    response: z.object({
+      suggestions: z.array(z.object({ key: z.string() })),
+    }),
+    async handler(ctx, args) {
+      try {
+        if (!(BRANCHES as readonly string[]).includes(args.branch)) {
+          return { suggestions: [] };
+        }
+        const keys = await cartSuggestionKeys(ctx, args.branch, args.items);
+        return { suggestions: keys.map((key) => ({ key })) };
+      } catch {
+        return { suggestions: [] };
+      }
     },
   }),
 

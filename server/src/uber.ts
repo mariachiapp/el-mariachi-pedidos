@@ -118,6 +118,42 @@ export interface UberQuoteRequest {
   dropoffPhone: string;
 }
 
+// Minutos estimados hasta la entrega según la respuesta de la
+// cotización. El socio no siempre manda el mismo campo: a veces
+// `dropoff_eta` viene como época en segundos, a veces como texto
+// ISO-8601, y a veces solo viene la duración (`duration` o
+// `duration_seconds`, en segundos). Se acepta lo que haya; sin nada
+// utilizable, null (la interfaz no muestra tiempo estimado).
+export function parseQuoteEtaMinutes(
+  data: {
+    dropoff_eta?: unknown;
+    duration?: unknown;
+    duration_seconds?: unknown;
+  },
+  nowMs: number = Date.now(),
+): number | null {
+  const eta = data.dropoff_eta;
+  if (typeof eta === "number" && Number.isFinite(eta) && eta > 0) {
+    return Math.max(1, Math.round((eta * 1000 - nowMs) / 60000));
+  }
+  if (typeof eta === "string" && eta.trim() !== "") {
+    const parsed = Date.parse(eta);
+    if (!Number.isNaN(parsed)) {
+      return Math.max(1, Math.round((parsed - nowMs) / 60000));
+    }
+  }
+  const duration =
+    typeof data.duration === "number"
+      ? data.duration
+      : typeof data.duration_seconds === "number"
+        ? data.duration_seconds
+        : null;
+  if (duration != null && Number.isFinite(duration) && duration > 0) {
+    return Math.max(1, Math.round(duration / 60));
+  }
+  return null;
+}
+
 // Cotiza una entrega exprés. Devuelve null ante CUALQUIER problema
 // (sin credenciales, sin repartidores —HTTP 422—, error de red…):
 // en ese caso la opción Exprés simplemente no se ofrece.
@@ -151,19 +187,17 @@ export async function quoteUberDelivery(
       id?: string;
       fee?: number;
       currency?: string;
-      dropoff_eta?: number;
+      dropoff_eta?: unknown;
+      duration?: unknown;
+      duration_seconds?: unknown;
       expires?: string;
     };
     if (!data.id || typeof data.fee !== "number") return null;
-    const nowSeconds = Math.floor(Date.now() / 1000);
     return {
       quoteId: data.id,
       feeCents: data.fee,
       currency: data.currency ?? "cad",
-      dropoffEtaMinutes:
-        typeof data.dropoff_eta === "number"
-          ? Math.max(1, Math.round((data.dropoff_eta - nowSeconds) / 60))
-          : null,
+      dropoffEtaMinutes: parseQuoteEtaMinutes(data),
       expiresAt: data.expires ? Date.parse(data.expires) || null : null,
     };
   } catch {
