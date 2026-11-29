@@ -6118,3 +6118,50 @@ Object.assign(STRINGS, {
     en: "There are no customers in the “New” segment yet: it fills with audience accounts created 3 or more days ago that haven't ordered yet.",
   },
 });
+
+// Predicción de pedidos para la cocina: la tarjeta «Predicción de
+// hoy» del Inicio del Portal, con sus horas, platillos y la nota de
+// en qué se basa el cálculo.
+Object.assign(STRINGS, {
+  "Predicción de hoy": { fr: "Prévision du jour", en: "Today's forecast" },
+  "Qué esperar hoy en la cocina: pedidos por hora y platillos a preparar, según tu propio historial.": {
+    fr: "À quoi s'attendre aujourd'hui en cuisine : commandes par heure et plats à préparer, selon ton propre historique.",
+    en: "What to expect in the kitchen today: orders per hour and dishes to prep, from your own history.",
+  },
+  "Todas las sucursales": {
+    fr: "Toutes les succursales",
+    en: "All branches",
+  },
+  "Pedidos esperados hoy: ~{n}": {
+    fr: "Commandes attendues aujourd'hui : ~{n}",
+    en: "Expected orders today: ~{n}",
+  },
+  "Hora pico esperada: {time}": {
+    fr: "Heure de pointe attendue : {time}",
+    en: "Expected peak hour: {time}",
+  },
+  "Platillos a preparar": {
+    fr: "Plats à préparer",
+    en: "Dishes to prep",
+  },
+  "~{qty} porciones": {
+    fr: "~{qty} portions",
+    en: "~{qty} servings",
+  },
+  "Basado en {count} pedidos de las últimas 8 semanas. Con pocos pedidos es una guía aproximada; mejora sola con cada pedido real.": {
+    fr: "Basé sur {count} commandes des 8 dernières semaines. Avec peu de commandes, c'est un guide approximatif ; il s'améliore tout seul à chaque vraie commande.",
+    en: "Based on {count} orders from the last 8 weeks. With few orders it's an approximate guide; it improves on its own with every real order.",
+  },
+  "Todavía no hay historial suficiente: la predicción se activa sola cuando entren pedidos.": {
+    fr: "Pas encore assez d'historique : la prévision s'active toute seule quand les commandes entreront.",
+    en: "Not enough history yet: the forecast turns on by itself as orders come in.",
+  },
+  "Cargando la predicción…": {
+    fr: "Chargement de la prévision…",
+    en: "Loading the forecast…",
+  },
+  "No se pudo cargar la predicción.": {
+    fr: "La prévision n'a pas pu se charger.",
+    en: "The forecast couldn't be loaded.",
+  },
+});

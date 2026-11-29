@@ -894,6 +894,205 @@ async function buildSalesReport(
   };
 }
 
+// ---------- Predicción de demanda para la cocina («Predicción de hoy») ----------
+//
+// Qué espera la cocina hoy, calculado solo con el historial propio
+// del restaurante: los pedidos de las últimas 8 semanas (sin contar
+// hoy, que aún va a medias, y sin los pagos en línea que nunca se
+// confirmaron). Si el día de la semana de hoy junta al menos 4 días
+// de muestra con pedidos, la predicción promedia esos días; si no,
+// promedia todos los días con pedidos de la ventana. Sin aprendizaje
+// automático ni números inventados: es el promedio simple por hora y
+// por platillo, y la respuesta siempre dice con cuántos pedidos y
+// días se calculó, para que se lea como la guía aproximada que es.
+
+interface DemandForecast {
+  basis: "weekday" | "all-days";
+  sampleDays: number;
+  sampleOrders: number;
+  totalExpected: number;
+  peakHour: number | null;
+  hourly: { hour: number; expected: number }[];
+  topDishes: { key: string; name: string; expectedQty: number }[];
+}
+
+const demandForecastSchema = z.object({
+  basis: z.enum(["weekday", "all-days"]),
+  sampleDays: z.number(),
+  sampleOrders: z.number(),
+  totalExpected: z.number(),
+  peakHour: z.number().nullable(),
+  hourly: z.array(z.object({ hour: z.number(), expected: z.number() })),
+  topDishes: z.array(
+    z.object({ key: z.string(), name: z.string(), expectedQty: z.number() }),
+  ),
+});
+
+// Hora del día (0–23) de un instante en hora de Montréal.
+function torontoHourOfDay(date: Date): number {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: PICKUP_TIMEZONE,
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  return Number(parts.find((part) => part.type === "hour")?.value ?? "0") % 24;
+}
+
+// Un decimal, sin prometer más precisión de la que el promedio tiene.
+function roundForecast1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+async function buildDemandForecast(
+  ctx: Ctx,
+  branch?: string,
+): Promise<DemandForecast> {
+  const now = new Date();
+  const todayStr = torontoDateString(now);
+  const todayWeekday = reportDateWeekday(todayStr);
+  // Ventana: las 8 semanas completas antes de hoy (hoy no cuenta: su
+  // día aún va a medias y bajaría todos los promedios).
+  const windowStart = torontoDayStartUtc(addDaysToReportDate(todayStr, -56));
+  const windowEnd = torontoDayStartUtc(todayStr);
+  const db = ctx.db<typeof schema>();
+  const base = and(
+    gte(schema.orders.createdAt, windowStart),
+    lt(schema.orders.createdAt, windowEnd),
+    ne(schema.orders.paymentStatus, "procesando"),
+  );
+  const rows = await db
+    .select()
+    .from(schema.orders)
+    .where(
+      branch ? and(base, eq(schema.orders.branch, branch)) : base,
+    )
+    .orderBy(asc(schema.orders.createdAt), asc(schema.orders.id));
+
+  // Días de muestra: las fechas de Montréal con al menos un pedido.
+  // Con 4 o más del mismo día de la semana que hoy, la muestra es
+  // solo de esos días; si no alcanza, la muestra es toda la ventana.
+  const dateOf = (row: (typeof rows)[number]) =>
+    torontoDateString(row.createdAt);
+  const weekdayRows = rows.filter(
+    (row) => reportDateWeekday(dateOf(row)) === todayWeekday,
+  );
+  const weekdayDays = new Set(weekdayRows.map(dateOf)).size;
+  const useWeekday = weekdayDays >= 4;
+  const sample = useWeekday ? weekdayRows : rows;
+  const sampleDays = new Set(sample.map(dateOf)).size;
+
+  // Horas a mostrar: las de apertura de hoy de la sucursal elegida
+  // cuando su horario se conoce; si no, el horario de siempre
+  // (11:00–22:00). Una sucursal cerrada hoy cae al rango por defecto:
+  // la guía sigue sirviendo para preparar.
+  let startHour = 11;
+  let endHour = 22;
+  if (branch) {
+    const settings = await loadBranchSettings(ctx, branch);
+    const today = settings.hours[todayWeekday];
+    if (today && !today.closed) {
+      if (today.allDay) {
+        startHour = 0;
+        endHour = 23;
+      } else {
+        const open = Math.floor(hhmmToMinutes(today.open) / 60);
+        const close = Math.floor(hhmmToMinutes(today.close) / 60);
+        if (Number.isFinite(open) && Number.isFinite(close) && close > open) {
+          startHour = open;
+          endHour = close;
+        }
+      }
+    }
+  }
+
+  const perHour = new Array<number>(24).fill(0);
+  for (const row of sample) {
+    const hour = torontoHourOfDay(row.createdAt);
+    perHour[hour] = (perHour[hour] ?? 0) + 1;
+  }
+  const hourly: DemandForecast["hourly"] = [];
+  for (let hour = startHour; hour <= endHour; hour += 1) {
+    hourly.push({
+      hour,
+      expected:
+        sampleDays > 0
+          ? roundForecast1((perHour[hour] ?? 0) / sampleDays)
+          : 0,
+    });
+  }
+  const totalExpected = roundForecast1(
+    hourly.reduce((sum, entry) => sum + entry.expected, 0),
+  );
+  let peakHour: number | null = null;
+  let peakValue = 0;
+  for (const entry of hourly) {
+    if (entry.expected > peakValue) {
+      peakValue = entry.expected;
+      peakHour = entry.hour;
+    }
+  }
+
+  // Platillos a preparar: las líneas de la misma muestra, atribuidas
+  // a su platillo por la etiqueta guardada (la misma atribución de
+  // las sugerencias del carrito), promediadas por día de muestra.
+  const topDishes: DemandForecast["topDishes"] = [];
+  if (sampleDays > 0 && sample.length > 0) {
+    const entries = (await loadMenuRows(ctx)).map((row) => rowToEntry(row));
+    const nameByKey = new Map(entries.map((entry) => [entry.key, entry.name]));
+    const totals = new Map<string, number>();
+    for (const row of sample) {
+      let lines: PricedLine[] = [];
+      try {
+        const parsed: unknown = JSON.parse(row.linesJson);
+        if (Array.isArray(parsed)) lines = parsed as PricedLine[];
+      } catch {
+        continue;
+      }
+      for (const line of lines) {
+        const key = itemKeyForOrderLabel(String(line.label ?? ""), entries);
+        if (!key) continue;
+        const n = Number(line.count);
+        totals.set(
+          key,
+          (totals.get(key) ?? 0) + (Number.isFinite(n) && n > 0 ? n : 1),
+        );
+      }
+    }
+    const ranked = [...totals.entries()]
+      .map(([key, total]) => ({
+        key,
+        name: nameByKey.get(key) ?? key,
+        total,
+        expectedQty: roundForecast1(total / sampleDays),
+      }))
+      .filter((dish) => dish.expectedQty > 0)
+      .sort(
+        (a, b) =>
+          b.expectedQty - a.expectedQty ||
+          b.total - a.total ||
+          a.name.localeCompare(b.name),
+      )
+      .slice(0, 5);
+    for (const dish of ranked) {
+      topDishes.push({
+        key: dish.key,
+        name: dish.name,
+        expectedQty: dish.expectedQty,
+      });
+    }
+  }
+
+  return {
+    basis: useWeekday ? "weekday" : "all-days",
+    sampleDays,
+    sampleOrders: sample.length,
+    totalExpected,
+    peakHour,
+    hourly,
+    topDishes,
+  };
+}
+
 // Nombre del archivo PDF según el periodo: el día, el lunes de la
 // semana o el mes (AAAA-MM).
 function salesReportFileName(
@@ -6710,6 +6909,25 @@ export const Actions = {
       return {
         report: await buildSalesReport(ctx, args.period, args.anchor, args.lang),
       };
+    },
+  }),
+
+  getDemandForecast: defineAction({
+    description:
+      "Predicción de demanda para la cocina («Predicción de hoy» del Portal): con los pedidos de las últimas 8 semanas (sin contar hoy y sin los pagos en línea que nunca se confirmaron), promedia cuántos pedidos por hora y cuántas porciones de cada platillo esperar hoy — con los días del mismo día de la semana que hoy si hay al menos 4 de muestra; si no, con todos los días con pedidos — y dice con cuántos pedidos y días se calculó, para que se lea como la guía aproximada que es. Puede limitarse a una sucursal.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      branch: z.string().min(1).max(120).optional(),
+    }),
+    response: z.object({ forecast: demandForecastSchema }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args): Promise<{ forecast: DemandForecast }> {
+      await requireAdminAccess(ctx, args.staffToken);
+      const branch =
+        args.branch && (BRANCHES as readonly string[]).includes(args.branch)
+          ? args.branch
+          : undefined;
+      return { forecast: await buildDemandForecast(ctx, branch) };
     },
   }),
 
