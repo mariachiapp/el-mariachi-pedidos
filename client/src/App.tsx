@@ -4777,7 +4777,7 @@ function ProfileView({
           role="group"
           aria-label={t("Idioma")}
         >
-          {(["es", "fr", "en"] as Lang[]).map((code) => (
+          {(["fr", "en", "es"] as Lang[]).map((code) => (
             <button
               key={code}
               type="button"
@@ -20596,7 +20596,7 @@ export function App() {
                 aria-label={t("Idioma")}
                 className="flex overflow-hidden rounded-full bg-[var(--space-surface-alt)] text-xs font-bold"
               >
-                {(["es", "fr", "en"] as Lang[]).map((option) => (
+                {(["fr", "en", "es"] as Lang[]).map((option) => (
                   <button
                     key={option}
                     type="button"
