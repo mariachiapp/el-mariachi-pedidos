@@ -2728,12 +2728,42 @@ const EXPRESS_FALLBACK_PHONE = "+15149795528";
 // entrega de un pedido pagado, si la suya ya venció se cotiza otra.
 const EXPRESS_QUOTE_TTL_MS = 15 * 60 * 1000;
 
-// Teléfono canadiense a formato internacional (+1…); null si no
-// tiene los dígitos de un número válido.
+// Teléfono a formato internacional (+…); null si no tiene los
+// dígitos de un número válido. Acepta el número canadiense de
+// siempre (10 dígitos, u 11 empezando en 1) y cualquier número que
+// ya traiga su código de país (con «+» o en dígitos, 11–15 en total:
+// así llegan los teléfonos internacionales que el cliente elige con
+// el selector de país).
 function toE164Phone(value: string | null | undefined): string | null {
-  const digits = (value ?? "").replace(/[^0-9]/g, "");
+  const raw = (value ?? "").trim();
+  const digits = raw.replace(/[^0-9]/g, "");
+  if (raw.startsWith("+")) {
+    return digits.length >= 8 && digits.length <= 15 ? "+" + digits : null;
+  }
   if (digits.length === 10) return "+1" + digits;
-  if (digits.length === 11 && digits.startsWith("1")) return "+" + digits;
+  if (digits.length >= 11 && digits.length <= 15) return "+" + digits;
+  return null;
+}
+
+// Normaliza el teléfono de un cliente para GUARDARLO (solo dígitos,
+// como siempre se ha guardado): el canadiense de 10 dígitos queda
+// igual que hoy; el que trae código de país (con «+» o en dígitos)
+// se guarda con su código incluido. Null si no es un teléfono
+// válido: en internacional, 8–15 dígitos y nunca cero inicial.
+function normalizeCustomerPhone(
+  value: string | null | undefined,
+): string | null {
+  const raw = (value ?? "").trim();
+  const digits = raw.replace(/[^0-9]/g, "");
+  if (raw.startsWith("+")) {
+    return digits.length >= 8 && digits.length <= 15 && !digits.startsWith("0")
+      ? digits
+      : null;
+  }
+  if (digits.length === 10) return digits;
+  if (digits.length >= 11 && digits.length <= 15 && !digits.startsWith("0")) {
+    return digits;
+  }
   return null;
 }
 
@@ -2796,9 +2826,9 @@ async function validateOrderRequest(
   details: DeliveryDetails | null;
 }> {
   const isDelivery = args.fulfillment === FULFILLMENT_DELIVERY;
-  const phone = args.phone.replace(/[^0-9]/g, "");
-  if (!/^\d{10,11}$/.test(phone)) {
-    throw new Error("Escribe un teléfono de 10 u 11 dígitos.");
+  const phone = normalizeCustomerPhone(args.phone);
+  if (!phone) {
+    throw new Error("Escribe un teléfono válido con su código de país.");
   }
   // Estado de la sucursal según el portal del restaurante: desactivada
   // o cerrada por el momento no recibe pedidos, y el horario del día
@@ -3605,13 +3635,18 @@ function smsEventEnabled(row: SmsSettingsRow, event: SmsEvent): boolean {
   }
 }
 
-// El teléfono del cliente se guarda en dígitos (10 u 11, validado al
-// pedir); Twilio lo quiere en formato internacional: 10 dígitos son
-// Canadá/EE. UU. (+1) y 11 empezando en 1 ya traen el país.
+// El teléfono del cliente se guarda en dígitos (10 u 11 como
+// siempre, o con su código de país si es internacional); Twilio lo
+// quiere en formato internacional: 10 dígitos son Canadá/EE. UU.
+// (+1) y cualquier número de 11–15 dígitos ya trae el país.
 function smsToE164(phone: string): string | null {
-  const digits = phone.replace(/[^0-9]/g, "");
+  const raw = phone.trim();
+  const digits = raw.replace(/[^0-9]/g, "");
+  if (raw.startsWith("+")) {
+    return digits.length >= 8 && digits.length <= 15 ? "+" + digits : null;
+  }
   if (digits.length === 10) return "+1" + digits;
-  if (digits.length === 11 && digits.startsWith("1")) return "+" + digits;
+  if (digits.length >= 11 && digits.length <= 15) return "+" + digits;
   return null;
 }
 
@@ -6044,7 +6079,7 @@ export const Actions = {
       const to = smsToE164(args.phone);
       if (!to) {
         throw new Error(
-          "Ese teléfono no sirve para la prueba: escribe un número de 10 dígitos de Canadá o EE. UU.",
+          "Ese teléfono no sirve para la prueba: escribe un número válido con su código de país (ej. +1 514 555 1234).",
         );
       }
       const attempt = await attemptSms(ctx, {
@@ -6387,9 +6422,9 @@ export const Actions = {
       privileged.stripeListPaymentMethods,
     ],
     async handler(ctx, args): Promise<WalletView> {
-      const digits = args.phone.replace(/[^0-9]/g, "");
-      if (!/^\d{10,11}$/.test(digits)) {
-        throw new Error("Escribe un teléfono de 10 u 11 dígitos.");
+      const phone = normalizeCustomerPhone(args.phone);
+      if (!phone) {
+        throw new Error("Escribe un teléfono válido con su código de país.");
       }
       const row = await ensureCustomerRow(ctx, args.profileKey);
       const db = ctx.db<typeof schema>();
@@ -6398,7 +6433,7 @@ export const Actions = {
         .update(schema.customers)
         .set({
           name: args.name,
-          phone: digits,
+          phone,
           email,
           updatedAt: new Date(),
         })
@@ -6412,7 +6447,7 @@ export const Actions = {
           await ctx.executePrivileged(privileged.stripeUpsertCustomer, {
             customerId: row.stripeCustomerId,
             name: args.name,
-            phone: digits,
+            phone,
             email,
           });
         } catch {
@@ -8888,9 +8923,9 @@ export const Actions = {
           "Para crear tu cuenta acepta los Términos y la Política de privacidad.",
         );
       }
-      const digits = args.phone.replace(/[^0-9]/g, "");
-      if (!/^\d{10,11}$/.test(digits)) {
-        throw new Error("Escribe un teléfono de 10 u 11 dígitos.");
+      const digits = normalizeCustomerPhone(args.phone);
+      if (!digits) {
+        throw new Error("Escribe un teléfono válido con su código de país.");
       }
       const email = normalizeEmail(args.email);
       const existing = await findAccountByEmail(ctx, email);
@@ -9150,9 +9185,9 @@ export const Actions = {
       if (!account) {
         throw new Error("Tu sesión venció. Inicia sesión de nuevo.");
       }
-      const digits = args.phone.replace(/[^0-9]/g, "");
-      if (!/^\d{10,11}$/.test(digits)) {
-        throw new Error("Escribe un teléfono de 10 u 11 dígitos.");
+      const digits = normalizeCustomerPhone(args.phone);
+      if (!digits) {
+        throw new Error("Escribe un teléfono válido con su código de país.");
       }
       const db = ctx.db<typeof schema>();
       await db
@@ -9525,10 +9560,7 @@ export const Actions = {
       // llenan lo que le falte (su nombre y teléfono guardados
       // mandan: este pedido pudo escribirse para otra persona).
       const argName = args.name?.trim() ?? "";
-      const phoneDigits = (args.phone ?? "").replace(/[^0-9]/g, "");
-      const argPhone = /^\d{10,11}$/.test(phoneDigits)
-        ? phoneDigits
-        : "";
+      const argPhone = normalizeCustomerPhone(args.phone) ?? "";
       const name = isNewAccount
         ? argName || account.name
         : account.name || argName;
