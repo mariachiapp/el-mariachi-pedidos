@@ -42,7 +42,7 @@ export function makeLangApi(lang: Lang, setLang: (lang: Lang) => void): LangApi 
 }
 
 export const LangContext = createContext<LangApi>(
-  makeLangApi("es", () => {}),
+  makeLangApi("fr", () => {}),
 );
 
 export function useLang(): LangApi {
@@ -56,9 +56,9 @@ export function initialLang(): Lang {
     const saved = window.localStorage.getItem(STORAGE_KEY);
     if (isLang(saved)) return saved;
   } catch {
-    // Sin almacenamiento disponible: español por defecto.
+    // Sin almacenamiento disponible: francés por defecto.
   }
-  return "es";
+  return "fr";
 }
 
 export function persistLang(lang: Lang): void {
