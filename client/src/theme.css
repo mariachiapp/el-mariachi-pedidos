@@ -223,6 +223,194 @@
   animation: skeleton-pulse 1.4s ease-in-out infinite;
 }
 
+/* ---- Animación de la mascota en el seguimiento ----
+   La mascota es una imagen 3D (client/src/assets/mascot-*.webp)
+   sobre el blanco de la tarjeta; el movimiento lo ponen estas clases
+   sobre las <img> y las capas de la transformación en
+   client/src/mascot.tsx. Solo se animan transform y opacity, para
+   que vaya fluido en celulares. TODAS las reglas que asignan
+   `animation` viven bajo `prefers-reduced-motion: no-preference`:
+   con movimiento reducido ninguna clase anima y cada escena se
+   queda en su pose estática. */
+
+/* Caminito mínimo de la escena del auto: una franja fina con
+   guiones claros que se desplazan (sin edificios ni escenario). */
+.mascot-road {
+  width: 78%;
+  height: 10px;
+  border-radius: 9999px;
+  background: repeating-linear-gradient(
+    90deg,
+    #d9d9d9 0 26px,
+    transparent 26px 52px
+  );
+}
+
+/* Destellos de la transformación: el anillo suave y las ✦ llevan
+   su geometría aquí; la animación se asigna solo sin movimiento
+   reducido. */
+.mascot-sparkle-ring {
+  display: block;
+  width: 168px;
+  height: 168px;
+  border-radius: 9999px;
+  border: 3px solid rgba(232, 163, 61, 0.85);
+}
+.mascot-sparkle {
+  position: absolute;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--gold);
+}
+
+@keyframes mascot-scene-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes mascot-img-bob {
+  0%,
+  100% {
+    transform: translateY(4px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+@keyframes mascot-img-prep {
+  0%,
+  100% {
+    transform: translateY(4px) rotate(0.6deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(-0.6deg);
+  }
+}
+@keyframes mascot-img-bob-slow {
+  0%,
+  100% {
+    transform: translateY(3px);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+@keyframes mascot-img-wave {
+  0%,
+  100% {
+    transform: rotate(1deg);
+  }
+  50% {
+    transform: rotate(-1deg);
+  }
+}
+@keyframes mascot-img-drive {
+  0%,
+  100% {
+    transform: translateY(2px);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes mascot-road-move {
+  from {
+    background-position-x: 0;
+  }
+  to {
+    background-position-x: -52px;
+  }
+}
+@keyframes mascot-img-spin {
+  from {
+    transform: rotate(0deg) scale(1);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.07);
+  }
+  to {
+    transform: rotate(360deg) scale(1);
+  }
+}
+@keyframes mascot-walk-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+@keyframes mascot-sparkle-ring {
+  0% {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.15);
+  }
+}
+@keyframes mascot-sparkle {
+  0% {
+    opacity: 0;
+    transform: scale(0.3) rotate(0deg);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.15) rotate(24deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.5) rotate(48deg);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mascot-scene-in {
+    animation: mascot-scene-in 450ms ease-out;
+  }
+  .mascot-img-bob {
+    animation: mascot-img-bob 3s ease-in-out infinite;
+  }
+  .mascot-img-prep {
+    animation: mascot-img-prep 3.2s ease-in-out infinite;
+  }
+  .mascot-img-bob-slow {
+    animation: mascot-img-bob-slow 4.6s ease-in-out infinite;
+  }
+  .mascot-img-wave {
+    transform-origin: 50% 90%;
+    animation: mascot-img-wave 2.8s ease-in-out infinite;
+  }
+  .mascot-img-drive {
+    animation: mascot-img-drive 0.9s ease-in-out infinite;
+  }
+  .mascot-road {
+    animation: mascot-road-move 0.65s linear infinite;
+  }
+  .mascot-img-spin {
+    animation: mascot-img-spin 0.9s ease-in-out 1 both;
+  }
+  .mascot-walk-bob {
+    animation: mascot-walk-bob 0.36s ease-in-out infinite;
+  }
+  .mascot-sparkle-ring {
+    animation: mascot-sparkle-ring 0.9s ease-out 1 both;
+  }
+  .mascot-sparkle {
+    animation: mascot-sparkle 0.85s ease-out 1 both;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   button,
   .pressable {

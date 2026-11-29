@@ -24,6 +24,7 @@ import { SafeAreaTopScrim, fileToBase64 } from "./sdk-client";
 import { FIELDS } from "./fields";
 import { mapsDirectionsUrl, mountMap } from "./map";
 import { api, type ApiRequest, type ApiResponse } from "./api";
+import { MascotTracking } from "./mascot";
 import {
 BRANCH_CITY_LINES,
 BRANCH_COORDS,
@@ -20575,6 +20576,16 @@ export function App() {
             ) : null}
             {trackingKey && tracking.isPending && !trackedOrder ? (
               <p className="mt-3 text-[var(--dim)]">{t("Consultando el estado de tu pedido…")}</p>
+            ) : null}
+            {/* Animación de la mascota: sigue el estado real del
+                pedido (client/src/mascot.tsx); todo el seguimiento
+                de siempre queda intacto debajo. Se muestra también
+                con el pedido ya cerrado, para que la escena final
+                («¡Buen provecho!») se alcance a ver. En pedidos
+                cancelados NO se monta: su recuadro de cancelación
+                se queda solo. */}
+            {trackedOrder && !trackedOrder.cancelledAt ? (
+              <MascotTracking order={trackedOrder} />
             ) : null}
             {trackedOrder && trackedOrder.cancelledAt ? (
               <section className="mt-4">
