@@ -25,6 +25,7 @@ import { FIELDS } from "./fields";
 import { mapsDirectionsUrl, mountMap } from "./map";
 import { api, type ApiRequest, type ApiResponse } from "./api";
 import { MascotTracking } from "./mascot";
+import { ExpressAnnouncementTracker } from "./express-announce";
 import {
 BRANCH_CITY_LINES,
 BRANCH_COORDS,
@@ -6388,6 +6389,24 @@ function playCourierChime(audio: AudioContext) {
   }
 }
 
+// Voz de la cocina para los avisos de entregas exprés («ya viene
+// el repartidor», «el repartidor canceló…»): habla con la síntesis
+// de voz del propio aparato, en el idioma de la app. Un aviso
+// nuevo CORTA el anterior (nada de colas de voz), y si el aparato
+// no tiene voz disponible, el timbre y el aviso visual siguen.
+function speakKitchenAnnouncement(text: string, lang: Lang) {
+  try {
+    const synth = window.speechSynthesis;
+    if (!synth) return;
+    synth.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = localeFor(lang);
+    synth.speak(utterance);
+  } catch {
+    // Sin voz disponible: el aviso visual sigue funcionando.
+  }
+}
+
 // ---------- Seguimiento del repartidor (cliente) ----------
 //
 // Titular del seguimiento de una entrega según su estado real: la
@@ -7119,6 +7138,21 @@ function KitchenTicket({
       {isDelivery && order.deliveryMode === "expres" ? (
         <p className="mt-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm font-medium text-[var(--dim)]">
           {t("Entrega exprés: la recoge un repartidor externo en cuanto el pedido esté listo. No se asigna repartidor propio.")}
+        </p>
+      ) : null}
+      {isDelivery &&
+      order.deliveryMode === "expres" &&
+      order.paymentStatus === "pagado" &&
+      !order.expressDeliveryCreated &&
+      !order.cancelledAt &&
+      !isOrderDelivered(order) &&
+      Date.now() - new Date(order.createdAt).getTime() <
+        6 * 60 * 60 * 1000 ? (
+        <p
+          role="alert"
+          className="mt-2 rounded-lg bg-[#fdf3e3] px-3 py-2 text-sm font-semibold text-[#8a5a00]"
+        >
+          {t("⚠ Entrega exprés sin repartidor: la app está reintentando")}
         </p>
       ) : null}
       {isDelivery &&
@@ -7904,6 +7938,20 @@ function KitchenDisplay({
   // panel al guardar).
   const [availabilityOpen, setAvailabilityOpen] = useState(false);
   const [notice, setNotice] = useState("");
+  // Avisos hablados de entregas exprés: el rastreador anota el
+  // estado exprés de cada pedido entre un refresco del tablero y
+  // el siguiente, y solo avisa en los CAMBIOS (ya viene el
+  // repartidor / el socio canceló y se busca otro). El aviso suena,
+  // se dice en voz alta y queda unos segundos en una banda
+  // visible (`expressBanner`).
+  const expressTrackerRef = useRef<ExpressAnnouncementTracker | null>(null);
+  const [expressBanner, setExpressBanner] = useState<{
+    text: string;
+    warn: boolean;
+  } | null>(null);
+  const expressBannerTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
   // Identificadores ya vistos: la primera carga del tablero no cuenta
   // como «pedidos nuevos» (son los que ya estaban esperando), SALVO
   // los que llegaron hace pocos minutos: si la tablet estaba dormida
@@ -8003,6 +8051,62 @@ function KitchenDisplay({
       ]);
     }
   }, [kitchen.data, orders]);
+
+  // Avisos de entregas exprés al refrescar el tablero: cuando el
+  // estado de una entrega cambia (ya viene el repartidor, o el
+  // socio canceló y la app busca otro), suena el timbre del
+  // repartidor, la cocina lo DICE en voz alta en el idioma de la
+  // app y la banda visible lo muestra unos segundos. El
+  // interruptor de sonido del tablero manda también sobre estos
+  // avisos: silenciado el tablero, no suenan ni se dicen (la banda
+  // sí se ve). La primera carga no anuncia nada: el rastreador
+  // solo anota el estado en que ya estaban los pedidos.
+  useEffect(() => {
+    if (!kitchen.data) return;
+    if (!expressTrackerRef.current) {
+      expressTrackerRef.current = new ExpressAnnouncementTracker();
+    }
+    const tracker = expressTrackerRef.current;
+    for (const order of orders) {
+      if (order.deliveryMode !== "expres") continue;
+      const kind = tracker.observe(order.id, order.expressStatus);
+      if (!kind) continue;
+      const text =
+        kind === "courier_coming"
+          ? t("Ya viene el repartidor del pedido número {n}", {
+              n: order.id,
+            })
+          : kind === "another_courier_coming"
+            ? t("Ya viene otro repartidor del pedido número {n}", {
+                n: order.id,
+              })
+            : t(
+                "El repartidor canceló el pedido número {n}, buscando otro repartidor",
+                { n: order.id },
+              );
+      setExpressBanner({ text, warn: kind === "courier_canceled" });
+      if (expressBannerTimerRef.current) {
+        clearTimeout(expressBannerTimerRef.current);
+      }
+      expressBannerTimerRef.current = setTimeout(
+        () => setExpressBanner(null),
+        12000,
+      );
+      if (soundOn) {
+        const audio = unlockKitchenAudio();
+        if (audio) playCourierChime(audio);
+        speakKitchenAnnouncement(text, lang);
+      }
+    }
+  }, [kitchen.data, orders, soundOn, t, lang]);
+
+  useEffect(() => {
+    return () => {
+      if (expressBannerTimerRef.current) {
+        clearTimeout(expressBannerTimerRef.current);
+      }
+    };
+  }, []);
 
   // Si un pedido del aviso ya se aceptó (desde otra pantalla), sale
   // del aviso solo.
@@ -8271,6 +8375,20 @@ function KitchenDisplay({
           className="mt-3 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]"
         >
           {notice}
+        </p>
+      ) : null}
+      {expressBanner ? (
+        <p
+          role="alert"
+          aria-live="assertive"
+          className={
+            "mt-3 rounded-lg px-4 py-3 text-base font-bold " +
+            (expressBanner.warn
+              ? "bg-[#fdf3e3] text-[#8a5a00]"
+              : "bg-[#e8f7ee] text-[#0d6e35]")
+          }
+        >
+          {expressBanner.text}
         </p>
       ) : null}
       <div className="mt-4 rounded-2xl border border-[var(--border)]">
