@@ -3158,8 +3158,9 @@ const EXPRESS_STATUS_POLL_MS = 45 * 1000;
 // pedido pasa a su etapa final con su hora de entrega (así el
 // seguimiento dice «Entregado» y el recuadro de inicio se cierra,
 // igual que con repartidor propio). También refresca el enlace de
-// seguimiento si el socio lo cambió. Mejor esfuerzo: cualquier
-// fallo deja el pedido tal como está.
+// seguimiento si el socio lo cambió, y guarda la hora de recogida
+// del socio en courierPickedUpAt (ver abajo). Mejor esfuerzo:
+// cualquier fallo deja el pedido tal como está.
 async function syncExpressDeliveryStatus(
   ctx: Ctx,
   row: OrderRow,
@@ -3182,6 +3183,20 @@ async function syncExpressDeliveryStatus(
   const patch: Partial<OrderRow> = {};
   if (status.trackingUrl && status.trackingUrl !== row.uberTrackingUrl) {
     patch.uberTrackingUrl = status.trackingUrl;
+  }
+  // La recogida del socio (pickup_complete: ya recogió; dropoff:
+  // va en camino a entregar) se guarda en courierPickedUpAt: en
+  // exprés ese campo no lo usa ningún repartidor propio y ya
+  // viaja en el pedido público, así el seguimiento del cliente
+  // (la animación de la mascota y su escena «En camino») reacciona
+  // a la recogida real del socio igual que a la del repartidor
+  // propio, sin exponer el estado crudo del socio.
+  if (
+    (status.status === "pickup_complete" ||
+      status.status === "dropoff") &&
+    !row.courierPickedUpAt
+  ) {
+    patch.courierPickedUpAt = new Date();
   }
   if (status.status === "delivered") {
     patch.stage = DELIVERY_FINAL_STAGE;

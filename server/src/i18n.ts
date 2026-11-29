@@ -3286,6 +3286,52 @@ Object.assign(STRINGS, {
     fr: "À {label} de chez toi",
     en: "{label} from your home",
   },
+  // Animación de la mascota en el seguimiento del pedido: textos
+  // de las escenas (client/src/mascot.tsx).
+  "Animación del seguimiento de tu pedido": {
+    fr: "Animation du suivi de ta commande",
+    en: "Your order tracking animation",
+  },
+  "Animación del pedido": {
+    fr: "Animation de la commande",
+    en: "Order animation",
+  },
+  "¡Tu pedido va en camino!": {
+    fr: "Votre commande est en route !",
+    en: "Your order is on its way!",
+  },
+  "¡Buen provecho! Gracias por pedir en El Mariachi": {
+    fr: "Bon appétit ! Merci de commander chez El Mariachi",
+    en: "Enjoy your meal! Thank you for ordering from El Mariachi",
+  },
+  "Animación: el chef recibió tu pedido y sostiene la comanda": {
+    fr: "Animation : le chef a reçu ta commande et tient le bon",
+    en: "Animation: the chef received your order and holds the ticket",
+  },
+  "Animación: el chef prepara tus tacos; sale vapor de la olla": {
+    fr: "Animation : le chef prépare tes tacos ; de la vapeur sort de la marmite",
+    en: "Animation: the chef is making your tacos; steam rises from the pot",
+  },
+  "Animación: tu pedido está empacado en la bolsa de El Mariachi sobre el mostrador": {
+    fr: "Animation : ta commande est emballée dans le sac El Mariachi sur le comptoir",
+    en: "Animation: your order is packed in the El Mariachi bag on the counter",
+  },
+  "Animación: el chef se transforma en repartidor, toma la bolsa y se sube al auto": {
+    fr: "Animation : le chef devient livreur, prend le sac et monte dans l'auto",
+    en: "Animation: the chef turns into the courier, takes the bag and gets in the car",
+  },
+  "Animación: el auto de El Mariachi avanza por la ciudad con tu pedido": {
+    fr: "Animation : l'auto El Mariachi traverse la ville avec ta commande",
+    en: "Animation: the El Mariachi car drives through the city with your order",
+  },
+  "Animación: el repartidor llegó a tu casa con la bolsa y saluda": {
+    fr: "Animation : le livreur est arrivé chez toi avec le sac et te salue",
+    en: "Animation: the courier arrived at your house with the bag and waves",
+  },
+  "Animación: el chef te entrega la bolsa en el mostrador y saluda": {
+    fr: "Animation : le chef te remet le sac au comptoir et te salue",
+    en: "Animation: the chef hands you the bag at the counter and waves",
+  },
   "Destino: {address}": { fr: "Destination : {address}", en: "Destination: {address}" },
   " · Depto {unit}": { fr: " · App. {unit}", en: " · Unit {unit}" },
   "Ubicación actualizada {elapsed} ({time})": {
