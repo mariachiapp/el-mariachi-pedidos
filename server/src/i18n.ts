@@ -965,6 +965,28 @@ export function translateServerMessage(lang: Lang, message: string): string {
       return translate(lang, key, vars);
     }
   }
+  const sectionPatterns: [RegExp, string, string[]][] = [
+    [
+      /^Ya hay una sección llamada «(.+)»\.$/,
+      "Ya hay una sección llamada «{name}».",
+      ["name"],
+    ],
+    [
+      /^La sección «(.+)» todavía tiene (\d+) platillos: muévelos a otra sección o elimínalos antes de borrarla\.$/,
+      "La sección «{name}» todavía tiene {count} platillos: muévelos a otra sección o elimínalos antes de borrarla.",
+      ["name", "count"],
+    ],
+  ];
+  for (const [pattern, key, names] of sectionPatterns) {
+    const match = message.match(pattern);
+    if (match) {
+      const vars: Record<string, string> = {};
+      names.forEach((name, index) => {
+        vars[name] = match[index + 1] ?? "";
+      });
+      return translate(lang, key, vars);
+    }
+  }
   return translate(lang, message);
 }
 
@@ -2403,6 +2425,89 @@ Object.assign(STRINGS, {
     en: "Add size",
   },
   "Ej.: Grande": { fr: "Ex. : Grand", en: "E.g.: Large" },
+  // Portal: secciones del menú (administrables por el dueño)
+  "Secciones del menú": { fr: "Sections du menu", en: "Menu sections" },
+  "El orden y la visibilidad de las secciones que ven los clientes en Inicio. Al ocultar una sección, sus platillos dejan de verse y de pedirse hasta que la vuelvas a mostrar.": {
+    fr: "L'ordre et la visibilité des sections que les clients voient à l'accueil. Si tu masques une section, ses plats ne s'affichent plus et ne peuvent plus être commandés jusqu'à ce que tu la montres de nouveau.",
+    en: "The order and visibility of the sections customers see on Home. When you hide a section, its dishes stop showing and can't be ordered until you show it again.",
+  },
+  "No se pudieron cargar las secciones.": {
+    fr: "Impossible de charger les sections.",
+    en: "The sections couldn't be loaded.",
+  },
+  "Nombre de la sección nueva": {
+    fr: "Nom de la nouvelle section",
+    en: "New section name",
+  },
+  "Ej.: Mariscos": { fr: "Ex. : fruits de mer", en: "E.g.: Seafood" },
+  "Agregar sección": { fr: "Ajouter une section", en: "Add section" },
+  "1 platillo": { fr: "1 plat", en: "1 dish" },
+  "{count} platillos": { fr: "{count} plats", en: "{count} dishes" },
+  "Sin platillos": { fr: "Aucun plat", en: "No dishes" },
+  "Visible en Inicio": { fr: "Visible à l'accueil", en: "Visible on Home" },
+  "Oculta en Inicio": { fr: "Masquée à l'accueil", en: "Hidden on Home" },
+  "Subir «{name}»": { fr: "Monter «{name}»", en: "Move “{name}” up" },
+  "Bajar «{name}»": { fr: "Descendre «{name}»", en: "Move “{name}” down" },
+  "Renombrar": { fr: "Renommer", en: "Rename" },
+  "Nombre nuevo": { fr: "Nouveau nom", en: "New name" },
+  "Borrar": { fr: "Supprimer", en: "Delete" },
+  "Borrar sección": { fr: "Supprimer la section", en: "Delete section" },
+  "¿Borrar la sección «{name}»? Ya no tiene platillos.": {
+    fr: "Supprimer la section «{name}» ? Elle n'a plus de plats.",
+    en: "Delete the section “{name}”? It has no dishes left.",
+  },
+  "Primero mueve o elimina sus platillos para poder borrar esta sección.": {
+    fr: "Déplace ou supprime d'abord ses plats pour pouvoir supprimer cette section.",
+    en: "Move or delete its dishes first to be able to delete this section.",
+  },
+  "Sección «{name}» creada: aparece al final de Inicio. Para llenarla, edita un platillo y elige esta sección.": {
+    fr: "Section «{name}» créée : elle apparaît à la fin de l'accueil. Pour la remplir, modifie un plat et choisis cette section.",
+    en: "Section “{name}” created: it shows at the end of Home. To fill it, edit a dish and choose this section.",
+  },
+  "La sección ahora se llama «{name}» y sus platillos se movieron con ella.": {
+    fr: "La section s'appelle maintenant «{name}» et ses plats ont suivi.",
+    en: "The section is now called “{name}” and its dishes moved with it.",
+  },
+  "Sección «{name}» oculta: sus platillos no se ven ni se pueden pedir.": {
+    fr: "Section «{name}» masquée : ses plats ne s'affichent plus et ne peuvent plus être commandés.",
+    en: "Section “{name}” hidden: its dishes no longer show and can't be ordered.",
+  },
+  "Sección «{name}» visible otra vez en Inicio.": {
+    fr: "Section «{name}» de nouveau visible à l'accueil.",
+    en: "Section “{name}” is visible on Home again.",
+  },
+  "Sección «{name}» borrada.": {
+    fr: "Section «{name}» supprimée.",
+    en: "Section “{name}” deleted.",
+  },
+  "El orden de las secciones se actualizó.": {
+    fr: "L'ordre des sections a été mis à jour.",
+    en: "The section order was updated.",
+  },
+  "No se pudo guardar la sección. Inténtalo de nuevo.": {
+    fr: "Impossible d'enregistrer la section. Réessaie.",
+    en: "The section couldn't be saved. Try again.",
+  },
+  "Escribe el nombre de la sección.": {
+    fr: "Écris le nom de la section.",
+    en: "Enter the section name.",
+  },
+  "Escribe el nombre nuevo de la sección.": {
+    fr: "Écris le nouveau nom de la section.",
+    en: "Enter the section's new name.",
+  },
+  "Esa sección ya no está en el menú.": {
+    fr: "Cette section n'est plus dans le menu.",
+    en: "That section is no longer on the menu.",
+  },
+  "Ya hay una sección llamada «{name}».": {
+    fr: "Il y a déjà une section appelée «{name}».",
+    en: "There is already a section called “{name}”.",
+  },
+  "La sección «{name}» todavía tiene {count} platillos: muévelos a otra sección o elimínalos antes de borrarla.": {
+    fr: "La section «{name}» a encore {count} plats : déplace-les dans une autre section ou supprime-les avant de la supprimer.",
+    en: "The section “{name}” still has {count} dishes: move them to another section or delete them before deleting it.",
+  },
   // Portal: repartidores
   "Agregar repartidor": { fr: "Ajouter un livreur", en: "Add courier" },
   "Nombre del repartidor": { fr: "Nom du livreur", en: "Courier name" },

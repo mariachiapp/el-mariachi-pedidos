@@ -224,6 +224,28 @@ export const menuItems = sqliteTable("menu_items", {  id: integer("id").primaryK
     .$defaultFn(() => new Date()),
 });
 
+// Secciones del menú administrables desde el Portal (migración
+// 0033): el dueño crea, renombra, reordena, oculta y borra las
+// secciones que ven los clientes en Inicio (Tacos, Combos,
+// Entradas…). Los platillos guardan su sección por NOMBRE en
+// `menu_items.category`; esta tabla solo manda en el orden, la
+// visibilidad y el catálogo oficial de nombres. Una sección oculta
+// (visible = 0) desaparece de Inicio con todos sus platillos, y un
+// platillo cuya categoría NO esté en esta tabla se sigue mostrando
+// (su sección va al final): ninguna comida desaparece por accidente.
+export const menuCategories = sqliteTable("menu_categories", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Nombre de la sección, único: es el mismo texto que guardan los
+  // platillos en menu_items.category.
+  name: text("name").notNull().unique(),
+  sortOrder: integer("sort_order").notNull().default(0),
+  // 1 = la sección se muestra en Inicio; 0 = oculta con sus platillos.
+  visible: integer("visible").notNull().default(1),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // Disponibilidad de cada platillo POR sucursal. El interruptor
 // `available` de `menu_items` es global (oculta el platillo en las
 // tres sucursales); esta tabla guarda la excepción por sucursal: una

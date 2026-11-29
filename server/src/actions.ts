@@ -2118,10 +2118,14 @@ async function loadMenuEntries(
   const rows = await loadMenuRows(ctx);
   const unavailable = await loadUnavailableBranches(ctx);
   const unavailableOptions = await loadUnavailableOptions(ctx);
+  // Las secciones ocultas del Portal tampoco se pueden pedir: sus
+  // platillos salen del menú cotizable como si estuvieran apagados.
+  const hiddenCategories = await loadHiddenCategoryNames(ctx);
   return rows
     .filter(
       (row) =>
         row.available === 1 &&
+        !hiddenCategories.has(row.category) &&
         !(unavailable.get(row.itemKey) ?? []).includes(branch),
     )
     .map((row) => {
@@ -2146,6 +2150,114 @@ async function findMenuItem(
     .where(eq(schema.menuItems.id, id))
     .limit(1);
   return rows[0];
+}
+
+// ---------- Secciones del menú (Portal → Menú → «Secciones») ----------
+//
+// Las secciones que ven los clientes en Inicio viven en la tabla
+// `menu_categories` (migración 0033): el dueño las crea, renombra,
+// reordena, oculta y borra desde el Portal. Los platillos guardan su
+// sección por nombre (menu_items.category), así que renombrar una
+// sección actualiza también a sus platillos. Una sección oculta
+// desaparece de Inicio con sus platillos y tampoco se puede pedir;
+// un platillo cuya categoría NO esté en la tabla se sigue mostrando
+// (su sección va al final de Inicio): ninguna comida desaparece por
+// accidente si algo sale mal con la tabla.
+
+// Orden de secciones con el que nació la tabla (el de Inicio hasta
+// la migración 0033). Solo se usa como red de seguridad si la tabla
+// estuviera vacía (la migración ya la siembra).
+const DEFAULT_MENU_CATEGORY_NAMES = [
+  "Tacos",
+  "Combos",
+  "Entradas",
+  "Pozole",
+  "Antojitos",
+  "Especialidades",
+  "Bebidas",
+  "Postres",
+];
+
+type MenuCategoryRow = typeof schema.menuCategories.$inferSelect;
+
+const menuCategorySchema = z.object({
+  name: z.string(),
+  visible: z.boolean(),
+  dishCount: z.number(),
+});
+
+async function loadMenuCategoryRows(
+  ctx: Ctx,
+): Promise<MenuCategoryRow[]> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.menuCategories)
+    .orderBy(
+      asc(schema.menuCategories.sortOrder),
+      asc(schema.menuCategories.id),
+    );
+  if (rows.length > 0) return rows;
+  // Red de seguridad: la migración 0033 siembra la tabla, pero si
+  // una BD la tuviera vacía se siembra aquí con el orden de siempre
+  // para que Inicio nunca pierda sus secciones.
+  try {
+    await db.batch(
+      DEFAULT_MENU_CATEGORY_NAMES.map((name, index) =>
+        db
+          .insert(schema.menuCategories)
+          .values({ name, sortOrder: index, visible: 1 })
+          .onConflictDoNothing({ target: schema.menuCategories.name }),
+      ),
+    );
+  } catch {
+    // Otra petición sembró al mismo tiempo: se lee lo que haya.
+  }
+  return await db
+    .select()
+    .from(schema.menuCategories)
+    .orderBy(
+      asc(schema.menuCategories.sortOrder),
+      asc(schema.menuCategories.id),
+    );
+}
+
+// Nombres de las secciones ocultas: sus platillos no se ofrecen.
+async function loadHiddenCategoryNames(ctx: Ctx): Promise<Set<string>> {
+  const rows = await loadMenuCategoryRows(ctx);
+  return new Set(
+    rows.filter((row) => row.visible !== 1).map((row) => row.name),
+  );
+}
+
+// La lista completa para el Portal y para getMenu: cada sección con
+// su visibilidad y cuántos platillos tiene hoy (de cualquier
+// disponibilidad: el conteo manda en si se puede borrar).
+async function menuCategoryList(
+  ctx: Ctx,
+): Promise<{ categories: z.infer<typeof menuCategorySchema>[] }> {
+  const rows = await loadMenuCategoryRows(ctx);
+  const items = await loadMenuRows(ctx);
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    counts.set(item.category, (counts.get(item.category) ?? 0) + 1);
+  }
+  return {
+    categories: rows.map((row) => ({
+      name: row.name,
+      visible: row.visible === 1,
+      dishCount: counts.get(row.name) ?? 0,
+    })),
+  };
+}
+
+// Busca una sección por nombre (recortado); undefined si no existe.
+async function findMenuCategory(
+  ctx: Ctx,
+  name: string,
+): Promise<MenuCategoryRow | undefined> {
+  const rows = await loadMenuCategoryRows(ctx);
+  return rows.find((row) => row.name === name);
 }
 
 // ---------- Sugerencias del carrito («Completa tu pedido») ----------
@@ -4300,9 +4412,14 @@ async function broadcastAudience(
 export const Actions = {
   getMenu: defineAction({
     description:
-      "Devuelve el menú vigente del restaurante tal como lo dejó el dueño en el portal del restaurante: cada platillo con su categoría, nombre, descripción, presentaciones con precio en centavos, sus grupos de elección (choices), si está disponible para pedir, en qué sucursales está marcado no disponible solo ahí (unavailableBranches), qué opciones (carnes y demás) están marcadas no disponibles solo en una sucursal (unavailableOptions, con sucursal, grupo y opción) y la dirección de su foto propia si subió una. La primera vez siembra el menú desde el catálogo original del restaurante.",
+      "Devuelve el menú vigente del restaurante tal como lo dejó el dueño en el portal del restaurante: cada platillo con su categoría, nombre, descripción, presentaciones con precio en centavos, sus grupos de elección (choices), si está disponible para pedir, en qué sucursales está marcado no disponible solo ahí (unavailableBranches), qué opciones (carnes y demás) están marcadas no disponibles solo en una sucursal (unavailableOptions, con sucursal, grupo y opción) y la dirección de su foto propia si subió una. También devuelve las secciones del menú (categories) en el orden del Portal, con su visibilidad: Inicio pinta sus filas y sus secciones en ese orden y no muestra las secciones ocultas; un platillo cuya categoría no esté en la lista se muestra igual, al final. La primera vez siembra el menú desde el catálogo original del restaurante.",
     request: z.object({}),
-    response: z.object({ items: z.array(menuItemSchema) }),
+    response: z.object({
+      items: z.array(menuItemSchema),
+      categories: z.array(
+        z.object({ name: z.string(), visible: z.boolean() }),
+      ),
+    }),
     async handler(ctx) {
       const rows = await loadMenuRows(ctx);
       const unavailable = await loadUnavailableBranches(ctx);
@@ -4312,7 +4429,14 @@ export const Actions = {
           rowToPublicItem(ctx, row, unavailable, unavailableOptions),
         ),
       );
-      return { items };
+      const categoryRows = await loadMenuCategoryRows(ctx);
+      return {
+        items,
+        categories: categoryRows.map((row) => ({
+          name: row.name,
+          visible: row.visible === 1,
+        })),
+      };
     },
   }),
 
@@ -7032,6 +7156,192 @@ export const Actions = {
         .where(eq(schema.menuItemOptionAvailability.itemKey, row.itemKey));
       ctx.invalidateQueries();
       return { ok: true as const };
+    },
+  }),
+
+  listMenuCategories: defineAction({
+    description:
+      "Lista las secciones del menú para el administrador de secciones de Portal → Menú: nombre, si se muestra en Inicio y cuántos platillos tiene cada una, en el orden en que los clientes las ven. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ categories: z.array(menuCategorySchema) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      return await menuCategoryList(ctx);
+    },
+  }),
+
+  createMenuCategory: defineAction({
+    description:
+      "Crea una sección nueva del menú desde Portal → Menú → «Secciones del menú»: nace al final de la lista y visible en Inicio, todavía sin platillos (el dueño le mueve o agrega platillos después). Un nombre que ya exista se rechaza. Solo el administrador. Devuelve la lista completa ya actualizada.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      name: z.string().trim().min(1).max(40),
+    }),
+    response: z.object({ categories: z.array(menuCategorySchema) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const name = args.name.trim();
+      if (!name) throw new Error("Escribe el nombre de la sección.");
+      const rows = await loadMenuCategoryRows(ctx);
+      if (
+        rows.some(
+          (row) => row.name.toLowerCase() === name.toLowerCase(),
+        )
+      ) {
+        throw new Error(`Ya hay una sección llamada «${name}».`);
+      }
+      const maxSort = rows.reduce(
+        (max, row) => Math.max(max, row.sortOrder),
+        -1,
+      );
+      const db = ctx.db<typeof schema>();
+      await db.insert(schema.menuCategories).values({
+        name,
+        sortOrder: maxSort + 1,
+        visible: 1,
+      });
+      ctx.invalidateQueries();
+      return await menuCategoryList(ctx);
+    },
+  }),
+
+  renameMenuCategory: defineAction({
+    description:
+      "Renombra una sección del menú desde el Portal y, en la misma operación, todos los platillos que estaban en ella pasan a la sección con el nombre nuevo (los platillos guardan su sección por nombre). El nombre nuevo no puede ser el de otra sección. Solo el administrador. Devuelve la lista completa ya actualizada.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      from: z.string().trim().min(1).max(40),
+      to: z.string().trim().min(1).max(40),
+    }),
+    response: z.object({ categories: z.array(menuCategorySchema) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const from = args.from.trim();
+      const to = args.to.trim();
+      if (!to) throw new Error("Escribe el nombre nuevo de la sección.");
+      const current = await findMenuCategory(ctx, from);
+      if (!current) throw new Error("Esa sección ya no está en el menú.");
+      if (from !== to) {
+        const rows = await loadMenuCategoryRows(ctx);
+        if (
+          rows.some(
+            (row) =>
+              row.id !== current.id &&
+              row.name.toLowerCase() === to.toLowerCase(),
+          )
+        ) {
+          throw new Error(`Ya hay una sección llamada «${to}».`);
+        }
+        const db = ctx.db<typeof schema>();
+        await db
+          .update(schema.menuCategories)
+          .set({ name: to })
+          .where(eq(schema.menuCategories.id, current.id));
+        // La cascada: los platillos guardan la sección por nombre.
+        await db
+          .update(schema.menuItems)
+          .set({ category: to })
+          .where(eq(schema.menuItems.category, from));
+        ctx.invalidateQueries();
+      }
+      return await menuCategoryList(ctx);
+    },
+  }),
+
+  moveMenuCategory: defineAction({
+    description:
+      "Sube o baja una sección del menú un lugar en el orden de Inicio, intercambiando su posición con la sección vecina. Si ya está en el extremo, queda igual. Solo el administrador. Devuelve la lista completa ya actualizada.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      name: z.string().trim().min(1).max(40),
+      direction: z.enum(["up", "down"]),
+    }),
+    response: z.object({ categories: z.array(menuCategorySchema) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const rows = await loadMenuCategoryRows(ctx);
+      const index = rows.findIndex((row) => row.name === args.name.trim());
+      if (index === -1) {
+        throw new Error("Esa sección ya no está en el menú.");
+      }
+      const neighborIndex =
+        args.direction === "up" ? index - 1 : index + 1;
+      const current = rows[index];
+      const neighbor = rows[neighborIndex];
+      if (current && neighbor) {
+        const db = ctx.db<typeof schema>();
+        await db
+          .update(schema.menuCategories)
+          .set({ sortOrder: neighbor.sortOrder })
+          .where(eq(schema.menuCategories.id, current.id));
+        await db
+          .update(schema.menuCategories)
+          .set({ sortOrder: current.sortOrder })
+          .where(eq(schema.menuCategories.id, neighbor.id));
+        ctx.invalidateQueries();
+      }
+      return await menuCategoryList(ctx);
+    },
+  }),
+
+  setMenuCategoryVisible: defineAction({
+    description:
+      "Muestra u oculta una sección completa del menú de los clientes desde el Portal: al ocultarla, la sección y todos sus platillos desaparecen de Inicio y no se pueden pedir; al mostrarla, vuelven tal como estaban. Solo el administrador. Devuelve la lista completa ya actualizada.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      name: z.string().trim().min(1).max(40),
+      visible: z.boolean(),
+    }),
+    response: z.object({ categories: z.array(menuCategorySchema) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const current = await findMenuCategory(ctx, args.name.trim());
+      if (!current) throw new Error("Esa sección ya no está en el menú.");
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.menuCategories)
+        .set({ visible: args.visible ? 1 : 0 })
+        .where(eq(schema.menuCategories.id, current.id));
+      ctx.invalidateQueries();
+      return await menuCategoryList(ctx);
+    },
+  }),
+
+  deleteMenuCategory: defineAction({
+    description:
+      "Borra una sección del menú desde el Portal, solo si ya no tiene ningún platillo: mientras tenga platillos se rechaza con el conteo, para que el dueño primero los mueva a otra sección o los elimine (ninguna comida desaparece por accidente). Solo el administrador. Devuelve la lista completa ya actualizada.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      name: z.string().trim().min(1).max(40),
+    }),
+    response: z.object({ categories: z.array(menuCategorySchema) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const current = await findMenuCategory(ctx, args.name.trim());
+      if (!current) throw new Error("Esa sección ya no está en el menú.");
+      const items = await loadMenuRows(ctx);
+      const dishCount = items.filter(
+        (item) => item.category === current.name,
+      ).length;
+      if (dishCount > 0) {
+        throw new Error(
+          `La sección «${current.name}» todavía tiene ${dishCount} platillos: muévelos a otra sección o elimínalos antes de borrarla.`,
+        );
+      }
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.menuCategories)
+        .where(eq(schema.menuCategories.id, current.id));
+      ctx.invalidateQueries();
+      return await menuCategoryList(ctx);
     },
   }),
 

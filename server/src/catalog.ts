@@ -163,7 +163,12 @@ for (const [meat, small, large] of [
 ] as const) {
   item("Pozole", "Pozole de " + meat.toLowerCase(), "pozole", { Chico: small, Grande: large }, {}, meat);
 }
-item("Antojitos", "5 quesabirrias + bebida", "quesabirrias", { Cerdo: 2250, Pollo: 2399, Res: 2499 });
+// Quesabirrias y flautas viven en la sección «Tacos» desde la
+// migración 0033 (decisión del dueño: Tacos reúne tacos,
+// quesabirrias y flautas); en las BD que ya existían, la migración
+// mueve los renglones, y aquí nacen ya en su sección para que una
+// BD nueva siembre el mismo menú.
+item("Tacos", "5 quesabirrias + bebida", "quesabirrias", { Cerdo: 2250, Pollo: 2399, Res: 2499 });
 const antojitoChoices: Record<string, string[]> = {
   Mozzarella: ["Con queso mozzarella", "Sin queso mozzarella"],
   "Elige tu carne": [...MEATS],
@@ -172,7 +177,7 @@ item("Antojitos", "Huarache", "antojito", { "1 pieza": 1799 }, antojitoChoices);
 for (const name of ["Empanadas", "Sopes"]) {
   item("Antojitos", name, "antojito", { "1 pieza": 799, "3 piezas": 2199 }, antojitoChoices);
 }
-item("Antojitos", "5 flautas + bebida", "flautas", { Pollo: 2199, Puerco: 1999, Res: 2250 });
+item("Tacos", "5 flautas + bebida", "flautas", { Pollo: 2199, Puerco: 1999, Res: 2250 });
 const dairyChoices: Record<string, string[]> = {
   Queso: ["Con queso", "Sin queso"],
   Crema: ["Sin crema", "Con crema"],
