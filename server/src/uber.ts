@@ -32,6 +32,37 @@ export function uberConfigFromEnv(): UberConfig | null {
 
 let cachedToken: { value: string; expiresAt: number } | null = null;
 
+// Detalle del error del socio para el registro del servidor: ante
+// un rechazo, la API devuelve un JSON con code/title/message (por
+// ejemplo una cotización vencida). Guardarlo en el registro es lo
+// que permite saber la causa exacta de un fallo en vez de solo el
+// número HTTP — sin él, un 400 es una caja negra. El cuerpo se lee
+// una sola vez y el texto se recorta a un tamaño sano.
+async function uberErrorDetail(response: Response): Promise<string> {
+  try {
+    const text = await response.text();
+    if (!text) return "";
+    let detail = text;
+    try {
+      const data = JSON.parse(text) as {
+        code?: unknown;
+        title?: unknown;
+        message?: unknown;
+        error?: unknown;
+      };
+      const parts = [data.code, data.title, data.message, data.error].filter(
+        (value): value is string => typeof value === "string" && value !== "",
+      );
+      if (parts.length > 0) detail = parts.join(" · ");
+    } catch {
+      // No era JSON: se deja el texto tal cual (recortado abajo).
+    }
+    return detail.length > 300 ? detail.slice(0, 300) + "…" : detail;
+  } catch {
+    return "";
+  }
+}
+
 async function accessToken(config: UberConfig): Promise<string | null> {
   const now = Date.now();
   if (cachedToken && cachedToken.expiresAt > now + 60_000) {
@@ -53,6 +84,7 @@ async function accessToken(config: UberConfig): Promise<string | null> {
       console.error(
         "[expres] No se pudo obtener el token del socio de reparto:",
         response.status,
+        await uberErrorDetail(response),
       );
       return null;
     }
@@ -178,6 +210,7 @@ export async function quoteUberDelivery(
       console.error(
         "[expres] La cotización del socio de reparto falló:",
         response.status,
+        await uberErrorDetail(response),
       );
     }
     return null;
@@ -259,6 +292,7 @@ export async function createUberDelivery(
     console.error(
       "[expres] La creación de la entrega exprés falló:",
       response.status,
+      await uberErrorDetail(response),
     );
     return null;
   }
@@ -326,6 +360,7 @@ export async function cancelUberDelivery(
     console.error(
       "[expres] El socio no aceptó cancelar la entrega:",
       response.status,
+      await uberErrorDetail(response),
     );
     return false;
   }

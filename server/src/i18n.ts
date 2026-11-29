@@ -6357,6 +6357,22 @@ Object.assign(STRINGS, {
     fr: "Livraison express (livreur externe)",
     en: "Express delivery (external courier)",
   },
+  "⚠ Entrega exprés sin repartidor: la app está reintentando": {
+    fr: "⚠ Livraison express sans livreur : l'appli réessaie de créer la livraison",
+    en: "⚠ Express delivery with no courier yet: the app is retrying",
+  },
+  "Ya viene el repartidor del pedido número {n}": {
+    fr: "Le livreur de la commande numéro {n} est en route",
+    en: "The courier for order number {n} is on the way",
+  },
+  "Ya viene otro repartidor del pedido número {n}": {
+    fr: "Un autre livreur est en route pour la commande numéro {n}",
+    en: "Another courier is on the way for order number {n}",
+  },
+  "El repartidor canceló el pedido número {n}, buscando otro repartidor": {
+    fr: "Le livreur a annulé la commande numéro {n} : on cherche un autre livreur",
+    en: "The courier cancelled order number {n}: looking for another courier",
+  },
   "La entrega exprés solo está disponible para «Lo antes posible». Elige esa opción o cambia a «Delivery básico».": {
     fr: "La livraison express n'est offerte que pour « Le plus tôt possible ». Choisis cette option ou passe à la « Livraison de base ».",
     en: "Express delivery is only available for “As soon as possible”. Pick that option or switch to “Basic delivery”.",

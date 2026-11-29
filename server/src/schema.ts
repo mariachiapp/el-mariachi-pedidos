@@ -93,6 +93,12 @@ export const orders = sqliteTable("orders", {
   uberDeliveryId: text("uber_delivery_id"),
   uberTrackingUrl: text("uber_tracking_url"),
   uberFeeCents: integer("uber_fee_cents"),
+  // Estado de la entrega exprés normalizado a las palabras de la
+  // app («searching», «courier_coming», «picked_up», «delivered»,
+  // «canceled»): lo actualiza la sincronización con el socio y la
+  // cocina lo usa para sus avisos de voz. Null mientras la entrega
+  // no se crea (y siempre en básico/recogida).
+  expressStatus: text("express_status"),
   // Departamento / apartamento del cliente (solo pedidos de entrega).
   deliveryUnit: text("delivery_unit"),
   // Cómo recibe la entrega: "puerta" (dejar en la puerta) o "persona"

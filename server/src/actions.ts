@@ -132,6 +132,15 @@ const orderSchema = z.object({
   // se crea; el cliente lo abre desde su seguimiento.
   deliveryMode: z.string(),
   expressTrackingUrl: z.string().nullable(),
+  // Si la entrega exprés ya se creó con el socio (tiene id de
+  // entrega). Falso en un pedido exprés PAGADO = la creación falló
+  // y la app está reintentando: la cocina lo usa para avisar.
+  expressDeliveryCreated: z.boolean(),
+  // Estado de la entrega exprés en palabras de la app:
+  // "searching" | "courier_coming" | "picked_up" | "delivered" |
+  // "canceled"; null mientras no se crea (y en básico/recogida).
+  // La cocina lo usa para sus avisos de voz al cambiar.
+  expressStatus: z.string().nullable(),
   deliveryUnit: z.string().nullable(),
   deliveryHandoff: z.string().nullable(),
   deliveryAccessCode: z.string().nullable(),
@@ -226,6 +235,8 @@ function toOrder(
     deliveryFee: row.deliveryFee,
     deliveryMode: row.deliveryMode ?? "basico",
     expressTrackingUrl: row.uberTrackingUrl ?? null,
+    expressDeliveryCreated: row.uberDeliveryId != null,
+    expressStatus: row.expressStatus ?? null,
     deliveryUnit: row.deliveryUnit ?? null,
     deliveryHandoff: row.deliveryHandoff ?? null,
     deliveryAccessCode: row.deliveryAccessCode ?? null,
@@ -3217,8 +3228,7 @@ export async function ensureExpressDelivery(
     ]
       .filter((part): part is string => part != null && part !== "")
       .join(" · ");
-    const created = await createUberDelivery(config, {
-      quoteId,
+    const createRequest = {
       pickupName: "El Mariachi",
       pickupAddress: row.branch + ", Montréal, Québec, Canada",
       pickupPhone,
@@ -3233,7 +3243,40 @@ export async function ensureExpressDelivery(
       })),
       manifestTotalValue: row.subtotal,
       externalId: row.orderKey,
+    };
+    let created = await createUberDelivery(config, {
+      ...createRequest,
+      quoteId,
     });
+    if (!created) {
+      // Reintento inmediato con cotización FRESCA, sea cual sea la
+      // causa del rechazo: la más común es que la cotización
+      // guardada ya venció — las del socio viven 15 minutos y la de
+      // un pedido se pide en el carrito, mucho antes de que el pago
+      // se confirme, así que medir su edad desde la creación del
+      // pedido no detecta el vencimiento real. Pedir otra y
+      // reintentar descarta ese motivo; si el socio vuelve a
+      // rechazar, el detalle de su error ya quedó en el registro
+      // (ver uber.ts) y el pedido se despacha a mano.
+      const fresh = await quoteExpressFor(
+        row.branch,
+        row.deliveryAddress,
+        dropoffPhone,
+        pickupPhone,
+      );
+      if (fresh && fresh.quoteId !== quoteId) {
+        quoteId = fresh.quoteId;
+        uberFeeCents = fresh.fee;
+        await db
+          .update(schema.orders)
+          .set({ uberQuoteId: quoteId, uberFeeCents })
+          .where(eq(schema.orders.id, row.id));
+        created = await createUberDelivery(config, {
+          ...createRequest,
+          quoteId,
+        });
+      }
+    }
     if (!created) {
       console.error(
         "[expres] El pedido #" +
@@ -3247,8 +3290,18 @@ export async function ensureExpressDelivery(
       .set({
         uberDeliveryId: created.deliveryId,
         uberTrackingUrl: created.trackingUrl,
+        expressStatus: "searching",
       })
       .where(eq(schema.orders.id, row.id));
+    // El éxito también se anota: hasta hoy crear bien no dejaba
+    // rastro y un fallo solo se encontraba por ausencia.
+    console.log(
+      "[expres] Entrega exprés creada para el pedido #" +
+        row.id +
+        " (" +
+        created.deliveryId +
+        ")",
+    );
     ctx.invalidateQueries();
   } catch (error) {
     console.error(
@@ -3258,6 +3311,150 @@ export async function ensureExpressDelivery(
       error,
     );
   }
+}
+
+// ---------- Autorreparación de entregas exprés ----------
+//
+// Si la creación de la entrega falla cuando el pago se confirma
+// (el socio rechazó, su red falló…), el pedido queda pagado y sin
+// repartidor, y antes nadie se enteraba hasta que el cliente
+// reclamaba. Ahora la creación se reintenta sola cuando el
+// cliente mira su seguimiento o la cocina abre su tablero, y
+// también cuando el socio CANCELA una entrega ya creada (se crea
+// otra con cotización fresca, como hacen las plataformas).
+// Frenos, para no crear entregas fantasma ni pelear con el socio:
+// un intento por minuto y por pedido, solo pedidos de las
+// últimas 6 horas (pasado ese tiempo el pedido ya se despachó a
+// mano o se resolvió con el cliente) y un máximo de recreaciones
+// por cancelaciones del socio por pedido.
+const expressEnsureAttemptedAt = new Map<number, number>();
+const EXPRESS_ENSURE_RETRY_MS = 60 * 1000;
+const EXPRESS_ENSURE_WINDOW_MS = 6 * 60 * 60 * 1000;
+const expressRecreations = new Map<number, number>();
+const EXPRESS_MAX_RECREATIONS = 5;
+
+// Estado crudo del socio → estado normalizado de la app, el que
+// viaja al cliente y a la cocina («searching», «courier_coming»,
+// «picked_up», «delivered», «canceled»). Null si el socio manda
+// algo que la app no conoce: se conserva el estado anterior.
+function normalizeExpressStatus(raw: string): string | null {
+  switch (raw) {
+    case "pending":
+      return "searching";
+    case "pickup":
+      return "courier_coming";
+    case "pickup_complete":
+    case "dropoff":
+      return "picked_up";
+    case "delivered":
+      return "delivered";
+    case "canceled":
+    case "returned":
+      return "canceled";
+    default:
+      return null;
+  }
+}
+
+// Reintento de creación para un pedido exprés pagado que se quedó
+// sin entrega. Devuelve la fila tal como quedó (releída si la
+// entrega se creó) para que la respuesta que la disparó — el
+// seguimiento del cliente o el tablero de cocina — ya lo refleje.
+// Nunca lanza: cualquier problema deja el pedido como estaba.
+async function healExpressDeliveryIfStuck(
+  ctx: Ctx,
+  row: OrderRow,
+): Promise<OrderRow> {
+  if (
+    row.cancelledAt ||
+    row.deliveryMode !== DELIVERY_MODE_EXPRESS ||
+    row.fulfillment !== FULFILLMENT_DELIVERY ||
+    row.paymentStatus !== "pagado" ||
+    row.uberDeliveryId ||
+    row.stage >= DELIVERY_FINAL_STAGE ||
+    Date.now() - row.createdAt.getTime() > EXPRESS_ENSURE_WINDOW_MS ||
+    (expressRecreations.get(row.id) ?? 0) >= EXPRESS_MAX_RECREATIONS
+  ) {
+    return row;
+  }
+  const last = expressEnsureAttemptedAt.get(row.id) ?? 0;
+  if (Date.now() - last < EXPRESS_ENSURE_RETRY_MS) return row;
+  expressEnsureAttemptedAt.set(row.id, Date.now());
+  await ensureExpressDelivery(ctx, row);
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.orders)
+    .where(eq(schema.orders.id, row.id))
+    .limit(1);
+  return rows[0] ?? row;
+}
+
+// El socio canceló (o devolvió sin entregar) la entrega de un
+// pedido que sigue activo y pagado: se limpia la entrega muerta,
+// el pedido queda marcado «canceled» y se crea OTRA con
+// cotización fresca. Si ya se recreó demasiadas veces, o el
+// pedido salió de la ventana de reintento, queda marcado y
+// anotado para despacho a mano — la cocina lo ve por el aviso de
+// «sin repartidor» de su tarjeta.
+async function redispatchExpressDelivery(
+  ctx: Ctx,
+  row: OrderRow,
+): Promise<OrderRow> {
+  const db = ctx.db<typeof schema>();
+  const cleared: OrderRow = {
+    ...row,
+    uberDeliveryId: null,
+    uberQuoteId: null,
+    uberTrackingUrl: null,
+    expressStatus: "canceled",
+  };
+  await db
+    .update(schema.orders)
+    .set({
+      uberDeliveryId: null,
+      uberQuoteId: null,
+      uberTrackingUrl: null,
+      expressStatus: "canceled",
+    })
+    .where(eq(schema.orders.id, row.id));
+  const recreations = expressRecreations.get(row.id) ?? 0;
+  if (
+    row.paymentStatus !== "pagado" ||
+    Date.now() - row.createdAt.getTime() > EXPRESS_ENSURE_WINDOW_MS
+  ) {
+    console.error(
+      "[expres] El socio canceló la entrega del pedido #" +
+        row.id +
+        " y ya no se recrea sola (pedido fuera de la ventana de reintento): hay que despacharla a mano.",
+    );
+    ctx.invalidateQueries();
+    return cleared;
+  }
+  if (recreations >= EXPRESS_MAX_RECREATIONS) {
+    console.error(
+      "[expres] El socio canceló la entrega del pedido #" +
+        row.id +
+        " y ya se recreó " +
+        EXPRESS_MAX_RECREATIONS +
+        " veces: no se crea otra sola. Hay que despacharla a mano.",
+    );
+    ctx.invalidateQueries();
+    return cleared;
+  }
+  expressRecreations.set(row.id, recreations + 1);
+  console.log(
+    "[expres] El socio canceló la entrega del pedido #" +
+      row.id +
+      "; creando otra",
+  );
+  await ensureExpressDelivery(ctx, cleared);
+  const rows = await db
+    .select()
+    .from(schema.orders)
+    .where(eq(schema.orders.id, row.id))
+    .limit(1);
+  return rows[0] ?? cleared;
 }
 
 // Última consulta del estado exprés por pedido (en memoria): el
@@ -3293,7 +3490,19 @@ async function syncExpressDeliveryStatus(
   if (!config) return row;
   const status = await getUberDelivery(config, row.uberDeliveryId);
   if (!status) return row;
+  // Si el socio canceló la entrega (o la devolvió sin entregar) y
+  // el pedido sigue activo de este lado, se crea otra sola.
+  if (status.status === "canceled" || status.status === "returned") {
+    return await redispatchExpressDelivery(ctx, row);
+  }
   const patch: Partial<OrderRow> = {};
+  // El estado normalizado viaja al cliente y a la cocina: sus
+  // avisos (la mascota ya usa courierPickedUpAt; la cocina anuncia
+  // con voz cuando el repartidor viene) reaccionan a sus cambios.
+  const normalized = normalizeExpressStatus(status.status);
+  if (normalized && normalized !== row.expressStatus) {
+    patch.expressStatus = normalized;
+  }
   if (status.trackingUrl && status.trackingUrl !== row.uberTrackingUrl) {
     patch.uberTrackingUrl = status.trackingUrl;
   }
@@ -6570,9 +6779,12 @@ export const Actions = {
         .limit(1);
       const row = rows[0];
       if (!row) return { order: null };
+      // Si la creación de la entrega exprés falló al pagarse, este
+      // vistazo la reintenta (autorreparación, con sus frenos).
+      const healed = await healExpressDeliveryIfStuck(ctx, row);
       // En entregas exprés, el estado del socio se refleja aquí:
       // si ya entregó, el pedido pasa a su etapa final.
-      const synced = await syncExpressDeliveryStatus(ctx, row);
+      const synced = await syncExpressDeliveryStatus(ctx, healed);
       return { order: await toOrderPublic(ctx, synced) };
     },
   }),
@@ -6800,7 +7012,7 @@ export const Actions = {
 
   listKitchenOrders: defineAction({
     description:
-      "Lista los pedidos más recientes de una sucursal para el tablero de cocina, del más antiguo al más nuevo dentro de esa ventana reciente. Los pedidos de entrega incluyen el repartidor asignado y el estado de su entrega (sin repartidor, asignado, en camino o entregado) para que la cocina vea quién lo lleva. Los pedidos cancelados por el cliente NO salen en las columnas activas ni disparan el aviso de pedido nuevo: vienen aparte en `cancelled`, solo los de hoy, para la sección «Cancelados» del tablero.",
+      "Lista los pedidos más recientes de una sucursal para el tablero de cocina, del más antiguo al más nuevo dentro de esa ventana reciente. Los pedidos de entrega incluyen el repartidor asignado y el estado de su entrega (sin repartidor, asignado, en camino o entregado) para que la cocina vea quién lo lleva. Los pedidos cancelados por el cliente NO salen en las columnas activas ni disparan el aviso de pedido nuevo: vienen aparte en `cancelled`, solo los de hoy, para la sección «Cancelados» del tablero. Abrir el tablero también reintenta crear las entregas exprés pagadas que se quedaron sin crear al confirmarse el pago (autorreparación, con freno por pedido).",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
@@ -6825,6 +7037,14 @@ export const Actions = {
         .limit(args.limit);
       rows.reverse();
       const active = rows.filter((row) => !row.cancelledAt);
+      // Autorreparación exprés: si un pedido pagado se quedó sin
+      // entrega creada (falló al confirmarse el pago), abrir el
+      // tablero la reintenta — con su freno de un intento por
+      // minuto y por pedido, así el sondeo no pelea con el socio.
+      const healedActive: OrderRow[] = [];
+      for (const row of active) {
+        healedActive.push(await healExpressDeliveryIfStuck(ctx, row));
+      }
       // Cancelados de hoy (día de Montréal) en esta sucursal, del
       // más reciente al más antiguo: la cocina los ve para NO
       // prepararlos, con su sello de dinero (reembolsado, cobrado
@@ -6849,7 +7069,7 @@ export const Actions = {
         )
         .orderBy(desc(schema.orders.cancelledAt));
       return {
-        orders: await toOrdersPublic(ctx, active),
+        orders: await toOrdersPublic(ctx, healedActive),
         cancelled: await toOrdersPublic(ctx, cancelledRows),
       };
     },
