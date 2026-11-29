@@ -1600,6 +1600,59 @@ export const FIELDS = {
       "required": true
     }
   },
+  "requestEmailLoginCode": {
+    "email": {
+      "name": "email",
+      "required": true
+    },
+    "lang": {
+      "name": "lang"
+    }
+  },
+  "verifyEmailLoginCode": {
+    "email": {
+      "name": "email",
+      "required": true
+    },
+    "code": {
+      "name": "code",
+      "required": true
+    },
+    "profileKey": {
+      "name": "profileKey",
+      "required": true
+    },
+    "name": {
+      "name": "name"
+    },
+    "phone": {
+      "name": "phone"
+    },
+    "acceptTerms": {
+      "name": "acceptTerms",
+      "type": "checkbox"
+    },
+    "marketingConsent": {
+      "name": "marketingConsent",
+      "type": "checkbox"
+    }
+  },
+  "linkGuestOrder": {
+    "token": {
+      "name": "token",
+      "required": true
+    },
+    "orderKey": {
+      "name": "orderKey",
+      "required": true
+    }
+  },
+  "getAccountOrders": {
+    "token": {
+      "name": "token",
+      "required": true
+    }
+  },
   "getStaffAccess": {},
   "staffLogin": {
     "username": {

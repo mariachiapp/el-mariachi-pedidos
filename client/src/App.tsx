@@ -3430,41 +3430,404 @@ function InstallAppCard() {
 // cuenta y cerrar sesión. Al entrar, el dispositivo adopta la clave
 // de perfil de la cuenta (onAdoptProfileKey) para que el perfil y
 // la billetera lo sigan.
-function AccountPanel({
+// ---------- Entrada con código por correo ----------
+//
+// El cliente escribe su correo y recibe un código de 6 dígitos por
+// correo (Brevo): sin contraseñas. La misma entrada reconoce a un
+// cliente existente o crea su cuenta al verificar el código. Se usa
+// igual en el Perfil, al pagar y en la oferta de «crea tu cuenta»
+// después de comprar como invitado.
+function EmailLoginForm({
   profileKey,
   onAdoptProfileKey,
+  prefillName,
+  prefillPhone,
+  initialEmail,
+  onAuthenticated,
 }: {
   profileKey: string;
   onAdoptProfileKey: (key: string) => void;
+  // Datos que el cliente ya escribió (su pedido): llenan la cuenta
+  // nueva sin preguntarle dos veces.
+  prefillName?: string;
+  prefillPhone?: string;
+  initialEmail?: string;
+  onAuthenticated: (
+    token: string,
+    account: NonNullable<AccountData>,
+    isNewAccount: boolean,
+  ) => void;
 }) {
   const { t, terr, lang } = useLang();
   const queryClient = useQueryClient();
-  const [token, setToken] = useState<string | null>(() =>
-    loadAccountToken(),
-  );
-  const [mode, setMode] = useState<
-    "login" | "register" | "verify" | "reset"
-  >("login");
-  const [notice, setNotice] = useState("");
-  const [error, setError] = useState("");
-  const [legalOpen, setLegalOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [phone, setPhone] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
+  const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
+  const [step, setStep] = useState<"email" | "code" | "profile">("email");
+  const [email, setEmail] = useState(initialEmail ?? "");
+  const [code, setCode] = useState("");
   const [acceptTerms, setAcceptTerms] = useState(false);
   const [marketing, setMarketing] = useState(false);
-  const [code, setCode] = useState("");
-  const [pendingEmail, setPendingEmail] = useState("");
-  const [phoneHint, setPhoneHint] = useState("");
-  const [prefName, setPrefName] = useState("");
-  const [prefPhone, setPrefPhone] = useState("");
-  const [prefMarketing, setPrefMarketing] = useState(false);
-  const [prefReady, setPrefReady] = useState(false);
-  const [pwOpen, setPwOpen] = useState(false);
-  const [currentPw, setCurrentPw] = useState("");
-  const [newPw, setNewPw] = useState("");
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [resendSeconds, setResendSeconds] = useState(0);
+  const [pendingSession, setPendingSession] = useState<{
+    token: string;
+    account: NonNullable<AccountData>;
+    isNewAccount: boolean;
+  } | null>(null);
+  const [profileName, setProfileName] = useState("");
+  const [profilePhone, setProfilePhone] = useState("");
+  const [legalOpen, setLegalOpen] = useState(false);
+
+  // Cuenta regresiva del reenvío (60 s, como manda el servidor).
+  useEffect(() => {
+    if (resendSeconds <= 0) return;
+    const timer = window.setTimeout(
+      () => setResendSeconds((value) => Math.max(0, value - 1)),
+      1000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [resendSeconds]);
+
+  const fail = (err: unknown, fallback: string) => {
+    setNotice("");
+    setError(err instanceof Error ? terr(err.message) : t(fallback));
+  };
+
+  const requestCode = useMutation({
+    mutationFn: () => api.requestEmailLoginCode({ email: email.trim(), lang }),
+    onSuccess: () => {
+      setStep("code");
+      setCode("");
+      setResendSeconds(60);
+      setError("");
+      setNotice(
+        t("Te mandamos un código de 6 dígitos a {email}.", {
+          email: email.trim().toLowerCase(),
+        }),
+      );
+    },
+    onError: (err) =>
+      fail(err, "No se pudo mandar el código. Inténtalo de nuevo."),
+  });
+
+  const resendCode = useMutation({
+    mutationFn: () => api.requestEmailLoginCode({ email: email.trim(), lang }),
+    onSuccess: () => {
+      setResendSeconds(60);
+      setError("");
+      setNotice(t("Te mandamos un código nuevo por correo."));
+    },
+    onError: (err) =>
+      fail(err, "No se pudo mandar el código. Inténtalo de nuevo."),
+  });
+
+  const finish = (
+    token: string,
+    account: NonNullable<AccountData>,
+    isNewAccount: boolean,
+  ) => {
+    if (account.profileKey !== profileKey) {
+      onAdoptProfileKey(account.profileKey);
+    }
+    void queryClient.invalidateQueries({ queryKey: ["wallet"] });
+    void queryClient.invalidateQueries({ queryKey: ["my-account"] });
+    onAuthenticated(token, account, isNewAccount);
+  };
+
+  const verify = useMutation({
+    mutationFn: () =>
+      api.verifyEmailLoginCode({
+        email: email.trim(),
+        code,
+        profileKey,
+        name: prefillName?.trim() || undefined,
+        phone: prefillPhone?.trim() || undefined,
+        acceptTerms,
+        marketingConsent: marketing,
+      }),
+    onSuccess: (data) => {
+      setError("");
+      setNotice("");
+      // Si a la cuenta le falta nombre o teléfono, se piden en un
+      // solo paso corto antes de dar la entrada por terminada.
+      if (!data.account.name.trim() || !data.account.phone.trim()) {
+        setPendingSession({
+          token: data.token,
+          account: data.account,
+          isNewAccount: data.isNewAccount,
+        });
+        setProfileName(data.account.name || prefillName || "");
+        setProfilePhone(data.account.phone || prefillPhone || "");
+        setStep("profile");
+        return;
+      }
+      finish(data.token, data.account, data.isNewAccount);
+    },
+    onError: (err) =>
+      fail(err, "No se pudo entrar con el código. Inténtalo de nuevo."),
+  });
+
+  const saveProfileStep = useMutation({
+    mutationFn: () =>
+      api.updateAccountPreferences({
+        token: pendingSession?.token ?? "",
+        name: profileName.trim(),
+        phone: profilePhone.trim(),
+        marketingConsent: pendingSession?.account.marketingConsent ?? false,
+      }),
+    onSuccess: (data) => {
+      if (!pendingSession) return;
+      const session = pendingSession;
+      setPendingSession(null);
+      finish(session.token, data.account, session.isNewAccount);
+    },
+    onError: (err) =>
+      fail(err, "No se pudieron guardar tus datos. Inténtalo de nuevo."),
+  });
+
+  const busy =
+    requestCode.isPending || verify.isPending || resendCode.isPending;
+  const inputClass =
+    "mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black";
+  const primaryClass =
+    "min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50";
+
+  return (
+    <div>
+      {error ? (
+        <p
+          role="alert"
+          className="mb-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {error}
+        </p>
+      ) : null}
+      {notice ? (
+        <p className="mb-3 rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
+          {notice}
+        </p>
+      ) : null}
+
+      {step === "email" ? (
+        <div className="space-y-3">
+          <p className="text-sm text-[var(--dim)]">
+            {t(
+              "Te mandamos un código de 6 dígitos a tu correo: sin contraseña, así de fácil. Si no tienes cuenta, se crea al verificarlo.",
+            )}
+          </p>
+          <div>
+            <label
+              htmlFor={`${uid}-email`}
+              className="text-sm font-semibold"
+            >
+              {t("Correo")}
+            </label>
+            <input
+              id={`${uid}-email`}
+              {...FIELDS.requestEmailLoginCode.email}
+              type="email"
+              autoComplete="email"
+              inputMode="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="tucorreo@ejemplo.com"
+              className={inputClass}
+            />
+          </div>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={acceptTerms}
+              onChange={(event) => setAcceptTerms(event.target.checked)}
+              className="mt-1 size-4 shrink-0 accent-black"
+            />
+            <span>
+              {t("Acepto los")}{" "}
+              <button
+                type="button"
+                onClick={() => setLegalOpen(true)}
+                className="font-semibold underline"
+              >
+                {t("Términos y la Política de privacidad")}
+              </button>
+              .
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={marketing}
+              onChange={(event) => setMarketing(event.target.checked)}
+              className="mt-1 size-4 shrink-0 accent-black"
+            />
+            <span>
+              {t("Quiero recibir promociones por mensaje de texto (opcional).")}
+            </span>
+          </label>
+          <button
+            type="button"
+            disabled={busy || !email.trim()}
+            onClick={() => {
+              setError("");
+              requestCode.mutate();
+            }}
+            className={primaryClass}
+          >
+            {requestCode.isPending
+              ? t("Enviando el código…")
+              : t("Enviarme el código")}
+          </button>
+        </div>
+      ) : null}
+
+      {step === "code" ? (
+        <div className="space-y-3">
+          <p className="text-sm text-[var(--dim)]">
+            {t("Escribe el código de 6 dígitos que te mandamos por correo.")}
+          </p>
+          <div>
+            <label htmlFor={`${uid}-code`} className="text-sm font-semibold">
+              {t("Código de 6 dígitos")}
+            </label>
+            <input
+              id={`${uid}-code`}
+              {...FIELDS.verifyEmailLoginCode.code}
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              autoFocus
+              value={code}
+              onChange={(event) =>
+                setCode(event.target.value.replace(/\D/g, "").slice(0, 6))
+              }
+              placeholder="123456"
+              className={`${inputClass} text-center text-2xl font-bold tracking-[0.4em]`}
+            />
+          </div>
+          <button
+            type="button"
+            disabled={busy || code.length !== 6}
+            onClick={() => {
+              setError("");
+              verify.mutate();
+            }}
+            className={primaryClass}
+          >
+            {verify.isPending ? t("Verificando…") : t("Entrar")}
+          </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setStep("email");
+                setCode("");
+                setError("");
+                setNotice("");
+              }}
+              className="min-h-10 rounded-full px-3 text-sm font-semibold underline"
+            >
+              {t("Corregir el correo")}
+            </button>
+            <button
+              type="button"
+              disabled={busy || resendSeconds > 0}
+              onClick={() => {
+                setError("");
+                resendCode.mutate();
+              }}
+              className="min-h-10 rounded-full px-3 text-sm font-semibold underline disabled:opacity-50"
+            >
+              {resendSeconds > 0
+                ? t("Reenviar en {seconds} s", { seconds: resendSeconds })
+                : t("Reenviar código")}
+            </button>
+          </div>
+          <p className="text-xs text-[var(--dim)]">
+            {t("El código vence en 10 minutos.")}
+          </p>
+        </div>
+      ) : null}
+
+      {step === "profile" ? (
+        <div className="space-y-3">
+          <p className="text-sm text-[var(--dim)]">
+            {t(
+              "Solo falta un paso: ¿a qué nombre y teléfono preparamos tus pedidos?",
+            )}
+          </p>
+          <div>
+            <label htmlFor={`${uid}-name`} className="text-sm font-semibold">
+              {t("Nombre")}
+            </label>
+            <input
+              id={`${uid}-name`}
+              type="text"
+              autoComplete="name"
+              value={profileName}
+              onChange={(event) => setProfileName(event.target.value)}
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label htmlFor={`${uid}-phone`} className="text-sm font-semibold">
+              {t("Teléfono")}
+            </label>
+            <input
+              id={`${uid}-phone`}
+              type="tel"
+              autoComplete="tel"
+              inputMode="tel"
+              value={profilePhone}
+              onChange={(event) => setProfilePhone(event.target.value)}
+              className={inputClass}
+            />
+          </div>
+          <button
+            type="button"
+            disabled={
+              saveProfileStep.isPending ||
+              !profileName.trim() ||
+              !profilePhone.trim()
+            }
+            onClick={() => {
+              setError("");
+              saveProfileStep.mutate();
+            }}
+            className={primaryClass}
+          >
+            {saveProfileStep.isPending
+              ? t("Guardando…")
+              : t("Guardar y continuar")}
+          </button>
+        </div>
+      ) : null}
+
+      {legalOpen ? <LegalSheet onClose={() => setLegalOpen(false)} /> : null}
+    </div>
+  );
+}
+
+// Panel «Mi cuenta» del Perfil: entrada con código por correo (sin
+// contraseñas) y, ya dentro, los datos guardados de la cuenta. La
+// sesión es el token de 90 días que vive en la App.
+function AccountPanel({
+  profileKey,
+  onAdoptProfileKey,
+  token,
+  onTokenChange,
+}: {
+  profileKey: string;
+  onAdoptProfileKey: (key: string) => void;
+  token: string | null;
+  onTokenChange: (token: string | null) => void;
+}) {
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [marketing, setMarketing] = useState(false);
 
   const accountQuery = useQuery({
     queryKey: ["my-account", token],
@@ -3473,252 +3836,68 @@ function AccountPanel({
   });
   const account = accountQuery.data?.account ?? null;
 
-  // Un token que el servidor ya no reconoce (vencido o sesión
-  // cerrada en otro lado) se olvida: la vista vuelve a los
-  // formularios de entrada.
   useEffect(() => {
-    if (token && accountQuery.isSuccess && !accountQuery.data?.account) {
-      saveAccountToken(null);
-      setToken(null);
+    if (account) {
+      setName(account.name);
+      setPhone(account.phone);
+      setMarketing(account.marketingConsent);
     }
-  }, [token, accountQuery.isSuccess, accountQuery.data]);
+  }, [account]);
 
-  // El formulario de preferencias se llena con la cuenta en cuanto
-  // carga; después manda lo que el cliente escriba.
+  // Token que el servidor ya no reconoce (cuenta borrada, sesión
+  // vencida): se limpia sin ruido para que la entrada vuelva a salir.
   useEffect(() => {
-    if (account && !prefReady) {
-      setPrefName(account.name);
-      setPrefPhone(account.phone);
-      setPrefMarketing(account.marketingConsent);
-      setPrefReady(true);
+    if (token && accountQuery.isSuccess && !accountQuery.data.account) {
+      onTokenChange(null);
     }
-  }, [account, prefReady]);
+  }, [token, accountQuery.isSuccess, accountQuery.data, onTokenChange]);
 
   const fail = (err: unknown, fallback: string) => {
     setNotice("");
     setError(err instanceof Error ? terr(err.message) : t(fallback));
   };
 
-  const onSession = (
-    newToken: string,
-    accountData: NonNullable<AccountData>,
-    message: string,
-  ) => {
-    saveAccountToken(newToken);
-    setToken(newToken);
-    setPrefReady(false);
-    if (accountData.profileKey !== profileKey) {
-      onAdoptProfileKey(accountData.profileKey);
-    }
-    void queryClient.invalidateQueries({ queryKey: ["wallet"] });
-    setError("");
-    setNotice(message);
-    setPassword("");
-    setConfirm("");
-    setCode("");
-  };
-
-  const register = useMutation({
-    mutationFn: () =>
-      api.registerAccount({
-        profileKey,
-        name,
-        email,
-        phone,
-        password,
-        acceptTerms,
-        marketingConsent: marketing,
-        lang,
-      }),
-    onSuccess: (data) => {
-      setPendingEmail(email.trim().toLowerCase());
-      setPhoneHint(data.phoneHint);
-      setMode("verify");
-      setError("");
-      setNotice(
-        data.smsSent
-          ? t(
-              "Te mandamos un código de 6 dígitos por SMS al teléfono que termina en {hint}.",
-              { hint: data.phoneHint },
-            )
-          : t(
-              "No pudimos mandar el SMS con el código. Pide uno nuevo en unos minutos.",
-            ),
-      );
-    },
-    onError: (err) =>
-      fail(err, "No se pudo crear tu cuenta. Inténtalo de nuevo."),
-  });
-
-  const verify = useMutation({
-    mutationFn: () =>
-      api.verifyAccount({ email: pendingEmail || email, code }),
-    onSuccess: (data) =>
-      onSession(data.token, data.account, t("¡Cuenta verificada! Ya entraste.")),
-    onError: (err) =>
-      fail(err, "No se pudo verificar tu cuenta. Inténtalo de nuevo."),
-  });
-
-  const resend = useMutation({
-    mutationFn: () =>
-      api.resendVerificationCode({
-        email: pendingEmail || email,
-        lang,
-      }),
-    onSuccess: (data) => {
-      setError("");
-      setNotice(
-        data.smsSent
-          ? t("Te mandamos un código nuevo por SMS.")
-          : t(
-              "No pudimos mandar el SMS con el código. Pide uno nuevo en unos minutos.",
-            ),
-      );
-    },
-    onError: (err) =>
-      fail(err, "No se pudo reenviar el código. Inténtalo de nuevo."),
-  });
-
-  const login = useMutation({
-    mutationFn: () => api.loginAccount({ email, password, lang }),
-    onSuccess: (data) => {
-      if (data.needsVerification || !data.token || !data.account) {
-        setPendingEmail(email.trim().toLowerCase());
-        setPhoneHint("");
-        setMode("verify");
-        setError("");
-        setNotice(
-          t("Escribe el código de 6 dígitos que te mandamos por SMS."),
-        );
-        return;
-      }
-      onSession(data.token, data.account, t("¡Hola de nuevo! Ya entraste."));
-    },
-    onError: (err) =>
-      fail(err, "No se pudo iniciar sesión. Inténtalo de nuevo."),
-  });
-
-  const logout = useMutation({
-    mutationFn: () => api.logoutAccount({ token: token ?? "" }),
-    onSettled: () => {
-      saveAccountToken(null);
-      setToken(null);
-      setPrefReady(false);
-      setMode("login");
-      setError("");
-      setNotice(t("Sesión cerrada."));
-    },
-  });
-
   const savePrefs = useMutation({
     mutationFn: () =>
       api.updateAccountPreferences({
         token: token ?? "",
-        name: prefName,
-        phone: prefPhone,
-        marketingConsent: prefMarketing,
+        name: name.trim(),
+        phone: phone.trim(),
+        marketingConsent: marketing,
       }),
-    onSuccess: (data) => {
-      queryClient.setQueryData(["my-account", token], {
-        account: data.account,
-      });
-      void queryClient.invalidateQueries({ queryKey: ["wallet"] });
+    onSuccess: () => {
       setError("");
-      setNotice(t("Datos de la cuenta guardados."));
+      setNotice(t("Datos guardados."));
+      void queryClient.invalidateQueries({ queryKey: ["my-account"] });
     },
     onError: (err) =>
       fail(err, "No se pudieron guardar tus datos. Inténtalo de nuevo."),
   });
 
-  const changePw = useMutation({
-    mutationFn: () =>
-      api.changeAccountPassword({
-        token: token ?? "",
-        currentPassword: currentPw,
-        newPassword: newPw,
-      }),
-    onSuccess: () => {
-      setCurrentPw("");
-      setNewPw("");
-      setPwOpen(false);
+  const logout = useMutation({
+    mutationFn: () => api.logoutAccount({ token: token ?? "" }),
+    onSettled: () => {
+      onTokenChange(null);
+      setNotice("");
       setError("");
-      setNotice(t("Contraseña actualizada."));
     },
-    onError: (err) =>
-      fail(err, "No se pudo cambiar la contraseña. Inténtalo de nuevo."),
   });
-
-  const resetRequest = useMutation({
-    mutationFn: () =>
-      api.requestPasswordReset({ email: email || pendingEmail, lang }),
-    onSuccess: () => {
-      setPendingEmail((email || pendingEmail).trim().toLowerCase());
-      setMode("reset");
-      setError("");
-      setNotice(t("Te mandamos un código por SMS para restablecerla."));
-    },
-    onError: (err) =>
-      fail(err, "No se pudo mandar el código. Inténtalo de nuevo."),
-  });
-
-  const resetSubmit = useMutation({
-    mutationFn: () =>
-      api.resetPasswordWithCode({
-        email: pendingEmail || email,
-        code,
-        newPassword: password,
-      }),
-    onSuccess: (data) =>
-      onSession(
-        data.token,
-        data.account,
-        t("Contraseña restablecida. Ya entraste."),
-      ),
-    onError: (err) =>
-      fail(err, "No se pudo restablecer la contraseña. Inténtalo de nuevo."),
-  });
-
-  const submitRegister = () => {
-    setError("");
-    setNotice("");
-    if (!acceptTerms) {
-      setError(
-        t("Acepta los Términos y la Política de privacidad para crear tu cuenta."),
-      );
-      return;
-    }
-    if (password !== confirm) {
-      setError(t("Las contraseñas no coinciden."));
-      return;
-    }
-    register.mutate();
-  };
 
   const inputClass =
     "mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black";
-  const primaryClass =
-    "min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50";
-  const busy =
-    register.isPending ||
-    verify.isPending ||
-    login.isPending ||
-    resend.isPending ||
-    resetRequest.isPending ||
-    resetSubmit.isPending;
 
   return (
-    <section aria-labelledby="perfil-cuenta" className="mt-8">
-      <h3 id="perfil-cuenta" className="text-xl font-bold">
-        {t("Tu cuenta")}
-      </h3>
+    <section className="rounded-2xl bg-[var(--space-surface)] px-5 py-5">
+      <h3 className="text-lg font-bold">{t("Mi cuenta")}</h3>
       <p className="mt-1 text-sm text-[var(--dim)]">
-        {t("Con tu cuenta entras con tu correo en cualquier teléfono y tu perfil, tu billetera y tus tarjetas te siguen.")}
+        {t(
+          "Tu cuenta guarda tus datos, tus direcciones y tu historial; tus pedidos se llenan solos.",
+        )}
       </p>
-
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
         >
           {error}
         </p>
@@ -3730,427 +3909,230 @@ function AccountPanel({
       ) : null}
 
       {token && accountQuery.isPending ? (
-        <p className="mt-3 text-sm text-[var(--dim)]">{t("Cargando…")}</p>
+        <p className="mt-4 text-sm text-[var(--dim)]">{t("Cargando…")}</p>
       ) : account ? (
-        <div className="mt-3 rounded-2xl border border-[var(--border)] px-4 py-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-lg font-bold">
-              {t("Hola, {name}", { name: account.name })}
-            </p>
-            <span className="rounded-full bg-[#e6f7ee] px-2.5 py-1 text-xs font-bold text-[#0a6b38]">
-              {t("Cuenta verificada")}
-            </span>
-          </div>
-          <p className="mt-1 text-sm text-[var(--dim)]">{account.email}</p>
-          <div className="mt-4 space-y-3">
-            <div>
-              <label htmlFor="account-name" className="text-sm font-semibold">
-                {t("Nombre completo")}
-              </label>
-              <input
-                id="account-name"
-                {...FIELDS.updateAccountPreferences.name}
-                value={prefName}
-                onChange={(event) => setPrefName(event.target.value)}
-                autoComplete="name"
-                className={inputClass}
-              />
-            </div>
-            <div>
-              <label htmlFor="account-phone" className="text-sm font-semibold">
-                {t("Teléfono")}
-              </label>
-              <input
-                id="account-phone"
-                {...FIELDS.updateAccountPreferences.phone}
-                value={prefPhone}
-                onChange={(event) => setPrefPhone(event.target.value)}
-                autoComplete="tel"
-                inputMode="tel"
-                className={inputClass}
-              />
-            </div>
-            <label className="flex min-h-12 cursor-pointer items-center gap-3 text-sm font-semibold">
-              <input
-                type="checkbox"
-                checked={prefMarketing}
-                onChange={(event) => setPrefMarketing(event.target.checked)}
-                className="h-5 w-5 shrink-0 accent-black"
-              />
-              {t("Recibir promociones y recordatorios")}
+        <div className="mt-4 space-y-3">
+          <p className="rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
+            {account.verified
+              ? t("Cuenta verificada con tu correo.")
+              : t("Cuenta sin verificar.")}
+            <span className="block font-normal">{account.email}</span>
+          </p>
+          <div>
+            <label
+              htmlFor="account-name"
+              className="text-sm font-semibold"
+            >
+              {t("Nombre")}
             </label>
+            <input
+              id="account-name"
+              {...FIELDS.updateAccountPreferences.name}
+              type="text"
+              autoComplete="name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              className={inputClass}
+            />
           </div>
+          <div>
+            <label
+              htmlFor="account-phone"
+              className="text-sm font-semibold"
+            >
+              {t("Teléfono")}
+            </label>
+            <input
+              id="account-phone"
+              {...FIELDS.updateAccountPreferences.phone}
+              type="tel"
+              autoComplete="tel"
+              inputMode="tel"
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+              className={inputClass}
+            />
+          </div>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={marketing}
+              onChange={(event) => setMarketing(event.target.checked)}
+              className="mt-1 size-4 shrink-0 accent-black"
+            />
+            <span>
+              {t("Quiero recibir promociones por mensaje de texto (opcional).")}
+            </span>
+          </label>
           <button
             type="button"
             disabled={savePrefs.isPending}
-            onClick={() => savePrefs.mutate()}
-            className={primaryClass + " mt-2"}
+            onClick={() => {
+              setError("");
+              setNotice("");
+              savePrefs.mutate();
+            }}
+            className="min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
           >
-            {savePrefs.isPending ? t("Enviando…") : t("Guardar")}
+            {savePrefs.isPending ? t("Guardando…") : t("Guardar datos")}
           </button>
-          {pwOpen ? (
-            <div className="mt-4 space-y-3 border-t border-[var(--border)] pt-4">
-              <div>
-                <label htmlFor="account-current-pw" className="text-sm font-semibold">
-                  {t("Contraseña actual")}
-                </label>
-                <input
-                  id="account-current-pw"
-                  {...FIELDS.changeAccountPassword.currentPassword}
-                  type="password"
-                  value={currentPw}
-                  onChange={(event) => setCurrentPw(event.target.value)}
-                  autoComplete="current-password"
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label htmlFor="account-new-pw" className="text-sm font-semibold">
-                  {t("Contraseña nueva")}
-                </label>
-                <input
-                  id="account-new-pw"
-                  {...FIELDS.changeAccountPassword.newPassword}
-                  type="password"
-                  value={newPw}
-                  onChange={(event) => setNewPw(event.target.value)}
-                  autoComplete="new-password"
-                  className={inputClass}
-                />
-              </div>
-              <button
-                type="button"
-                disabled={changePw.isPending || !currentPw || !newPw}
-                onClick={() => changePw.mutate()}
-                className={primaryClass}
-              >
-                {t("Cambiar contraseña")}
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setPwOpen(true)}
-              className="mt-3 min-h-11 w-full rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold"
-            >
-              {t("Cambiar contraseña")}
-            </button>
-          )}
           <button
             type="button"
             disabled={logout.isPending}
             onClick={() => logout.mutate()}
-            className="mt-2 min-h-11 w-full rounded-full px-4 font-semibold text-[#b02a12]"
+            className="min-h-11 w-full rounded-full border border-[var(--border)] px-4 font-semibold disabled:opacity-50"
           >
             {t("Cerrar sesión")}
           </button>
         </div>
-      ) : mode === "verify" ? (
-        <div className="mt-3 rounded-2xl border border-[var(--border)] px-4 py-4">
-          <h4 className="font-bold">{t("Verifica tu cuenta")}</h4>
-          <p className="mt-1 text-sm text-[var(--dim)]">
-            {phoneHint
-              ? t(
-                  "Te mandamos un código de 6 dígitos por SMS al teléfono que termina en {hint}.",
-                  { hint: phoneHint },
-                )
-              : t("Escribe el código de 6 dígitos que te mandamos por SMS.")}
-          </p>
-          <div className="mt-3">
-            <label htmlFor="account-code" className="text-sm font-semibold">
-              {t("Código de verificación")}
-            </label>
-            <input
-              id="account-code"
-              {...FIELDS.verifyAccount.code}
-              value={code}
-              onChange={(event) =>
-                setCode(event.target.value.replace(/[^0-9]/g, ""))
-              }
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              className={inputClass + " text-center text-2xl font-bold tracking-[0.4em]"}
-            />
-          </div>
-          <button
-            type="button"
-            disabled={busy || code.length !== 6}
-            onClick={() => verify.mutate()}
-            className={primaryClass + " mt-3"}
-          >
-            {verify.isPending ? t("Enviando…") : t("Verificar")}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => resend.mutate()}
-            className="mt-2 min-h-11 w-full rounded-full px-4 font-semibold"
-          >
-            {t("Reenviar código")}
-          </button>
-        </div>
-      ) : mode === "reset" ? (
-        <div className="mt-3 rounded-2xl border border-[var(--border)] px-4 py-4">
-          <h4 className="font-bold">{t("Restablecer contraseña")}</h4>
-          <p className="mt-1 text-sm text-[var(--dim)]">
-            {t("Te mandamos un código por SMS para restablecerla.")}
-          </p>
-          <div className="mt-3 space-y-3">
-            <div>
-              <label htmlFor="account-reset-code" className="text-sm font-semibold">
-                {t("Código de verificación")}
-              </label>
-              <input
-                id="account-reset-code"
-                {...FIELDS.resetPasswordWithCode.code}
-                value={code}
-                onChange={(event) =>
-                  setCode(event.target.value.replace(/[^0-9]/g, ""))
-                }
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                className={inputClass + " text-center text-2xl font-bold tracking-[0.4em]"}
-              />
-            </div>
-            <div>
-              <label htmlFor="account-reset-pw" className="text-sm font-semibold">
-                {t("Contraseña nueva")}
-              </label>
-              <input
-                id="account-reset-pw"
-                {...FIELDS.resetPasswordWithCode.newPassword}
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                autoComplete="new-password"
-                className={inputClass}
-              />
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={busy || code.length !== 6 || password.length < 8}
-            onClick={() => resetSubmit.mutate()}
-            className={primaryClass + " mt-3"}
-          >
-            {resetSubmit.isPending
-              ? t("Enviando…")
-              : t("Restablecer contraseña")}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => resetRequest.mutate()}
-            className="mt-2 min-h-11 w-full rounded-full px-4 font-semibold"
-          >
-            {t("Reenviar código")}
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode("login")}
-            className="min-h-11 w-full rounded-full px-4 font-semibold text-[var(--dim)]"
-          >
-            {t("Iniciar sesión")}
-          </button>
-        </div>
       ) : (
-        <div className="mt-3">
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setMode("login")}
-              aria-pressed={mode === "login"}
-              className={
-                "min-h-11 rounded-full px-3 text-sm font-semibold " +
-                (mode === "login"
-                  ? "bg-black text-white"
-                  : "bg-[var(--space-surface-alt)]")
-              }
-            >
-              {t("Iniciar sesión")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode("register")}
-              aria-pressed={mode === "register"}
-              className={
-                "min-h-11 rounded-full px-3 text-sm font-semibold " +
-                (mode === "register"
-                  ? "bg-black text-white"
-                  : "bg-[var(--space-surface-alt)]")
-              }
-            >
-              {t("Crear cuenta")}
-            </button>
-          </div>
-
-          {mode === "login" ? (
-            <div className="mt-4 space-y-3">
-              <div>
-                <label htmlFor="account-login-email" className="text-sm font-semibold">
-                  {t("Correo electrónico")}
-                </label>
-                <input
-                  id="account-login-email"
-                  {...FIELDS.loginAccount.email}
-                  type="email"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  autoComplete="email"
-                  inputMode="email"
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label htmlFor="account-login-pw" className="text-sm font-semibold">
-                  {t("Contraseña")}
-                </label>
-                <input
-                  id="account-login-pw"
-                  {...FIELDS.loginAccount.password}
-                  type="password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  autoComplete="current-password"
-                  className={inputClass}
-                />
-              </div>
-              <button
-                type="button"
-                disabled={busy || !email || !password}
-                onClick={() => login.mutate()}
-                className={primaryClass}
-              >
-                {login.isPending ? t("Enviando…") : t("Iniciar sesión")}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  if (email.trim()) {
-                    resetRequest.mutate();
-                  } else {
-                    setMode("reset");
-                    setNotice("");
-                    setError("");
-                  }
-                }}
-                className="min-h-11 w-full rounded-full px-4 font-semibold text-[var(--dim)]"
-              >
-                {t("¿Olvidaste tu contraseña?")}
-              </button>
-            </div>
-          ) : (
-            <div className="mt-4 space-y-3">
-              <div>
-                <label htmlFor="account-reg-name" className="text-sm font-semibold">
-                  {t("Nombre completo")}
-                </label>
-                <input
-                  id="account-reg-name"
-                  {...FIELDS.registerAccount.name}
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  autoComplete="name"
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label htmlFor="account-reg-email" className="text-sm font-semibold">
-                  {t("Correo electrónico")}
-                </label>
-                <input
-                  id="account-reg-email"
-                  {...FIELDS.registerAccount.email}
-                  type="email"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  autoComplete="email"
-                  inputMode="email"
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label htmlFor="account-reg-phone" className="text-sm font-semibold">
-                  {t("Teléfono")}
-                </label>
-                <input
-                  id="account-reg-phone"
-                  {...FIELDS.registerAccount.phone}
-                  value={phone}
-                  onChange={(event) => setPhone(event.target.value)}
-                  autoComplete="tel"
-                  inputMode="tel"
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label htmlFor="account-reg-pw" className="text-sm font-semibold">
-                  {t("Contraseña")}
-                </label>
-                <input
-                  id="account-reg-pw"
-                  {...FIELDS.registerAccount.password}
-                  type="password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  autoComplete="new-password"
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label htmlFor="account-reg-pw2" className="text-sm font-semibold">
-                  {t("Confirmar contraseña")}
-                </label>
-                <input
-                  id="account-reg-pw2"
-                  {...FIELDS.registerAccount.password}
-                  type="password"
-                  value={confirm}
-                  onChange={(event) => setConfirm(event.target.value)}
-                  autoComplete="new-password"
-                  className={inputClass}
-                />
-              </div>
-              <label className="flex min-h-12 cursor-pointer items-start gap-3 text-sm">
-                <input
-                  type="checkbox"
-                  checked={acceptTerms}
-                  onChange={(event) => setAcceptTerms(event.target.checked)}
-                  className="mt-0.5 h-5 w-5 shrink-0 accent-black"
-                />
-                <span>{t("Acepto los Términos y condiciones y la Política de privacidad.")}</span>
-              </label>
-              <label className="flex min-h-12 cursor-pointer items-start gap-3 text-sm">
-                <input
-                  type="checkbox"
-                  checked={marketing}
-                  onChange={(event) => setMarketing(event.target.checked)}
-                  className="mt-0.5 h-5 w-5 shrink-0 accent-black"
-                />
-                <span>{t("Quiero recibir promociones y recordatorios por SMS y correo.")}</span>
-              </label>
-              <button
-                type="button"
-                disabled={busy || !name || !email || !phone || !password}
-                onClick={submitRegister}
-                className={primaryClass}
-              >
-                {register.isPending ? t("Enviando…") : t("Crear cuenta")}
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={() => setLegalOpen(true)}
-            className="mt-3 min-h-11 w-full rounded-full px-4 text-sm font-semibold text-[var(--dim)] underline"
-          >
-            {t("Ver los términos y la política de privacidad")}
-          </button>
+        <div className="mt-4">
+          <EmailLoginForm
+            profileKey={profileKey}
+            onAdoptProfileKey={onAdoptProfileKey}
+            onAuthenticated={(newToken, _account, isNewAccount) => {
+              onTokenChange(newToken);
+              setError("");
+              setNotice(
+                isNewAccount
+                  ? t("¡Cuenta creada! Ya entraste.")
+                  : t("¡Ya entraste!"),
+              );
+            }}
+          />
         </div>
       )}
+    </section>
+  );
+}
 
-      {legalOpen ? <LegalSheet onClose={() => setLegalOpen(false)} /> : null}
+// Enlace privado de un pedido: la clave del pedido ES el acceso, así
+// que el cliente puede guardarlo o compartirlo desde cualquier
+// teléfono sin cuenta.
+function OrderPrivateLinkCard({ orderKey }: { orderKey: string }) {
+  const { t } = useLang();
+  const [copied, setCopied] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (!orderKey) return null;
+  const link = `${window.location.origin}${window.location.pathname}?pedido=${orderKey}`;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    }
+  };
+  return (
+    <section className="mt-6 rounded-2xl bg-[var(--space-surface)] px-5 py-5">
+      <h4 className="font-bold">{t("Guarda tu enlace privado")}</h4>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t(
+          "Con este enlace consultas tu pedido desde cualquier teléfono. Guárdalo o compártelo solo con quien tú quieras.",
+        )}
+      </p>
+      <p className="mt-2 break-all rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-xs">
+        {link}
+      </p>
+      <button
+        type="button"
+        onClick={() => void copy()}
+        className="mt-3 min-h-11 w-full rounded-full bg-black px-4 font-semibold text-white"
+      >
+        {copied ? t("¡Enlace copiado!") : t("Copiar mi enlace privado")}
+      </button>
+      {failed ? (
+        <p
+          role="alert"
+          className="mt-2 text-sm font-semibold text-[#b02a12]"
+        >
+          {t("No se pudo copiar. Mantén presionado el enlace para copiarlo.")}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+// Oferta «crea tu cuenta» tras comprar como invitado: el código va al
+// correo que escribió (o al que escriba ahora) y, al verificarlo, la
+// cuenta nace con el nombre, el teléfono y la dirección del pedido y
+// el pedido queda ligado a su historial.
+function GuestAccountOffer({
+  order,
+  orderKey,
+  profileKey,
+  onAdoptProfileKey,
+  guestEmail,
+  onAccountSession,
+}: {
+  order: { name: string; phone: string };
+  orderKey: string;
+  profileKey: string;
+  onAdoptProfileKey: (key: string) => void;
+  guestEmail: string;
+  onAccountSession: (token: string | null) => void;
+}) {
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [done, setDone] = useState(false);
+  const [linkError, setLinkError] = useState("");
+
+  if (done) {
+    return (
+      <section className="mt-6 rounded-2xl bg-[#e6f7ee] px-5 py-5">
+        <p className="font-semibold text-[#0a6b38]">
+          {t("¡Listo! Tu pedido ya está en tu historial.")}
+        </p>
+      </section>
+    );
+  }
+  return (
+    <section className="mt-6 rounded-2xl bg-[var(--space-surface)] px-5 py-5">
+      <h4 className="font-bold">{t("Crea tu cuenta y guarda tus datos")}</h4>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t(
+          "Este pedido queda en tu historial y tus próximos pedidos se llenan solos: nombre, teléfono y dirección ya están escritos.",
+        )}
+      </p>
+      <div className="mt-3">
+        <EmailLoginForm
+          profileKey={profileKey}
+          onAdoptProfileKey={onAdoptProfileKey}
+          prefillName={order.name}
+          prefillPhone={order.phone}
+          initialEmail={guestEmail || undefined}
+          onAuthenticated={(token) => {
+            onAccountSession(token);
+            void api
+              .linkGuestOrder({ token, orderKey })
+              .then(() => {
+                setDone(true);
+                void queryClient.invalidateQueries({
+                  queryKey: ["account-orders"],
+                });
+                void queryClient.invalidateQueries({
+                  queryKey: ["my-orders"],
+                });
+              })
+              .catch((err: unknown) => {
+                setLinkError(
+                  err instanceof Error
+                    ? terr(err.message)
+                    : t("No encontramos ese pedido."),
+                );
+              });
+          }}
+        />
+      </div>
+      {linkError ? (
+        <p
+          role="alert"
+          className="mt-2 text-sm font-semibold text-[#b02a12]"
+        >
+          {linkError}
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -4171,9 +4153,13 @@ function ProfileView({
   savedAddresses,
   onManageAddresses,
   onAdoptProfileKey,
+  accountToken,
+  onAccountTokenChange,
 }: {
   profileKey: string;
   onAdoptProfileKey: (key: string) => void;
+  accountToken: string | null;
+  onAccountTokenChange: (token: string | null) => void;
   wallet: WalletData | null;
   walletLoading: boolean;
   favorites: { item: MenuItemData; index: number }[];
@@ -4385,6 +4371,8 @@ function ProfileView({
       <AccountPanel
         profileKey={profileKey}
         onAdoptProfileKey={onAdoptProfileKey}
+        token={accountToken}
+        onTokenChange={onAccountTokenChange}
       />
 
       {/* Tus datos: nombre, teléfono y correo que llenan sus pedidos. */}
@@ -4873,6 +4861,14 @@ function CartPanel({
   onRemovePromo,
   onClose,
   onSubmit,
+  profileKey,
+  onAdoptProfileKey,
+  accountToken,
+  onAccountSession,
+  guestEmail,
+  setGuestEmail,
+  fieldErrors,
+  clearFieldError,
 }: {
   cart: LineInput[];
   setCart: (cart: LineInput[]) => void;
@@ -4937,6 +4933,17 @@ function CartPanel({
   onRemovePromo: () => void;
   onClose: () => void;
   onSubmit: () => void;
+  // Entrada con código por correo a mitad del pago: la sesión vive
+  // en la App; entrar aquí NO reinicia el carrito ni los datos.
+  profileKey: string;
+  onAdoptProfileKey: (key: string) => void;
+  accountToken: string | null;
+  onAccountSession: (token: string | null) => void;
+  // Correo opcional del invitado y errores junto a cada campo.
+  guestEmail: string;
+  setGuestEmail: (value: string) => void;
+  fieldErrors: { name?: string; phone?: string; address?: string };
+  clearFieldError: (field: "name" | "phone" | "address") => void;
 }) {
   const { t, lang, tx, terr } = useLang();
   // Horas programadas de hoy según el horario de la sucursal (las
@@ -4967,6 +4974,18 @@ function CartPanel({
   // cotización vigente el total no lo incluye y el envío no se puede
   // completar; al enviar, el servidor recalcula el costo.
   const isDelivery = fulfillment === "entrega";
+  // Cuenta del cliente en este pago: la misma consulta del Perfil
+  // (caché compartida). «Invitado» es la opción por defecto; entrar
+  // con la cuenta no toca ningún dato ya escrito en el formulario.
+  const checkoutAccountQuery = useQuery({
+    queryKey: ["my-account", accountToken],
+    queryFn: () => api.getMyAccount({ token: accountToken ?? "" }),
+    enabled: accountToken != null,
+  });
+  const checkoutAccount = checkoutAccountQuery.data?.account ?? null;
+  const [continueMode, setContinueMode] = useState<"guest" | "login">(
+    "guest",
+  );
   // Entrega exprés: solo si la cotización la ofrece y la entrega es
   // «Lo antes posible» (con hora programada solo hay básico). Si el
   // modo quedó en exprés y ya no aplica — cambió la hora o la
@@ -5231,7 +5250,10 @@ function CartPanel({
                         aria-label={t("Dirección de entrega")}
                         {...FIELDS.createOrder.deliveryAddress}
                         value={deliveryAddress}
-                        onChange={(event) => setDeliveryAddress(event.target.value)}
+                        onChange={(event) => {
+                          setDeliveryAddress(event.target.value);
+                          clearFieldError("address");
+                        }}
                         onFocus={() => {
                           if (addressSuggestions.length > 0) {
                             setSuggestionsOpen(true);
@@ -5253,6 +5275,14 @@ function CartPanel({
                         placeholder="Ej. 3675 rue Masson"
                         className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
                       />
+                      {fieldErrors.address ? (
+                        <p
+                          role="alert"
+                          className="mt-1 text-sm font-semibold text-[#b02a12]"
+                        >
+                          {fieldErrors.address}
+                        </p>
+                      ) : null}
                       <p className="mt-1 text-sm text-[var(--dim)]">
                         {t("Empieza a escribir y toca tu dirección en la lista: el código postal se llena solo.")}
                       </p>
@@ -5777,7 +5807,32 @@ function CartPanel({
               </div>
 
               <div className="mt-6 border-t border-[var(--border)] pt-4">
-                <ReceiptBreakdown
+                <h3 className="text-base font-bold">
+                  {t("Resumen de tu pedido")}
+                </h3>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  {isDelivery
+                    ? t("Entrega en {address}", {
+                        address:
+                          deliveryAddress.trim() +
+                          (deliveryUnit.trim()
+                            ? ` · ${deliveryUnit.trim()}`
+                            : ""),
+                      })
+                    : t("Recogida en {branch}", { branch })}
+                  {" · "}
+                  {scheduled
+                    ? t("Hoy a las {time}", { time: pickupTime })
+                    : isDelivery &&
+                        deliveryMode === "expres" &&
+                        expressQuote?.etaMinutes != null
+                      ? t("Llega en ~{min} min", {
+                          min: expressQuote.etaMinutes,
+                        })
+                      : t("Lo antes posible")}
+                </p>
+                <div className="mt-3">
+                  <ReceiptBreakdown
                   subtotal={totals.subtotal}
                   discount={totals.discount}
                   couponCode={appliedPromo?.code ?? null}
@@ -5797,6 +5852,7 @@ function CartPanel({
                   tipPercent={tipPercent}
                   total={totals.total}
                 />
+                </div>
               </div>
 
               <div className="mt-6 space-y-4">
@@ -5809,11 +5865,22 @@ function CartPanel({
                     aria-label={isDelivery ? t("Nombre") : t("Nombre para recoger")}
                     {...FIELDS.createOrder.name}
                     value={name}
-                    onChange={(event) => setName(event.target.value)}
+                    onChange={(event) => {
+                      setName(event.target.value);
+                      clearFieldError("name");
+                    }}
                     autoComplete="name"
                     placeholder={t("Tu nombre")}
                     className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
                   />
+                  {fieldErrors.name ? (
+                    <p
+                      role="alert"
+                      className="mt-1 text-sm font-semibold text-[#b02a12]"
+                    >
+                      {fieldErrors.name}
+                    </p>
+                  ) : null}
                 </div>
                 <div>
                   <label htmlFor="pickup-phone" className="text-sm font-semibold">
@@ -5825,12 +5892,48 @@ function CartPanel({
                     {...FIELDS.createOrder.phone}
                     type="tel"
                     value={phone}
-                    onChange={(event) => setPhone(event.target.value)}
+                    onChange={(event) => {
+                      setPhone(event.target.value);
+                      clearFieldError("phone");
+                    }}
                     autoComplete="tel"
                     placeholder="514 555 1234"
                     className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
                   />
+                  {fieldErrors.phone ? (
+                    <p
+                      role="alert"
+                      className="mt-1 text-sm font-semibold text-[#b02a12]"
+                    >
+                      {fieldErrors.phone}
+                    </p>
+                  ) : null}
                 </div>
+                {!checkoutAccount ? (
+                  <div>
+                    <label
+                      htmlFor="checkout-email"
+                      className="text-sm font-semibold"
+                    >
+                      {t("Correo (opcional)")}
+                    </label>
+                    <input
+                      id="checkout-email"
+                      type="email"
+                      autoComplete="email"
+                      inputMode="email"
+                      value={guestEmail}
+                      onChange={(event) => setGuestEmail(event.target.value)}
+                      placeholder="tucorreo@ejemplo.com"
+                      className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                    />
+                    <p className="mt-1 text-xs text-[var(--dim)]">
+                      {t(
+                        "Para enviarte el enlace de tu pedido y guardar tus datos",
+                      )}
+                    </p>
+                  </div>
+                ) : null}
               </div>
 
               <fieldset className="mt-7">
@@ -5910,6 +6013,85 @@ function CartPanel({
                     ) : null}
                   </div>
                 </div>
+              </fieldset>
+
+              <fieldset className="mt-7">
+                <legend className="text-base font-bold">
+                  {t("¿Cómo quieres continuar?")}
+                </legend>
+                {checkoutAccount ? (
+                  <p className="mt-2 rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
+                    {t("Entraste como {name}", {
+                      name: checkoutAccount.name || checkoutAccount.email,
+                    })}
+                    <span className="block font-normal">
+                      {checkoutAccount.email}
+                    </span>
+                  </p>
+                ) : (
+                  <>
+                    <div className="mt-2 divide-y divide-[var(--border)]">
+                      <label className="flex min-h-12 cursor-pointer items-center gap-3 py-3">
+                        <input
+                          type="radio"
+                          name="continuar"
+                          checked={continueMode === "guest"}
+                          onChange={() => setContinueMode("guest")}
+                          className="h-5 w-5 shrink-0 accent-black"
+                        />
+                        <span className="text-sm">
+                          <b className="text-base">
+                            {t("Continuar como invitado")}
+                          </b>
+                          <span className="block text-[var(--dim)]">
+                            {t(
+                              "Sin cuenta: solo escribe tu nombre y tu teléfono en este pedido.",
+                            )}
+                          </span>
+                        </span>
+                      </label>
+                      <label className="flex min-h-12 cursor-pointer items-center gap-3 py-3">
+                        <input
+                          type="radio"
+                          name="continuar"
+                          checked={continueMode === "login"}
+                          onChange={() => setContinueMode("login")}
+                          className="h-5 w-5 shrink-0 accent-black"
+                        />
+                        <span className="text-sm">
+                          <b className="text-base">{t("Iniciar sesión")}</b>
+                          <span className="block text-[var(--dim)]">
+                            {t(
+                              "Con tu cuenta tus datos se llenan solos y tus pedidos quedan en tu historial.",
+                            )}
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                    {continueMode === "login" ? (
+                      <div className="mt-3 rounded-2xl border border-[var(--border)] px-4 py-4">
+                        <EmailLoginForm
+                          profileKey={profileKey}
+                          onAdoptProfileKey={onAdoptProfileKey}
+                          prefillName={name}
+                          prefillPhone={phone}
+                          onAuthenticated={(newToken, account) => {
+                            onAccountSession(newToken);
+                            // Los datos de la cuenta llenan SOLO los
+                            // huecos: lo que el cliente ya escribió en
+                            // este pedido manda.
+                            if (!name.trim() && account.name) {
+                              setName(account.name);
+                            }
+                            if (!phone.trim() && account.phone) {
+                              setPhone(account.phone);
+                            }
+                          }}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                )}
               </fieldset>
 
               <fieldset className="mt-7">
@@ -18033,6 +18215,25 @@ export function App() {
         setView("perfil");
         void queryClient.invalidateQueries({ queryKey: ["wallet"] });
       }
+      // Enlace privado de un pedido (?pedido=clave): la clave ES el
+      // acceso — se suma al historial del dispositivo y la app abre
+      // en el seguimiento de ese pedido.
+      const sharedKey = params.get("pedido");
+      if (sharedKey && sharedKey.length >= 8) {
+        setOrderKeys((current) => {
+          if (current.includes(sharedKey)) return current;
+          const next = [sharedKey, ...current].slice(0, MAX_DEVICE_ORDERS);
+          persistOrderKeys(next);
+          return next;
+        });
+        setTrackingKey(sharedKey);
+        try {
+          window.localStorage.setItem("mariachi.tracking", sharedKey);
+        } catch {
+          // Sin almacenamiento: el seguimiento igual se abre.
+        }
+        setView("pedido");
+      }
     } catch {
       // Sin URL legible: la app abre en Inicio, como siempre.
     }
@@ -18342,6 +18543,44 @@ export function App() {
     persistProfileKey(key);
     setProfileKeyState(key);
   };
+  // Sesión de la cuenta (token de 90 días): vive en la App para que
+  // el Perfil, el pago y la oferta tras comprar compartan la misma
+  // entrada. Entrar a mitad de un pedido NO toca el carrito ni los
+  // datos escritos: solo cambia este token y la clave de perfil.
+  const [accountToken, setAccountToken] = useState<string | null>(() =>
+    loadAccountToken(),
+  );
+  const changeAccountToken = (next: string | null) => {
+    saveAccountToken(next);
+    setAccountToken(next);
+  };
+  // Correo opcional del invitado al pagar: guarda el enlace de su
+  // pedido y sirve para crear su cuenta después de comprar.
+  const [guestEmail, setGuestEmail] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("mariachi.guestEmail") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("mariachi.guestEmail", guestEmail);
+    } catch {
+      // Sin almacenamiento no pasa nada: el correo es opcional.
+    }
+  }, [guestEmail]);
+  // Errores junto a cada campo del pago (además del aviso general).
+  const [cartFieldErrors, setCartFieldErrors] = useState<{
+    name?: string;
+    phone?: string;
+    address?: string;
+  }>({});
+  const clearCartFieldError = (field: "name" | "phone" | "address") => {
+    setCartFieldErrors((current) =>
+      current[field] ? { ...current, [field]: undefined } : current,
+    );
+  };
   const wallet = useQuery({
     queryKey: ["wallet", profileKey],
     queryFn: () => api.getWallet({ profileKey }),
@@ -18381,12 +18620,23 @@ export function App() {
   // Guarda los datos del perfil tras cada pedido (sin bloquear nada):
   // así el nombre y el teléfono con los que pide quedan registrados
   // para la próxima, como pidió el dueño.
-  const saveProfileSilently = (contact: { name: string; phone: string }) => {
+  const saveProfileSilently = (contact: {
+    name: string;
+    phone: string;
+    // Correo opcional del invitado: se guarda SOLO sin sesión (con
+    // sesión, el correo de la fila ES el de la cuenta y no se toca).
+    email?: string;
+  }) => {
     if (!contact.name || !contact.phone) return;
+    const email =
+      accountToken == null && contact.email?.trim()
+        ? contact.email.trim()
+        : undefined;
     if (
       wallet.data &&
       wallet.data.name === contact.name &&
-      wallet.data.phone === contact.phone
+      wallet.data.phone === contact.phone &&
+      (email == null || wallet.data.email === email)
     ) {
       return;
     }
@@ -18395,6 +18645,7 @@ export function App() {
         profileKey,
         name: contact.name,
         phone: contact.phone,
+        email,
       })
       .then(() => {
         void queryClient.invalidateQueries({ queryKey: ["wallet"] });
@@ -18934,6 +19185,25 @@ export function App() {
     enabled: orderKeys.length > 0,
     refetchInterval: 15000,
   });
+  // Pedidos ligados a la CUENTA (customerId): al entrar, sus claves
+  // se suman a las del dispositivo para que el historial la siga a
+  // cualquier teléfono — incluido un pedido de invitado convertido.
+  const accountOrders = useQuery({
+    queryKey: ["account-orders", accountToken],
+    queryFn: () => api.getAccountOrders({ token: accountToken ?? "" }),
+    enabled: accountToken != null,
+  });
+  useEffect(() => {
+    const keys = accountOrders.data?.keys ?? [];
+    if (keys.length === 0) return;
+    setOrderKeys((current) => {
+      const missing = keys.filter((key) => !current.includes(key));
+      if (missing.length === 0) return current;
+      const next = [...current, ...missing].slice(0, MAX_DEVICE_ORDERS);
+      persistOrderKeys(next);
+      return next;
+    });
+  }, [accountOrders.data]);
   const myOrdersList = useMemo(
     () => myOrders.data?.orders ?? [],
     [myOrders.data],
@@ -19233,6 +19503,7 @@ export function App() {
       saveProfileSilently({
         name: variables.name,
         phone: variables.phone,
+        email: guestEmail,
       });
       setTrackingKey(variables.key);
       localStorage.setItem("mariachi.tracking", variables.key);
@@ -19287,6 +19558,7 @@ export function App() {
       saveProfileSilently({
         name: variables.name,
         phone: variables.phone,
+        email: guestEmail,
       });
       setTrackingKey(variables.key);
       localStorage.setItem("mariachi.tracking", variables.key);
@@ -19345,6 +19617,7 @@ export function App() {
       saveProfileSilently({
         name: variables.name,
         phone: variables.phone,
+        email: guestEmail,
       });
       setTrackingKey(variables.key);
       localStorage.setItem("mariachi.tracking", variables.key);
@@ -19477,10 +19750,25 @@ export function App() {
     const cleanName = name.trim();
     const digits = phone.replace(/[^0-9]/g, "");
     if (!cleanName || !/^\d{10,11}$/.test(digits)) {
+      // Error junto a cada campo que falta, además del aviso general.
+      setCartFieldErrors({
+        name: !cleanName ? t("Escribe tu nombre.") : undefined,
+        phone: !/^\d{10,11}$/.test(digits)
+          ? t("Escribe un teléfono de 10 u 11 dígitos.")
+          : undefined,
+      });
       setCartMessage(t("Escribe un nombre y un teléfono de 10 u 11 dígitos."));
       return;
     }
     if (isDelivery && !activeQuote) {
+      if (!deliveryAddress.trim() || !deliveryPostal.trim()) {
+        setCartFieldErrors((current) => ({
+          ...current,
+          address: t(
+            "Escribe tu dirección de entrega y tu código postal: el costo de envío se calcula solo.",
+          ),
+        }));
+      }
       setCartMessage(
         currentQuoteError ??
           (quoteBusy
@@ -20994,6 +21282,17 @@ export function App() {
                   order={trackedOrder}
                   isDelivery={trackedIsDelivery}
                 />
+                <OrderPrivateLinkCard orderKey={trackingKey ?? ""} />
+                {!accountToken ? (
+                  <GuestAccountOffer
+                    order={trackedOrder}
+                    orderKey={trackingKey ?? ""}
+                    profileKey={profileKey}
+                    onAdoptProfileKey={adoptProfileKey}
+                    guestEmail={guestEmail}
+                    onAccountSession={changeAccountToken}
+                  />
+                ) : null}
               </section>
             ) : null}
 
@@ -21417,6 +21716,8 @@ export function App() {
         {view === "perfil" ? (
           <ProfileView
             profileKey={profileKey}
+            accountToken={accountToken}
+            onAccountTokenChange={changeAccountToken}
             wallet={wallet.data ?? null}
             walletLoading={wallet.isPending}
             favorites={myFavorites}
@@ -21612,6 +21913,14 @@ export function App() {
           onRemovePromo={() => setAppliedPromo(null)}
           onClose={() => setCartOpen(false)}
           onSubmit={submitOrder}
+          profileKey={profileKey}
+          onAdoptProfileKey={adoptProfileKey}
+          accountToken={accountToken}
+          onAccountSession={changeAccountToken}
+          guestEmail={guestEmail}
+          setGuestEmail={setGuestEmail}
+          fieldErrors={cartFieldErrors}
+          clearFieldError={clearCartFieldError}
         />
       ) : null}
       {checkoutLink ? (
