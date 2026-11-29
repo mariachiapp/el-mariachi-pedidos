@@ -15,6 +15,7 @@ import {
   quoteUberDelivery,
   uberConfigFromEnv,
 } from "./uber";
+import { brevoConfigFromEnv, sendLoginCodeEmail } from "./email";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or } from "drizzle-orm";
 import * as schema from "./schema";
 import {
@@ -4043,6 +4044,62 @@ async function findCustomerBySession(
   return row;
 }
 
+// ---------- Entrada con código por correo (sin contraseña) ----------
+//
+// El cliente escribe su correo y recibe un código de 6 dígitos por
+// correo (Brevo; ver server/src/email.ts). La misma entrada reconoce
+// a un cliente existente o crea su cuenta al verificar: la cuenta se
+// busca POR CORREO y las cuentas de antes (correo + contraseña,
+// verificadas por SMS) siguen entrando igual — su renglón, su
+// historial y su billetera no cambian; solo cambia cómo entran.
+const EMAIL_CODE_MINUTES = 10;
+const EMAIL_CODE_MAX_ATTEMPTS = 5;
+const EMAIL_RESEND_COOLDOWN_MS = 60_000;
+const EMAIL_MAX_SENDS_PER_HOUR = 5;
+
+type EmailLoginCodeRow = typeof schema.emailLoginCodes.$inferSelect;
+
+// La cuenta a la que entra un correo: primero la cuenta registrada
+// de siempre (con contraseña), luego una cuenta creada con código
+// por correo (verificada y sin contraseña). Las filas de dispositivo
+// que solo guardaron el correo como dato de contacto NO son cuentas.
+async function findEmailLoginAccount(
+  ctx: Ctx,
+  email: string,
+): Promise<CustomerRow | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.customers)
+    .where(eq(schema.customers.email, email))
+    .limit(10);
+  return (
+    rows.find((row) => row.passwordHash != null) ??
+    rows.find((row) => row.passwordHash == null && row.emailVerified === 1) ??
+    null
+  );
+}
+
+// El código vigente de un correo: el más reciente sin usar.
+async function latestEmailLoginCode(
+  ctx: Ctx,
+  email: string,
+): Promise<EmailLoginCodeRow | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.emailLoginCodes)
+    .where(
+      and(
+        eq(schema.emailLoginCodes.email, email),
+        isNull(schema.emailLoginCodes.usedAt),
+      ),
+    )
+    .orderBy(desc(schema.emailLoginCodes.id))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
 // Qué vistas piden usuario y contraseña según las cuentas del
 // personal que el dueño ya creó: un área pide su cuenta cuando
 // existe un usuario activo de ese rol o un admin (el admin entra a
@@ -4195,9 +4252,11 @@ async function broadcastAudience(
     .orderBy(asc(schema.customers.id));
   const eligible = rows.filter(
     (row) =>
-      row.passwordHash != null &&
-      row.marketingConsent === 1 &&
-      smsToE164(row.phone) != null,
+      // Cuenta verificada = correo verificado (la consulta ya lo
+      // exige) O teléfono verificado con contraseña de antes: las
+      // cuentas nuevas entran con código por correo y NO tienen
+      // contraseña, así que ya no se les pide una.
+      row.marketingConsent === 1 && smsToE164(row.phone) != null,
   );
   if (segment === "todos") return eligible;
   const ids = eligible.map((row) => row.id);
@@ -8729,6 +8788,316 @@ export const Actions = {
     },
   }),
 
+  requestEmailLoginCode: defineAction({
+    description:
+      "Pide el código de 6 dígitos para entrar o crear cuenta con el correo: lo manda por correo con Brevo y guarda solo su hash (vence en 10 minutos, un solo uso). La respuesta es la misma tenga o no cuenta ese correo. Límites: 60 segundos entre envíos y máximo 5 por hora. Sin la clave de Brevo en el servidor, falla con un error claro de configuración y nada más se afecta.",
+    request: z.object({
+      email: z
+        .string()
+        .trim()
+        .max(160)
+        .email("Escribe un correo válido."),
+      lang: z.enum(["es", "fr", "en"]).default("es"),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    privileged: [privileged.authRandomCode, privileged.authHashValue],
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const config = brevoConfigFromEnv();
+      if (!config) {
+        throw new Error(
+          "El inicio de sesión por correo todavía no está configurado: falta conectar el servicio de correo (Brevo) en el servidor. Puedes seguir pidiendo como invitado.",
+        );
+      }
+      const email = normalizeEmail(args.email);
+      const db = ctx.db<typeof schema>();
+      const now = Date.now();
+      const recent = await db
+        .select()
+        .from(schema.emailLoginCodes)
+        .where(
+          and(
+            eq(schema.emailLoginCodes.email, email),
+            gte(
+              schema.emailLoginCodes.createdAt,
+              new Date(now - 60 * 60 * 1000),
+            ),
+          ),
+        )
+        .orderBy(desc(schema.emailLoginCodes.id));
+      const last = recent[0];
+      if (last) {
+        const waited = now - last.createdAt.getTime();
+        if (waited < EMAIL_RESEND_COOLDOWN_MS) {
+          const seconds = Math.ceil(
+            (EMAIL_RESEND_COOLDOWN_MS - waited) / 1000,
+          );
+          throw new Error(
+            `Espera ${seconds} segundos para pedir otro código.`,
+          );
+        }
+      }
+      if (recent.length >= EMAIL_MAX_SENDS_PER_HOUR) {
+        throw new Error(
+          "Ya pediste varios códigos a este correo. Espera una hora e inténtalo de nuevo.",
+        );
+      }
+      const { code } = await ctx.executePrivileged(
+        privileged.authRandomCode,
+        {},
+      );
+      const codeHash = await hashValue(ctx, code);
+      // Los códigos anteriores de este correo dejan de servir.
+      await db
+        .update(schema.emailLoginCodes)
+        .set({ usedAt: new Date(now) })
+        .where(
+          and(
+            eq(schema.emailLoginCodes.email, email),
+            isNull(schema.emailLoginCodes.usedAt),
+          ),
+        );
+      await db.insert(schema.emailLoginCodes).values({
+        email,
+        codeHash,
+        expiresAt: new Date(now + EMAIL_CODE_MINUTES * 60_000),
+        attempts: 0,
+        createdAt: new Date(now),
+      });
+      const sent = await sendLoginCodeEmail({
+        config,
+        to: email,
+        code,
+        lang: args.lang,
+      });
+      if (!sent) {
+        throw new Error(
+          "No pudimos enviar el correo con tu código. Revisa tu conexión e inténtalo de nuevo en unos minutos.",
+        );
+      }
+      return { ok: true };
+    },
+  }),
+
+  verifyEmailLoginCode: defineAction({
+    description:
+      "Verifica el código que llegó por correo y abre la sesión (token de 90 días, solo se guarda su hash). Si el correo ya tiene cuenta (incluidas las de correo + contraseña de antes), entra a ESA cuenta; si no, crea la cuenta sobre el perfil de este dispositivo — por eso pide aceptar los términos solo cuando va a crearla — y aprovecha el nombre y el teléfono que el cliente ya escribió en su pedido. El código admite 5 intentos, vence a los 10 minutos y se usa una sola vez.",
+    request: z.object({
+      email: z
+        .string()
+        .trim()
+        .max(160)
+        .email("Escribe un correo válido."),
+      code: z.string().trim().min(6).max(6),
+      profileKey: z.string().min(8).max(80),
+      name: z.string().trim().max(80).optional(),
+      phone: z.string().trim().max(20).optional(),
+      acceptTerms: z.boolean().default(false),
+      marketingConsent: z.boolean().default(false),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      token: z.string(),
+      account: accountViewSchema,
+      isNewAccount: z.boolean(),
+    }),
+    privileged: [
+      privileged.authHashValue,
+      privileged.authRandomToken,
+    ],
+    async handler(
+      ctx,
+      args,
+    ): Promise<{
+      ok: true;
+      token: string;
+      account: AccountView;
+      isNewAccount: boolean;
+    }> {
+      const email = normalizeEmail(args.email);
+      const row = await latestEmailLoginCode(ctx, email);
+      if (!row || row.usedAt) {
+        throw new Error(
+          "Ese código no es correcto o ya venció. Pide uno nuevo e inténtalo de nuevo.",
+        );
+      }
+      if (row.expiresAt.getTime() < Date.now()) {
+        throw new Error(
+          "Ese código ya venció. Pide uno nuevo e inténtalo de nuevo.",
+        );
+      }
+      if (row.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+        throw new Error(
+          "Ese código ya tuvo demasiados intentos. Pide uno nuevo e inténtalo de nuevo.",
+        );
+      }
+      const codeHash = await hashValue(ctx, args.code.trim());
+      if (codeHash !== row.codeHash) {
+        const db = ctx.db<typeof schema>();
+        await db
+          .update(schema.emailLoginCodes)
+          .set({ attempts: row.attempts + 1 })
+          .where(eq(schema.emailLoginCodes.id, row.id));
+        throw new Error(
+          "Ese código no es correcto o ya venció. Pide uno nuevo e inténtalo de nuevo.",
+        );
+      }
+      // El código es válido. Antes de consumirlo se resuelve la
+      // cuenta: si hay que CREARLA y el cliente no aceptó los
+      // términos, el código queda vivo para que lo intente de nuevo
+      // ya con la aceptación.
+      const existing = await findEmailLoginAccount(ctx, email);
+      const db = ctx.db<typeof schema>();
+      let account: CustomerRow;
+      let isNewAccount = false;
+      if (existing) {
+        account = existing;
+      } else {
+        if (!args.acceptTerms) {
+          throw new Error(
+            "Para crear tu cuenta acepta los Términos y la Política de privacidad.",
+          );
+        }
+        const deviceRow = await ensureCustomerRow(ctx, args.profileKey);
+        // El perfil de este dispositivo se puede volver la cuenta
+        // nueva solo si todavía no es otra cuenta (sin contraseña,
+        // sin verificar y sin otro correo de cuenta).
+        const deviceIsFree =
+          deviceRow.passwordHash == null &&
+          deviceRow.emailVerified !== 1 &&
+          (deviceRow.email == null || deviceRow.email === email);
+        if (deviceIsFree) {
+          account = deviceRow;
+        } else {
+          const { token: freshKey } = await ctx.executePrivileged(
+            privileged.authRandomToken,
+            {},
+          );
+          const inserted = await db
+            .insert(schema.customers)
+            .values({
+              profileKey: "cuenta-" + freshKey.slice(0, 32),
+              updatedAt: new Date(),
+            })
+            .returning();
+          const created = inserted[0];
+          if (!created) throw new Error("No se pudo crear tu cuenta.");
+          account = created;
+        }
+        isNewAccount = true;
+      }
+      // Código de un solo uso: queda marcado al entrar.
+      await db
+        .update(schema.emailLoginCodes)
+        .set({ usedAt: new Date() })
+        .where(eq(schema.emailLoginCodes.id, row.id));
+      // Los datos que el cliente ya escribió (en su pedido) son el
+      // arranque de la cuenta nueva; en la cuenta de siempre solo
+      // llenan lo que le falte (su nombre y teléfono guardados
+      // mandan: este pedido pudo escribirse para otra persona).
+      const argName = args.name?.trim() ?? "";
+      const phoneDigits = (args.phone ?? "").replace(/[^0-9]/g, "");
+      const argPhone = /^\d{10,11}$/.test(phoneDigits)
+        ? phoneDigits
+        : "";
+      const name = isNewAccount
+        ? argName || account.name
+        : account.name || argName;
+      const phone = isNewAccount
+        ? argPhone || account.phone
+        : account.phone || argPhone;
+      await db
+        .update(schema.customers)
+        .set({
+          email,
+          emailVerified: 1,
+          name,
+          phone,
+          ...(isNewAccount
+            ? {
+                termsAcceptedAt: new Date(),
+                termsVersion: LEGAL_VERSION,
+                marketingConsent: args.marketingConsent ? 1 : 0,
+              }
+            : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.customers.id, account.id));
+      ctx.invalidateQueries();
+      const fresh =
+        (await findCustomerByKey(ctx, account.profileKey)) ?? account;
+      const token = await startCustomerSession(ctx, fresh);
+      return {
+        ok: true,
+        token,
+        account: toAccountView(fresh),
+        isNewAccount,
+      };
+    },
+  }),
+
+  linkGuestOrder: defineAction({
+    description:
+      "Liga a la cuenta del cliente con sesión el pedido que hizo como invitado: guarda su id de cliente en el pedido para que aparezca en su historial de cuenta (la base de datos de clientes del Portal también lo cuenta). Solo liga pedidos que aún no son de ninguna cuenta o que ya son suyos; la clave del pedido es la credencial, como en el seguimiento.",
+    request: z.object({
+      token: z.string().min(1).max(200),
+      orderKey: z.string().min(8).max(80),
+    }),
+    response: z.object({ ok: z.literal(true), linked: z.boolean() }),
+    privileged: [privileged.authHashValue],
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ ok: true; linked: boolean }> {
+      const account = await findCustomerBySession(ctx, args.token);
+      if (!account) {
+        throw new Error("Tu sesión venció. Inicia sesión de nuevo.");
+      }
+      const order = await findOrderByKey(ctx, args.orderKey);
+      if (!order) {
+        throw new Error("No encontramos ese pedido.");
+      }
+      if (order.customerId != null && order.customerId !== account.id) {
+        throw new Error("Ese pedido ya está ligado a otra cuenta.");
+      }
+      if (order.customerId === account.id) {
+        return { ok: true, linked: true };
+      }
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.orders)
+        .set({ customerId: account.id })
+        .where(eq(schema.orders.id, order.id));
+      ctx.invalidateQueries();
+      return { ok: true, linked: true };
+    },
+  }),
+
+  getAccountOrders: defineAction({
+    description:
+      "Devuelve el historial de pedidos DE LA CUENTA del cliente con sesión vigente (los pedidos ligados a su id de cliente, incluidos los que hizo como invitado y ligó después), del más nuevo al más viejo, con la clave de cada uno en el mismo orden — la misma forma que getMyOrders, para que el historial siga a la cuenta entre dispositivos.",
+    request: z.object({ token: z.string().min(1).max(200) }),
+    response: z.object({
+      orders: z.array(orderSchema),
+      keys: z.array(z.string()),
+    }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      const account = await findCustomerBySession(ctx, args.token);
+      if (!account) return { orders: [], keys: [] };
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.customerId, account.id))
+        .orderBy(desc(schema.orders.id))
+        .limit(30);
+      return {
+        orders: await toOrdersPublic(ctx, rows),
+        keys: rows.map((row) => row.orderKey),
+      };
+    },
+  }),
+
   // ---------- Accesos del personal (cocina, repartidores, admin) ----------
 
   getStaffAccess: defineAction({
@@ -9035,7 +9404,11 @@ export const Actions = {
         .select()
         .from(schema.customers)
         .orderBy(desc(schema.customers.createdAt));
-      const registered = all.filter((row) => row.passwordHash != null);
+      // «Registrado» = cuenta de verdad: con contraseña (sistema
+      // anterior) o con el correo verificado (código por correo).
+      const registered = all.filter(
+        (row) => row.passwordHash != null || row.emailVerified === 1,
+      );
       const ids = registered.map((row) => row.id);
       const orderStats = new Map<
         number,

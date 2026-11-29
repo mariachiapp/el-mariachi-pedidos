@@ -648,6 +648,32 @@ export const walletCards = sqliteTable(
   ],
 );
 
+// Códigos de inicio de sesión por correo: cuando un cliente pide
+// entrar con su correo, se genera un código de 6 dígitos y aquí se
+// guarda SOLO su hash SHA-256 (el código en claro viaja únicamente
+// en el correo que manda Brevo; ver server/src/email.ts). Vence a
+// los 10 minutos, se usa una sola vez (`used_at`) y admite máximo 5
+// intentos fallidos (`attempts`). Los renglones también sirven de
+// registro para los límites de envío por correo: espera de 60
+// segundos entre códigos y máximo 5 envíos por hora.
+export const emailLoginCodes = sqliteTable(
+  "email_login_codes",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Correo normalizado (minúsculas) al que se mandó el código.
+    email: text("email").notNull(),
+    // Hash SHA-256 del código de 6 dígitos.
+    codeHash: text("code_hash").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    // Intentos fallidos de verificación contra este código.
+    attempts: integer("attempts").notNull().default(0),
+    // Cuándo se usó el código (null = todavía no se usa).
+    usedAt: integer("used_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("email_login_codes_email_idx").on(table.email)],
+);
+
 // Avisos SMS automáticos al cliente con Twilio (como Uber Eats):
 // cuando el pedido cambia de momento — recibido, en preparación,
 // listo, en camino, el repartidor llegó al domicilio, entregado — el

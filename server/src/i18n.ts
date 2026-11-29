@@ -907,6 +907,16 @@ export function testSmsBody(lang: Lang): string {
 // de pedido): se traducen por coincidencia exacta o por patrón.
 export function translateServerMessage(lang: Lang, message: string): string {
   if (lang === "es") return message;
+  const cooldownMatch = message.match(
+    /^Espera (\d+) segundos para pedir otro código\.$/,
+  );
+  if (cooldownMatch) {
+    return translate(
+      lang,
+      "Espera {seconds} segundos para pedir otro código.",
+      { seconds: cooldownMatch[1] ?? "" },
+    );
+  }
   const optionMatch = message.match(
     /^La opción «(.+)» no está disponible en esta sucursal\. Elige otra opción\.$/,
   );
@@ -1474,6 +1484,209 @@ Object.assign(STRINGS, {
       en: "We couldn't send the SMS with the code. Request a new one in a few minutes.",
     },
   "Verifica tu cuenta": { fr: "Vérifie ton compte", en: "Verify your account" },
+  // Entrada con código por correo (sin contraseña) y compra como
+  // invitado: textos de la interfaz nueva y errores del servidor.
+  "Entra con tu correo": {
+    fr: "Entre avec ton courriel",
+    en: "Sign in with your email",
+  },
+  "Te mandamos un código de 6 dígitos a tu correo: sin contraseña, así de fácil. Si no tienes cuenta, se crea al verificarlo.":
+    {
+      fr: "On t'envoie un code à 6 chiffres par courriel : sans mot de passe, c'est aussi simple que ça. Si tu n'as pas de compte, il se crée quand tu le vérifies.",
+      en: "We email you a 6-digit code: no password, it's that easy. If you don't have an account, it's created when you verify it.",
+    },
+  "Enviarme el código": {
+    fr: "M'envoyer le code",
+    en: "Email me the code",
+  },
+  "Enviando el código…": {
+    fr: "Envoi du code…",
+    en: "Sending the code…",
+  },
+  "Te mandamos un código de 6 dígitos a {email}.": {
+    fr: "On a envoyé un code à 6 chiffres à {email}.",
+    en: "We sent a 6-digit code to {email}.",
+  },
+  "Escribe el código de 6 dígitos que te mandamos por correo.": {
+    fr: "Entre le code à 6 chiffres qu'on t'a envoyé par courriel.",
+    en: "Enter the 6-digit code we emailed you.",
+  },
+  "Corregir el correo": {
+    fr: "Corriger le courriel",
+    en: "Fix the email",
+  },
+  "Reenviar en {seconds} s": {
+    fr: "Renvoyer dans {seconds} s",
+    en: "Resend in {seconds} s",
+  },
+  "Te mandamos un código nuevo por correo.": {
+    fr: "On t'a envoyé un nouveau code par courriel.",
+    en: "We emailed you a new code.",
+  },
+  "Verificando…": { fr: "Vérification…", en: "Verifying…" },
+  "¡Ya entraste!": { fr: "Tu es entré!", en: "You're signed in!" },
+  "¡Cuenta creada! Ya entraste.": {
+    fr: "Compte créé! Tu es entré.",
+    en: "Account created! You're signed in.",
+  },
+  "Solo falta un paso: ¿a qué nombre y teléfono preparamos tus pedidos?":
+    {
+      fr: "Il ne manque qu'une étape : à quel nom et quel téléphone on prépare tes commandes?",
+      en: "Just one step left: what name and phone should we use for your orders?",
+    },
+  "Guardar y continuar": {
+    fr: "Enregistrer et continuer",
+    en: "Save and continue",
+  },
+  "No se pudo entrar con el código. Inténtalo de nuevo.": {
+    fr: "Impossible d'entrer avec le code. Réessaie.",
+    en: "We couldn't sign you in with the code. Try again.",
+  },
+  "No se pudo mandar el código. Inténtalo de nuevo.": {
+    fr: "Impossible d'envoyer le code. Réessaie.",
+    en: "We couldn't send the code. Try again.",
+  },
+  "¿Cómo quieres continuar?": {
+    fr: "Comment veux-tu continuer?",
+    en: "How do you want to continue?",
+  },
+  "Continuar como invitado": {
+    fr: "Continuer comme invité",
+    en: "Continue as guest",
+  },
+  "Sin cuenta: solo escribe tu nombre y tu teléfono en este pedido.": {
+    fr: "Sans compte : écris seulement ton nom et ton téléphone pour cette commande.",
+    en: "No account: just enter your name and phone for this order.",
+  },
+  "Con tu cuenta tus datos se llenan solos y tus pedidos quedan en tu historial.":
+    {
+      fr: "Avec ton compte, tes infos se remplissent toutes seules et tes commandes restent dans ton historique.",
+      en: "With your account your details fill in automatically and your orders stay in your history.",
+    },
+  "Entraste como {name}": {
+    fr: "Tu es entré comme {name}",
+    en: "Signed in as {name}",
+  },
+  "Correo (opcional)": {
+    fr: "Courriel (optionnel)",
+    en: "Email (optional)",
+  },
+  "Para enviarte el enlace de tu pedido y guardar tus datos": {
+    fr: "Pour t'envoyer le lien de ta commande et garder tes infos",
+    en: "So we can send you your order link and save your details",
+  },
+  "Escribe tu nombre.": {
+    fr: "Écris ton nom.",
+    en: "Enter your name.",
+  },
+  "Escribe un teléfono de 10 u 11 dígitos.": {
+    fr: "Écris un téléphone de 10 ou 11 chiffres.",
+    en: "Enter a 10 or 11 digit phone number.",
+  },
+  "Escribe tu dirección de entrega y tu código postal: el costo de envío se calcula solo.":
+    {
+      fr: "Écris ton adresse de livraison et ton code postal : le coût de livraison se calcule tout seul.",
+      en: "Enter your delivery address and postal code: the delivery fee is calculated automatically.",
+    },
+  "Resumen de tu pedido": {
+    fr: "Résumé de ta commande",
+    en: "Your order summary",
+  },
+  "Recogida en {branch}": {
+    fr: "À récupérer au {branch}",
+    en: "Pickup at {branch}",
+  },
+  "Entrega en {address}": {
+    fr: "Livraison au {address}",
+    en: "Delivery to {address}",
+  },
+  "Guarda tu enlace privado": {
+    fr: "Garde ton lien privé",
+    en: "Save your private link",
+  },
+  "Con este enlace consultas tu pedido desde cualquier teléfono. Guárdalo o compártelo solo con quien tú quieras.":
+    {
+      fr: "Avec ce lien, tu consultes ta commande depuis n'importe quel téléphone. Garde-le ou partage-le seulement avec qui tu veux.",
+      en: "With this link you can check your order from any phone. Keep it or share it only with people you trust.",
+    },
+  "Copiar mi enlace privado": {
+    fr: "Copier mon lien privé",
+    en: "Copy my private link",
+  },
+  "¡Enlace copiado!": {
+    fr: "Lien copié!",
+    en: "Link copied!",
+  },
+  "No se pudo copiar. Mantén presionado el enlace para copiarlo.": {
+    fr: "Impossible de copier. Garde le lien enfoncé pour le copier.",
+    en: "Couldn't copy. Press and hold the link to copy it.",
+  },
+  "Crea tu cuenta y guarda tus datos": {
+    fr: "Crée ton compte et garde tes infos",
+    en: "Create your account and save your details",
+  },
+  "Este pedido queda en tu historial y tus próximos pedidos se llenan solos: nombre, teléfono y dirección ya están escritos.":
+    {
+      fr: "Cette commande reste dans ton historique et tes prochaines commandes se remplissent toutes seules : nom, téléphone et adresse sont déjà écrits.",
+      en: "This order stays in your history and your next orders fill in automatically: name, phone and address are already entered.",
+    },
+  "Crear mi cuenta": {
+    fr: "Créer mon compte",
+    en: "Create my account",
+  },
+  "¡Listo! Tu pedido ya está en tu historial.": {
+    fr: "C'est fait! Ta commande est dans ton historique.",
+    en: "Done! Your order is now in your history.",
+  },
+  "Tu código de El Mariachi es {code}": {
+    fr: "Ton code El Mariachi est {code}",
+    en: "Your El Mariachi code is {code}",
+  },
+  "Usa este código para entrar a tu cuenta de El Mariachi:": {
+    fr: "Utilise ce code pour entrer dans ton compte El Mariachi :",
+    en: "Use this code to sign in to your El Mariachi account:",
+  },
+  "El código vence en 10 minutos. Si no pediste este código, ignora este correo: nadie puede entrar a tu cuenta sin él.":
+    {
+      fr: "Le code expire dans 10 minutes. Si tu n'as pas demandé ce code, ignore ce courriel : personne ne peut entrer dans ton compte sans lui.",
+      en: "The code expires in 10 minutes. If you didn't request this code, ignore this email: no one can sign in to your account without it.",
+    },
+  "No encontramos ese pedido.": {
+    fr: "On n'a pas trouvé cette commande.",
+    en: "We couldn't find that order.",
+  },
+  "El inicio de sesión por correo todavía no está configurado: falta conectar el servicio de correo (Brevo) en el servidor. Puedes seguir pidiendo como invitado.":
+    {
+      fr: "L'entrée par courriel n'est pas encore configurée : il manque de brancher le service de courriel (Brevo) sur le serveur. Tu peux continuer à commander comme invité.",
+      en: "Email sign-in isn't set up yet: the email service (Brevo) still needs to be connected on the server. You can keep ordering as a guest.",
+    },
+  "Espera {seconds} segundos para pedir otro código.": {
+    fr: "Attends {seconds} secondes pour demander un autre code.",
+    en: "Wait {seconds} seconds to request another code.",
+  },
+  "Ya pediste varios códigos a este correo. Espera una hora e inténtalo de nuevo.":
+    {
+      fr: "Tu as déjà demandé plusieurs codes à ce courriel. Attends une heure et réessaie.",
+      en: "You've already requested several codes for this email. Wait an hour and try again.",
+    },
+  "No pudimos enviar el correo con tu código. Revisa tu conexión e inténtalo de nuevo en unos minutos.":
+    {
+      fr: "On n'a pas pu envoyer le courriel avec ton code. Vérifie ta connexion et réessaie dans quelques minutes.",
+      en: "We couldn't email your code. Check your connection and try again in a few minutes.",
+    },
+  "Ese código ya venció. Pide uno nuevo e inténtalo de nuevo.": {
+    fr: "Ce code est expiré. Demandes-en un nouveau et réessaie.",
+    en: "That code has expired. Request a new one and try again.",
+  },
+  "Ese código ya tuvo demasiados intentos. Pide uno nuevo e inténtalo de nuevo.":
+    {
+      fr: "Ce code a eu trop d'essais. Demandes-en un nouveau et réessaie.",
+      en: "That code has had too many attempts. Request a new one and try again.",
+    },
+  "Ese pedido ya está ligado a otra cuenta.": {
+    fr: "Cette commande est déjà liée à un autre compte.",
+    en: "That order is already linked to another account.",
+  },
   "Escribe el código de 6 dígitos que te mandamos por SMS.":
     {
       fr: "Entre le code à 6 chiffres qu'on t'a envoyé par texto.",
