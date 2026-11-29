@@ -232,6 +232,13 @@
       "when": 1795900000000,
       "tag": "0033_add_menu_categories_and_move_antojitos_to_tacos",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1795910000000,
+      "tag": "0034_add_express_status_to_orders",
+      "breakpoints": true
     }
   ]
 }
