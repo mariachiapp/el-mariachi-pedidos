@@ -16715,6 +16715,13 @@ function AdminItemEditor({
   const queryClient = useQueryClient();
   const [name, setName] = useState(item.name);
   const [category, setCategory] = useState(item.category);
+  // Opciones del selector de categoría: las secciones del Portal,
+  // en su orden. Si el platillo trae una categoría que no está en
+  // la tabla (de antes de que hubiera secciones), va primero en la
+  // lista para que guardar el platillo no se la cambie sola.
+  const categoryOptions = categories.includes(item.category)
+    ? categories
+    : [item.category, ...categories];
   const [description, setDescription] = useState(item.description);
   const [available, setAvailable] = useState(item.available);
   // Sucursales donde el platillo está apagado solo ahí; se guarda al
@@ -16969,19 +16976,19 @@ function AdminItemEditor({
       <label htmlFor={"admin-category-" + item.id} className="mt-3 block text-sm font-semibold">
         {t("Categoría")}
       </label>
-      <input
+      <select
         id={"admin-category-" + item.id}
         {...FIELDS.updateMenuItem.category}
         value={category}
         onChange={(event) => setCategory(event.target.value)}
-        list={"admin-categories-" + item.id}
-        className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
-      />
-      <datalist id={"admin-categories-" + item.id}>
-        {categories.map((option) => (
-          <option key={option} value={option} />
+        className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-white px-3 outline-none focus:ring-2 focus:ring-black"
+      >
+        {categoryOptions.map((option) => (
+          <option key={option} value={option}>
+            {tx(option)}
+          </option>
         ))}
-      </datalist>
+      </select>
 
       <label htmlFor={"admin-description-" + item.id} className="mt-3 block text-sm font-semibold">
         {t("Descripción")}
@@ -17230,6 +17237,13 @@ function AdminNewItem({
   const { t, terr } = useLang();
   const queryClient = useQueryClient();
   const isCombo = initialCategory === "Combos";
+  // Si la categoría inicial no está en la lista (p. ej. las
+  // secciones aún no cargan), va primero para que el selector la
+  // muestre seleccionada en vez de un hueco.
+  const categoryOptions =
+    initialCategory && !categories.includes(initialCategory)
+      ? [initialCategory, ...categories]
+      : categories;
   const [name, setName] = useState("");
   const [category, setCategory] = useState(initialCategory ?? categories[0] ?? "");
   const [description, setDescription] = useState("");
@@ -17313,19 +17327,19 @@ function AdminNewItem({
       <label htmlFor="admin-new-category" className="mt-3 block text-sm font-semibold">
         {t("Categoría")}
       </label>
-      <input
+      <select
         id="admin-new-category"
         {...FIELDS.createMenuItem.category}
         value={category}
         onChange={(event) => setCategory(event.target.value)}
-        list="admin-new-categories"
-        className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
-      />
-      <datalist id="admin-new-categories">
-        {categories.map((option) => (
-          <option key={option} value={option} />
+        className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-white px-3 outline-none focus:ring-2 focus:ring-black"
+      >
+        {categoryOptions.map((option) => (
+          <option key={option} value={option}>
+            {option}
+          </option>
         ))}
-      </datalist>
+      </select>
 
       <label htmlFor="admin-new-description" className="mt-3 block text-sm font-semibold">
         {t("Descripción")}
@@ -17429,6 +17443,380 @@ function AdminNewItem({
   );
 }
 
+// Administrador de secciones del menú (Portal → Menú): el dueño
+// crea, renombra, reordena (subir/bajar), oculta/muestra y borra las
+// secciones que los clientes ven en Inicio. Borrar solo se puede sin
+// platillos: con platillos el botón queda deshabilitado y se explica
+// por qué, para que ninguna comida desaparezca por accidente. Cada
+// cambio se guarda al momento con su propia acción y se avisa arriba
+// (onNotice, el aviso verde del Menú).
+type MenuSectionData =
+  ApiResponse<typeof api, "listMenuCategories">["categories"][number];
+
+function AdminMenuSections({
+  sections,
+  loading,
+  error,
+  onRetry,
+  onNotice,
+}: {
+  sections: MenuSectionData[];
+  loading: boolean;
+  error: boolean;
+  onRetry: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [newName, setNewName] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [failure, setFailure] = useState("");
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["menu-categories"] });
+    void queryClient.invalidateQueries({ queryKey: ["menu"] });
+  };
+  const showError = (err: unknown) =>
+    setFailure(
+      err instanceof Error
+        ? terr(err.message)
+        : t("No se pudo guardar la sección. Inténtalo de nuevo."),
+    );
+
+  const create = useMutation({
+    mutationFn: (name: string) =>
+      api.createMenuCategory({ staffToken, name }),
+    onSuccess: (_data, name) => {
+      setFailure("");
+      setNewName("");
+      invalidate();
+      onNotice(
+        t("Sección «{name}» creada: aparece al final de Inicio. Para llenarla, edita un platillo y elige esta sección.", {
+          name,
+        }),
+      );
+    },
+    onError: showError,
+  });
+
+  const rename = useMutation({
+    mutationFn: (args: { from: string; to: string }) =>
+      api.renameMenuCategory({ staffToken, ...args }),
+    onSuccess: (_data, args) => {
+      setFailure("");
+      setRenaming(null);
+      invalidate();
+      onNotice(
+        t("La sección ahora se llama «{name}» y sus platillos se movieron con ella.", {
+          name: args.to,
+        }),
+      );
+    },
+    onError: showError,
+  });
+
+  const move = useMutation({
+    mutationFn: (args: { name: string; direction: "up" | "down" }) =>
+      api.moveMenuCategory({ staffToken, ...args }),
+    onSuccess: () => {
+      setFailure("");
+      invalidate();
+      onNotice(t("El orden de las secciones se actualizó."));
+    },
+    onError: showError,
+  });
+
+  const setVisible = useMutation({
+    mutationFn: (args: { name: string; visible: boolean }) =>
+      api.setMenuCategoryVisible({ staffToken, ...args }),
+    onSuccess: (_data, args) => {
+      setFailure("");
+      invalidate();
+      onNotice(
+        args.visible
+          ? t("Sección «{name}» visible otra vez en Inicio.", {
+              name: args.name,
+            })
+          : t("Sección «{name}» oculta: sus platillos no se ven ni se pueden pedir.", {
+              name: args.name,
+            }),
+      );
+    },
+    onError: showError,
+  });
+
+  const remove = useMutation({
+    mutationFn: (name: string) =>
+      api.deleteMenuCategory({ staffToken, name }),
+    onSuccess: (_data, name) => {
+      setFailure("");
+      setConfirmDelete(null);
+      invalidate();
+      onNotice(t("Sección «{name}» borrada.", { name }));
+    },
+    onError: showError,
+  });
+
+  const busy =
+    create.isPending ||
+    rename.isPending ||
+    move.isPending ||
+    setVisible.isPending ||
+    remove.isPending;
+
+  const submitCreate = () => {
+    const name = newName.trim();
+    if (!name) {
+      setFailure(t("Escribe el nombre de la sección."));
+      return;
+    }
+    setFailure("");
+    create.mutate(name);
+  };
+
+  const submitRename = (from: string) => {
+    const to = renameValue.trim();
+    if (!to) {
+      setFailure(t("Escribe el nombre nuevo de la sección."));
+      return;
+    }
+    setFailure("");
+    rename.mutate({ from, to });
+  };
+
+  const dishCountText = (count: number) =>
+    count === 0
+      ? t("Sin platillos")
+      : count === 1
+        ? t("1 platillo")
+        : t("{count} platillos", { count });
+
+  return (
+    <section
+      aria-label={t("Secciones del menú")}
+      className="mt-6 rounded-2xl border border-[var(--border)] p-4"
+    >
+      <h3 className="text-lg font-bold">{t("Secciones del menú")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("El orden y la visibilidad de las secciones que ven los clientes en Inicio. Al ocultar una sección, sus platillos dejan de verse y de pedirse hasta que la vuelvas a mostrar.")}
+      </p>
+
+      {failure ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {failure}
+        </p>
+      ) : null}
+
+      {loading ? (
+        <SkeletonRows className="mt-4" count={4} />
+      ) : error ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("No se pudieron cargar las secciones.")}{" "}
+          <button type="button" className="font-bold underline" onClick={onRetry}>
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <>
+          <ul className="mt-2 divide-y divide-[var(--border)]">
+            {sections.map((section, index) => (
+              <li key={section.name} className="py-3">
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold leading-snug">
+                      {tx(section.name)}
+                    </p>
+                    <p className="text-sm text-[var(--dim)]">
+                      {dishCountText(section.dishCount)}
+                      {" · "}
+                      {section.visible
+                        ? t("Visible en Inicio")
+                        : t("Oculta en Inicio")}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy || index === 0}
+                    aria-label={t("Subir «{name}»", { name: section.name })}
+                    onClick={() =>
+                      move.mutate({ name: section.name, direction: "up" })
+                    }
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] disabled:opacity-40"
+                  >
+                    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M5 14l7-7 7 7" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || index === sections.length - 1}
+                    aria-label={t("Bajar «{name}»", { name: section.name })}
+                    onClick={() =>
+                      move.mutate({ name: section.name, direction: "down" })
+                    }
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] disabled:opacity-40"
+                  >
+                    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M5 10l7 7 7-7" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={section.visible}
+                    onClick={() =>
+                      setVisible.mutate({
+                        name: section.name,
+                        visible: !section.visible,
+                      })
+                    }
+                    className="min-h-10 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                  >
+                    {section.visible ? t("Ocultar") : t("Mostrar")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setRenaming(
+                        renaming === section.name ? null : section.name,
+                      );
+                      setRenameValue(section.name);
+                      setConfirmDelete(null);
+                    }}
+                    className="min-h-10 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                  >
+                    {t("Renombrar")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || section.dishCount > 0}
+                    title={
+                      section.dishCount > 0
+                        ? t("Primero mueve o elimina sus platillos para poder borrar esta sección.")
+                        : undefined
+                    }
+                    onClick={() => {
+                      setConfirmDelete(
+                        confirmDelete === section.name ? null : section.name,
+                      );
+                      setRenaming(null);
+                    }}
+                    className="min-h-10 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                  >
+                    {t("Borrar")}
+                  </button>
+                </div>
+
+                {section.dishCount > 0 ? (
+                  <p className="mt-1.5 text-xs text-[var(--dim)]">
+                    {t("Primero mueve o elimina sus platillos para poder borrar esta sección.")}
+                  </p>
+                ) : null}
+
+                {renaming === section.name ? (
+                  <div className="mt-3 flex flex-wrap items-end gap-2">
+                    <div className="min-w-44 flex-1">
+                      <label
+                        htmlFor={"admin-rename-section-" + section.name}
+                        className="block text-sm font-semibold"
+                      >
+                        {t("Nombre nuevo")}
+                      </label>
+                      <input
+                        id={"admin-rename-section-" + section.name}
+                        {...FIELDS.renameMenuCategory.to}
+                        value={renameValue}
+                        onChange={(event) => setRenameValue(event.target.value)}
+                        className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => submitRename(section.name)}
+                      className="min-h-11 rounded-full bg-black px-4 font-semibold text-white disabled:opacity-40"
+                    >
+                      {t("Guardar")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setRenaming(null)}
+                      className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold disabled:opacity-40"
+                    >
+                      {t("Cancelar")}
+                    </button>
+                  </div>
+                ) : null}
+
+                {confirmDelete === section.name && section.dishCount === 0 ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <p className="min-w-44 flex-1 text-sm font-semibold">
+                      {t("¿Borrar la sección «{name}»? Ya no tiene platillos.", {
+                        name: section.name,
+                      })}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => remove.mutate(section.name)}
+                      className="min-h-11 rounded-full bg-[#b02a12] px-4 font-semibold text-white disabled:opacity-40"
+                    >
+                      {t("Borrar")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmDelete(null)}
+                      className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold disabled:opacity-40"
+                    >
+                      {t("Cancelar")}
+                    </button>
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+
+          <div className="mt-2 border-t border-[var(--border)] pt-4">
+            <label
+              htmlFor="admin-new-section"
+              className="block text-sm font-semibold"
+            >
+              {t("Nombre de la sección nueva")}
+            </label>
+            <div className="mt-1 flex gap-2">
+              <input
+                id="admin-new-section"
+                {...FIELDS.createMenuCategory.name}
+                value={newName}
+                onChange={(event) => setNewName(event.target.value)}
+                placeholder={t("Ej.: Mariscos")}
+                className="min-h-11 min-w-0 flex-1 rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
+              />
+              <button
+                type="button"
+                disabled={busy || !newName.trim()}
+                onClick={submitCreate}
+                className="min-h-11 shrink-0 rounded-full bg-black px-4 font-semibold text-white disabled:opacity-40"
+              >
+                {t("Agregar sección")}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 function AdminMenu({
   items,
   loading,
@@ -17441,6 +17829,7 @@ function AdminMenu({
   onRetry: () => void;
 }) {
   const { t, tx } = useLang();
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const [editingId, setEditingId] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
   // Categoría con la que se abre el formulario de platillo nuevo:
@@ -17450,13 +17839,31 @@ function AdminMenu({
     undefined,
   );
   const [notice, setNotice] = useState("");
-  // Las sugerencias de categoría siempre incluyen las del catálogo
-  // (entre ellas «Combos»), aunque todavía no haya ningún platillo en
-  // alguna: el dueño puede estrenar la categoría sin escribirla.
-  const categories = useMemo(
-    () => [...new Set([...CATEGORIES, ...items.map((item) => item.category)])],
-    [items],
+  // Las secciones oficiales del menú: las manda la tabla que el
+  // dueño administra aquí mismo («Secciones del menú»). La lista de
+  // categorías para agrupar y para los selectores de categoría sale
+  // de ahí, en su orden; una categoría con platillos que no esté en
+  // la tabla va al final, para que ningún platillo se pierda.
+  const sectionsQuery = useQuery({
+    queryKey: ["menu-categories"],
+    queryFn: () => api.listMenuCategories({ staffToken }),
+    staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const sections = useMemo(
+    () => sectionsQuery.data?.categories ?? [],
+    [sectionsQuery.data],
   );
+  const categories = useMemo(() => {
+    const fromSections = sections.map((section) => section.name);
+    const extras = [...new Set(items.map((item) => item.category))].filter(
+      (name) => !fromSections.includes(name),
+    );
+    if (fromSections.length > 0) return [...fromSections, ...extras];
+    // Sin la tabla (aún cargando o respuesta anterior): las del
+    // catálogo más las que ya tengan platillos, como antes.
+    return [...new Set([...CATEGORIES, ...items.map((item) => item.category)])];
+  }, [sections, items]);
   const groups = useMemo(() => {
     const map = new Map<string, MenuItemData[]>();
     for (const item of items) {
@@ -17518,6 +17925,14 @@ function AdminMenu({
           {notice}
         </p>
       ) : null}
+
+      <AdminMenuSections
+        sections={sections}
+        loading={sectionsQuery.isPending}
+        error={sectionsQuery.isError}
+        onRetry={() => void sectionsQuery.refetch()}
+        onNotice={setNotice}
+      />
 
       {adding ? (
         <AdminNewItem
@@ -18757,13 +19172,25 @@ export function App() {
     () => menuQuery.data?.items ?? [],
     [menuQuery.data],
   );
+  // Secciones del menú según el Portal (orden y visibilidad): las
+  // manda getMenu desde la tabla de secciones del dueño.
+  const menuSections = menuQuery.data?.categories;
   const availableItems = useMemo(
     () =>
-      menuItems.filter(
-        (item) =>
-          item.available && !item.unavailableBranches.includes(branch),
-      ),
-    [menuItems, branch],
+      menuItems.filter((item) => {
+        if (!item.available) return false;
+        if (item.unavailableBranches.includes(branch)) return false;
+        // Sección oculta en el Portal: sus platillos no se muestran
+        // ni se venden. Una categoría que NO esté en la tabla de
+        // secciones sí se muestra (va al final): ninguna comida
+        // desaparece por accidente.
+        const section = menuSections?.find(
+          (candidate) => candidate.name === item.category,
+        );
+        if (section && !section.visible) return false;
+        return true;
+      }),
+    [menuItems, branch, menuSections],
   );
   // Aviso cuando cambiar de sucursal vacía el carrito (ver changeBranch).
   const [menuNotice, setMenuNotice] = useState("");
@@ -18982,18 +19409,28 @@ export function App() {
     () => availableItems.map((item) => toMenuEntry(item, branch)),
     [availableItems, branch],
   );
-  // Las categorías se muestran en el orden fijo del catálogo (Tacos,
-  // Combos, Entradas, Pozole…): así «Combos» queda siempre segunda en
-  // la fila de Inicio, aunque el dueño agregue sus combos al final de
-  // la lista del menú. Una categoría que el dueño invente en el portal
-  // y no esté en ese orden va después, en el orden en que aparezca.
+  // Las categorías se muestran en el orden que el dueño dejó en el
+  // Portal (la tabla de secciones que manda getMenu): así reordenar
+  // u ocultar secciones se aplica solo. Una categoría con platillos
+  // que no esté en la tabla va después, en el orden en que aparezca.
+  // Sin la tabla (respuesta anterior en caché), se usa el orden fijo
+  // del catálogo de siempre.
   const categories = useMemo(() => {
     const present = [...new Set(availableItems.map((item) => item.category))];
+    if (menuSections) {
+      const ordered = menuSections
+        .filter((section) => section.visible)
+        .map((section) => section.name);
+      return [
+        ...ordered.filter((name) => present.includes(name)),
+        ...present.filter((name) => !ordered.includes(name)),
+      ];
+    }
     return [
       ...CATEGORIES.filter((name) => present.includes(name)),
       ...present.filter((name) => !CATEGORIES.includes(name)),
     ];
-  }, [availableItems]);
+  }, [availableItems, menuSections]);
   // Si el dueño oculta todos los platillos de la categoría abierta (o la
   // renombra), la vista cae en la primera categoría con platillos.
   useEffect(() => {

@@ -1086,6 +1086,69 @@ export const FIELDS = {
       "step": "any"
     }
   },
+  "listMenuCategories": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "createMenuCategory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "name": {
+      "name": "name",
+      "required": true
+    }
+  },
+  "renameMenuCategory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "from": {
+      "name": "from",
+      "required": true
+    },
+    "to": {
+      "name": "to",
+      "required": true
+    }
+  },
+  "moveMenuCategory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "name": {
+      "name": "name",
+      "required": true
+    },
+    "direction": {
+      "name": "direction",
+      "required": true
+    }
+  },
+  "setMenuCategoryVisible": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "name": {
+      "name": "name",
+      "required": true
+    },
+    "visible": {
+      "name": "visible",
+      "required": true,
+      "type": "checkbox"
+    }
+  },
+  "deleteMenuCategory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "name": {
+      "name": "name",
+      "required": true
+    }
+  },
   "setMenuItemPhoto": {
     "staffToken": {
       "name": "staffToken"
