@@ -11,7 +11,7 @@
 // calcula del código ISO. La tabla guarda solo ISO, lada y el largo
 // típico del número nacional (mín–máx) para validar sin exagerar.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLang } from "./i18n";
 
 export interface PhoneCountry {
@@ -307,15 +307,30 @@ export function PhoneInput({
   inputProps?: Record<string, unknown>;
 }) {
   const { lang, t } = useLang();
-  const parsed = parsePhoneValue(value);
-  // Si la persona eligió un país a mano (p. ej. EE. UU., que comparte
-  // el +1 con Canadá), su elección manda mientras la lada coincida.
-  const [pickedIso, setPickedIso] = useState<string | null>(null);
-  const picked = pickedIso ? BY_ISO.get(pickedIso) : undefined;
-  const country =
-    picked && (picked.dial === parsed.country.dial || !parsed.national)
-      ? picked
-      : parsed.country;
+  // El país y el texto nacional son estado PROPIO del componente: lo
+  // que la persona escribe es la fuente de verdad y el campo muestra
+  // exactamente eso. Antes el campo se re-derivaba del valor compuesto
+  // del padre en cada render (value={parsePhoneValue(value).national})
+  // y el parseo de un número a medio escribir — cuya parte nacional
+  // aún no alcanza el largo mínimo de su lada — devolvía TODOS los
+  // dígitos, lada incluida, como «nacional»: cada tecla sumaba una
+  // «1» fantasma al frente. Ahora el valor del padre solo se vuelve a
+  // parsear cuando cambia DESDE FUERA (p. ej. se carga el teléfono
+  // guardado o se limpia el formulario), nunca cuando es el eco del
+  // último onChange de este mismo componente.
+  const [initialParsed] = useState(() => parsePhoneValue(value));
+  const [countryIso, setCountryIso] = useState(initialParsed.country.iso);
+  const [national, setNational] = useState(initialParsed.national);
+  const lastEmitted = useRef(value);
+  const country = BY_ISO.get(countryIso) ?? CANADA;
+
+  useEffect(() => {
+    if (value === lastEmitted.current) return;
+    const next = parsePhoneValue(value);
+    lastEmitted.current = value;
+    setCountryIso(next.country.iso);
+    setNational(next.national);
+  }, [value]);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
 
@@ -376,11 +391,13 @@ export function PhoneInput({
   }, [query, lang, names]);
 
   const choose = (next: PhoneCountry) => {
-    setPickedIso(next.iso);
+    setCountryIso(next.iso);
     savePreferredPhoneCountry(next.iso);
     setOpen(false);
     setQuery("");
-    onChange(composePhoneValue(next, parsed.national));
+    const composed = composePhoneValue(next, national);
+    lastEmitted.current = composed;
+    onChange(composed);
   };
 
   return (
@@ -418,12 +435,15 @@ export function PhoneInput({
           type="tel"
           autoComplete="tel-national"
           inputMode="tel"
-          value={parsed.national}
+          value={national}
           onChange={(event) => {
             const digits = event.target.value
               .replace(/[^0-9]/g, "")
               .slice(0, 15 - country.dial.length);
-            onChange(composePhoneValue(country, digits));
+            setNational(digits);
+            const composed = composePhoneValue(country, digits);
+            lastEmitted.current = composed;
+            onChange(composed);
           }}
           placeholder={placeholder}
           className={
