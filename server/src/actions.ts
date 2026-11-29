@@ -244,7 +244,7 @@ function toOrder(
     paymentStatus: row.paymentStatus,
     cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
     cancellationRefund: cancellationRefundOf(row),
-    lang: isLang(row.lang) ? row.lang : "es",
+    lang: isLang(row.lang) ? row.lang : "fr",
     checkoutUrl: row.stripeCheckoutUrl ?? null,
     courierId: row.courierId ?? null,
     courierName,
@@ -658,7 +658,7 @@ function torontoTimeString(date: Date): string {
 function reportPeriodRange(
   period: ReportPeriod,
   anchor: string,
-  lang: Lang = "es",
+  lang: Lang = "fr",
 ): { startDate: string; endDate: string; label: string } {
   const parsed = parseReportDate(anchor);
   if (!parsed) {
@@ -835,7 +835,7 @@ async function buildSalesReport(
   ctx: Ctx,
   period: ReportPeriod,
   anchor: string,
-  lang: Lang = "es",
+  lang: Lang = "fr",
 ): Promise<SalesReport> {
   const range = reportPeriodRange(period, anchor, lang);
   const startUtc = torontoDayStartUtc(range.startDate);
@@ -1232,7 +1232,7 @@ function describePromotion(
   >,
   itemName: string | null,
   scopedNames: string[] = [],
-  lang: Lang = "es",
+  lang: Lang = "fr",
 ): string {
   return promotionDescription(lang, promo, itemName, scopedNames, moneyText);
 }
@@ -1272,7 +1272,7 @@ function parsePromoItemKeys(json: string): string[] {
 async function toPublicPromotion(
   ctx: Ctx,
   row: PromotionRow,
-  lang: Lang = "es",
+  lang: Lang = "fr",
 ): Promise<z.infer<typeof publicPromotionSchema>> {
   const itemKeys =
     row.kind === PROMO_KIND_PERCENT
@@ -1307,7 +1307,7 @@ async function toPublicPromotion(
 async function toAdminPromotion(
   ctx: Ctx,
   row: PromotionRow,
-  lang: Lang = "es",
+  lang: Lang = "fr",
 ): Promise<z.infer<typeof adminPromotionSchema>> {
   return {
     ...(await toPublicPromotion(ctx, row, lang)),
@@ -1421,7 +1421,7 @@ async function findPromotionByCode(
 function promotionProblem(
   promo: PromotionRow,
   subtotal?: number,
-  lang: Lang = "es",
+  lang: Lang = "fr",
 ): string | null {
   if (promo.active !== 1) {
     return translate(lang, "El cupón «{code}» no está activo ahora.", {
@@ -1500,7 +1500,7 @@ async function findUniquePromoCode(
 function uniquePromoProblem(
   entry: { code: PromoCodeRow; batch: PromoBatchRow },
   subtotal?: number,
-  lang: Lang = "es",
+  lang: Lang = "fr",
 ): string | null {
   const { code, batch } = entry;
   if (code.usedOrderId != null) {
@@ -1716,7 +1716,7 @@ const siteContentSchema = z.object({
 // (activos y dentro de su vigencia) y el promedio de opiniones.
 async function buildSiteContent(
   ctx: Ctx,
-  lang: Lang = "es",
+  lang: Lang = "fr",
 ): Promise<z.infer<typeof siteContentSchema>> {
   const settings = await loadSiteSettings(ctx);
   const db = ctx.db<typeof schema>();
@@ -2611,7 +2611,7 @@ const orderRequestSchema = z.object({
   couponCode: z.string().trim().max(24).optional(),
   // Idioma que el cliente está viendo al pedir: se guarda en el
   // pedido y los SMS y la página de pago salen en ese idioma.
-  lang: z.enum(["es", "fr", "en"]).default("es"),
+  lang: z.enum(["es", "fr", "en"]).default("fr"),
   // Clave del perfil del cliente en este dispositivo (su billetera),
   // si tiene uno: al pagar en línea, la página de Stripe sale a
   // nombre de su cliente de Stripe y le ofrece sus tarjetas
@@ -3668,7 +3668,7 @@ function smsBodyFor(
   order: OrderRow,
   courierName?: string | null,
 ): string {
-  const lang: Lang = isLang(order.lang) ? order.lang : "es";
+  const lang: Lang = isLang(order.lang) ? order.lang : "fr";
   return smsBodyForLang(lang, event, {
     id: order.id,
     firstName: order.customerName.trim().split(/\s+/)[0] ?? "",
@@ -4802,7 +4802,7 @@ export const Actions = {
     description:
       "Devuelve el contenido de Marketing que ve el cliente al abrir Inicio: el logotipo de la empresa (si el dueño subió uno en el Portal; si no, la app usa el logotipo incluido), el título, el subtítulo y la foto del banner grande de portada, las claves de los platillos destacados de «Los favoritos», el banner de oferta (si el dueño lo dejó con título), los cupones activos y vigentes que el cliente puede usar, y el promedio real de las opiniones de los clientes con su número de opiniones.",
     request: z.object({
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({ content: siteContentSchema }),
     async handler(ctx, args) {
@@ -5229,7 +5229,7 @@ export const Actions = {
       "Lista todas las promociones creadas en la sección Promociones del Portal, de la más nueva a la más antigua, con su tipo (porcentaje o compra X y llévate Y gratis), los platillos a los que aplica, el subtotal mínimo, si está activa y su vigencia. La tabla nace vacía: solo hay promociones cuando el dueño las crea.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({ promotions: z.array(adminPromotionSchema) }),
     async handler(ctx, args) {
@@ -5523,7 +5523,7 @@ export const Actions = {
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({ fileName: z.string(), pdfBase64: z.string() }),
     privileged: [privileged.renderPromoCardsPdf],
@@ -5666,7 +5666,7 @@ export const Actions = {
     request: z.object({
       code: z.string().trim().min(1).max(24),
       subtotal: z.number().int().min(0).max(10000000).default(0),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({
       promotion: publicPromotionSchema.nullable(),
@@ -6064,7 +6064,7 @@ export const Actions = {
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       phone: z.string().min(7).max(20),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({ sent: z.boolean(), detail: z.string() }),
     privileged: [privileged.twilioSendSms],
@@ -6112,7 +6112,7 @@ export const Actions = {
       staffToken: z.string().min(1).max(200).optional(),
       orderId: z.number().int().positive(),
       courierId: z.number().int().positive(),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({ sent: z.boolean(), detail: z.string() }),
     privileged: [privileged.twilioSendSms],
@@ -6464,7 +6464,7 @@ export const Actions = {
       "Abre la página segura de Stripe para que el cliente guarde una tarjeta en su billetera sin comprar nada (Checkout en modo setup, a nombre de su cliente de Stripe, que se crea si hace falta). Devuelve la URL de esa página y si la cuenta está en modo real o de prueba; la tarjeta queda guardada al terminar y aparece en su billetera al volver.",
     request: z.object({
       profileKey: z.string().min(8).max(80),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({ url: z.string(), livemode: z.boolean() }),
     privileged: [
@@ -6841,7 +6841,7 @@ export const Actions = {
     async handler(ctx, args) {
       const row = await findOrderByKey(ctx, args.key);
       if (!row) throw new Error("No encontramos ese pedido.");
-      const lang: Lang = isLang(row.lang) ? row.lang : "es";
+      const lang: Lang = isLang(row.lang) ? row.lang : "fr";
       if (row.cancelledAt) {
         throw new Error(translate(lang, "Este pedido ya está cancelado."));
       }
@@ -8439,7 +8439,7 @@ export const Actions = {
       anchor: z
         .string()
         .regex(/^\d{4}-\d{2}-\d{2}$/, "Elige una fecha válida."),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({ report: salesReportSchema }),
     async handler(ctx, args): Promise<{ report: SalesReport }> {
@@ -8478,7 +8478,7 @@ export const Actions = {
       anchor: z
         .string()
         .regex(/^\d{4}-\d{2}-\d{2}$/, "Elige una fecha válida."),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({ fileName: z.string(), pdfBase64: z.string() }),
     privileged: [privileged.renderSalesReportPdf],
@@ -8895,7 +8895,7 @@ export const Actions = {
         .max(200),
       acceptTerms: z.boolean(),
       marketingConsent: z.boolean().default(false),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({
       ok: z.literal(true),
@@ -9038,7 +9038,7 @@ export const Actions = {
         .trim()
         .max(160)
         .email("Escribe un correo válido."),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({ ok: z.literal(true), smsSent: z.boolean() }),
     privileged: [
@@ -9072,7 +9072,7 @@ export const Actions = {
         .max(160)
         .email("Escribe un correo válido."),
       password: z.string().min(1).max(200),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({
       ok: z.literal(true),
@@ -9266,7 +9266,7 @@ export const Actions = {
         .trim()
         .max(160)
         .email("Escribe un correo válido."),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({ ok: z.literal(true), smsSent: z.boolean() }),
     privileged: [
@@ -9362,7 +9362,7 @@ export const Actions = {
         .trim()
         .max(160)
         .email("Escribe un correo válido."),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
     }),
     response: z.object({ ok: z.literal(true) }),
     privileged: [privileged.authRandomCode, privileged.authHashValue],
@@ -10076,7 +10076,7 @@ export const Actions = {
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       message: z.string().trim().min(1).max(600),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
       // Segmento de la audiencia al que sale el envío (campañas
       // SMS inteligentes); sin segmento, a toda la audiencia.
       segment: z.enum(BROADCAST_SEGMENTS).default("todos"),
