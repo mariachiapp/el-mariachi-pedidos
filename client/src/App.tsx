@@ -17628,18 +17628,26 @@ function AdminMenuSections({
             {sections.map((section, index) => (
               <li key={section.name} className="py-3">
                 <div className="flex items-center gap-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="font-semibold leading-snug">
-                      {tx(section.name)}
-                    </p>
-                    <p className="text-sm text-[var(--dim)]">
-                      {dishCountText(section.dishCount)}
-                      {" · "}
-                      {section.visible
-                        ? t("Visible en Inicio")
-                        : t("Oculta en Inicio")}
-                    </p>
-                  </div>
+                  <p className="min-w-0 flex-1 font-semibold leading-snug">
+                    {tx(section.name)}
+                  </p>
+                  <span
+                    className={
+                      "shrink-0 rounded-full px-2.5 py-0.5 text-xs font-bold " +
+                      (section.visible
+                        ? "bg-[#e8f7ee] text-[#0d6e35]"
+                        : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+                    }
+                  >
+                    {section.visible
+                      ? t("Visible en Inicio")
+                      : t("Oculta en Inicio")}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-sm text-[var(--dim)]">
+                  {dishCountText(section.dishCount)}
+                </p>
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={busy || index === 0}
@@ -17647,7 +17655,7 @@ function AdminMenuSections({
                     onClick={() =>
                       move.mutate({ name: section.name, direction: "up" })
                     }
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] disabled:opacity-40"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] disabled:opacity-40"
                   >
                     <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M5 14l7-7 7 7" />
@@ -17660,7 +17668,7 @@ function AdminMenuSections({
                     onClick={() =>
                       move.mutate({ name: section.name, direction: "down" })
                     }
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] disabled:opacity-40"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] disabled:opacity-40"
                   >
                     <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M5 10l7 7 7-7" />
@@ -17676,7 +17684,7 @@ function AdminMenuSections({
                         visible: !section.visible,
                       })
                     }
-                    className="min-h-10 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                    className="min-h-11 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
                   >
                     {section.visible ? t("Ocultar") : t("Mostrar")}
                   </button>
@@ -17690,7 +17698,7 @@ function AdminMenuSections({
                       setRenameValue(section.name);
                       setConfirmDelete(null);
                     }}
-                    className="min-h-10 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                    className="min-h-11 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
                   >
                     {t("Renombrar")}
                   </button>
@@ -17708,22 +17716,21 @@ function AdminMenuSections({
                       );
                       setRenaming(null);
                     }}
-                    className="min-h-10 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                    className="min-h-11 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
                   >
                     {t("Borrar")}
                   </button>
                 </div>
 
                 {section.dishCount > 0 ? (
-                  <p className="mt-1.5 text-xs text-[var(--dim)]">
+                  <p className="mt-2 text-xs text-[var(--dim)]">
                     {t("Primero mueve o elimina sus platillos para poder borrar esta sección.")}
                   </p>
                 ) : null}
 
                 {renaming === section.name ? (
-                  <div className="mt-3 flex flex-wrap items-end gap-2">
-                    <div className="min-w-44 flex-1">
-                      <label
+                  <div className="mt-3">
+                    <label
                         htmlFor={"admin-rename-section-" + section.name}
                         className="block text-sm font-semibold"
                       >
@@ -17736,8 +17743,8 @@ function AdminMenuSections({
                         onChange={(event) => setRenameValue(event.target.value)}
                         className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
                       />
-                    </div>
-                    <button
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
                       type="button"
                       disabled={busy}
                       onClick={() => submitRename(section.name)}
@@ -17753,6 +17760,7 @@ function AdminMenuSections({
                     >
                       {t("Cancelar")}
                     </button>
+                    </div>
                   </div>
                 ) : null}
 
