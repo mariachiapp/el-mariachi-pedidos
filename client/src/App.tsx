@@ -13,7 +13,13 @@ useRef,
 useState,
 type ReactNode,
 } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { SafeAreaTopScrim, fileToBase64 } from "./sdk-client";
 import { FIELDS } from "./fields";
 import { mapsDirectionsUrl, mountMap } from "./map";
@@ -2351,7 +2357,7 @@ function BuilderDialog({
             type="button"
             disabled={!status.valid}
             onClick={onAdd}
-            className="flex min-h-12 flex-1 items-center justify-between rounded-lg bg-black px-4 font-semibold text-white disabled:opacity-40"
+            className="flex min-h-14 flex-1 items-center justify-between rounded-lg bg-[var(--accent)] px-4 text-base font-semibold text-white disabled:opacity-40"
           >
             <span>{status.hint}</span>
             <span>{money(status.cents * draft.count)}</span>
@@ -5804,7 +5810,7 @@ function CartPanel({
               type="button"
               disabled={busy}
               onClick={onSubmit}
-              className="flex min-h-12 w-full items-center justify-between rounded-lg bg-[var(--accent)] px-4 font-semibold text-white disabled:opacity-50"
+              className="flex min-h-14 w-full items-center justify-between rounded-lg bg-[var(--accent)] px-4 text-base font-semibold text-white disabled:opacity-50"
             >
               <span>
                 {busy
@@ -5822,7 +5828,7 @@ function CartPanel({
                       ? t("Pagar con tarjeta")
                       : t("Enviar pedido")}
               </span>
-              <span>{money(totals.total)}</span>
+              <span className="tabular-nums">{money(totals.total)}</span>
             </button>
             <p className="mt-2 text-center text-xs text-[var(--dim)]">
               {payMethod === "tarjeta" && selectedCard
@@ -6199,7 +6205,7 @@ function CourierMap({
             <span
               className={
                 "h-2 w-2 rounded-full " +
-                (enCamino ? "animate-pulse bg-[var(--accent)]" : "bg-white")
+                (enCamino ? "animate-pulse bg-[#06c167]" : "bg-white")
               }
             />
             {enCamino ? t("En vivo") : t("Tu entrega")}
@@ -6228,7 +6234,7 @@ function CourierMap({
           ) : null}
           {hasCourier ? (
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-[var(--accent)]" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[#06c167]" />
               {t("Tu repartidor")}
             </span>
           ) : null}
@@ -6333,6 +6339,14 @@ function KitchenTicket({
         : waitingMinutes >= 10
           ? "amber"
           : "none";
+  // Resaltado temporal del pedido recién llegado: mientras lleva
+  // menos de dos minutos en la columna «Nuevos», su tarjeta pulsa
+  // con el anillo .kitchen-fresh de theme.css, además del timbre y
+  // del aviso a pantalla completa de siempre. Es solo visual: no
+  // cambia el orden, el sondeo ni las etapas.
+  const isFresh =
+    order.stage === 0 &&
+    now - new Date(order.createdAt).getTime() < 120_000;
   const paymentLabel =
     order.paymentStatus === "pagado"
       ? t("Pagado en línea")
@@ -6429,7 +6443,8 @@ function KitchenTicket({
           ? "border-[#d92d20]"
           : urgency === "amber"
             ? "border-[#e8a33d]"
-            : "border-[var(--border)]")
+            : "border-[var(--border)]") +
+        (isFresh ? " kitchen-fresh" : "")
       }
     >
       <div className="flex items-start justify-between gap-3">
@@ -6468,7 +6483,7 @@ function KitchenTicket({
                 { id: order.id },
               )}
               onClick={() => setExpanded((value) => !value)}
-              className="flex min-h-9 items-center gap-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-bold"
+              className="flex min-h-12 items-center gap-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-bold"
             >
               {expanded ? t("Ocultar detalles") : t("Ver detalles")}
               <svg
@@ -6515,9 +6530,18 @@ function KitchenTicket({
       ) : null}
       {showDetails ? (
         <>
-      <p className="mt-0.5 text-sm font-medium text-[var(--dim)]">
-        {order.phone} · {t("llegó {elapsed}", { elapsed: elapsedLabel(order.createdAt, now, L) })}
-      </p>
+      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+        <span className="text-sm font-medium text-[var(--dim)]">
+          {order.phone}
+        </span>
+        {/* Chip de espera: ancho mínimo fijo y números tabulares
+            para que la tarjeta no se mueva cuando el tiempo avanza. */}
+        <span className="inline-flex min-w-28 items-center justify-center rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold tabular-nums">
+          {t("llegó {elapsed}", {
+            elapsed: elapsedLabel(order.createdAt, now, L),
+          })}
+        </span>
+      </div>
       {isDelivery ? (
         <>
         <p className="mt-2">
@@ -6598,7 +6622,7 @@ function KitchenTicket({
                 <span className="mr-2">{line.count} ×</span>
                 {translateTicketPart(lang, "dish", dish)}
               </h4>
-              <dl className="mt-1 space-y-0.5 text-sm">
+              <dl className="mt-1 space-y-0.5 pl-4 text-sm">
                 {details.map(([field, value]) => (
                   <div key={field} className="flex gap-2">
                     <dt className="shrink-0 font-semibold text-[var(--dim)]">
@@ -6796,7 +6820,7 @@ function KitchenTicket({
             type="button"
             disabled={busy}
             onClick={() => onReady(order)}
-            className="min-h-14 w-full rounded-xl bg-black px-4 text-lg font-bold text-white disabled:opacity-50"
+            className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
           >
             {t("Marcar como listo")}
           </button>
@@ -6846,7 +6870,7 @@ function KitchenTicket({
                 hint: waNotice.hint.toLowerCase(),
               },
             )}
-            className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#25d366] px-4 font-bold text-[#06351d]"
+            className="pressable flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#25d366] px-4 font-bold text-[#06351d]"
           >
             <WhatsAppGlyph className="h-5 w-5 shrink-0" />
             <span>
@@ -7084,6 +7108,177 @@ const KITCHEN_COLUMNS = [
 // tablero es del turno actual, no el historial completo.
 const KITCHEN_READY_WINDOW_MS = 12 * 60 * 60 * 1000;
 
+// ---- Carga fluida de las vistas del personal ----
+//
+// Las consultas del candado (StaffGate) y de las tres vistas del
+// personal (Cocina, Portal y Repartidor) conservan su caché media
+// hora y se consideran frescas por 45 segundos: al volver a una
+// pestaña, la vista se pinta AL INSTANTE con lo ya cargado y se
+// actualiza por detrás, sin pantalla de carga. Y en la primera
+// carga de verdad (sin nada en caché) ya no sale el texto pelón
+// «Cargando…»: sale un esqueleto suave con la forma de la vista,
+// sobre superficies claras de la marca. Solo cambia la
+// presentación de la carga: ningún permiso, dato ni flujo cambia.
+const STAFF_GC_TIME = 30 * 60 * 1000;
+const STAFF_STALE_TIME = 45 * 1000;
+const STAFF_CACHE = {
+  gcTime: STAFF_GC_TIME,
+  staleTime: STAFF_STALE_TIME,
+} as const;
+
+// Barra suave de un esqueleto de carga (decorativa: no anuncia
+// nada a lectores de pantalla porque la vista real llega enseguida).
+function SkeletonBar({ className }: { className?: string }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={
+        "skeleton-pulse rounded-lg bg-[var(--space-surface-alt)] " +
+        (className ?? "")
+      }
+    />
+  );
+}
+
+// Filas de esqueleto para las listas del Portal y de Repartidor.
+function SkeletonRows({
+  count = 4,
+  className = "",
+}: {
+  count?: number;
+  className?: string;
+}) {
+  return (
+    <div aria-hidden="true" className={"space-y-3 " + className}>
+      {Array.from({ length: count }, (_, index) => (
+        <SkeletonBar key={index} className="h-16 w-full rounded-xl" />
+      ))}
+    </div>
+  );
+}
+
+// Esqueleto del tablero de cocina: las cuatro columnas con sus
+// tarjetas de pedido, en la misma rejilla de la vista real.
+function KitchenSkeleton() {
+  return (
+    <div
+      aria-hidden="true"
+      className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-2 lg:gap-4 xl:grid-cols-4"
+    >
+      {KITCHEN_COLUMNS.map((column) => (
+        <div key={column.stage}>
+          <SkeletonBar className="h-6 w-28" />
+          <div className="mt-3 space-y-3">
+            <SkeletonBar className="h-32 w-full rounded-2xl" />
+            <SkeletonBar className="h-32 w-full rounded-2xl" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Esqueleto completo de una vista del personal mientras el candado
+// valida la sesión guardada: el título pinta al instante y solo el
+// contenido espera, con la forma de cada vista. Nunca se muestra el
+// formulario de acceso a quien trae una sesión válida, y ningún
+// dato protegido se pinta antes de que la sesión se valide.
+function StaffViewSkeleton({
+  area,
+  title,
+}: {
+  area: StaffArea;
+  title: string;
+}) {
+  return (
+    <main className="mt-5" aria-busy="true">
+      <h2 className="text-3xl font-extrabold tracking-tight">{title}</h2>
+      {area === "cocina" ? (
+        <KitchenSkeleton />
+      ) : (
+        <SkeletonRows className="mt-5" count={5} />
+      )}
+    </main>
+  );
+}
+
+// Repartidor elegido en este teléfono (el mismo dato que lee la
+// vista de Repartidor): sirve para precargar SUS entregas.
+function loadSavedCourierId(): number | null {
+  try {
+    const saved = localStorage.getItem(COURIER_STORAGE_KEY);
+    const parsed = saved ? Number(saved) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// Precarga de un área del personal: calienta el candado (acceso y,
+// si este dispositivo guarda una sesión del área, su validación) y
+// las consultas principales de la vista, con las MISMAS claves y
+// funciones que usan los componentes. Se llama al tocar la pestaña
+// (onPointerDown, antes del clic) y al abrir la app para cada área
+// con sesión guardada. Precargar no concede nada: el candado sigue
+// validando la sesión antes de pintar cualquier dato.
+function prefetchStaffArea(
+  queryClient: QueryClient,
+  area: StaffArea,
+  branch: Branch,
+): void {
+  void queryClient.prefetchQuery({
+    queryKey: ["staff-access"],
+    queryFn: () => api.getStaffAccess({}),
+    ...STAFF_CACHE,
+  });
+  const token = loadStaffToken(area);
+  if (token) {
+    void queryClient.prefetchQuery({
+      queryKey: ["staff-session", area, token],
+      queryFn: () => api.getStaffSession({ token }),
+      ...STAFF_CACHE,
+    });
+  }
+  const staffToken = token ?? undefined;
+  if (area === "cocina") {
+    void queryClient.prefetchQuery({
+      queryKey: ["kitchen", branch],
+      queryFn: () => api.listKitchenOrders({ staffToken, branch, limit: 100 }),
+      ...STAFF_CACHE,
+    });
+    void queryClient.prefetchQuery({
+      queryKey: ["couriers"],
+      queryFn: () => api.listCouriers({ staffToken }),
+      ...STAFF_CACHE,
+    });
+  } else if (area === "repartidor") {
+    void queryClient.prefetchQuery({
+      queryKey: ["couriers"],
+      queryFn: () => api.listCouriers({ staffToken }),
+      ...STAFF_CACHE,
+    });
+    const courierId = loadSavedCourierId();
+    if (courierId != null) {
+      void queryClient.prefetchQuery({
+        queryKey: ["available-deliveries"],
+        queryFn: () => api.listAvailableDeliveries({ staffToken }),
+        ...STAFF_CACHE,
+      });
+      void queryClient.prefetchQuery({
+        queryKey: ["courier-deliveries", courierId],
+        queryFn: () => api.listCourierDeliveries({ staffToken, courierId }),
+        ...STAFF_CACHE,
+      });
+    }
+  } else {
+    void queryClient.prefetchQuery({
+      queryKey: ["branch-settings"],
+      queryFn: () => api.getBranchSettings({}),
+      ...STAFF_CACHE,
+    });
+  }
+}
+
 // Candado de área del personal: cuando el dueño ya creó la cuenta
 // de un área (o la de admin), la vista pide ese usuario y
 // contraseña antes de mostrarse — la tablet de cocina con la cuenta
@@ -7111,11 +7306,13 @@ function StaffGate({
   const accessQuery = useQuery({
     queryKey: ["staff-access"],
     queryFn: () => api.getStaffAccess({}),
+    ...STAFF_CACHE,
   });
   const sessionQuery = useQuery({
     queryKey: ["staff-session", area, token],
     queryFn: () => api.getStaffSession({ token: token ?? "" }),
     enabled: token != null,
+    ...STAFF_CACHE,
   });
   const required = accessQuery.data
     ? area === "cocina"
@@ -7153,9 +7350,12 @@ function StaffGate({
   });
 
   if (accessQuery.isPending || (required && token && sessionQuery.isPending)) {
-    return (
-      <p className="mt-6 text-sm text-[var(--dim)]">{t("Cargando…")}</p>
-    );
+    // Mientras el candado resuelve (primera vez, sin caché), la
+    // vista muestra su esqueleto con el título ya pintado: nunca el
+    // texto pelón «Cargando…» ni un destello del formulario de
+    // acceso para quien trae una sesión válida guardada. El
+    // candado no cambia: ningún dato se pinta antes de validar.
+    return <StaffViewSkeleton area={area} title={title} />;
   }
   if (!required) return <>{children}</>;
   if (!session || !roleOk) {
@@ -7314,12 +7514,18 @@ function KitchenDisplay({
     // El sondeo sigue aunque la ventana pierda el foco un momento:
     // la detección de pedidos nuevos no espera a que vuelvan a tocar.
     refetchIntervalInBackground: true,
+    // Caché larga y datos anteriores al cambiar de sucursal: al
+    // volver a la pestaña el tablero pinta al instante y el sondeo
+    // lo actualiza por detrás, sin pantalla de carga.
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
   });
   // Los repartidores del restaurante, para asignar las entregas
   // desde la propia tarjeta de cocina.
   const couriersQuery = useQuery({
     queryKey: ["couriers"],
     queryFn: () => api.listCouriers({ staffToken }),
+    ...STAFF_CACHE,
   });
   const couriers = useMemo(
     () => couriersQuery.data?.couriers ?? [],
@@ -7333,6 +7539,7 @@ function KitchenDisplay({
     queryKey: ["menu"],
     queryFn: () => api.getMenu({}),
     staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
   });
   const menuItems = useMemo(
     () => menuQuery.data?.items ?? [],
@@ -7636,7 +7843,7 @@ function KitchenDisplay({
       {wakeLockOn ? (
         <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-[var(--dim)]">
           <span
-            className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]"
+            className="h-2 w-2 shrink-0 rounded-full bg-[#06c167]"
             aria-hidden="true"
           />
           {t("Pantalla siempre encendida mientras Cocina está abierta")}
@@ -7713,7 +7920,7 @@ function KitchenDisplay({
         ) : null}
       </div>
       {kitchen.isPending ? (
-        <p className="mt-4 text-[var(--dim)]">{t("Cargando pedidos…")}</p>
+        <KitchenSkeleton />
       ) : kitchen.isError ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("Sin conexión con cocina.")}{" "}
@@ -7795,7 +8002,7 @@ function KitchenDisplay({
                   }
                 >
                   {t(column.title)}
-                  <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold text-[var(--text)]">
+                  <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold tabular-nums text-[var(--text)]">
                     {columnOrders.length}
                   </span>
                 </h3>
@@ -8007,6 +8214,17 @@ function CourierDeliveryCard({
       : order.pickupTime !== PICKUP_ASAP
         ? t("Entrega a las {time}", { time: order.pickupTime ?? "" })
         : t("Lo antes posible");
+  // Destino de la etapa ACTUAL de la entrega propia: si el
+  // repartidor va al restaurante (asignada o ya llegó), la dirección
+  // que manda es la sucursal; si ya recogió el pedido, manda el
+  // domicilio del cliente. Esa dirección se pinta resaltada y en
+  // letra grande para leerla de un vistazo desde el celular.
+  const goingToRestaurant =
+    mode === "mia" &&
+    (status === COURIER_STATUS.ASSIGNED ||
+      status === COURIER_STATUS.ARRIVED);
+  const goingToCustomer =
+    mode === "mia" && status === COURIER_STATUS.PICKED_UP;
   return (
     <article
       className={
@@ -8038,7 +8256,7 @@ function CourierDeliveryCard({
                 { id: order.id },
               )}
               onClick={() => setExpanded((value) => !value)}
-              className="flex min-h-9 items-center gap-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-bold"
+              className="flex min-h-12 items-center gap-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-bold"
             >
               {expanded ? t("Ocultar detalles") : t("Ver detalles")}
               <svg
@@ -8060,6 +8278,29 @@ function CourierDeliveryCard({
           ) : null}
         </span>
       </div>
+      {mode === "mia" ? (
+        // Progreso de la entrega de un vistazo: cuatro tramos
+        // (asignada, en el restaurante, en camino, entregada) que se
+        // van llenando con el estado que ya trae el pedido.
+        <div aria-hidden="true" className="mt-3 flex gap-1.5">
+          {[
+            COURIER_STATUS.ASSIGNED,
+            COURIER_STATUS.ARRIVED,
+            COURIER_STATUS.PICKED_UP,
+            COURIER_STATUS.DELIVERED,
+          ].map((step) => (
+            <span
+              key={step}
+              className={
+                "h-1.5 flex-1 rounded-full " +
+                (status >= step
+                  ? "bg-[var(--accent)]"
+                  : "bg-[var(--border)]")
+              }
+            />
+          ))}
+        </div>
+      ) : null}
       {compactable && !expanded ? (
         <>
           <h3 className="mt-2 text-lg font-bold leading-tight">
@@ -8097,8 +8338,17 @@ function CourierDeliveryCard({
       ) : null}
       {showDetails ? (
         <>
-      <p className="mt-2 text-sm font-medium text-[var(--dim)]">
-        {t("Recoger en")} <b className="text-[var(--text)]">{order.branch}</b>
+      <p
+        className={
+          goingToRestaurant
+            ? "mt-3 rounded-xl bg-[var(--space-surface-alt)] px-3 py-2.5 text-base font-semibold"
+            : "mt-2 text-sm font-medium text-[var(--dim)]"
+        }
+      >
+        {t("Recoger en")}{" "}
+        <b className={goingToRestaurant ? "" : "text-[var(--text)]"}>
+          {order.branch}
+        </b>
         {order.readyAt
           ? t(" · listo {elapsed}", {
               elapsed: elapsedLabel(order.readyAt, Date.now(), L),
@@ -8124,9 +8374,19 @@ function CourierDeliveryCard({
           <span className="font-semibold">{t("Cliente")}:</span> {order.name} ·{" "}
           {order.phone}
         </p>
-        <p className="mt-1">
+        <p
+          className={
+            goingToCustomer
+              ? "mt-2 rounded-xl bg-[var(--space-surface-alt)] px-3 py-2.5 text-base leading-snug"
+              : "mt-1"
+          }
+        >
           <span className="font-semibold">{t("Dirección")}:</span>{" "}
-          {order.deliveryAddress ?? ""}
+          {goingToCustomer ? (
+            <b>{order.deliveryAddress ?? ""}</b>
+          ) : (
+            (order.deliveryAddress ?? "")
+          )}
           {order.deliveryUnit ? (
             <span className="block">
               <span className="font-semibold">{t("Depto:")}</span>{" "}
@@ -8170,7 +8430,7 @@ function CourierDeliveryCard({
             id: order.id,
           })}
           className={
-            "mt-3 flex w-full items-center justify-center gap-2 rounded-xl px-4 font-bold " +
+            "pressable mt-3 flex w-full items-center justify-center gap-2 rounded-xl px-4 font-bold " +
             (status === COURIER_STATUS.PICKED_UP
               ? "min-h-14 bg-[var(--accent)] text-lg text-white"
               : "min-h-12 border-2 border-black")
@@ -8389,6 +8649,7 @@ function CourierDisplay() {
     queryKey: ["couriers"],
     queryFn: () => api.listCouriers({ staffToken }),
     refetchInterval: 30000,
+    ...STAFF_CACHE,
   });
   const couriers = useMemo(
     () => couriersQuery.data?.couriers ?? [],
@@ -8423,6 +8684,9 @@ function CourierDisplay() {
     // sin esperar a que el repartidor vuelva a tocar la pantalla.
     refetchInterval: 5000,
     refetchIntervalInBackground: true,
+    // Caché larga: al volver a la pestaña las listas pintan al
+    // instante con lo ya cargado y el sondeo las actualiza.
+    ...STAFF_CACHE,
   });
   const mineQuery = useQuery({
     queryKey: ["courier-deliveries", courierId],
@@ -8430,6 +8694,8 @@ function CourierDisplay() {
     enabled: me != null,
     refetchInterval: 5000,
     refetchIntervalInBackground: true,
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
   });
   const available = availableQuery.data?.orders ?? [];
   const mine = mineQuery.data?.orders ?? [];
@@ -8836,7 +9102,7 @@ function CourierDisplay() {
     <main className="mt-5" onPointerDown={unlockCourierAudio}>
       <h2 className="text-3xl font-extrabold tracking-tight">{t("Repartidor")}</h2>
       {couriersQuery.isPending ? (
-        <p className="mt-4 text-[var(--dim)]">{t("Cargando repartidores…")}</p>
+        <SkeletonRows className="mt-4" count={4} />
       ) : couriersQuery.isError ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("No se pudo cargar la lista de repartidores.")}{" "}
@@ -8923,7 +9189,7 @@ function CourierDisplay() {
             {courierWakeLockOn ? (
               <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-[var(--dim)]">
                 <span
-                  className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]"
+                  className="h-2 w-2 shrink-0 rounded-full bg-[#06c167]"
                   aria-hidden="true"
                 />
                 {t("Pantalla siempre encendida mientras Repartidor está abierta")}
@@ -8961,7 +9227,7 @@ function CourierDisplay() {
             </h3>
             <div className="mt-3 space-y-3">
               {availableQuery.isPending ? (
-                <p className="text-sm text-[var(--dim)]">{t("Buscando entregas…")}</p>
+                <SkeletonBar className="h-28 w-full rounded-2xl" />
               ) : available.length > 0 ? (
                 available.map((order) => (
                   <CourierDeliveryCard
@@ -8989,7 +9255,7 @@ function CourierDisplay() {
             </h3>
             <div className="mt-3 space-y-3">
               {mineQuery.isPending ? (
-                <p className="text-sm text-[var(--dim)]">{t("Cargando tus entregas…")}</p>
+                <SkeletonBar className="h-28 w-full rounded-2xl" />
               ) : inProgress.length > 0 ? (
                 inProgress.map((order) => (
                   <CourierDeliveryCard
@@ -9756,7 +10022,7 @@ function AdminBranchAvailability({
         </p>
       ) : null}
       {loading ? (
-        <p className="mt-4 text-[var(--dim)]">{t("Cargando los platillos…")}</p>
+        <SkeletonRows className="mt-4" count={4} />
       ) : error ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("No se pudieron cargar los platillos.")}{" "}
@@ -9866,6 +10132,7 @@ function AdminCouriers({
   const couriersQuery = useQuery({
     queryKey: ["couriers"],
     queryFn: () => api.listCouriers({ staffToken }),
+    ...STAFF_CACHE,
   });
   const couriers = couriersQuery.data?.couriers ?? [];
 
@@ -9992,7 +10259,7 @@ function AdminCouriers({
 
       <div className="mt-5">
         {couriersQuery.isPending ? (
-          <p className="text-[var(--dim)]">{t("Cargando repartidores…")}</p>
+          <SkeletonRows count={3} />
         ) : couriersQuery.isError ? (
           <p className="text-[var(--dim)]">
             {t("No se pudieron cargar los repartidores.")}{" "}
@@ -10120,6 +10387,8 @@ function AdminDemandForecast({ branches }: { branches: string[] }) {
         staffToken,
         ...(branch ? { branch } : {}),
       }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
   });
   const forecast = forecastQuery.data?.forecast ?? null;
   const maxExpected = forecast
@@ -10154,9 +10423,10 @@ function AdminDemandForecast({ branches }: { branches: string[] }) {
       </div>
 
       {forecastQuery.isPending ? (
-        <p className="mt-4 text-sm text-[var(--dim)]">
-          {t("Cargando la predicción…")}
-        </p>
+        <div aria-hidden="true" className="mt-4 space-y-3">
+          <SkeletonBar className="h-6 w-48" />
+          <SkeletonBar className="h-24 w-full rounded-2xl" />
+        </div>
       ) : forecastQuery.isError || !forecast ? (
         <p className="mt-4 text-sm text-[var(--dim)]">
           {t("No se pudo cargar la predicción.")}{" "}
@@ -10327,6 +10597,8 @@ function AdminReports() {
   const reportQuery = useQuery({
     queryKey: ["sales-report", period, anchor, lang],
     queryFn: () => api.getSalesReport({ staffToken, period, anchor, lang }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
   });
   const report: SalesReportData | null = reportQuery.data?.report ?? null;
 
@@ -10454,7 +10726,10 @@ function AdminReports() {
       </div>
 
       {reportQuery.isPending ? (
-        <p className="mt-5 text-[var(--dim)]">{t("Cargando el reporte…")}</p>
+        <div aria-hidden="true" className="mt-5 space-y-3">
+          <SkeletonBar className="h-24 w-full rounded-2xl" />
+          <SkeletonBar className="h-40 w-full rounded-2xl" />
+        </div>
       ) : reportQuery.isError ? (
         <p className="mt-5 text-[var(--dim)]">
           {t("No se pudo cargar el reporte.")}{" "}
@@ -10555,7 +10830,7 @@ function AdminReports() {
                     <dt className="text-xs font-medium text-[var(--dim)]">
                       {stat.label}
                     </dt>
-                    <dd className="mt-0.5 text-lg font-bold leading-tight">
+                    <dd className="mt-0.5 text-lg font-bold tabular-nums leading-tight">
                       {stat.value}
                     </dd>
                   </div>
@@ -10564,7 +10839,7 @@ function AdminReports() {
                   <dt className="text-xs font-medium text-white/70">
                     {t("Total del periodo")}
                   </dt>
-                  <dd className="mt-0.5 text-xl font-bold leading-tight">
+                  <dd className="mt-0.5 text-xl font-bold tabular-nums leading-tight">
                     {money(report.totals.total)}
                   </dd>
                 </div>
@@ -10727,6 +11002,7 @@ function AdminFeedback() {
     queryKey: ["order-feedback"],
     queryFn: () => api.listOrderFeedback({ staffToken, limit: 100 }),
     refetchInterval: 30000,
+    ...STAFF_CACHE,
   });
   const summary = feedbackQuery.data?.summary ?? null;
   const entries = feedbackQuery.data?.entries ?? [];
@@ -10763,7 +11039,7 @@ function AdminFeedback() {
       ) : null}
 
       {feedbackQuery.isPending ? (
-        <p className="mt-4 text-[var(--dim)]">{t("Cargando opiniones…")}</p>
+        <SkeletonRows className="mt-4" count={4} />
       ) : feedbackQuery.isError ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("No se pudieron cargar las opiniones.")}{" "}
@@ -10919,6 +11195,7 @@ function AdminComplaints() {
     queryKey: ["order-complaints"],
     queryFn: () => api.listOrderComplaints({ staffToken, limit: 100 }),
     refetchInterval: 30000,
+    ...STAFF_CACHE,
   });
   const summary = complaintsQuery.data?.summary ?? null;
   const entries = complaintsQuery.data?.entries ?? [];
@@ -10955,7 +11232,7 @@ function AdminComplaints() {
       ) : null}
 
       {complaintsQuery.isPending ? (
-        <p className="mt-4 text-[var(--dim)]">{t("Cargando quejas…")}</p>
+        <SkeletonRows className="mt-4" count={4} />
       ) : complaintsQuery.isError ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("No se pudieron cargar las quejas.")}{" "}
@@ -11097,6 +11374,8 @@ function AdminMarketing({
   const contentQuery = useQuery({
     queryKey: ["site-content", lang],
     queryFn: () => api.getSiteContent({ lang }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
   });
   const content = contentQuery.data?.content ?? null;
   return (
@@ -11105,7 +11384,10 @@ function AdminMarketing({
         {t("Aquí controlas la cara de tu app: tu logotipo en grande, la portada con la promoción del momento, los favoritos y el banner de oferta. Lo que guardes aquí se ve en Inicio al momento. Los descuentos y el 2×1 se crean en la sección «Promociones».")}
       </p>
       {contentQuery.isPending ? (
-        <p className="text-[var(--dim)]">{t("Cargando el contenido…")}</p>
+        <div aria-hidden="true" className="space-y-3">
+          <SkeletonBar className="h-40 w-full rounded-2xl" />
+          <SkeletonBar className="h-24 w-full rounded-2xl" />
+        </div>
       ) : contentQuery.isError || !content ? (
         <p className="text-[var(--dim)]">
           {t("No se pudo cargar el contenido de Marketing.")}{" "}
@@ -11261,6 +11543,7 @@ function MarketingSlidesSection({
   const slidesQuery = useQuery({
     queryKey: ["hero-slides-admin"],
     queryFn: () => api.listAdminHeroSlides({ staffToken }),
+    ...STAFF_CACHE,
   });
   const slides = slidesQuery.data?.slides ?? [];
   const [editingId, setEditingId] = useState<number | "new" | null>(null);
@@ -11327,9 +11610,7 @@ function MarketingSlidesSection({
         {t("Las portadas que ve el cliente al abrir Inicio: arrastra o usa las flechas para cambiar de portada. La primera es la que se ve al abrir la app.")}
       </p>
       {slidesQuery.isPending ? (
-        <p className="mt-3 text-sm text-[var(--dim)]">
-          {t("Cargando las portadas…")}
-        </p>
+        <SkeletonRows className="mt-3" count={3} />
       ) : slidesQuery.isError ? (
         <p className="mt-3 text-sm text-[var(--dim)]">
           {t("No se pudieron cargar las portadas.")}{" "}
@@ -11820,7 +12101,7 @@ function MarketingCoverForm({
         {t("Elige hasta 6 platillos para la fila de tarjetas grandes de Inicio, en el orden en que los tocas. Si no eliges ninguno, Inicio muestra los de siempre: tacos, quesabirrias, pozole y huarache.")}
       </p>
       {itemsLoading ? (
-        <p className="mt-3 text-sm text-[var(--dim)]">{t("Cargando el menú…")}</p>
+        <SkeletonRows className="mt-3" count={4} />
       ) : (
         <ul className="mt-3 divide-y divide-[var(--border)] border-y border-[var(--border)]">
           {items.map((item) => {
@@ -11997,6 +12278,8 @@ function AdminPromotions({
   const promotionsQuery = useQuery({
     queryKey: ["promotions", lang],
     queryFn: () => api.listPromotions({ staffToken, lang }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
   });
   const promotions = promotionsQuery.data?.promotions ?? [];
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -12323,7 +12606,7 @@ function AdminPromotions({
       </p>
 
       {promotionsQuery.isPending ? (
-        <p className="mt-3 text-sm text-[var(--dim)]">{t("Cargando las promociones…")}</p>
+        <SkeletonRows className="mt-3" count={4} />
       ) : promotionsQuery.isError ? (
         <p className="mt-3 text-sm text-[var(--dim)]">
           {t("No se pudieron cargar las promociones.")}{" "}
@@ -12342,7 +12625,7 @@ function AdminPromotions({
               <dt className="text-xs font-semibold text-[var(--dim)]">
                 {t("Promociones")}
               </dt>
-              <dd className="mt-0.5 text-2xl font-extrabold">
+              <dd className="mt-0.5 text-2xl font-extrabold tabular-nums">
                 {promotions.length}
               </dd>
             </div>
@@ -12350,7 +12633,7 @@ function AdminPromotions({
               <dt className="text-xs font-semibold text-[var(--dim)]">
                 {t("Activas ahora")}
               </dt>
-              <dd className="mt-0.5 text-2xl font-extrabold text-[#0d6e35]">
+              <dd className="mt-0.5 text-2xl font-extrabold tabular-nums text-[#0d6e35]">
                 {activeNowCount}
               </dd>
             </div>
@@ -12358,7 +12641,7 @@ function AdminPromotions({
               <dt className="text-xs font-semibold text-[var(--dim)]">
                 {t("Apagadas o vencidas")}
               </dt>
-              <dd className="mt-0.5 text-2xl font-extrabold">
+              <dd className="mt-0.5 text-2xl font-extrabold tabular-nums">
                 {promotions.length - activeNowCount}
               </dd>
             </div>
@@ -13053,6 +13336,7 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
   const smsQuery = useQuery({
     queryKey: ["sms-settings"],
     queryFn: () => api.getSmsSettings({ staffToken }),
+    ...STAFF_CACHE,
   });
   const settings = smsQuery.data?.settings ?? null;
   const log = smsQuery.data?.log ?? [];
@@ -13213,7 +13497,10 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
       </p>
 
       {smsQuery.isPending ? (
-        <p className="mt-4 text-[var(--dim)]">{t("Cargando la conexión de SMS…")}</p>
+        <div aria-hidden="true" className="mt-4 space-y-3">
+          <SkeletonBar className="h-24 w-full rounded-2xl" />
+          <SkeletonBar className="h-40 w-full rounded-2xl" />
+        </div>
       ) : smsQuery.isError || !settings ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("No se pudo cargar la conexión de SMS.")}{" "}
@@ -13784,6 +14071,7 @@ function AdminCustomers({
   const dbQuery = useQuery({
     queryKey: ["customers-db", staffToken ?? ""],
     queryFn: () => api.listRegisteredCustomers({ staffToken }),
+    ...STAFF_CACHE,
   });
   // Tamaño del segmento elegido, para mostrarlo antes de enviar.
   const previewQuery = useQuery({
@@ -13920,7 +14208,7 @@ function AdminCustomers({
         {t("Aquí se guardan solos los clientes que se registran con su cuenta: nombre, correo y teléfono, para tus promociones y recordatorios. Sin contraseñas (van cifradas) y sin datos de tarjetas (viven en Stripe).")}
       </p>
       {dbQuery.isPending ? (
-        <p className="mt-4 text-sm text-[var(--dim)]">{t("Cargando…")}</p>
+        <SkeletonRows className="mt-4" count={4} />
       ) : dbQuery.isError || !data ? (
         <p
           role="alert"
@@ -13934,19 +14222,19 @@ function AdminCustomers({
         <>
           <div className="mt-4 grid grid-cols-3 gap-3">
             <div className="rounded-2xl bg-[var(--space-surface-alt)] px-3 py-3 text-center">
-              <p className="text-2xl font-bold">{data.totals.registered}</p>
+              <p className="text-2xl font-bold tabular-nums">{data.totals.registered}</p>
               <p className="text-xs font-semibold text-[var(--dim)]">
                 {t("Registrados")}
               </p>
             </div>
             <div className="rounded-2xl bg-[var(--space-surface-alt)] px-3 py-3 text-center">
-              <p className="text-2xl font-bold">{data.totals.verified}</p>
+              <p className="text-2xl font-bold tabular-nums">{data.totals.verified}</p>
               <p className="text-xs font-semibold text-[var(--dim)]">
                 {t("Verificados")}
               </p>
             </div>
             <div className="rounded-2xl bg-[var(--space-surface-alt)] px-3 py-3 text-center">
-              <p className="text-2xl font-bold">{data.totals.audience}</p>
+              <p className="text-2xl font-bold tabular-nums">{data.totals.audience}</p>
               <p className="text-xs font-semibold text-[var(--dim)]">
                 {t("En la audiencia")}
               </p>
@@ -14311,6 +14599,7 @@ function AdminStaff({
   const usersQuery = useQuery({
     queryKey: ["staff-users", staffToken ?? ""],
     queryFn: () => api.listStaffUsers({ staffToken }),
+    ...STAFF_CACHE,
   });
   const users = usersQuery.data?.users ?? [];
   const refresh = () => {
@@ -14398,7 +14687,7 @@ function AdminStaff({
         </p>
       ) : null}
       {usersQuery.isPending ? (
-        <p className="mt-4 text-sm text-[var(--dim)]">{t("Cargando…")}</p>
+        <SkeletonRows className="mt-4" count={3} />
       ) : usersQuery.isError ? (
         <p
           role="alert"
@@ -14569,6 +14858,30 @@ function AdminStaff({
   );
 }
 
+// Encabezado único de las secciones del Portal en computadora:
+// título grande y, cuando la sección ya tiene una frase corta que la
+// describe (las mismas que usa el resumen de «Inicio»), el subtítulo
+// debajo. En el teléfono manda la barra superior con el título, como
+// siempre, así que este encabezado solo se ve en pantallas md+.
+function PortalSectionHeader({
+  title,
+  subtitle,
+}: {
+  title: string;
+  subtitle?: string;
+}) {
+  return (
+    <>
+      <h2 className="hidden text-2xl font-bold md:block">{title}</h2>
+      {subtitle ? (
+        <p className="mt-1 hidden text-sm text-[var(--dim)] md:block">
+          {subtitle}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 function AdminPortal({
   items,
   loading,
@@ -14591,6 +14904,7 @@ function AdminPortal({
   const settingsQuery = useQuery({
     queryKey: ["branch-settings"],
     queryFn: () => api.getBranchSettings({}),
+    ...STAFF_CACHE,
   });
   const branches = settingsQuery.data?.branches ?? [];
   const selectedSettings =
@@ -14786,8 +15100,8 @@ function AdminPortal({
                 );
               })}
               {settingsQuery.isPending ? (
-                <li className="py-2 pl-12 pr-3 text-sm text-[var(--dim)]">
-                  {t("Cargando…")}
+                <li className="py-2 pl-12 pr-3" aria-hidden="true">
+                  <div className="skeleton-pulse h-4 w-24 rounded bg-[var(--space-surface-alt)]" />
                 </li>
               ) : null}
             </ul>
@@ -14995,13 +15309,13 @@ function AdminPortal({
 
         {section === "inicio" ? (
           <div>
-            <h2 className="hidden text-2xl font-bold md:block">{t("Inicio")}</h2>
-            <p className="mt-1 hidden text-sm text-[var(--dim)] md:block">
-              {t("El estado de tus restaurantes en este momento.")}
-            </p>
+            <PortalSectionHeader
+              title={t("Inicio")}
+              subtitle={t("El estado de tus restaurantes en este momento.")}
+            />
 
             {settingsQuery.isPending ? (
-              <p className="mt-4 text-[var(--dim)]">{t("Cargando las sucursales…")}</p>
+              <SkeletonRows className="mt-4" count={3} />
             ) : settingsQuery.isError ? (
               <p className="mt-4 text-[var(--dim)]">
                 {t("No se pudieron cargar las sucursales.")}{" "}
@@ -15071,12 +15385,17 @@ function AdminPortal({
                   <span className="min-w-0 flex-1">
                     <span className="block font-bold leading-snug">{t("Menú")}</span>
                     <span className="block text-sm text-[var(--dim)]">
-                      {loading
-                        ? t("Cargando el menú…")
-                        : t("{n} platillos visibles", { n: visibleCount }) +
-                          (hiddenCount > 0
-                            ? t(" · {n} ocultos", { n: hiddenCount })
-                            : "")}
+                      {loading ? (
+                        <span
+                          aria-hidden="true"
+                          className="skeleton-pulse block h-4 w-32 rounded bg-[var(--space-surface-alt)]"
+                        />
+                      ) : (
+                        t("{n} platillos visibles", { n: visibleCount }) +
+                        (hiddenCount > 0
+                          ? t(" · {n} ocultos", { n: hiddenCount })
+                          : "")
+                      )}
                     </span>
                   </span>
                   {PORTAL_ICON_CHEVRON_RIGHT}
@@ -15269,7 +15588,7 @@ function AdminPortal({
                 />
               </div>
             ) : settingsQuery.isPending ? (
-              <p className="mt-4 text-[var(--dim)]">{t("Cargando la sucursal…")}</p>
+              <SkeletonRows className="mt-4" count={3} />
             ) : settingsQuery.isError ? (
               <p className="mt-4 text-[var(--dim)]">
                 {t("No se pudo cargar esta sucursal.")}{" "}
@@ -15291,7 +15610,7 @@ function AdminPortal({
 
         {section === "menu" ? (
           <div>
-            <h2 className="hidden text-2xl font-bold md:block">{t("Menú")}</h2>
+            <PortalSectionHeader title={t("Menú")} />
             <AdminMenu
               items={items}
               loading={loading}
@@ -15303,7 +15622,10 @@ function AdminPortal({
 
         {section === "repartidores" ? (
           <div>
-            <h2 className="hidden text-2xl font-bold md:block">{t("Repartidores")}</h2>
+            <PortalSectionHeader
+              title={t("Repartidores")}
+              subtitle={t("Tus repartidores: dar de alta, activar y desactivar")}
+            />
             {notice ? (
               <p
                 aria-live="polite"
@@ -15318,28 +15640,40 @@ function AdminPortal({
 
         {section === "reportes" ? (
           <div>
-            <h2 className="hidden text-2xl font-bold md:block">{t("Reportes")}</h2>
+            <PortalSectionHeader
+              title={t("Reportes")}
+              subtitle={t("Ventas por día, semana y mes con TPS y TVQ, en PDF para tu contadora")}
+            />
             <AdminReports />
           </div>
         ) : null}
 
         {section === "opiniones" ? (
           <div>
-            <h2 className="hidden text-2xl font-bold md:block">{t("Opiniones")}</h2>
+            <PortalSectionHeader
+              title={t("Opiniones")}
+              subtitle={t("Calificaciones y reportes de los clientes al recibir su pedido")}
+            />
             <AdminFeedback />
           </div>
         ) : null}
 
         {section === "quejas" ? (
           <div>
-            <h2 className="hidden text-2xl font-bold md:block">{t("Quejas")}</h2>
+            <PortalSectionHeader
+              title={t("Quejas")}
+              subtitle={t("Los problemas que los clientes reportan con sus pedidos y lo que piden para resolverlos")}
+            />
             <AdminComplaints />
           </div>
         ) : null}
 
         {section === "promociones" ? (
           <div>
-            <h2 className="hidden text-2xl font-bold md:block">{t("Promociones")}</h2>
+            <PortalSectionHeader
+              title={t("Promociones")}
+              subtitle={t("Descuentos por porcentaje en los platillos que elijas y 2×1, con su vigencia")}
+            />
             {notice ? (
               <p
                 aria-live="polite"
@@ -15354,7 +15688,10 @@ function AdminPortal({
 
         {section === "marketing" ? (
           <div>
-            <h2 className="hidden text-2xl font-bold md:block">{t("Marketing")}</h2>
+            <PortalSectionHeader
+              title={t("Marketing")}
+              subtitle={t("Logotipo, portada de Inicio, favoritos y banner de oferta")}
+            />
             {notice ? (
               <p
                 aria-live="polite"
@@ -15373,7 +15710,10 @@ function AdminPortal({
 
         {section === "sms" ? (
           <div>
-            <h2 className="hidden text-2xl font-bold md:block">{t("Avisos SMS")}</h2>
+            <PortalSectionHeader
+              title={t("Avisos SMS")}
+              subtitle={t("Mensajes de texto automáticos al cliente en cada momento de su pedido, con tu cuenta de Twilio")}
+            />
             {notice ? (
               <p
                 aria-live="polite"
@@ -15388,7 +15728,7 @@ function AdminPortal({
 
         {section === "clientes" ? (
           <div>
-            <h2 className="hidden text-2xl font-bold md:block">{t("Base de datos de clientes")}</h2>
+            <PortalSectionHeader title={t("Base de datos de clientes")} />
             {notice ? (
               <p
                 aria-live="polite"
@@ -15405,7 +15745,7 @@ function AdminPortal({
 
         {section === "accesos" ? (
           <div>
-            <h2 className="hidden text-2xl font-bold md:block">{t("Accesos del personal")}</h2>
+            <PortalSectionHeader title={t("Accesos del personal")} />
             {notice ? (
               <p
                 aria-live="polite"
@@ -16263,7 +16603,7 @@ function AdminMenu({
       ) : null}
 
       {loading ? (
-        <p className="mt-4 text-[var(--dim)]">{t("Cargando el menú…")}</p>
+        <SkeletonRows className="mt-4" count={5} />
       ) : error ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("No se pudo cargar el menú.")}{" "}
@@ -16955,6 +17295,17 @@ export function App() {
     // Solo al abrir la app.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // Al abrir la app, las áreas del personal con sesión guardada en
+  // este dispositivo empiezan a cargar en segundo plano: cuando el
+  // dueño toque su pestaña, la vista ya trae los datos. Sin sesión
+  // guardada no se pide nada.
+  useEffect(() => {
+    for (const area of ["admin", "cocina", "repartidor"] as const) {
+      if (loadStaffToken(area)) prefetchStaffArea(queryClient, area, branch);
+    }
+    // Solo al abrir la app, con la sucursal inicial.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Si el cliente ya fijó su ubicación en este dispositivo, la app
   // abre directamente en su sucursal más cercana.
   const [branch, setBranch] = useState<Branch>(() => {
@@ -17351,6 +17702,7 @@ export function App() {
     queryKey: ["branch-settings"],
     queryFn: () => api.getBranchSettings({}),
     refetchInterval: 60000,
+    gcTime: STAFF_GC_TIME,
   });
   const currentBranchSettings = useMemo(
     () =>
@@ -17403,6 +17755,7 @@ export function App() {
     queryKey: ["menu"],
     queryFn: () => api.getMenu({}),
     staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
   });
   const menuItems = useMemo(
     () => menuQuery.data?.items ?? [],
@@ -18282,6 +18635,23 @@ export function App() {
       }, 0),
     [cart, menu],
   );
+  // Contador de «latido» del carrito: cada vez que cambia la cantidad
+  // o el subtotal, el distintivo y la barra «Ver el carrito» se
+  // remontan con este número como llave y laten una sola vez
+  // (.cart-pop), sin mover el desplazamiento de la página.
+  const [cartPopKey, setCartPopKey] = useState(0);
+  const cartPopSeen = useRef<string>("");
+  useEffect(() => {
+    const signature = `${cartQuantity}:${cartSubtotal}`;
+    if (cartPopSeen.current === "") {
+      cartPopSeen.current = signature;
+      return;
+    }
+    if (cartPopSeen.current !== signature) {
+      cartPopSeen.current = signature;
+      setCartPopKey((value) => value + 1);
+    }
+  }, [cartQuantity, cartSubtotal]);
 
   const openDish = (product: number, variant?: string) => {
     setDraft(freshDraft(product, menu, variant));
@@ -18689,7 +19059,10 @@ export function App() {
                   <path d="M8.5 10V6.5a3.5 3.5 0 0 1 7 0V10" />
                 </svg>
                 {cartQuantity > 0 ? (
-                  <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-xs font-bold text-white">
+                  <span
+                    key={cartPopKey}
+                    className="cart-pop absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-xs font-bold tabular-nums text-white"
+                  >
                     {cartQuantity}
                   </span>
                 ) : null}
@@ -20247,6 +20620,7 @@ export function App() {
         >
           <div className="mx-auto w-full max-w-3xl">
             <button
+              key={cartPopKey}
               type="button"
               onClick={() => setCartOpen(true)}
               aria-label={t("Ver el carrito, {n} artículos, total {total}", {
@@ -20259,13 +20633,13 @@ export function App() {
                   ).total,
                 ),
               })}
-              className="flex min-h-12 w-full items-center justify-between rounded-lg bg-[var(--accent)] px-4 font-semibold text-white shadow-lg"
+              className="cart-pop flex min-h-14 w-full items-center justify-between rounded-lg bg-[var(--accent)] px-4 font-semibold text-white shadow-lg"
             >
-              <span className="flex h-6 min-w-6 items-center justify-center rounded bg-white/25 px-1 text-sm">
+              <span className="flex h-6 min-w-6 items-center justify-center rounded bg-white/25 px-1 text-sm tabular-nums">
                 {cartQuantity}
               </span>
               <span>{t("Ver el carrito")}</span>
-              <span>
+              <span className="tabular-nums">
                 {money(
                   orderTotals(
                     cartSubtotal,
@@ -20290,6 +20664,16 @@ export function App() {
               type="button"
               aria-pressed={view === item.value}
               aria-current={view === item.value ? "page" : undefined}
+              onPointerDown={() => {
+                // La precarga arranca al tocar la pestaña, antes
+                // del clic: la vista del personal abre ya con datos.
+                if (item.value === "cocina")
+                  prefetchStaffArea(queryClient, "cocina", branch);
+                else if (item.value === "portal")
+                  prefetchStaffArea(queryClient, "admin", branch);
+                else if (item.value === "repartidor")
+                  prefetchStaffArea(queryClient, "repartidor", branch);
+              }}
               onClick={() => setView(item.value)}
               className={
                 "flex min-h-14 flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] " +

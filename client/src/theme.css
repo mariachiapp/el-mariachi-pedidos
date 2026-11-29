@@ -32,7 +32,7 @@
   --text: #111111;
   --dim: #6b6b6b;
   --border: #e7e7e7;
-  --accent: #06c167;
+  --accent: #a31621;
   --accent-ink: #ffffff;
   --cta: #000000;
   --cta-ink: #ffffff;
@@ -123,5 +123,123 @@
 @media (prefers-reduced-motion: reduce) {
   .splash-logo {
     animation-name: splash-logo-fade;
+  }
+}
+
+/* ---- Pulido visual compartido de los cuatro portales ----
+   Sistema de interacción único: respuesta al toque en cada botón,
+   entrada suave al cambiar de vista, pop del carrito al agregar un
+   platillo y resaltado temporal del pedido recién llegado a cocina.
+   Todo es solo presentación: ninguna regla cambia el comportamiento
+   de la app. */
+@layer base {
+  button {
+    transition:
+      scale 160ms ease,
+      opacity 160ms ease;
+  }
+  button:not(:disabled):active {
+    scale: 0.98;
+  }
+  /* Enlaces que se ven y se usan como botón (WhatsApp en cocina, la
+     ruta de Google Maps del repartidor): la misma respuesta al toque. */
+  .pressable {
+    transition:
+      scale 160ms ease,
+      opacity 160ms ease;
+  }
+  .pressable:active {
+    scale: 0.98;
+  }
+}
+
+/* Entrada suave al cambiar de vista: cada vista monta su <main> y
+   aparece con un fundido corto y discreto. */
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  main {
+    animation: view-in 180ms ease-out;
+  }
+}
+
+/* Pop del carrito: cuando la cantidad o el total cambian, el botón
+   del carrito (la insignia del encabezado y la barra «Ver el
+   carrito») salta una vez. El menú no se mueve ni se reinicia. */
+@keyframes cart-pop {
+  0% {
+    scale: 1;
+  }
+  35% {
+    scale: 1.07;
+  }
+  100% {
+    scale: 1;
+  }
+}
+.cart-pop {
+  animation: cart-pop 260ms ease;
+}
+
+/* Pedido recién llegado a cocina: un anillo del rojo de la marca
+   pulsa alrededor de su tarjeta mientras el pedido es nuevo, además
+   del timbre y del aviso a pantalla completa de siempre. */
+@keyframes kitchen-fresh-ring {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(163, 22, 33, 0);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(163, 22, 33, 0.4);
+  }
+}
+.kitchen-fresh {
+  animation: kitchen-fresh-ring 1.6s ease-in-out infinite;
+}
+
+/* Esqueletos de carga de las vistas del personal: en la primera
+   carga (sin nada en caché) el contenido espera con barras claras
+   de la superficie alterna que laten suave, con la forma de cada
+   vista, en vez del texto pelón «Cargando…». Al volver a una
+   pestaña la caché pinta al instante y el esqueleto ni aparece. */
+@keyframes skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+.skeleton-pulse {
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button,
+  .pressable {
+    transition: none;
+  }
+  button:not(:disabled):active,
+  .pressable:active {
+    scale: 1;
+  }
+  .cart-pop {
+    animation: none;
+  }
+  .skeleton-pulse {
+    animation: none;
+  }
+  .kitchen-fresh {
+    animation: none;
+    box-shadow: 0 0 0 3px rgba(163, 22, 33, 0.55);
   }
 }
