@@ -1605,6 +1605,26 @@ Object.assign(STRINGS, {
     fr: "Écris un téléphone de 10 ou 11 chiffres.",
     en: "Enter a 10 or 11 digit phone number.",
   },
+  "Escribe un teléfono válido con su código de país.": {
+    fr: "Écris un numéro de téléphone valide avec l'indicatif de son pays.",
+    en: "Enter a valid phone number with its country code.",
+  },
+  "Escribe un nombre y un teléfono válido con su código de país.": {
+    fr: "Écris un nom et un numéro de téléphone valide avec l'indicatif de son pays.",
+    en: "Enter a name and a valid phone number with its country code.",
+  },
+  "Elige el país de tu teléfono": {
+    fr: "Choisis le pays de ton téléphone",
+    en: "Choose your phone's country",
+  },
+  "Buscar país o lada": {
+    fr: "Rechercher un pays ou un indicatif",
+    en: "Search country or dial code",
+  },
+  "No se encontró ese país.": {
+    fr: "Ce pays est introuvable.",
+    en: "That country wasn't found.",
+  },
   "Escribe tu dirección de entrega y tu código postal: el costo de envío se calcula solo.":
     {
       fr: "Écris ton adresse de livraison et ton code postal : le coût de livraison se calcule tout seul.",
