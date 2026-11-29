@@ -13,7 +13,7 @@ import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import Stripe from "stripe";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import {
   Actions,
   claimUniquePromoCode,
@@ -184,10 +184,29 @@ async function handleStripeWebhook(request: Request): Promise<Response> {
           and(
             eq(schema.orders.orderKey, orderKey),
             eq(schema.orders.paymentStatus, "procesando"),
+            // Un pedido que el cliente ya canceló no se marca
+            // pagado: su sesión se expiró al cancelar, así que un
+            // cargo confirmado aquí es una rareza que el
+            // restaurante debe revisar a mano (abajo se anota).
+            isNull(schema.orders.cancelledAt),
           ),
         )
         .returning();
       const row = updated[0];
+      if (!row) {
+        const existing = await db
+          .select()
+          .from(schema.orders)
+          .where(eq(schema.orders.orderKey, orderKey))
+          .limit(1);
+        if (existing[0]?.cancelledAt) {
+          console.error(
+            "Stripe confirmó un pago del pedido #" +
+              existing[0].id +
+              ", pero el cliente ya lo había cancelado: el pedido queda cancelado y el cargo hay que revisarlo (y reembolsarlo) a mano.",
+          );
+        }
+      }
       if (row) {
         const ctx = createCtx(
           privilegedHandlers as PrivilegedHandlers,

@@ -304,3 +304,30 @@ export async function getUberDelivery(
     return null;
   }
 }
+
+// Cancela una entrega exprés ya creada (el cliente canceló su
+// pedido desde la app). Es mejor esfuerzo: si el socio no responde
+// o ya no acepta la cancelación (el repartidor ya recogió), se
+// anota en el registro y se devuelve false — la cancelación del
+// pedido en la app no depende de esto, y el cargo del socio no se
+// recupera de todos modos (por eso la entrega exprés no tiene
+// reembolso para el cliente).
+export async function cancelUberDelivery(
+  config: UberConfig,
+  deliveryId: string,
+): Promise<boolean> {
+  const response = await uberFetch(
+    config,
+    "/deliveries/" + encodeURIComponent(deliveryId) + "/cancel",
+    { method: "POST", body: JSON.stringify({}) },
+  );
+  if (!response) return false;
+  if (!response.ok) {
+    console.error(
+      "[expres] El socio no aceptó cancelar la entrega:",
+      response.status,
+    );
+    return false;
+  }
+  return true;
+}

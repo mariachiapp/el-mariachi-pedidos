@@ -196,6 +196,30 @@ export const privileged = definePrivilegedContracts({
       status: z.string(),
       paymentStatus: z.string(),
       amountTotal: z.number(),
+      // PaymentIntent del cargo (pi_…): con él se hace el reembolso
+      // cuando el cliente cancela un pedido pagado con Checkout
+      // dentro de la ventana permitida. Null si la sesión aún no
+      // crea el intento (pago sin completar).
+      paymentIntentId: z.string().nullable(),
+    }),
+    timeoutMs: 30000,
+  },
+  // Expira una sesión de Checkout abierta: el enlace de pago deja
+  // de servir al momento. Se usa cuando el cliente cancela un
+  // pedido cuyo pago en línea quedó en proceso.
+  stripeExpireCheckout: {
+    request: z.object({ sessionId: z.string().min(1).max(120) }),
+    response: z.object({ expired: z.boolean() }),
+    timeoutMs: 30000,
+  },
+  // Reembolso COMPLETO de un cargo por su PaymentIntent (sin monto
+  // = se devuelve todo lo cobrado). Lo usa la cancelación de
+  // pedidos pagados dentro de la ventana de 5 minutos.
+  stripeRefundPayment: {
+    request: z.object({ paymentIntentId: z.string().min(1).max(120) }),
+    response: z.object({
+      refundId: z.string(),
+      status: z.string(),
     }),
     timeoutMs: 30000,
   },
@@ -392,6 +416,7 @@ export const privileged = definePrivilegedContracts({
             branch: z.string().max(120),
             fulfillment: z.string().max(20),
             paymentStatus: z.string().max(20),
+            cancelled: z.boolean().default(false),
             subtotal: z.number().int(),
             discount: z.number().int(),
             deliveryFee: z.number().int(),
@@ -455,6 +480,14 @@ async function callStripeTool(
         break;
       case "GetCheckoutSessionsSession":
         result = await stripe.checkout.sessions.retrieve(String(params.id));
+        break;
+      case "PostCheckoutSessionsSessionExpire":
+        result = await stripe.checkout.sessions.expire(String(params.id));
+        break;
+      case "PostRefunds":
+        result = await stripe.refunds.create(
+          params as Stripe.RefundCreateParams,
+        );
         break;
       case "PostCustomers":
         result = await stripe.customers.create(
@@ -636,6 +669,7 @@ const PDF_TEXT: Record<
     pickup: "Para recoger",
     online: "En línea",
     atPickup: "Al recoger",
+    cancelledKept: "En línea · Cancelado",
     ordersCount: "{n} pedidos",
     notesTitle: "Notas para la contabilidad",
     note1:
@@ -691,6 +725,7 @@ const PDF_TEXT: Record<
     pickup: "À récupérer",
     online: "En ligne",
     atPickup: "À la récupération",
+    cancelledKept: "En ligne · Annulée",
     ordersCount: "{n} commandes",
     notesTitle: "Notes pour la comptabilité",
     note1:
@@ -746,6 +781,7 @@ const PDF_TEXT: Record<
     pickup: "Pickup",
     online: "Online",
     atPickup: "At pickup",
+    cancelledKept: "Online · Cancelled",
     ordersCount: "{n} orders",
     notesTitle: "Notes for accounting",
     note1:
@@ -1242,6 +1278,17 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       livemode: account.livemode,
       parameters: { id: args.sessionId },
     });
+    // El PaymentIntent puede venir como id («pi_…») o expandido
+    // como objeto con su id, según la respuesta de Stripe.
+    const rawIntent = session.payment_intent;
+    const paymentIntentId =
+      typeof rawIntent === "string"
+        ? rawIntent
+        : typeof rawIntent === "object" &&
+            rawIntent !== null &&
+            typeof (rawIntent as { id?: unknown }).id === "string"
+          ? ((rawIntent as { id: string }).id as string)
+          : null;
     return {
       status: typeof session.status === "string" ? session.status : "",
       paymentStatus:
@@ -1250,6 +1297,47 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           : "",
       amountTotal:
         typeof session.amount_total === "number" ? session.amount_total : 0,
+      paymentIntentId,
+    };
+  },
+
+  // Expira la sesión de Checkout de un pedido cancelado sin pagar:
+  // el enlace que el cliente tenía abierto deja de poder cobrar.
+  async stripeExpireCheckout(args) {
+    const account = await resolveAccount();
+    if (!account) {
+      throw new Error("La cuenta de Stripe no está conectada.");
+    }
+    const session = await callStripeTool("stripe_api_write", {
+      stripe_api_operation_id: "PostCheckoutSessionsSessionExpire",
+      stripe_context: account.context,
+      livemode: account.livemode,
+      parameters: { id: args.sessionId },
+    });
+    return { expired: session.status === "expired" };
+  },
+
+  // Reembolso completo de un cargo: sin monto, Stripe devuelve el
+  // total cobrado en ese PaymentIntent. Si el cargo ya se reembolsó
+  // o no existe, Stripe responde con error y el handler lo propaga:
+  // quien llama decide (la cancelación NO se completa sin reembolso).
+  async stripeRefundPayment(args) {
+    const account = await resolveAccount();
+    if (!account) {
+      throw new Error("La cuenta de Stripe no está conectada.");
+    }
+    const refund = await callStripeTool("stripe_api_write", {
+      stripe_api_operation_id: "PostRefunds",
+      stripe_context: account.context,
+      livemode: account.livemode,
+      parameters: { payment_intent: args.paymentIntentId },
+    });
+    if (typeof refund.id !== "string") {
+      throw new Error("Stripe no devolvió el reembolso.");
+    }
+    return {
+      refundId: refund.id,
+      status: typeof refund.status === "string" ? refund.status : "",
     };
   },
 
@@ -1744,7 +1832,11 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           order.time,
           shortPdfBranchName(order.branch),
           order.fulfillment === "entrega" ? pt("delivery") : pt("pickup"),
-          order.paymentStatus === "pagado" ? pt("online") : pt("atPickup"),
+          order.paymentStatus === "pagado"
+            ? order.cancelled
+              ? pt("cancelledKept")
+              : pt("online")
+            : pt("atPickup"),
           formatPdfMoney(order.subtotal),
           formatPdfMoney(-order.discount),
           formatPdfMoney(order.deliveryFee),

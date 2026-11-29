@@ -10,11 +10,12 @@ import { privileged } from "./privileged";
 import { appUrl } from "./stripe";
 import {
   createUberDelivery,
+  cancelUberDelivery,
   getUberDelivery,
   quoteUberDelivery,
   uberConfigFromEnv,
 } from "./uber";
-import { and, asc, desc, eq, gte, inArray, isNull, lt, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or } from "drizzle-orm";
 import * as schema from "./schema";
 import {
 MONTH_NAMES_I18N,
@@ -135,6 +136,12 @@ const orderSchema = z.object({
   deliveryAccessCode: z.string().nullable(),
   deliveryNotes: z.string().nullable(),
   paymentStatus: z.string(),
+  // Cancelación hecha por el propio cliente desde su seguimiento:
+  // cuándo canceló (null = no cancelado) y cómo quedó el dinero —
+  // "full" = reembolso completo en camino, "none" = se cobró sin
+  // reembolso (entrega exprés), "not-paid" = nunca se cobró nada.
+  cancelledAt: z.string().nullable(),
+  cancellationRefund: z.enum(["full", "none", "not-paid"]).nullable(),
   // Idioma en que el cliente pidió ("es" | "fr" | "en").
   lang: z.string(),
   checkoutUrl: z.string().nullable(),
@@ -162,6 +169,20 @@ const orderSchema = z.object({
 });
 
 type OrderRow = typeof schema.orders.$inferSelect;
+
+// Cómo quedó el dinero de un pedido cancelado por el cliente, leído
+// de su estado de pago: «reembolsado» = devolución completa ("full");
+// «pagado» = se cobró y no se devuelve ("none", la entrega exprés);
+// cualquier otro = nunca se cobró ("not-paid"). Null si el pedido
+// no está cancelado.
+export function cancellationRefundOf(
+  row: OrderRow,
+): "full" | "none" | "not-paid" | null {
+  if (!row.cancelledAt) return null;
+  if (row.paymentStatus === "reembolsado") return "full";
+  if (row.paymentStatus === "pagado") return "none";
+  return "not-paid";
+}
 
 function toOrder(
   row: OrderRow,
@@ -209,6 +230,8 @@ function toOrder(
     deliveryAccessCode: row.deliveryAccessCode ?? null,
     deliveryNotes: row.deliveryNotes ?? null,
     paymentStatus: row.paymentStatus,
+    cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+    cancellationRefund: cancellationRefundOf(row),
     lang: isLang(row.lang) ? row.lang : "es",
     checkoutUrl: row.stripeCheckoutUrl ?? null,
     courierId: row.courierId ?? null,
@@ -750,6 +773,10 @@ const salesReportSchema = z.object({
       branch: z.string(),
       fulfillment: z.string(),
       paymentStatus: z.string(),
+      // Cancelado por el cliente con el cobro en firme (entrega
+      // exprés): la venta SÍ cuenta (el dinero se quedó) y la fila
+      // lo marca para que se distinga en el Portal y en el PDF.
+      cancelled: z.boolean(),
       subtotal: z.number(),
       discount: z.number(),
       deliveryFee: z.number(),
@@ -810,6 +837,15 @@ async function buildSalesReport(
         gte(schema.orders.createdAt, startUtc),
         lt(schema.orders.createdAt, endUtc),
         ne(schema.orders.paymentStatus, "procesando"),
+        // Cancelados: los reembolsados y los que nunca se cobraron
+        // NO son venta y quedan fuera. Los de entrega exprés
+        // cancelados conservan «pagado» (el dinero se quedó) y SÍ
+        // cuentan, marcados como cancelados en la lista.
+        ne(schema.orders.paymentStatus, "reembolsado"),
+        or(
+          isNull(schema.orders.cancelledAt),
+          eq(schema.orders.paymentStatus, "pagado"),
+        ),
       ),
     )
     .orderBy(asc(schema.orders.createdAt), asc(schema.orders.id));
@@ -860,6 +896,7 @@ async function buildSalesReport(
       branch: row.branch,
       fulfillment,
       paymentStatus: row.paymentStatus,
+      cancelled: row.cancelledAt != null,
       subtotal: row.subtotal,
       discount: row.discount ?? 0,
       deliveryFee: row.deliveryFee,
@@ -960,6 +997,9 @@ async function buildDemandForecast(
     gte(schema.orders.createdAt, windowStart),
     lt(schema.orders.createdAt, windowEnd),
     ne(schema.orders.paymentStatus, "procesando"),
+    // Ningún pedido cancelado cuenta para predecir demanda: esa
+    // comida no se preparó ni se va a preparar.
+    isNull(schema.orders.cancelledAt),
   );
   const rows = await db
     .select()
@@ -1537,6 +1577,39 @@ export async function claimUniquePromoCode(
   } catch (error) {
     console.error(
       "No se pudo marcar el código impreso del pedido #" + row.id + ":",
+      error,
+    );
+  }
+}
+
+// Libera el código impreso de un solo uso que un pedido traía,
+// cuando ese pedido se CANCELA sin cobrarse (o con reembolso
+// completo): el código vuelve a estar disponible para que el
+// cliente lo use en otro pedido, porque su descuento nunca se
+// consumió en una venta. Espejo de claimUniquePromoCode; nunca
+// lanza. La entrega exprés cancelada NO pasa por aquí: su cobro
+// quedó en firme y el código se da por consumido.
+export async function releaseUniquePromoCode(
+  ctx: Ctx,
+  row: OrderRow,
+): Promise<void> {
+  try {
+    const code = (row.couponCode ?? "").trim().toUpperCase();
+    if (!code) return;
+    if (await findPromotionByCode(ctx, code)) return;
+    const db = ctx.db<typeof schema>();
+    await db
+      .update(schema.promoCodes)
+      .set({ usedOrderId: null, usedAt: null })
+      .where(
+        and(
+          eq(schema.promoCodes.code, code),
+          eq(schema.promoCodes.usedOrderId, row.id),
+        ),
+      );
+  } catch (error) {
+    console.error(
+      "No se pudo liberar el código impreso del pedido #" + row.id + ":",
       error,
     );
   }
@@ -2518,6 +2591,12 @@ async function quoteDeliveryFor(
 
 const DELIVERY_MODE_BASIC = "basico";
 const DELIVERY_MODE_EXPRESS = "expres";
+// Ventana para cancelar con reembolso completo un pedido ya pagado
+// (recogida o entrega básica): 5 minutos desde que se creó. La
+// entrega exprés pagada se puede cancelar pero NUNCA se reembolsa:
+// el socio cobra por servicio en cuanto se crea la entrega y ese
+// cobro no se recupera.
+const CANCEL_REFUND_WINDOW_MS = 5 * 60 * 1000;
 // Teléfono de recogida cuando la sucursal no tiene un teléfono de
 // avisos configurado: el teléfono de pedidos del negocio.
 const EXPRESS_FALLBACK_PHONE = "+15149795528";
@@ -2956,6 +3035,7 @@ export async function ensureExpressDelivery(
 ): Promise<void> {
   try {
     if (
+      row.cancelledAt ||
       row.deliveryMode !== DELIVERY_MODE_EXPRESS ||
       row.fulfillment !== FULFILLMENT_DELIVERY ||
       row.paymentStatus !== "pagado" ||
@@ -3085,6 +3165,7 @@ async function syncExpressDeliveryStatus(
   row: OrderRow,
 ): Promise<OrderRow> {
   if (
+    row.cancelledAt ||
     row.deliveryMode !== DELIVERY_MODE_EXPRESS ||
     !row.uberDeliveryId ||
     row.stage >= DELIVERY_FINAL_STAGE
@@ -5808,6 +5889,10 @@ export const Actions = {
     async handler(ctx, args) {
       const row = await findOrderByKey(ctx, args.key);
       if (!row) return { order: null };
+      // Un pedido cancelado por el cliente no se «revive» aunque su
+      // pago se confirme un segundo después: queda cancelado y el
+      // restaurante revisa el cargo a mano si lo hubo.
+      if (row.cancelledAt) return { order: toOrder(row) };
       if (row.paymentStatus !== "procesando" || !row.stripeSessionId) {
         return { order: toOrder(row) };
       }
@@ -6220,6 +6305,9 @@ export const Actions = {
     async handler(ctx, args) {
       const row = await findOrderByKey(ctx, args.key);
       if (!row) return { order: null };
+      // Igual que con Checkout: un pedido cancelado no se «revive»
+      // si la verificación del banco termina después.
+      if (row.cancelledAt) return { order: toOrder(row) };
       if (
         row.paymentStatus !== "procesando" ||
         !row.stripePaymentIntentId
@@ -6291,6 +6379,189 @@ export const Actions = {
     },
   }),
 
+  cancelOrder: defineAction({
+    description:
+      "El cliente cancela su propio pedido desde el seguimiento (la clave del pedido es la autorización). Sin pagar: gratis siempre, se expira su sesión de Stripe si quedó abierta y su código impreso de un solo uso se libera. Pagado con entrega exprés: se cancela (y se intenta cancelar la entrega con el socio) pero NUNCA se reembolsa, porque el socio cobra por servicio. Pagado para recoger o con entrega básica: solo dentro de los 5 minutos de creado, con reembolso completo automático a su tarjeta; si el reembolso falla, el pedido NO se cancela. Pasada la ventana, se le pide llamar al restaurante.",
+    request: z.object({ key: z.string().min(8).max(80) }),
+    response: z.object({
+      cancelled: z.literal(true),
+      refund: z.enum(["full", "none", "not-paid"]),
+      order: orderSchema,
+    }),
+    privileged: [
+      privileged.stripeExpireCheckout,
+      privileged.stripeGetCheckout,
+      privileged.stripeRefundPayment,
+    ],
+    async handler(ctx, args) {
+      const row = await findOrderByKey(ctx, args.key);
+      if (!row) throw new Error("No encontramos ese pedido.");
+      const lang: Lang = isLang(row.lang) ? row.lang : "es";
+      if (row.cancelledAt) {
+        throw new Error(translate(lang, "Este pedido ya está cancelado."));
+      }
+      const isFinal =
+        row.stage >= DELIVERY_FINAL_STAGE ||
+        row.deliveredAt != null ||
+        row.pickedUpAt != null;
+      if (isFinal) {
+        throw new Error(
+          translate(
+            lang,
+            "Este pedido ya se completó y no se puede cancelar.",
+          ),
+        );
+      }
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+
+      // --- Sin pagar (pago en línea sin completar o pagar al
+      // recoger/recibir): cancelar es gratis, a cualquier hora
+      // mientras el pedido siga activo.
+      if (row.paymentStatus !== "pagado") {
+        if (row.stripeSessionId) {
+          try {
+            await ctx.executePrivileged(privileged.stripeExpireCheckout, {
+              sessionId: row.stripeSessionId,
+            });
+          } catch (error) {
+            // Mejor esfuerzo: la sesión pudo ya expirar sola o
+            // haberse completado en el último segundo (ese cargo lo
+            // revisa el restaurante); la cancelación sigue.
+            console.error(
+              "No se pudo expirar la sesión de Stripe del pedido #" +
+                row.id +
+                " al cancelarlo:",
+              error,
+            );
+          }
+        }
+        await db
+          .update(schema.orders)
+          .set({ cancelledAt: now })
+          .where(eq(schema.orders.id, row.id));
+        ctx.invalidateQueries();
+        await releaseUniquePromoCode(ctx, row);
+        return {
+          cancelled: true as const,
+          refund: "not-paid" as const,
+          order: toOrder({ ...row, cancelledAt: now }),
+        };
+      }
+
+      // --- Pagado con entrega exprés: se cancela, pero el cobro
+      // queda en firme (sin reembolso): el socio cobra por servicio
+      // y no lo devuelve. Se intenta cancelar la entrega con el
+      // socio si ya se había creado; si no se puede, queda anotado.
+      if (
+        row.fulfillment === FULFILLMENT_DELIVERY &&
+        row.deliveryMode === DELIVERY_MODE_EXPRESS
+      ) {
+        if (row.uberDeliveryId) {
+          const config = uberConfigFromEnv();
+          if (config) {
+            try {
+              await cancelUberDelivery(config, row.uberDeliveryId);
+            } catch (error) {
+              console.error(
+                "No se pudo cancelar la entrega exprés del pedido #" +
+                  row.id +
+                  ":",
+                error,
+              );
+            }
+          } else {
+            console.error(
+              "El pedido #" +
+                row.id +
+                " se canceló con entrega exprés creada, pero el servidor no tiene las credenciales del socio para cancelarla: hay que cancelarla a mano en el panel del socio.",
+            );
+          }
+        }
+        await db
+          .update(schema.orders)
+          .set({ cancelledAt: now })
+          .where(eq(schema.orders.id, row.id));
+        ctx.invalidateQueries();
+        return {
+          cancelled: true as const,
+          refund: "none" as const,
+          order: toOrder({ ...row, cancelledAt: now }),
+        };
+      }
+
+      // --- Pagado (recogida o entrega básica): reembolso completo
+      // solo dentro de los 5 minutos de creado el pedido.
+      const elapsedMs = now.getTime() - row.createdAt.getTime();
+      if (elapsedMs > CANCEL_REFUND_WINDOW_MS) {
+        throw new Error(
+          translate(
+            lang,
+            "Ya pasaron los 5 minutos para cancelar con reembolso y tu pedido ya entró a preparación. Llama al restaurante al 438-229-5158 o al 514-979-5528 y con gusto te ayudamos.",
+          ),
+        );
+      }
+      // El cargo a reembolsar: con tarjeta guardada el PaymentIntent
+      // quedó guardado en el pedido; con Checkout se lee de la
+      // sesión (el pedido solo guarda el id de la sesión).
+      let paymentIntentId = row.stripePaymentIntentId ?? null;
+      if (!paymentIntentId && row.stripeSessionId) {
+        try {
+          const session = await ctx.executePrivileged(
+            privileged.stripeGetCheckout,
+            { sessionId: row.stripeSessionId },
+          );
+          paymentIntentId = session.paymentIntentId;
+        } catch {
+          paymentIntentId = null;
+        }
+      }
+      if (!paymentIntentId) {
+        throw new Error(
+          translate(
+            lang,
+            "No pudimos hacer el reembolso automático de este pedido. Llama al restaurante al 438-229-5158 o al 514-979-5528 y con gusto te ayudamos.",
+          ),
+        );
+      }
+      try {
+        await ctx.executePrivileged(privileged.stripeRefundPayment, {
+          paymentIntentId,
+        });
+      } catch (error) {
+        // Sin reembolso NO hay cancelación: el pedido sigue su
+        // curso y el cliente llama al restaurante.
+        console.error(
+          "No se pudo reembolsar el pedido #" +
+            row.id +
+            " al cancelarlo; el pedido NO se canceló:",
+          error,
+        );
+        throw new Error(
+          translate(
+            lang,
+            "No se pudo completar el reembolso, así que tu pedido no se canceló. Llama al restaurante al 438-229-5158 o al 514-979-5528 y con gusto te ayudamos.",
+          ),
+        );
+      }
+      await db
+        .update(schema.orders)
+        .set({ cancelledAt: now, paymentStatus: "reembolsado" })
+        .where(eq(schema.orders.id, row.id));
+      ctx.invalidateQueries();
+      await releaseUniquePromoCode(ctx, row);
+      return {
+        cancelled: true as const,
+        refund: "full" as const,
+        order: toOrder({
+          ...row,
+          cancelledAt: now,
+          paymentStatus: "reembolsado",
+        }),
+      };
+    },
+  }),
+
   getMyOrders: defineAction({
     description:
       "Devuelve el historial de pedidos de ESTE dispositivo a partir de las claves de seguimiento que el teléfono guarda (sin cuentas de cliente: solo salen los pedidos cuyas claves viajan en la petición). La respuesta trae los pedidos y, en el mismo orden, la clave de cada uno, para que el cliente pueda repetir un pedido anterior («Volver a pedir») o calificarlo. Las claves que ya no existen simplemente no aparecen.",
@@ -6331,13 +6602,16 @@ export const Actions = {
 
   listKitchenOrders: defineAction({
     description:
-      "Lista los pedidos más recientes de una sucursal para el tablero de cocina, del más antiguo al más nuevo dentro de esa ventana reciente. Los pedidos de entrega incluyen el repartidor asignado y el estado de su entrega (sin repartidor, asignado, en camino o entregado) para que la cocina vea quién lo lleva.",
+      "Lista los pedidos más recientes de una sucursal para el tablero de cocina, del más antiguo al más nuevo dentro de esa ventana reciente. Los pedidos de entrega incluyen el repartidor asignado y el estado de su entrega (sin repartidor, asignado, en camino o entregado) para que la cocina vea quién lo lleva. Los pedidos cancelados por el cliente NO salen en las columnas activas ni disparan el aviso de pedido nuevo: vienen aparte en `cancelled`, solo los de hoy, para la sección «Cancelados» del tablero.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
       limit: z.number().int().positive().max(200).default(100),
     }),
-    response: z.object({ orders: z.array(orderSchema) }),
+    response: z.object({
+      orders: z.array(orderSchema),
+      cancelled: z.array(orderSchema),
+    }),
     async handler(ctx, args) {
       await requireKitchenAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
@@ -6352,7 +6626,34 @@ export const Actions = {
         .orderBy(desc(schema.orders.id))
         .limit(args.limit);
       rows.reverse();
-      return { orders: await toOrdersPublic(ctx, rows) };
+      const active = rows.filter((row) => !row.cancelledAt);
+      // Cancelados de hoy (día de Montréal) en esta sucursal, del
+      // más reciente al más antiguo: la cocina los ve para NO
+      // prepararlos, con su sello de dinero (reembolsado, cobrado
+      // exprés o sin pago).
+      const todayStr = torontoDateString(new Date());
+      const cancelledRows = await db
+        .select()
+        .from(schema.orders)
+        .where(
+          and(
+            eq(schema.orders.branch, args.branch),
+            isNotNull(schema.orders.cancelledAt),
+            gte(
+              schema.orders.cancelledAt,
+              torontoDayStartUtc(todayStr),
+            ),
+            lt(
+              schema.orders.cancelledAt,
+              torontoDayStartUtc(addDaysToReportDate(todayStr, 1)),
+            ),
+          ),
+        )
+        .orderBy(desc(schema.orders.cancelledAt));
+      return {
+        orders: await toOrdersPublic(ctx, active),
+        cancelled: await toOrdersPublic(ctx, cancelledRows),
+      };
     },
   }),
 
@@ -6978,6 +7279,7 @@ export const Actions = {
             eq(schema.orders.stage, 2),
             eq(schema.orders.paymentStatus, "pagado"),
             isNull(schema.orders.courierId),
+            isNull(schema.orders.cancelledAt),
           ),
         )
         .orderBy(asc(schema.orders.id));
@@ -7004,9 +7306,10 @@ export const Actions = {
       const today = torontoDateString(new Date());
       const visible = rows.filter(
         (row) =>
-          row.courierStatus !== COURIER_STATUS.DELIVERED ||
-          (row.deliveredAt != null &&
-            torontoDateString(row.deliveredAt) === today),
+          !row.cancelledAt &&
+          (row.courierStatus !== COURIER_STATUS.DELIVERED ||
+            (row.deliveredAt != null &&
+              torontoDateString(row.deliveredAt) === today)),
       );
       return { orders: await toOrdersPublic(ctx, visible) };
     },

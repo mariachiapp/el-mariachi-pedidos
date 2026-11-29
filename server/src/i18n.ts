@@ -6311,3 +6311,129 @@ Object.assign(STRINGS, {
     en: "{percent}% off your online order",
   },
 });
+
+Object.assign(STRINGS, {
+  // Cancelación de pedidos por el cliente (seguimiento e historial)
+  "Cancelar pedido": {
+    fr: "Annuler la commande",
+    en: "Cancel order",
+  },
+  "Cancelar el pedido #{id}": {
+    fr: "Annuler la commande n° {id}",
+    en: "Cancel order #{id}",
+  },
+  "Pedido cancelado": {
+    fr: "Commande annulée",
+    en: "Order cancelled",
+  },
+  "Cancelado": {
+    fr: "Annulée",
+    en: "Cancelled",
+  },
+  "Todavía no se te cobra nada: si cancelas, el pedido se anula y la cocina no lo prepara. No hay ningún cargo.": {
+    fr: "On ne t'a encore rien chargé : si tu annules, la commande est annulée et la cuisine ne la prépare pas. Il n'y a aucuns frais.",
+    en: "You haven't been charged anything yet: if you cancel, the order is voided and the kitchen won't prepare it. There is no charge at all.",
+  },
+  "Tu pedido se pagó en línea. Como estás dentro de los 5 minutos (te quedan {min} min), el reembolso es completo: el total vuelve a tu tarjeta en 5 a 10 días hábiles.": {
+    fr: "Ta commande a été payée en ligne. Comme tu es dans les 5 minutes (il te reste {min} min), le remboursement est complet : le total revient sur ta carte dans 5 à 10 jours ouvrables.",
+    en: "Your order was paid online. Since you're within the 5 minutes ({min} min left), the refund is full: the total goes back to your card in 5 to 10 business days.",
+  },
+  "Este pedido NO tiene reembolso: se te cobrará el total completo.": {
+    fr: "Cette commande n'a AUCUN remboursement : le total complet te sera chargé.",
+    en: "This order has NO refund: you will be charged the full total.",
+  },
+  "La entrega exprés se cobra por servicio en cuanto se pide y ese cobro no se puede recuperar. Si cancelas, el pedido no sale, pero el cargo queda completo.": {
+    fr: "La livraison express est chargée par service dès la commande et ce frais ne peut pas être récupéré. Si tu annules, la commande ne part pas, mais le frais reste complet.",
+    en: "Express delivery is charged per service as soon as it's ordered and that charge can't be recovered. If you cancel, the order won't go out, but the charge stays in full.",
+  },
+  "Ya pasaron los 5 minutos para cancelar con reembolso desde la app y tu pedido ya entró a preparación. Llama al restaurante y con gusto te ayudamos:": {
+    fr: "Les 5 minutes pour annuler avec remboursement depuis l'app sont passées et ta commande est déjà en préparation. Appelle le restaurant et on t'aidera avec plaisir :",
+    en: "The 5 minutes to cancel with a refund from the app have passed and your order is already being prepared. Call the restaurant and we'll be happy to help:",
+  },
+  "Llamar al {phone}": {
+    fr: "Appeler le {phone}",
+    en: "Call {phone}",
+  },
+  "Sí, cancelar el pedido": {
+    fr: "Oui, annuler la commande",
+    en: "Yes, cancel the order",
+  },
+  "Cancelar de todos modos": {
+    fr: "Annuler quand même",
+    en: "Cancel anyway",
+  },
+  "No, volver": {
+    fr: "Non, revenir",
+    en: "No, go back",
+  },
+  "Cancelando…": {
+    fr: "Annulation…",
+    en: "Cancelling…",
+  },
+  "No se pudo cancelar tu pedido. Inténtalo de nuevo.": {
+    fr: "Ta commande n'a pas pu être annulée. Réessaie.",
+    en: "Your order couldn't be cancelled. Try again.",
+  },
+  "Cancelaste este pedido y tu reembolso va en camino: el total vuelve a tu tarjeta en 5 a 10 días hábiles.": {
+    fr: "Tu as annulé cette commande et ton remboursement est en route : le total revient sur ta carte dans 5 à 10 jours ouvrables.",
+    en: "You cancelled this order and your refund is on its way: the total goes back to your card in 5 to 10 business days.",
+  },
+  "Cancelaste este pedido. Como era entrega exprés, el cobro quedó completo, sin reembolso.": {
+    fr: "Tu as annulé cette commande. Comme c'était une livraison express, le frais est resté complet, sans remboursement.",
+    en: "You cancelled this order. Since it was express delivery, the charge stayed in full, with no refund.",
+  },
+  "Cancelaste este pedido. No se te cobró nada.": {
+    fr: "Tu as annulé cette commande. On ne t'a rien chargé.",
+    en: "You cancelled this order. You weren't charged anything.",
+  },
+  "Este pedido ya está cancelado.": {
+    fr: "Cette commande est déjà annulée.",
+    en: "This order is already cancelled.",
+  },
+  "Este pedido ya se completó y no se puede cancelar.": {
+    fr: "Cette commande est déjà terminée et ne peut plus être annulée.",
+    en: "This order is already complete and can't be cancelled.",
+  },
+  "Ya pasaron los 5 minutos para cancelar con reembolso y tu pedido ya entró a preparación. Llama al restaurante al 438-229-5158 o al 514-979-5528 y con gusto te ayudamos.": {
+    fr: "Les 5 minutes pour annuler avec remboursement sont passées et ta commande est déjà en préparation. Appelle le restaurant au 438-229-5158 ou au 514-979-5528 et on t'aidera avec plaisir.",
+    en: "The 5 minutes to cancel with a refund have passed and your order is already being prepared. Call the restaurant at 438-229-5158 or 514-979-5528 and we'll be happy to help.",
+  },
+  "No pudimos hacer el reembolso automático de este pedido. Llama al restaurante al 438-229-5158 o al 514-979-5528 y con gusto te ayudamos.": {
+    fr: "On n'a pas pu faire le remboursement automatique de cette commande. Appelle le restaurant au 438-229-5158 ou au 514-979-5528 et on t'aidera avec plaisir.",
+    en: "We couldn't make the automatic refund for this order. Call the restaurant at 438-229-5158 or 514-979-5528 and we'll be happy to help.",
+  },
+  "No se pudo completar el reembolso, así que tu pedido no se canceló. Llama al restaurante al 438-229-5158 o al 514-979-5528 y con gusto te ayudamos.": {
+    fr: "Le remboursement n'a pas pu être complété, donc ta commande n'a pas été annulée. Appelle le restaurant au 438-229-5158 ou au 514-979-5528 et on t'aidera avec plaisir.",
+    en: "The refund couldn't be completed, so your order was not cancelled. Call the restaurant at 438-229-5158 or 514-979-5528 and we'll be happy to help.",
+  },
+  // Cocina: sección de cancelados del día
+  "Cancelados": {
+    fr: "Annulées",
+    en: "Cancelled",
+  },
+  "Pedidos que los clientes cancelaron hoy: no hay que prepararlos.": {
+    fr: "Commandes que les clients ont annulées aujourd'hui : il ne faut pas les préparer.",
+    en: "Orders customers cancelled today: do not prepare them.",
+  },
+  "Reembolsado": {
+    fr: "Remboursée",
+    en: "Refunded",
+  },
+  "Cobrado (Exprés)": {
+    fr: "Chargée (Express)",
+    en: "Charged (Express)",
+  },
+  "Sin pago": {
+    fr: "Sans paiement",
+    en: "Not paid",
+  },
+  "Cancelado a las {time}": {
+    fr: "Annulée à {time}",
+    en: "Cancelled at {time}",
+  },
+  // Portal: filas de pedidos del reporte
+  "Cancelado · Cobrado (Exprés)": {
+    fr: "Annulée · Chargée (Express)",
+    en: "Cancelled · Charged (Express)",
+  },
+});

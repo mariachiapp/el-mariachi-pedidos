@@ -161,6 +161,16 @@ export const orders = sqliteTable("orders", {
   // «Entregado». Null mientras la entrega no tiene foto.
   deliveryPhotoBlobKey: text("delivery_photo_blob_key"),
   deliveryPhotoAt: integer("delivery_photo_at", { mode: "timestamp_ms" }),
+  // Cuándo canceló el cliente su propio pedido desde el seguimiento
+  // (botón «Cancelar pedido»). Null mientras el pedido sigue su
+  // curso. El resultado del dinero se lee con `payment_status`:
+  // «reembolsado» = devolución completa (recogida o entrega básica
+  // cancelada dentro de los 5 minutos); «pagado» con esta fecha =
+  // entrega exprés cobrada SIN reembolso (el socio cobra por
+  // servicio y no se recupera); cualquier otro estado con esta
+  // fecha = nunca se cobró nada (pago en línea sin completar o
+  // pagar al recoger).
+  cancelledAt: integer("cancelled_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
