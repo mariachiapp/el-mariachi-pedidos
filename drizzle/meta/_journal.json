@@ -204,6 +204,13 @@
       "when": 1795860000000,
       "tag": "0029_add_segment_and_coupon_to_broadcast_log",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1795870000000,
+      "tag": "0030_add_print_promo_batches_and_codes",
+      "breakpoints": true
     }
   ]
 }
