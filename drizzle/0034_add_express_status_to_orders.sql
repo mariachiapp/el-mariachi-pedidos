@@ -1,0 +1,11 @@
+-- Estado de la entrega exprés según el socio, normalizado a las
+-- palabras de la app: «searching» (creada, buscando repartidor),
+-- «courier_coming» (un repartidor aceptó y viene por el pedido),
+-- «picked_up» (ya lo recogió / va a entregar), «delivered»
+-- (entregada) y «canceled» (el socio la canceló o la devolvió).
+-- Lo actualiza el servidor al sincronizar con el socio y lo usa
+-- la cocina para avisar con sonido y voz cuando el repartidor ya
+-- viene o cuando el socio cancela y toca buscar otro. Null en
+-- entregas básicas, en recogida y mientras la entrega exprés aún
+-- no se crea.
+ALTER TABLE `orders` ADD COLUMN `express_status` text;
