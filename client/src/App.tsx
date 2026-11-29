@@ -26,6 +26,7 @@ import { mapsDirectionsUrl, mountMap } from "./map";
 import { api, type ApiRequest, type ApiResponse } from "./api";
 import { MascotTracking } from "./mascot";
 import { ExpressAnnouncementTracker } from "./express-announce";
+import { PhoneInput, isValidPhoneValue } from "./phone-input";
 import {
 BRANCH_CITY_LINES,
 BRANCH_COORDS,
@@ -3773,14 +3774,12 @@ function EmailLoginForm({
             <label htmlFor={`${uid}-phone`} className="text-sm font-semibold">
               {t("Teléfono")}
             </label>
-            <input
+            <PhoneInput
               id={`${uid}-phone`}
-              type="tel"
-              autoComplete="tel"
-              inputMode="tel"
               value={profilePhone}
-              onChange={(event) => setProfilePhone(event.target.value)}
-              className={inputClass}
+              onChange={setProfilePhone}
+              className="mt-1"
+              inputClassName="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
             />
           </div>
           <button
@@ -3943,15 +3942,13 @@ function AccountPanel({
             >
               {t("Teléfono")}
             </label>
-            <input
+            <PhoneInput
               id="account-phone"
-              {...FIELDS.updateAccountPreferences.phone}
-              type="tel"
-              autoComplete="tel"
-              inputMode="tel"
+              inputProps={{ ...FIELDS.updateAccountPreferences.phone }}
               value={phone}
-              onChange={(event) => setPhone(event.target.value)}
-              className={inputClass}
+              onChange={setPhone}
+              className="mt-1"
+              inputClassName="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
             />
           </div>
           <label className="flex items-start gap-2 text-sm">
@@ -4282,18 +4279,17 @@ function ProfileView({
 
   const submitProfile = () => {
     const cleanName = formName.trim();
-    const digits = formPhone.replace(/[^0-9]/g, "");
-    if (!cleanName || !/^\d{10,11}$/.test(digits)) {
+    if (!cleanName || !isValidPhoneValue(formPhone)) {
       setProfileMessage("");
       setProfileError(
-        t("Escribe un nombre y un teléfono de 10 u 11 dígitos."),
+        t("Escribe un nombre y un teléfono válido con su código de país."),
       );
       return;
     }
     setProfileError("");
     saveProfile.mutate({
       name: cleanName,
-      phone: digits,
+      phone: formPhone,
       email: formEmail.trim(),
     });
   };
@@ -4402,14 +4398,13 @@ function ProfileView({
             <label htmlFor="profile-phone" className="text-sm font-semibold">
               {t("Teléfono")}
             </label>
-            <input
+            <PhoneInput
               id="profile-phone"
-              {...FIELDS.saveCustomerProfile.phone}
+              inputProps={{ ...FIELDS.saveCustomerProfile.phone }}
               value={formPhone}
-              onChange={(event) => setFormPhone(event.target.value)}
-              autoComplete="tel"
-              inputMode="tel"
-              className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+              onChange={setFormPhone}
+              className="mt-1"
+              inputClassName="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
             />
           </div>
           <div>
@@ -5887,19 +5882,18 @@ function CartPanel({
                   <label htmlFor="pickup-phone" className="text-sm font-semibold">
                     {t("Teléfono")}
                   </label>
-                  <input
+                  <PhoneInput
                     id="pickup-phone"
-                    aria-label={t("Teléfono")}
-                    {...FIELDS.createOrder.phone}
-                    type="tel"
+                    ariaLabel={t("Teléfono")}
+                    inputProps={{ ...FIELDS.createOrder.phone }}
                     value={phone}
-                    onChange={(event) => {
-                      setPhone(event.target.value);
+                    onChange={(next) => {
+                      setPhone(next);
                       clearFieldError("phone");
                     }}
-                    autoComplete="tel"
                     placeholder="514 555 1234"
-                    className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                    className="mt-1.5"
+                    inputClassName="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
                   />
                   {fieldErrors.phone ? (
                     <p
@@ -20312,15 +20306,18 @@ export function App() {
     }
     const cleanName = name.trim();
     const digits = phone.replace(/[^0-9]/g, "");
-    if (!cleanName || !/^\d{10,11}$/.test(digits)) {
+    const phoneOk = isValidPhoneValue(phone);
+    if (!cleanName || !phoneOk) {
       // Error junto a cada campo que falta, además del aviso general.
       setCartFieldErrors({
         name: !cleanName ? t("Escribe tu nombre.") : undefined,
-        phone: !/^\d{10,11}$/.test(digits)
-          ? t("Escribe un teléfono de 10 u 11 dígitos.")
+        phone: !phoneOk
+          ? t("Escribe un teléfono válido con su código de país.")
           : undefined,
       });
-      setCartMessage(t("Escribe un nombre y un teléfono de 10 u 11 dígitos."));
+      setCartMessage(
+        t("Escribe un nombre y un teléfono válido con su código de país."),
+      );
       return;
     }
     if (isDelivery && !activeQuote) {
