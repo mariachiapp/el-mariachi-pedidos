@@ -10103,6 +10103,164 @@ const REPORT_PERIOD_STEP_LABEL: Record<ReportPeriodUi, string> = {
 // detalle por sucursal, por día y por pedido, y descarga el mismo
 // reporte en PDF. Todo sale de los pedidos guardados; los pagos en
 // línea que nunca se confirmaron no cuentan como ventas.
+// Portal → Inicio: «Predicción de hoy». Lo que la cocina puede
+// esperar hoy según el historial propio del restaurante: pedidos
+// esperados por hora (el promedio de los días de muestra), la hora
+// pico y los platillos a preparar. La tarjeta siempre dice con
+// cuántos pedidos se calculó: con poco historial es una guía
+// aproximada, no una promesa.
+function AdminDemandForecast({ branches }: { branches: string[] }) {
+  const { t, tx } = useLang();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const [branch, setBranch] = useState<string>("");
+  const forecastQuery = useQuery({
+    queryKey: ["demand-forecast", branch],
+    queryFn: () =>
+      api.getDemandForecast({
+        staffToken,
+        ...(branch ? { branch } : {}),
+      }),
+  });
+  const forecast = forecastQuery.data?.forecast ?? null;
+  const maxExpected = forecast
+    ? Math.max(0, ...forecast.hourly.map((entry) => entry.expected))
+    : 0;
+  const hourLabel = (hour: number) => String(hour).padStart(2, "0") + ":00";
+  const selectClass =
+    "mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black";
+  return (
+    <div className="mt-8 rounded-2xl border border-[var(--border)] px-4 py-4">
+      <h3 className="font-bold">{t("Predicción de hoy")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Qué esperar hoy en la cocina: pedidos por hora y platillos a preparar, según tu propio historial.")}
+      </p>
+      <div className="mt-3">
+        <label htmlFor="forecast-branch" className="text-sm font-semibold">
+          {t("Sucursal")}
+        </label>
+        <select
+          id="forecast-branch"
+          value={branch}
+          onChange={(event) => setBranch(event.target.value)}
+          className={selectClass}
+        >
+          <option value="">{t("Todas las sucursales")}</option>
+          {branches.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {forecastQuery.isPending ? (
+        <p className="mt-4 text-sm text-[var(--dim)]">
+          {t("Cargando la predicción…")}
+        </p>
+      ) : forecastQuery.isError || !forecast ? (
+        <p className="mt-4 text-sm text-[var(--dim)]">
+          {t("No se pudo cargar la predicción.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void forecastQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : forecast.sampleOrders === 0 ? (
+        <p className="mt-4 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm">
+          {t("Todavía no hay historial suficiente: la predicción se activa sola cuando entren pedidos.")}
+        </p>
+      ) : (
+        <>
+          <p className="mt-4 text-lg font-bold">
+            {t("Pedidos esperados hoy: ~{n}", {
+              n: Math.round(forecast.totalExpected),
+            })}
+          </p>
+          {forecast.peakHour != null ? (
+            <p className="mt-0.5 text-sm font-semibold text-[#a31621]">
+              {t("Hora pico esperada: {time}", {
+                time: hourLabel(forecast.peakHour),
+              })}
+            </p>
+          ) : null}
+
+          <div
+            className="mt-4 flex items-end gap-1"
+            role="img"
+            aria-label={t("Pedidos esperados hoy: ~{n}", {
+              n: Math.round(forecast.totalExpected),
+            })}
+          >
+            {forecast.hourly.map((entry) => {
+              const isPeak = entry.hour === forecast.peakHour;
+              const heightPct =
+                maxExpected > 0
+                  ? Math.max(entry.expected > 0 ? 8 : 0, (entry.expected / maxExpected) * 100)
+                  : 0;
+              return (
+                <div
+                  key={entry.hour}
+                  className="flex min-w-0 flex-1 flex-col items-center gap-1"
+                  title={hourLabel(entry.hour) + ": ~" + entry.expected}
+                >
+                  <span
+                    className={
+                      "text-[10px] font-semibold " +
+                      (isPeak ? "text-[#a31621]" : "text-[var(--dim)]")
+                    }
+                  >
+                    {entry.expected > 0 ? entry.expected : ""}
+                  </span>
+                  <div className="flex h-24 w-full items-end">
+                    <div
+                      className={
+                        "w-full rounded-t " +
+                        (isPeak ? "bg-[#a31621]" : "bg-[#c9c9c9]")
+                      }
+                      style={{ height: heightPct + "%" }}
+                    />
+                  </div>
+                  <span className="text-[10px] text-[var(--dim)]">
+                    {entry.hour}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {forecast.topDishes.length > 0 ? (
+            <div className="mt-5">
+              <h4 className="text-sm font-bold">{t("Platillos a preparar")}</h4>
+              <ul className="mt-2 divide-y divide-[var(--border)]">
+                {forecast.topDishes.map((dish) => (
+                  <li
+                    key={dish.key}
+                    className="flex items-center justify-between gap-3 py-2"
+                  >
+                    <span className="min-w-0 font-semibold">{tx(dish.name)}</span>
+                    <span className="shrink-0 text-sm text-[var(--dim)]">
+                      {t("~{qty} porciones", { qty: dish.expectedQty })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          <p className="mt-4 text-xs text-[var(--dim)]">
+            {t("Basado en {count} pedidos de las últimas 8 semanas. Con pocos pedidos es una guía aproximada; mejora sola con cada pedido real.", {
+              count: forecast.sampleOrders,
+            })}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 function AdminReports() {
   const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, lang, terr } = useLang();
@@ -15077,6 +15235,10 @@ function AdminPortal({
                 </button>
               </li>
             </ul>
+
+            <AdminDemandForecast
+              branches={branches.map((settings) => settings.branch)}
+            />
           </div>
         ) : null}
 

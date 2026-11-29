@@ -1254,6 +1254,14 @@ export const FIELDS = {
       "name": "lang"
     }
   },
+  "getDemandForecast": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "branch": {
+      "name": "branch"
+    }
+  },
   "downloadSalesReportPdf": {
     "staffToken": {
       "name": "staffToken"
