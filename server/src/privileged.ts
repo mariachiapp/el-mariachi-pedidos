@@ -80,7 +80,7 @@ export const privileged = definePrivilegedContracts({
       discountLabel: z.string().min(1).max(60).default("Descuento"),
       // Idioma del cliente: la página de pago de Stripe sale en ese
       // idioma (Stripe acepta "es", "fr" y "en" como locale).
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
       // Cliente de Stripe del perfil del comprador (cus_…), cuando
       // pide con su billetera: la página de pago le muestra sus
       // tarjetas guardadas sin volver a escribirlas y la tarjeta que
@@ -137,7 +137,7 @@ export const privileged = definePrivilegedContracts({
   stripeCreateSetupCheckout: {
     request: z.object({
       customerId: z.string().min(1).max(120),
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
       successUrl: z.string().url().max(500),
       cancelUrl: z.string().url().max(500),
     }),
@@ -359,7 +359,7 @@ export const privileged = definePrivilegedContracts({
       generatedLabel: z.string().min(1).max(120),
       // Idioma del reporte: todos los textos fijos del PDF salen en
       // ese idioma (las etiquetas de periodo ya llegan traducidas).
-      lang: z.enum(["es", "fr", "en"]).default("es"),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
       report: z.object({
         period: z.string().max(10),
         startDate: z.string().max(10),
