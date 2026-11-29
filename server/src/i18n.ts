@@ -18,7 +18,7 @@
 // del sistema y del catálogo original.
 
 export type Lang = "es" | "fr" | "en";
-export const LANGS: Lang[] = ["es", "fr", "en"];
+export const LANGS: Lang[] = ["fr", "en", "es"];
 
 export function isLang(value: unknown): value is Lang {
   return value === "es" || value === "fr" || value === "en";
