@@ -4,6 +4,7 @@
 // el cliente solo para mostrar; el servidor siempre recalcula). Los
 // pedidos se guardan en la tabla `orders` y la cocina avanza su etapa.
 
+import { randomInt } from "node:crypto";
 import { defineAction, z, type ActionsModule, type Ctx } from "./sdk";
 import { privileged } from "./privileged";
 import { appUrl } from "./stripe";
@@ -1409,6 +1410,201 @@ function promotionProblem(
   return null;
 }
 
+// ---------- Publicidad impresa: códigos únicos de un solo uso ----------
+
+type PromoBatchRow = typeof schema.promoBatches.$inferSelect;
+type PromoCodeRow = typeof schema.promoCodes.$inferSelect;
+
+// Busca un código impreso por su texto, con su lote. Los códigos
+// impresos viven aparte de las promociones genéricas y nunca se
+// anuncian en público: solo aparecen aquí, cuando el cliente lo
+// escribe en el carrito.
+async function findUniquePromoCode(
+  ctx: Ctx,
+  code: string,
+): Promise<{ code: PromoCodeRow; batch: PromoBatchRow } | undefined> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.promoCodes)
+    .where(eq(schema.promoCodes.code, code))
+    .limit(1);
+  const codeRow = rows[0];
+  if (!codeRow) return undefined;
+  const batches = await db
+    .select()
+    .from(schema.promoBatches)
+    .where(eq(schema.promoBatches.id, codeRow.batchId))
+    .limit(1);
+  const batch = batches[0];
+  if (!batch) return undefined;
+  return { code: codeRow, batch };
+}
+
+// Por qué un código impreso no aplica ahora mismo (null = sí
+// aplica). El «ya fue utilizado» va primero: es la respuesta que el
+// cliente necesita aunque el lote además esté apagado o vencido.
+// Los demás mensajes son los mismos de las promociones genéricas.
+function uniquePromoProblem(
+  entry: { code: PromoCodeRow; batch: PromoBatchRow },
+  subtotal?: number,
+  lang: Lang = "es",
+): string | null {
+  const { code, batch } = entry;
+  if (code.usedOrderId != null) {
+    return translate(lang, "Este código ya fue utilizado.");
+  }
+  if (batch.active !== 1) {
+    return translate(lang, "El cupón «{code}» no está activo ahora.", {
+      code: code.code,
+    });
+  }
+  const now = Date.now();
+  if (batch.startsAt && batch.startsAt.getTime() > now) {
+    return translate(
+      lang,
+      "El cupón «{code}» todavía no empieza: estará vigente desde el {date}.",
+      {
+        code: code.code,
+        date: batch.startsAt.toLocaleDateString(localeFor(lang), {
+          day: "numeric",
+          month: "long",
+          timeZone: PICKUP_TIMEZONE,
+        }),
+      },
+    );
+  }
+  if (batch.endsAt && batch.endsAt.getTime() < now) {
+    return translate(lang, "El cupón «{code}» ya venció.", {
+      code: code.code,
+    });
+  }
+  if (subtotal != null && batch.minSubtotal > 0 && subtotal < batch.minSubtotal) {
+    return translate(
+      lang,
+      "El cupón «{code}» aplica en pedidos desde {min} y tu subtotal es {subtotal}.",
+      {
+        code: code.code,
+        min: moneyText(batch.minSubtotal),
+        subtotal: moneyText(subtotal),
+      },
+    );
+  }
+  return null;
+}
+
+// Marca como usado el código impreso que trajo un pedido, ahora que
+// el pedido quedó confirmado (al crearse si paga al recoger, o
+// cuando el pago con tarjeta se confirma). La marca es atómica
+// (UPDATE … WHERE used_order_id IS NULL): si otro pedido lo reclamó
+// primero, se anota en el registro del servidor pero el pedido
+// confirmado NO se toca — su descuento ya se otorgó al pagar. Nunca
+// lanza: un fallo aquí no puede tumbar un pago ya confirmado.
+export async function claimUniquePromoCode(
+  ctx: Ctx,
+  row: OrderRow,
+): Promise<void> {
+  try {
+    const code = (row.couponCode ?? "").trim().toUpperCase();
+    if (!code) return;
+    // Si el texto también es una promoción genérica, el descuento
+    // vino de ella (el resolver la prefiere siempre): no hay código
+    // impreso que reclamar.
+    if (await findPromotionByCode(ctx, code)) return;
+    const entry = await findUniquePromoCode(ctx, code);
+    if (!entry) return;
+    if (entry.code.usedOrderId === row.id) return; // ya es de este pedido
+    const db = ctx.db<typeof schema>();
+    const updated = await db
+      .update(schema.promoCodes)
+      .set({ usedOrderId: row.id, usedAt: new Date() })
+      .where(
+        and(
+          eq(schema.promoCodes.id, entry.code.id),
+          isNull(schema.promoCodes.usedOrderId),
+        ),
+      )
+      .returning();
+    if (!updated[0]) {
+      console.error(
+        "El pedido #" +
+          row.id +
+          " traía el código impreso «" +
+          code +
+          "», pero otro pedido ya lo había reclamado: el código queda marcado como usado por el primer pedido y este conserva su descuento.",
+      );
+    }
+  } catch (error) {
+    console.error(
+      "No se pudo marcar el código impreso del pedido #" + row.id + ":",
+      error,
+    );
+  }
+}
+
+// Caracteres de la parte al azar de un código impreso: sin 0/O/1/I,
+// que se confunden al leerlos de un papel.
+const PROMO_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+// Resumen de un lote de publicidad impresa para el Portal: sus
+// datos, cuántos códigos lleva usados de los generados y lo que los
+// pedidos confirmados con sus códigos suman en ventas.
+const promoBatchSummarySchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  percent: z.number(),
+  minSubtotal: z.number(),
+  cardText: z.string(),
+  startsAt: z.string().nullable(),
+  endsAt: z.string().nullable(),
+  active: z.boolean(),
+  createdAt: z.string(),
+  totalCodes: z.number(),
+  usedCodes: z.number(),
+  ordersCount: z.number(),
+  salesCents: z.number(),
+});
+
+async function toPromoBatchSummary(
+  ctx: Ctx,
+  batch: PromoBatchRow,
+): Promise<z.infer<typeof promoBatchSummarySchema>> {
+  const db = ctx.db<typeof schema>();
+  const codeRows = await db
+    .select({
+      id: schema.promoCodes.id,
+      usedOrderId: schema.promoCodes.usedOrderId,
+    })
+    .from(schema.promoCodes)
+    .where(eq(schema.promoCodes.batchId, batch.id));
+  const usedOrderIds = codeRows
+    .map((row) => row.usedOrderId)
+    .filter((id): id is number => id != null);
+  let salesCents = 0;
+  if (usedOrderIds.length > 0) {
+    const orderRows = await db
+      .select({ total: schema.orders.total })
+      .from(schema.orders)
+      .where(inArray(schema.orders.id, usedOrderIds));
+    salesCents = orderRows.reduce((sum, row) => sum + row.total, 0);
+  }
+  return {
+    id: batch.id,
+    name: batch.name,
+    percent: batch.percent,
+    minSubtotal: batch.minSubtotal,
+    cardText: batch.cardText,
+    startsAt: batch.startsAt ? batch.startsAt.toISOString() : null,
+    endsAt: batch.endsAt ? batch.endsAt.toISOString() : null,
+    active: batch.active === 1,
+    createdAt: batch.createdAt.toISOString(),
+    totalCodes: codeRows.length,
+    usedCodes: usedOrderIds.length,
+    ordersCount: usedOrderIds.length,
+    salesCents,
+  };
+}
+
 const siteContentSchema = z.object({
   heroTitle: z.string(),
   heroSubtitle: z.string(),
@@ -2551,18 +2747,59 @@ async function resolveCouponDiscount(
   args: OrderRequest,
   lines: PricedLine[],
   menu: MenuEntry[],
-): Promise<{ discount: number; couponCode: string | null }> {
+): Promise<{
+  discount: number;
+  couponCode: string | null;
+  promoCodeId: number | null;
+}> {
   const code = (args.couponCode ?? "").trim().toUpperCase();
-  if (!code) return { discount: 0, couponCode: null };
+  if (!code) return { discount: 0, couponCode: null, promoCodeId: null };
   const promo = await findPromotionByCode(ctx, code);
   if (!promo) {
-    throw new Error(
-      translate(
-        args.lang,
-        "El cupón «{code}» no existe. Revisa el código o quítalo para continuar.",
-        { code },
-      ),
+    // No es una promoción genérica: puede ser un código impreso de
+    // un solo uso (publicidad impresa). Se valida contra su lote y
+    // descuenta su porcentaje sobre todo el pedido; el reclamo del
+    // código (marcarlo usado) pasa cuando el pedido se confirma.
+    const entry = await findUniquePromoCode(ctx, code);
+    if (!entry) {
+      throw new Error(
+        translate(
+          args.lang,
+          "El cupón «{code}» no existe. Revisa el código o quítalo para continuar.",
+          { code },
+        ),
+      );
+    }
+    const uniqueSubtotal = lines.reduce(
+      (sum, line) => sum + line.cents * line.count,
+      0,
     );
+    const uniqueProblem = uniquePromoProblem(entry, uniqueSubtotal, args.lang);
+    if (uniqueProblem) throw new Error(uniqueProblem);
+    const uniqueDiscount = promoDiscountCents(
+      {
+        kind: PROMO_KIND_PERCENT,
+        percent: entry.batch.percent,
+        itemKey: null,
+        itemKeys: [],
+        buyQty: 0,
+        getQty: 0,
+      },
+      lines,
+      args.items.map((item) => menu[item.product]?.key ?? null),
+    );
+    if (uniqueDiscount <= 0) {
+      throw new Error(
+        translate(args.lang, "El cupón «{code}» no descuenta nada en este pedido.", {
+          code: entry.code.code,
+        }),
+      );
+    }
+    return {
+      discount: uniqueDiscount,
+      couponCode: entry.code.code,
+      promoCodeId: entry.code.id,
+    };
   }
   const subtotal = lines.reduce(
     (sum, line) => sum + line.cents * line.count,
@@ -2635,7 +2872,7 @@ async function resolveCouponDiscount(
       }),
     );
   }
-  return { discount, couponCode: promo.code };
+  return { discount, couponCode: promo.code, promoCodeId: null };
 }
 
 async function insertOrder(
@@ -4597,6 +4834,309 @@ export const Actions = {
     },
   }),
 
+  createPromoBatch: defineAction({
+    description:
+      "Crea un lote de publicidad impresa desde la sección Promociones del Portal: una campaña con nombre, un porcentaje de descuento, una cantidad de códigos ÚNICOS de un solo uso (con el prefijo que el dueño elija), subtotal mínimo opcional, vigencia opcional y la frase que se imprime en la tarjeta. Los códigos se generan al azar y nunca se anuncian en la app: el dueño los imprime y los reparte en persona. Devuelve el lote con sus conteos en cero.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      name: z.string().trim().min(1).max(80),
+      percent: z.number().int().min(1).max(90),
+      quantity: z.number().int().min(10).max(500),
+      prefix: z.string().trim().min(3).max(10),
+      minSubtotal: z.number().int().min(0).max(10000000).default(0),
+      startsAt: z.string().max(40).nullable().default(null),
+      endsAt: z.string().max(40).nullable().default(null),
+      // Frase impresa en la tarjeta; vacía = la de siempre con el
+      // porcentaje del lote. «{percent}» se reemplaza por el número.
+      cardText: z.string().trim().max(140).default(""),
+    }),
+    response: z.object({ batch: promoBatchSummarySchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const prefix = args.prefix.toUpperCase().replace(/\s+/g, "");
+      if (!/^[A-Z0-9]{3,10}$/.test(prefix)) {
+        throw new Error(
+          "El prefijo solo puede llevar letras y números (3 a 10 caracteres, sin espacios).",
+        );
+      }
+      const parseDate = (value: string | null): Date | null => {
+        if (!value) return null;
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) {
+          throw new Error("Revisa las fechas de vigencia del lote.");
+        }
+        return date;
+      };
+      const startsAt = parseDate(args.startsAt);
+      const endsAt = parseDate(args.endsAt);
+      if (startsAt && endsAt && endsAt.getTime() <= startsAt.getTime()) {
+        throw new Error("La fecha de fin del lote debe ser después de la de inicio.");
+      }
+      const cardText = (
+        args.cardText.trim() ||
+        "{percent}% de descuento en tu pedido en línea"
+      ).replaceAll("{percent}", String(args.percent));
+
+      // Generación de códigos: PREFIJO-XXXXXX con 6 caracteres al
+      // azar sin ambiguos (0/O/1/I). Se descartan los que ya existan
+      // como código impreso o como promoción genérica, y se vuelve a
+      // generar hasta completar la cantidad pedida.
+      const wanted = new Set<string>();
+      const db = ctx.db<typeof schema>();
+      for (let round = 0; round < 30 && wanted.size < args.quantity; round += 1) {
+        while (wanted.size < args.quantity) {
+          let suffix = "";
+          for (let i = 0; i < 6; i += 1) {
+            suffix += PROMO_CODE_ALPHABET[randomInt(PROMO_CODE_ALPHABET.length)];
+          }
+          wanted.add(prefix + "-" + suffix);
+        }
+        const candidates = [...wanted];
+        const clashCodes = await db
+          .select({ code: schema.promoCodes.code })
+          .from(schema.promoCodes)
+          .where(inArray(schema.promoCodes.code, candidates));
+        const clashPromos = await db
+          .select({ code: schema.promotions.code })
+          .from(schema.promotions)
+          .where(inArray(schema.promotions.code, candidates));
+        for (const row of [...clashCodes, ...clashPromos]) {
+          wanted.delete(row.code);
+        }
+      }
+      if (wanted.size < args.quantity) {
+        throw new Error(
+          "No se pudieron generar suficientes códigos únicos. Inténtalo de nuevo.",
+        );
+      }
+
+      const now = new Date();
+      const inserted = await db
+        .insert(schema.promoBatches)
+        .values({
+          name: args.name.trim(),
+          percent: args.percent,
+          minSubtotal: args.minSubtotal,
+          cardText,
+          startsAt,
+          endsAt,
+          active: 1,
+          createdAt: now,
+        })
+        .returning();
+      const batch = inserted[0];
+      if (!batch) throw new Error("No se pudo crear el lote.");
+      await db.insert(schema.promoCodes).values(
+        [...wanted].map((code) => ({
+          batchId: batch.id,
+          code,
+          createdAt: now,
+        })),
+      );
+      ctx.invalidateQueries();
+      return { batch: await toPromoBatchSummary(ctx, batch) };
+    },
+  }),
+
+  listPromoBatches: defineAction({
+    description:
+      "Lista los lotes de publicidad impresa de la sección Promociones del Portal, del más nuevo al más antiguo, con sus conteos: códigos usados de los generados, pedidos que llegaron con sus códigos y las ventas que esos pedidos suman. Los códigos impresos nunca salen en esta lista: solo los conteos.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ batches: z.array(promoBatchSummarySchema) }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.promoBatches)
+        .orderBy(desc(schema.promoBatches.id));
+      return {
+        batches: await Promise.all(
+          rows.map((row) => toPromoBatchSummary(ctx, row)),
+        ),
+      };
+    },
+  }),
+
+  setPromoBatchActive: defineAction({
+    description:
+      "Enciende o apaga un lote de publicidad impresa desde la sección Promociones del Portal. Con el lote apagado, ninguno de sus códigos aplica en pedidos nuevos (los ya usados quedan como están).",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      active: z.boolean(),
+    }),
+    response: z.object({ batch: promoBatchSummarySchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.promoBatches)
+        .where(eq(schema.promoBatches.id, args.id))
+        .limit(1);
+      if (!rows[0]) throw new Error("Ese lote ya no existe.");
+      await db
+        .update(schema.promoBatches)
+        .set({ active: args.active ? 1 : 0 })
+        .where(eq(schema.promoBatches.id, args.id));
+      ctx.invalidateQueries();
+      const updated = await db
+        .select()
+        .from(schema.promoBatches)
+        .where(eq(schema.promoBatches.id, args.id))
+        .limit(1);
+      const row = updated[0];
+      if (!row) throw new Error("No se pudo guardar el lote.");
+      return { batch: await toPromoBatchSummary(ctx, row) };
+    },
+  }),
+
+  downloadPromoBatchPdf: defineAction({
+    description:
+      "Genera el PDF imprimible de tarjetas de un lote de publicidad impresa: páginas tamaño carta con 8 tarjetas por página, cada una con el nombre del restaurante, la frase del lote, su código único en letras grandes, la dirección de la página y el vencimiento cuando el lote lo tiene. Solo incluye los códigos que aún no se usan. Devuelve el nombre del archivo y los bytes en base64, como el reporte de ventas.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      lang: z.enum(["es", "fr", "en"]).default("es"),
+    }),
+    response: z.object({ fileName: z.string(), pdfBase64: z.string() }),
+    privileged: [privileged.renderPromoCardsPdf],
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ fileName: string; pdfBase64: string }> {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const batches = await db
+        .select()
+        .from(schema.promoBatches)
+        .where(eq(schema.promoBatches.id, args.id))
+        .limit(1);
+      const batch = batches[0];
+      if (!batch) throw new Error("Ese lote ya no existe.");
+      const codeRows = await db
+        .select()
+        .from(schema.promoCodes)
+        .where(
+          and(
+            eq(schema.promoCodes.batchId, batch.id),
+            isNull(schema.promoCodes.usedOrderId),
+          ),
+        )
+        .orderBy(asc(schema.promoCodes.id));
+      if (codeRows.length === 0) {
+        throw new Error(
+          "Ya no quedan códigos sin usar en este lote: no hay tarjetas por imprimir.",
+        );
+      }
+      const validUntil = batch.endsAt
+        ? translate(args.lang, "Válido hasta el {date}", {
+            date: batch.endsAt.toLocaleDateString(localeFor(args.lang), {
+              day: "numeric",
+              month: "long",
+              year: "numeric",
+              timeZone: PICKUP_TIMEZONE,
+            }),
+          })
+        : "";
+      const pdf = await ctx.executePrivileged(
+        privileged.renderPromoCardsPdf,
+        {
+          cardText: batch.cardText,
+          siteLine: translate(
+            args.lang,
+            "Pide en: el-mariachi-pedidos.onrender.com",
+          ),
+          validUntil,
+          codes: codeRows.map((row) => row.code),
+        },
+      );
+      let bytes: Uint8Array;
+      try {
+        const binary = atob(pdf.base64);
+        bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+      } catch {
+        throw new Error(
+          "No se pudo generar el PDF de las tarjetas. Inténtalo de nuevo.",
+        );
+      }
+      if (bytes.length === 0) {
+        throw new Error(
+          "No se pudo generar el PDF de las tarjetas. Inténtalo de nuevo.",
+        );
+      }
+      const slug =
+        batch.name
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "") || "lote";
+      const fileName = "tarjetas-" + slug + "-" + batch.id + ".pdf";
+      await ctx.blobs.put("tarjetas/" + fileName, bytes, {
+        contentType: "application/pdf",
+      });
+      return { fileName, pdfBase64: pdf.base64 };
+    },
+  }),
+
+  downloadPromoBatchCsv: defineAction({
+    description:
+      "Devuelve la lista completa de códigos de un lote de publicidad impresa como texto CSV (código, si ya se usó, en qué pedido y cuándo), para que el dueño la lleve a una imprenta o la revise en una hoja de cálculo. El nombre del archivo viaja en la respuesta.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ fileName: z.string(), csvText: z.string() }),
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ fileName: string; csvText: string }> {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const batches = await db
+        .select()
+        .from(schema.promoBatches)
+        .where(eq(schema.promoBatches.id, args.id))
+        .limit(1);
+      const batch = batches[0];
+      if (!batch) throw new Error("Ese lote ya no existe.");
+      const codeRows = await db
+        .select()
+        .from(schema.promoCodes)
+        .where(eq(schema.promoCodes.batchId, batch.id))
+        .orderBy(asc(schema.promoCodes.id));
+      const lines = ["codigo,estado,pedido,fecha_de_uso"];
+      for (const row of codeRows) {
+        lines.push(
+          [
+            row.code,
+            row.usedOrderId != null ? "usado" : "sin usar",
+            row.usedOrderId != null ? String(row.usedOrderId) : "",
+            row.usedAt ? row.usedAt.toISOString() : "",
+          ].join(","),
+        );
+      }
+      const slug =
+        batch.name
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "") || "lote";
+      return {
+        fileName: "codigos-" + slug + "-" + batch.id + ".csv",
+        csvText: lines.join("\n") + "\n",
+      };
+    },
+  }),
+
   validateCoupon: defineAction({
     description:
       "Revisa un código de cupón que el cliente escribió en el carrito: devuelve la promoción si el cupón existe, está activo y vigente (y el subtotal alcanza su mínimo, cuando se manda el subtotal), con su descripción; si no aplica, devuelve la promoción en null y un mensaje en español que explica por qué. El descuento final siempre lo recalcula el servidor al crear el pedido.",
@@ -4619,13 +5159,56 @@ export const Actions = {
       }
       const promo = await findPromotionByCode(ctx, code);
       if (!promo) {
-        return {
-          promotion: null,
-          message: translate(
+        // Tampoco es genérico: puede ser un código impreso de un
+        // solo uso. Si es válido, el carrito lo aplica como un
+        // porcentaje sobre todo el pedido (la misma forma pública);
+        // el servidor lo vuelve a validar al crear el pedido.
+        const entry = await findUniquePromoCode(ctx, code);
+        if (!entry) {
+          return {
+            promotion: null,
+            message: translate(
+              args.lang,
+              "El cupón «{code}» no existe. Revisa el código e inténtalo de nuevo.",
+              { code },
+            ),
+          };
+        }
+        const uniqueProblem = uniquePromoProblem(
+          entry,
+          args.subtotal > 0 ? args.subtotal : undefined,
+          args.lang,
+        );
+        if (uniqueProblem) return { promotion: null, message: uniqueProblem };
+        const promotion: z.infer<typeof publicPromotionSchema> = {
+          code: entry.code.code,
+          kind: PROMO_KIND_PERCENT,
+          percent: entry.batch.percent,
+          itemKey: null,
+          itemName: null,
+          itemKeys: [],
+          itemNames: [],
+          buyQty: 2,
+          getQty: 1,
+          minSubtotal: entry.batch.minSubtotal,
+          description: describePromotion(
+            {
+              kind: PROMO_KIND_PERCENT,
+              percent: entry.batch.percent,
+              buyQty: 2,
+              getQty: 1,
+              minSubtotal: entry.batch.minSubtotal,
+            },
+            null,
+            [],
             args.lang,
-            "El cupón «{code}» no existe. Revisa el código e inténtalo de nuevo.",
-            { code },
           ),
+        };
+        return {
+          promotion,
+          message: translate(args.lang, "Cupón aplicado: {description}.", {
+            description: promotion.description,
+          }),
         };
       }
       const problem = promotionProblem(
@@ -4800,6 +5383,10 @@ export const Actions = {
         paymentStatus: "pendiente",
         couponCode: coupon.couponCode,
       });
+      // Si el pedido trajo un código impreso de un solo uso, queda
+      // reclamado desde su creación: este pedido ya está confirmado
+      // (paga al recoger). Nunca detiene el pedido.
+      await claimUniquePromoCode(ctx, row);
       // Aviso SMS automático «recibimos tu pedido» (si el dueño
       // conectó Twilio y encendió los avisos; nunca detiene el pedido).
       await notifyOrderSms(ctx, row, "recibido");
@@ -5249,6 +5836,9 @@ export const Actions = {
         // Si eligió entrega exprés, aquí se crea con el socio (con
         // el pago ya confirmado): un fallo no toca el pago.
         await ensureExpressDelivery(ctx, paidRow);
+        // Con el pago confirmado, el código impreso de un solo uso
+        // que traiga el pedido queda reclamado. Nunca detiene el flujo.
+        await claimUniquePromoCode(ctx, paidRow);
         return { order: toOrder(paidRow) };
       }
       if (session.status === "expired") {
@@ -5608,6 +6198,9 @@ export const Actions = {
         // Si eligió entrega exprés, se crea con el socio ahora que
         // el cobro pasó: un fallo no toca el pago.
         await ensureExpressDelivery(ctx, row);
+        // Con el cobro confirmado, el código impreso de un solo uso
+        // que traiga el pedido queda reclamado.
+        await claimUniquePromoCode(ctx, row);
       }
       return {
         order: toOrder(row),
@@ -5654,6 +6247,9 @@ export const Actions = {
         // Si eligió entrega exprés, aquí se crea con el socio (con
         // el pago ya confirmado): un fallo no toca el pago.
         await ensureExpressDelivery(ctx, paidRow);
+        // Con el pago confirmado, el código impreso de un solo uso
+        // que traiga el pedido queda reclamado. Nunca detiene el flujo.
+        await claimUniquePromoCode(ctx, paidRow);
         return { order: toOrder(paidRow) };
       }
       if (

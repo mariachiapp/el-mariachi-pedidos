@@ -9,6 +9,7 @@
 // corresponding SQL in a new migration.
 
 import {
+index,
 integer,
 real,
 sqliteTable,
@@ -447,6 +448,56 @@ export const promotions = sqliteTable(
       .$defaultFn(() => new Date()),
   },
   (table) => [uniqueIndex("promotions_code").on(table.code)],
+);
+
+// Publicidad impresa (Portal → Promociones): un lote es una campaña
+// de códigos ÚNICOS de un solo uso que el dueño imprime en volantes
+// o tarjetas y reparte en persona. Cada código vive en promo_codes
+// y se marca usado (used_order_id/used_at) cuando el pedido que lo
+// trae queda confirmado. A diferencia de las promociones genéricas,
+// estos códigos NUNCA se anuncian en Inicio ni en el carrito: solo
+// funcionan si el cliente lo escribe. El porcentaje descuenta sobre
+// TODO el pedido, antes de impuestos, como un cupón genérico de
+// porcentaje sin platillos elegidos.
+export const promoBatches = sqliteTable("promo_batches", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Nombre de la campaña, solo para el dueño («Volantes de marzo»).
+  name: text("name").notNull().default(""),
+  // Porcentaje de descuento (1–90) de cada código del lote.
+  percent: integer("percent").notNull().default(0),
+  // Subtotal mínimo en centavos para que el código aplique (0 = sin mínimo).
+  minSubtotal: integer("min_subtotal").notNull().default(0),
+  // La frase impresa en la tarjeta («25% de descuento en tu pedido…»).
+  cardText: text("card_text").notNull().default(""),
+  startsAt: integer("starts_at", { mode: "timestamp_ms" }),
+  endsAt: integer("ends_at", { mode: "timestamp_ms" }),
+  // 1 = los códigos del lote se pueden usar; 0 = lote apagado.
+  active: integer("active").notNull().default(1),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const promoCodes = sqliteTable(
+  "promo_codes",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    batchId: integer("batch_id")
+      .notNull()
+      .references(() => promoBatches.id),
+    // Código impreso, en mayúsculas (único en toda la tabla).
+    code: text("code").notNull(),
+    // Pedido que lo usó y cuándo; null mientras el código sigue libre.
+    usedOrderId: integer("used_order_id"),
+    usedAt: integer("used_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("promo_codes_code").on(table.code),
+    index("promo_codes_batch").on(table.batchId),
+  ],
 );
 
 // Estado y horario de cada sucursal, editable en el portal del

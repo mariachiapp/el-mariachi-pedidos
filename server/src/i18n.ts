@@ -6165,3 +6165,149 @@ Object.assign(STRINGS, {
     en: "The forecast couldn't be loaded.",
   },
 });
+
+Object.assign(STRINGS, {
+  // Portal: publicidad impresa (lotes de códigos únicos)
+  "Este código ya fue utilizado.": {
+    fr: "Ce code a déjà été utilisé.",
+    en: "This code has already been used.",
+  },
+  "Válido hasta el {date}": {
+    fr: "Valide jusqu'au {date}",
+    en: "Valid until {date}",
+  },
+  "Pide en: el-mariachi-pedidos.onrender.com": {
+    fr: "Commande sur : el-mariachi-pedidos.onrender.com",
+    en: "Order at: el-mariachi-pedidos.onrender.com",
+  },
+  "Publicidad impresa": {
+    fr: "Publicité imprimée",
+    en: "Print advertising",
+  },
+  "Códigos únicos de un solo uso para imprimir en volantes o tarjetas y repartir en persona. Nunca se anuncian en la app: el cliente lo escribe en su carrito y solo sirve una vez.": {
+    fr: "Des codes uniques à usage unique à imprimer sur des dépliants ou des cartes et à remettre en personne. Ils ne sont jamais annoncés dans l'app : le client l'écrit dans son panier et il ne sert qu'une fois.",
+    en: "Unique single-use codes to print on flyers or cards and hand out in person. They're never announced in the app: the customer types it in their cart and it works only once.",
+  },
+  "Crear un lote de códigos": {
+    fr: "Créer un lot de codes",
+    en: "Create a batch of codes",
+  },
+  "Nombre de la campaña": {
+    fr: "Nom de la campagne",
+    en: "Campaign name",
+  },
+  "Ej. Volantes de marzo": {
+    fr: "Ex. Dépliants de mars",
+    en: "E.g. March flyers",
+  },
+  "Cantidad de códigos": {
+    fr: "Nombre de codes",
+    en: "Number of codes",
+  },
+  "Otro": { fr: "Autre", en: "Other" },
+  "Prefijo de los códigos": {
+    fr: "Préfixe des codes",
+    en: "Code prefix",
+  },
+  "Ej. VOLANTE": { fr: "Ex. VOLANT", en: "E.g. FLYER" },
+  "Los códigos salen como PREFIJO-XXXXXX, con letras y números al azar.": {
+    fr: "Les codes sortent comme PRÉFIXE-XXXXXX, avec des lettres et des chiffres au hasard.",
+    en: "Codes come out as PREFIX-XXXXXX, with random letters and numbers.",
+  },
+  "Subtotal mínimo (opcional)": {
+    fr: "Sous-total minimum (optionnel)",
+    en: "Minimum subtotal (optional)",
+  },
+  "Vigencia (opcional)": {
+    fr: "Validité (optionnel)",
+    en: "Validity (optional)",
+  },
+  "Desde": { fr: "Du", en: "From" },
+  "Hasta": { fr: "Au", en: "To" },
+  "Texto de la tarjeta": {
+    fr: "Texte de la carte",
+    en: "Card text",
+  },
+  "Crear el lote": { fr: "Créer le lot", en: "Create the batch" },
+  "Creando…": { fr: "Création…", en: "Creating…" },
+  "No se pudo crear el lote.": {
+    fr: "Le lot n'a pas pu être créé.",
+    en: "The batch couldn't be created.",
+  },
+  "Lote «{name}» creado: {count} códigos únicos listos para imprimir.": {
+    fr: "Lot «{name}» créé : {count} codes uniques prêts à imprimer.",
+    en: "Batch “{name}” created: {count} unique codes ready to print.",
+  },
+  "Todavía no hay lotes de publicidad impresa. Crea el primero aquí arriba.": {
+    fr: "Il n'y a pas encore de lots de publicité imprimée. Crée le premier ci-dessus.",
+    en: "There are no print advertising batches yet. Create the first one above.",
+  },
+  "No se pudieron cargar los lotes.": {
+    fr: "Les lots n'ont pas pu se charger.",
+    en: "The batches couldn't be loaded.",
+  },
+  "{used} de {total} códigos usados": {
+    fr: "{used} codes utilisés sur {total}",
+    en: "{used} of {total} codes used",
+  },
+  "{orders} pedidos · {sales} en ventas": {
+    fr: "{orders} commandes · {sales} de ventes",
+    en: "{orders} orders · {sales} in sales",
+  },
+  "Imprimir tarjetas": {
+    fr: "Imprimer les cartes",
+    en: "Print cards",
+  },
+  "Descargar códigos": {
+    fr: "Télécharger les codes",
+    en: "Download codes",
+  },
+  "Generando…": { fr: "Génération…", en: "Generating…" },
+  "Descargando…": { fr: "Téléchargement…", en: "Downloading…" },
+  "No se pudo generar el PDF de las tarjetas.": {
+    fr: "Le PDF des cartes n'a pas pu être généré.",
+    en: "The cards PDF couldn't be generated.",
+  },
+  "No se pudo descargar la lista de códigos.": {
+    fr: "La liste de codes n'a pas pu être téléchargée.",
+    en: "The code list couldn't be downloaded.",
+  },
+  "Apagar el lote": { fr: "Éteindre le lot", en: "Turn the batch off" },
+  "Encender el lote": { fr: "Allumer le lot", en: "Turn the batch on" },
+  "El lote «{name}» quedó apagado: sus códigos ya no aplican en pedidos nuevos.": {
+    fr: "Le lot «{name}» est éteint : ses codes ne s'appliquent plus aux nouvelles commandes.",
+    en: "The batch “{name}” is off: its codes no longer apply to new orders.",
+  },
+  "El lote «{name}» quedó activo otra vez.": {
+    fr: "Le lot «{name}» est de nouveau actif.",
+    en: "The batch “{name}” is active again.",
+  },
+  "No se pudo cambiar el lote.": {
+    fr: "Le lot n'a pas pu être modifié.",
+    en: "The batch couldn't be changed.",
+  },
+  "Escribe el nombre de la campaña.": {
+    fr: "Écris le nom de la campagne.",
+    en: "Write the campaign name.",
+  },
+  "La cantidad debe ser entre 10 y 500 códigos.": {
+    fr: "Le nombre doit être entre 10 et 500 codes.",
+    en: "The quantity must be between 10 and 500 codes.",
+  },
+  "El prefijo solo puede llevar letras y números (3 a 10 caracteres).": {
+    fr: "Le préfixe ne peut contenir que des lettres et des chiffres (3 à 10 caractères).",
+    en: "The prefix can only have letters and numbers (3 to 10 characters).",
+  },
+  "Revisa el subtotal mínimo: escribe un monto como 30.00 o déjalo vacío.": {
+    fr: "Vérifie le sous-total minimum : écris un montant comme 30.00 ou laisse-le vide.",
+    en: "Check the minimum subtotal: write an amount like 30.00 or leave it empty.",
+  },
+  "Lote apagado": { fr: "Lot éteint", en: "Batch off" },
+});
+
+Object.assign(STRINGS, {
+  "{percent}% de descuento en tu pedido en línea": {
+    fr: "{percent}% de rabais sur ta commande en ligne",
+    en: "{percent}% off your online order",
+  },
+});

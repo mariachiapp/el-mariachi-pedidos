@@ -406,6 +406,24 @@ export const privileged = definePrivilegedContracts({
     response: z.object({ base64: z.string() }),
     timeoutMs: 30000,
   },
+  // Dibuja las tarjetas de un lote de publicidad impresa (carta
+  // vertical, 8 por página en rejilla 2×4 con espacio para recortar):
+  // cada tarjeta lleva el nombre del restaurante, la frase del lote,
+  // el código único en letras grandes y la línea de la página, con la
+  // fecha de vencimiento cuando el lote la tiene. Los textos llegan
+  // ya formados desde la acción; aquí solo se dibuja. Devuelve el
+  // PDF en base64.
+  renderPromoCardsPdf: {
+    request: z.object({
+      cardText: z.string().min(1).max(200),
+      siteLine: z.string().min(1).max(120),
+      // «Válido hasta el …» ya formado, o "" si el lote no vence.
+      validUntil: z.string().max(80).default(""),
+      codes: z.array(z.string().min(1).max(30)).min(1).max(500),
+    }),
+    response: z.object({ base64: z.string() }),
+    timeoutMs: 30000,
+  },
 });
 
 type StripeAccount = { context: string; livemode: boolean; name: string };
@@ -1784,6 +1802,115 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         font,
         color: DIM,
       });
+    });
+
+    const bytes = await doc.save();
+    return { base64: Buffer.from(bytes).toString("base64") };
+  },
+
+  // Dibuja las tarjetas imprimibles de un lote de publicidad
+  // impresa: páginas tamaño carta en vertical con 8 tarjetas por
+  // página (2 columnas × 4 filas), separadas para poder recortarlas.
+  // Cada tarjeta: «EL MARIACHI» en negrita, la frase del lote, el
+  // código único grande y la línea «Pide en: …», más el vencimiento
+  // cuando el lote lo tiene.
+  async renderPromoCardsPdf(args) {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const PAGE_W = 612;
+    const PAGE_H = 792;
+    const MARGIN = 36;
+    const GAP = 12;
+    const COLS = 2;
+    const ROWS = 4;
+    const CARD_W = (PAGE_W - MARGIN * 2 - GAP * (COLS - 1)) / COLS;
+    const CARD_H = (PAGE_H - MARGIN * 2 - GAP * (ROWS - 1)) / ROWS;
+    const INK: PdfColor = rgb(0.08, 0.08, 0.08);
+    const DIM: PdfColor = rgb(0.4, 0.4, 0.4);
+    const BORDER: PdfColor = rgb(0.78, 0.78, 0.78);
+    const BRAND: PdfColor = rgb(0.639, 0.086, 0.129);
+
+    const centered = (
+      page: ReturnType<typeof doc.addPage>,
+      value: string,
+      cx: number,
+      y: number,
+      size: number,
+      f: PDFFont,
+      color: PdfColor,
+    ) => {
+      page.drawText(value, {
+        x: cx - f.widthOfTextAtSize(value, size) / 2,
+        y,
+        size,
+        font: f,
+        color,
+      });
+    };
+    // Parte un texto en líneas que quepan en el ancho dado.
+    const wrap = (value: string, f: PDFFont, size: number, maxW: number) => {
+      const words = value.split(/\s+/).filter(Boolean);
+      const lines: string[] = [];
+      let current = "";
+      for (const word of words) {
+        const next = current ? current + " " + word : word;
+        if (f.widthOfTextAtSize(next, size) <= maxW || !current) {
+          current = next;
+        } else {
+          lines.push(current);
+          current = word;
+        }
+      }
+      if (current) lines.push(current);
+      return lines;
+    };
+
+    let page: ReturnType<typeof doc.addPage> | null = null;
+    args.codes.forEach((code, index) => {
+      const slot = index % (COLS * ROWS);
+      if (slot === 0 || !page) {
+        page = doc.addPage([PAGE_W, PAGE_H]);
+      }
+      const col = slot % COLS;
+      const row = Math.floor(slot / COLS);
+      const x = MARGIN + col * (CARD_W + GAP);
+      // pdf-lib dibuja desde abajo: la fila 0 va arriba de la página.
+      const top = PAGE_H - MARGIN - row * (CARD_H + GAP);
+      const yBottom = top - CARD_H;
+      const cx = x + CARD_W / 2;
+      page.drawRectangle({
+        x,
+        y: yBottom,
+        width: CARD_W,
+        height: CARD_H,
+        borderColor: BORDER,
+        borderWidth: 0.8,
+      });
+      // Banda superior de marca.
+      page.drawRectangle({
+        x,
+        y: top - 6,
+        width: CARD_W,
+        height: 6,
+        color: BRAND,
+      });
+      let ty = top - 34;
+      centered(page, "EL MARIACHI", cx, ty, 15, bold, INK);
+      ty -= 24;
+      const textLines = wrap(args.cardText, font, 11, CARD_W - 28).slice(0, 3);
+      for (const line of textLines) {
+        centered(page, line, cx, ty, 11, font, DIM);
+        ty -= 14;
+      }
+      ty -= 10;
+      centered(page, code, cx, ty, 21, bold, BRAND);
+      ty -= 26;
+      centered(page, args.siteLine, cx, ty, 9.5, font, DIM);
+      if (args.validUntil) {
+        ty -= 14;
+        centered(page, args.validUntil, cx, ty, 9, font, DIM);
+      }
     });
 
     const bytes = await doc.save();

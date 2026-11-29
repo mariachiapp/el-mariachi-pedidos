@@ -14,7 +14,12 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import Stripe from "stripe";
 import { and, eq } from "drizzle-orm";
-import { Actions, ensureExpressDelivery, notifyOrderSms } from "./actions";
+import {
+  Actions,
+  claimUniquePromoCode,
+  ensureExpressDelivery,
+  notifyOrderSms,
+} from "./actions";
 import * as schema from "./schema";
 import { blobs } from "./blobs";
 import { getDb } from "./db";
@@ -194,6 +199,10 @@ async function handleStripeWebhook(request: Request): Promise<Response> {
         // lanza: un fallo del socio no cambia la respuesta a Stripe
         // ni el estado del pago.
         await ensureExpressDelivery(ctx, row);
+        // Con el pago confirmado, el código impreso de un solo uso
+        // que traiga el pedido queda reclamado. La función nunca
+        // lanza: no cambia la respuesta a Stripe ni el pago.
+        await claimUniquePromoCode(ctx, row);
       }
     }
   }
