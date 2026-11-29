@@ -211,6 +211,13 @@
       "when": 1795870000000,
       "tag": "0030_add_print_promo_batches_and_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1795880000000,
+      "tag": "0031_add_cancelled_at_to_orders",
+      "breakpoints": true
     }
   ]
 }
