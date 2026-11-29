@@ -912,6 +912,12 @@ export const FIELDS = {
       "required": true
     }
   },
+  "cancelOrder": {
+    "key": {
+      "name": "key",
+      "required": true
+    }
+  },
   "getMyOrders": {
     "keys": {
       "name": "keys"

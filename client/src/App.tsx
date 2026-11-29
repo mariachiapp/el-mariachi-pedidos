@@ -694,6 +694,227 @@ function OrderHelpCard({
   );
 }
 
+// ---------- Cancelar el pedido (el cliente, desde su seguimiento) ----------
+//
+// La política la hace cumplir el servidor (acción cancelOrder); este
+// control solo presenta el caso que le toca al cliente según su
+// pedido: sin pagar = gratis siempre; pagado con entrega exprés =
+// cancela pero SIN reembolso (aviso en rojo antes de confirmar);
+// pagado para recoger o con entrega básica = reembolso completo
+// solo dentro de los 5 minutos de creado; pasada la ventana, no hay
+// botón de confirmar, solo llamar al restaurante.
+const CANCEL_REFUND_WINDOW_MS_CLIENT = 5 * 60 * 1000;
+const RESTAURANT_PHONES = ["438-229-5158", "514-979-5528"];
+
+function OrderCancelControl({
+  order,
+  orderKey,
+}: {
+  order: Order;
+  orderKey: string;
+}) {
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [error, setError] = useState("");
+
+  const cancel = useMutation({
+    mutationFn: () => api.cancelOrder({ key: orderKey }),
+    onSuccess: () => {
+      setSheetOpen(false);
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["order-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["my-orders"] });
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error
+          ? terr(err.message)
+          : t("No se pudo cancelar tu pedido. Inténtalo de nuevo."),
+      ),
+  });
+
+  // Ya cancelado: solo la nota de cómo quedó el dinero.
+  if (order.cancelledAt) {
+    return (
+      <div className="mt-4 rounded-xl bg-[var(--space-surface-alt)] px-4 py-3">
+        <p className="text-sm">
+          <b>{t("Pedido cancelado")}</b>{" "}
+          <span className="text-[var(--dim)]">
+            {order.cancellationRefund === "full"
+              ? t(
+                  "Cancelaste este pedido y tu reembolso va en camino: el total vuelve a tu tarjeta en 5 a 10 días hábiles.",
+                )
+              : order.cancellationRefund === "none"
+                ? t(
+                    "Cancelaste este pedido. Como era entrega exprés, el cobro quedó completo, sin reembolso.",
+                  )
+                : t("Cancelaste este pedido. No se te cobró nada.")}
+          </span>
+        </p>
+      </div>
+    );
+  }
+
+  const finished = isOrderDelivered(order) || isOrderPickedUp(order);
+  if (finished || !orderKey) return null;
+
+  const paid = order.paymentStatus === "pagado";
+  const express =
+    order.fulfillment === "entrega" && order.deliveryMode === "expres";
+  const elapsedMs = Date.now() - new Date(order.createdAt).getTime();
+  const withinWindow = elapsedMs <= CANCEL_REFUND_WINDOW_MS_CLIENT;
+  const minutesLeft = Math.max(
+    1,
+    Math.ceil((CANCEL_REFUND_WINDOW_MS_CLIENT - elapsedMs) / 60000),
+  );
+  const canConfirm = !paid || express || withinWindow;
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          setError("");
+          setSheetOpen(true);
+        }}
+        className="mt-4 flex min-h-12 w-full items-center justify-center rounded-xl border border-[#d92d20] px-4 font-bold text-[#b02a12]"
+      >
+        {t("Cancelar pedido")}
+      </button>
+      {sheetOpen ? (
+        <CancelOrderSheet
+          title={t("Cancelar el pedido #{id}", { id: order.id })}
+          error={error}
+          busy={cancel.isPending}
+          canConfirm={canConfirm}
+          confirmLabel={
+            express ? t("Cancelar de todos modos") : t("Sí, cancelar el pedido")
+          }
+          onConfirm={() => cancel.mutate()}
+          onClose={() => setSheetOpen(false)}
+        >
+          {!paid ? (
+            <p className="mt-3 text-sm text-[var(--dim)]">
+              {t(
+                "Todavía no se te cobra nada: si cancelas, el pedido se anula y la cocina no lo prepara. No hay ningún cargo.",
+              )}
+            </p>
+          ) : express ? (
+            <>
+              <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 font-bold text-[#b02a12]">
+                {t(
+                  "Este pedido NO tiene reembolso: se te cobrará el total completo.",
+                )}
+              </p>
+              <p className="mt-3 text-sm text-[var(--dim)]">
+                {t(
+                  "La entrega exprés se cobra por servicio en cuanto se pide y ese cobro no se puede recuperar. Si cancelas, el pedido no sale, pero el cargo queda completo.",
+                )}
+              </p>
+            </>
+          ) : withinWindow ? (
+            <p className="mt-3 text-sm text-[var(--dim)]">
+              {t(
+                "Tu pedido se pagó en línea. Como estás dentro de los 5 minutos (te quedan {min} min), el reembolso es completo: el total vuelve a tu tarjeta en 5 a 10 días hábiles.",
+                { min: minutesLeft },
+              )}
+            </p>
+          ) : (
+            <>
+              <p className="mt-3 text-sm text-[var(--dim)]">
+                {t(
+                  "Ya pasaron los 5 minutos para cancelar con reembolso desde la app y tu pedido ya entró a preparación. Llama al restaurante y con gusto te ayudamos:",
+                )}
+              </p>
+              <div className="mt-3 grid gap-2">
+                {RESTAURANT_PHONES.map((phone) => (
+                  <a
+                    key={phone}
+                    href={"tel:+1" + phone.replace(/[^0-9]/g, "")}
+                    className="flex min-h-12 items-center justify-center rounded-xl bg-black px-4 font-bold text-white"
+                  >
+                    {t("Llamar al {phone}", { phone })}
+                  </a>
+                ))}
+              </div>
+            </>
+          )}
+        </CancelOrderSheet>
+      ) : null}
+    </>
+  );
+}
+
+// Hoja de confirmación de la cancelación: el texto del caso lo pone
+// OrderCancelControl como hijos; aquí solo vive el marco (fondo,
+// botones y el bloqueo del scroll de la página detrás).
+function CancelOrderSheet({
+  title,
+  error,
+  busy,
+  canConfirm,
+  confirmLabel,
+  onConfirm,
+  onClose,
+  children,
+}: {
+  title: string;
+  error: string;
+  busy: boolean;
+  canConfirm: boolean;
+  confirmLabel: string;
+  onConfirm: () => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const { t } = useLang();
+  useLockPageScroll(true);
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cancel-order-title"
+    >
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl">
+        <h3 id="cancel-order-title" className="text-xl font-extrabold">
+          {title}
+        </h3>
+        {children}
+        {error ? (
+          <p
+            role="alert"
+            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          >
+            {error}
+          </p>
+        ) : null}
+        <div className="mt-5 grid gap-2">
+          {canConfirm ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onConfirm}
+              className="flex min-h-14 w-full items-center justify-center rounded-xl bg-[#b02a12] px-4 text-base font-bold text-white disabled:opacity-60"
+            >
+              {busy ? t("Cancelando…") : confirmLabel}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="flex min-h-12 w-full items-center justify-center rounded-xl bg-[var(--space-surface-alt)] px-4 font-bold"
+          >
+            {t("No, volver")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ---------- «Me encanta» y compartir un platillo ----------
 //
 // El cliente marca con un corazón los platillos que le gustaron
@@ -7468,7 +7689,7 @@ function KitchenDisplay({
   branchNotice: string | null;
 }) {
   const staffToken = loadStaffToken("cocina") ?? undefined;
-  const { t, terr } = useLang();
+  const { t, terr, lang } = useLang();
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
@@ -8055,6 +8276,47 @@ function KitchenDisplay({
           })}
         </div>
       )}
+
+      {kitchen.data && kitchen.data.cancelled.length > 0 ? (
+        <section className="mt-8" aria-label={t("Cancelados")}>
+          <h3 className="flex items-center gap-2 text-xl font-extrabold">
+            {t("Cancelados")}
+            <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold tabular-nums text-[var(--text)]">
+              {kitchen.data.cancelled.length}
+            </span>
+          </h3>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {t("Pedidos que los clientes cancelaron hoy: no hay que prepararlos.")}
+          </p>
+          <ul className="mt-3 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)]">
+            {kitchen.data.cancelled.map((order) => (
+              <li
+                key={order.id}
+                className="flex flex-wrap items-center gap-2 px-4 py-3"
+              >
+                <span className="font-extrabold">#{order.id}</span>
+                <span className="text-sm text-[var(--dim)]">
+                  {order.branch}
+                  {" · "}
+                  {t("Cancelado a las {time}", {
+                    time: clockTime(
+                      order.cancelledAt ?? order.createdAt,
+                      lang,
+                    ),
+                  })}
+                </span>
+                <span className="ml-auto rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold">
+                  {order.cancellationRefund === "full"
+                    ? t("Reembolsado")
+                    : order.cancellationRefund === "none"
+                      ? t("Cobrado (Exprés)")
+                      : t("Sin pago")}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       {alertActive && alertHeadline ? (
         <div
@@ -10942,9 +11204,11 @@ function AdminReports() {
                           ? t("A domicilio")
                           : t("Para recoger")}{" "}
                         ·{" "}
-                        {order.paymentStatus === "pagado"
-                          ? t("Pagado en línea")
-                          : t("Pagar al recoger")}
+                        {order.cancelled
+                          ? t("Cancelado · Cobrado (Exprés)")
+                          : order.paymentStatus === "pagado"
+                            ? t("Pagado en línea")
+                            : t("Pagar al recoger")}
                       </span>
                       <span className="font-bold">{money(order.total)}</span>
                     </div>
@@ -18037,6 +18301,7 @@ export function App() {
   // «En camino», que es cuando el cliente más lo necesita).
   const showTrackedBanner =
     trackedOrder != null &&
+    trackedOrder.cancelledAt == null &&
     (trackedIsDelivery ? !trackedDelivered : trackedOrder.stage < 2);
   // Barra de progreso de la entrega: cuatro pasos; el tercero («En
   // camino») cubre listo, repartidor asignado y en camino.
@@ -20311,7 +20576,64 @@ export function App() {
             {trackingKey && tracking.isPending && !trackedOrder ? (
               <p className="mt-3 text-[var(--dim)]">{t("Consultando el estado de tu pedido…")}</p>
             ) : null}
-            {trackedOrder && !trackedFinished ? (
+            {trackedOrder && trackedOrder.cancelledAt ? (
+              <section className="mt-4">
+                <p className="text-sm font-medium text-[var(--dim)]">
+                  {t("Recibimos tu pedido")}
+                </p>
+                <h3 className="mt-1 text-3xl font-bold">
+                  {t("Pedido cancelado")}
+                </h3>
+                <OrderCancelControl
+                  order={trackedOrder}
+                  orderKey={trackingKey ?? ""}
+                />
+                <h4 className="mt-6 text-base font-bold">{t("Recibo detallado")}</h4>
+                <div className="mt-3 space-y-3 border-t border-[var(--border)] pt-4">
+                  {trackedOrder.lines.map((line, i) => {
+                    const { dish, details } = ticketLine(line);
+                    return (
+                      <div key={i} className="flex gap-3 text-sm">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--space-surface-alt)] font-bold">
+                          {line.count}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="flex items-baseline justify-between gap-3">
+                            <b>{translateTicketPart(lang, "dish", dish)}</b>
+                            <span className="shrink-0">{money(line.cents * line.count)}</span>
+                          </p>
+                          <p className="mt-0.5 text-[var(--dim)]">
+                            {details
+                              .map(
+                                ([f, v]) =>
+                                  translateTicketPart(lang, "field", f) +
+                                  ": " +
+                                  translateTicketPart(lang, "value", v),
+                              )
+                              .join(" · ")}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="mt-4 border-t border-[var(--border)] pt-4">
+                  <ReceiptBreakdown
+                    subtotal={trackedOrder.subtotal}
+                    discount={trackedOrder.discount}
+                    couponCode={trackedOrder.couponCode}
+                    deliveryFee={trackedOrder.deliveryFee}
+                    deliveryKm={trackedOrder.deliveryKm}
+                    showDelivery={trackedOrder.deliveryFee > 0}
+                    tps={trackedOrder.tps}
+                    tvq={trackedOrder.tvq}
+                    tip={trackedOrder.tip}
+                    total={trackedOrder.total}
+                  />
+                </div>
+              </section>
+            ) : null}
+            {trackedOrder && !trackedFinished && !trackedOrder.cancelledAt ? (
               <section className="mt-4">
                 <p className="text-sm font-medium text-[var(--dim)]">
                   {trackedIsDelivery
@@ -20488,11 +20810,13 @@ export function App() {
                     <dd className="font-semibold">
                       {trackedOrder.paymentStatus === "pagado"
                         ? t("Pagado en línea")
-                        : trackedOrder.paymentStatus === "procesando"
-                          ? t("Pago en línea en proceso")
-                          : trackedIsDelivery
-                            ? t("Pagar al recibir")
-                            : t("Pagar al recoger")}
+                        : trackedOrder.paymentStatus === "reembolsado"
+                          ? t("Reembolsado")
+                          : trackedOrder.paymentStatus === "procesando"
+                            ? t("Pago en línea en proceso")
+                            : trackedIsDelivery
+                              ? t("Pagar al recibir")
+                              : t("Pagar al recoger")}
                     </dd>
                   </div>
                 </dl>
@@ -20650,6 +20974,10 @@ export function App() {
                     total={trackedOrder.total}
                   />
                 </div>
+                <OrderCancelControl
+                  order={trackedOrder}
+                  orderKey={trackingKey ?? ""}
+                />
                 <OrderHelpCard
                   orderKey={trackingKey ?? ""}
                   order={trackedOrder}
@@ -20755,10 +21083,12 @@ export function App() {
                     const finished = isDelivery
                       ? delivered
                       : order.stage >= 2;
-                    const statusLabel = isDelivery
-                      ? deliveryHeadline(order, L).title
-                      : (TRACKING_STAGES_I18N[lang][order.stage]?.title ??
-                        t("Recibido"));
+                    const statusLabel = order.cancelledAt
+                      ? t("Cancelado")
+                      : isDelivery
+                        ? deliveryHeadline(order, L).title
+                        : (TRACKING_STAGES_I18N[lang][order.stage]?.title ??
+                          t("Recibido"));
                     const summary = order.lines
                       .map(
                         (line) =>
@@ -20947,11 +21277,13 @@ export function App() {
                                   <dd className="font-semibold">
                                     {order.paymentStatus === "pagado"
                                       ? t("Pagado en línea")
-                                      : order.paymentStatus === "procesando"
-                                        ? t("Pago en línea en proceso")
-                                        : isDelivery
-                                          ? t("Pagar al recibir")
-                                          : t("Pagar al recoger")}
+                                      : order.paymentStatus === "reembolsado"
+                                        ? t("Reembolsado")
+                                        : order.paymentStatus === "procesando"
+                                          ? t("Pago en línea en proceso")
+                                          : isDelivery
+                                            ? t("Pagar al recibir")
+                                            : t("Pagar al recoger")}
                                   </dd>
                                 </div>
                               </dl>
@@ -21005,6 +21337,12 @@ export function App() {
                                   </svg>
                                   {t("Volver a pedir")}
                                 </button>
+                              ) : null}
+                              {orderKey ? (
+                                <OrderCancelControl
+                                  order={order}
+                                  orderKey={orderKey}
+                                />
                               ) : null}
                               {finished && orderKey ? (
                                 <div className="mt-4">
