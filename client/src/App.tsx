@@ -12600,6 +12600,7 @@ function AdminPromotions({
   );
 
   return (
+    <>
     <section aria-label={t("Promociones")} className="mt-4">
       <p className="text-sm text-[var(--dim)]">
         {t("Las campañas de descuento de tu restaurante. Cuando una promoción de porcentaje está activa, el precio rebajado se ve en el platillo mismo — en el menú, en «Los favoritos» y en el carrito — y el cliente aplica el código tocando la promoción en Inicio o escribiéndolo en su carrito.")}
@@ -13256,6 +13257,484 @@ function AdminPromotions({
             ) : null}
           </div>
         </div>
+      </div>
+    </section>
+    <AdminPrintPromo onNotice={onNotice} />
+    </>
+  );
+}
+
+// ---------- Publicidad impresa del portal ----------
+//
+// Bloque de la misma sección «Promociones»: lotes de códigos
+// ÚNICOS de un solo uso para imprimir en volantes o tarjetas y
+// repartir en persona (cumpleaños, mesas, bolsas de pedidos…). A
+// diferencia de las promociones de arriba, estos códigos NUNCA se
+// anuncian en Inicio ni en el carrito: el cliente lo escribe y solo
+// sirve una vez. El dueño crea el lote (porcentaje, cantidad,
+// prefijo, vigencia), descarga el PDF de tarjetas listo para
+// imprimir o el CSV con todos los códigos, y aquí ve cuántos se han
+// usado y qué ventas trajeron.
+
+type PromoBatchData =
+  ApiResponse<typeof api, "listPromoBatches">["batches"][number];
+
+function AdminPrintPromo({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, lang, terr } = useLang();
+  const queryClient = useQueryClient();
+  const batchesQuery = useQuery({
+    queryKey: ["promo-batches"],
+    queryFn: () => api.listPromoBatches({ staffToken }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const batches = batchesQuery.data?.batches ?? [];
+  const [name, setName] = useState("");
+  const [percent, setPercent] = useState("25");
+  const [quantityChoice, setQuantityChoice] = useState("50");
+  const [quantityOther, setQuantityOther] = useState("100");
+  const [prefix, setPrefix] = useState("");
+  const [minSubtotal, setMinSubtotal] = useState("");
+  const [startsAt, setStartsAt] = useState("");
+  const [endsAt, setEndsAt] = useState("");
+  const [cardText, setCardText] = useState("");
+  const [error, setError] = useState("");
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["promo-batches"] });
+  };
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? err.message : fallback);
+
+  const create = useMutation({
+    mutationFn: (args: ApiRequest<typeof api, "createPromoBatch">) =>
+      api.createPromoBatch({ ...args, staffToken }),
+    onSuccess: (data) => {
+      invalidate();
+      setName("");
+      setPrefix("");
+      setError("");
+      onNotice(
+        t("Lote «{name}» creado: {count} códigos únicos listos para imprimir.", {
+          name: data.batch.name,
+          count: data.batch.totalCodes,
+        }),
+      );
+    },
+    onError: (err) => showError(err, t("No se pudo crear el lote.")),
+  });
+  const toggle = useMutation({
+    mutationFn: (batch: PromoBatchData) =>
+      api.setPromoBatchActive({
+        staffToken,
+        id: batch.id,
+        active: !batch.active,
+      }),
+    onSuccess: (_data, batch) => {
+      invalidate();
+      setError("");
+      onNotice(
+        batch.active
+          ? t("El lote «{name}» quedó apagado: sus códigos ya no aplican en pedidos nuevos.", {
+              name: batch.name,
+            })
+          : t("El lote «{name}» quedó activo otra vez.", {
+              name: batch.name,
+            }),
+      );
+    },
+    onError: (err) => showError(err, t("No se pudo cambiar el lote.")),
+  });
+  const downloadPdf = useMutation({
+    mutationFn: (batch: PromoBatchData) =>
+      api.downloadPromoBatchPdf({ staffToken, id: batch.id, lang }),
+    onSuccess: (data) => {
+      setError("");
+      // base64 → archivo PDF real y descarga inmediata, como el
+      // reporte de ventas.
+      try {
+        const binary = atob(data.pdfBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const file = new File([bytes], data.fileName, {
+          type: "application/pdf",
+        });
+        const url = URL.createObjectURL(file);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = data.fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } catch {
+        setError(t("No se pudo generar el PDF de las tarjetas."));
+      }
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo generar el PDF de las tarjetas.")),
+  });
+  const downloadCsv = useMutation({
+    mutationFn: (batch: PromoBatchData) =>
+      api.downloadPromoBatchCsv({ staffToken, id: batch.id }),
+    onSuccess: (data) => {
+      setError("");
+      try {
+        const file = new File([data.csvText], data.fileName, {
+          type: "text/csv",
+        });
+        const url = URL.createObjectURL(file);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = data.fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } catch {
+        setError(t("No se pudo descargar la lista de códigos."));
+      }
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo descargar la lista de códigos.")),
+  });
+
+  const submit = () => {
+    if (!name.trim()) {
+      setError(t("Escribe el nombre de la campaña."));
+      return;
+    }
+    const percentValue = Number.parseInt(percent, 10);
+    if (!Number.isFinite(percentValue) || percentValue < 1 || percentValue > 90) {
+      setError(t("Escribe el porcentaje de descuento (1 a 90%)."));
+      return;
+    }
+    const quantity =
+      quantityChoice === "otro"
+        ? Number.parseInt(quantityOther, 10)
+        : Number.parseInt(quantityChoice, 10);
+    if (!Number.isFinite(quantity) || quantity < 10 || quantity > 500) {
+      setError(t("La cantidad debe ser entre 10 y 500 códigos."));
+      return;
+    }
+    const cleanPrefix = prefix.trim().toUpperCase();
+    if (!/^[A-Z0-9]{3,10}$/.test(cleanPrefix)) {
+      setError(t("El prefijo solo puede llevar letras y números (3 a 10 caracteres)."));
+      return;
+    }
+    let minCents = 0;
+    if (minSubtotal.trim()) {
+      const parsed = parsePriceToCents(minSubtotal);
+      if (parsed == null) {
+        setError(t("Revisa el subtotal mínimo: escribe un monto como 30.00 o déjalo vacío."));
+        return;
+      }
+      minCents = parsed;
+    }
+    setError("");
+    create.mutate({
+      name: name.trim(),
+      percent: percentValue,
+      quantity,
+      prefix: cleanPrefix,
+      minSubtotal: minCents,
+      startsAt: startsAt ? new Date(startsAt + "T00:00:00").toISOString() : null,
+      endsAt: endsAt ? new Date(endsAt + "T23:59:59").toISOString() : null,
+      cardText: cardText.trim(),
+    });
+  };
+
+  const vigenciaLabel = (batch: PromoBatchData): string => {
+    const format = (iso: string) =>
+      new Date(iso).toLocaleDateString(localeFor(lang), {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+    if (batch.startsAt && batch.endsAt) {
+      return t("Del {start} al {end}", {
+        start: format(batch.startsAt),
+        end: format(batch.endsAt),
+      });
+    }
+    if (batch.startsAt)
+      return t("Desde el {date}", { date: format(batch.startsAt) });
+    if (batch.endsAt)
+      return t("Hasta el {date}", { date: format(batch.endsAt) });
+    return t("Sin fecha límite");
+  };
+
+  const inputClass =
+    "mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black";
+  const percentValue = Number.parseInt(percent, 10);
+
+  return (
+    <section aria-label={t("Publicidad impresa")} className="mt-10">
+      <h3 className="text-lg font-extrabold">{t("Publicidad impresa")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Códigos únicos de un solo uso para imprimir en volantes o tarjetas y repartir en persona. Nunca se anuncian en la app: el cliente lo escribe en su carrito y solo sirve una vez.")}
+      </p>
+
+      {batchesQuery.isPending ? (
+        <SkeletonRows className="mt-3" count={3} />
+      ) : batchesQuery.isError ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("No se pudieron cargar los lotes.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void batchesQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <>
+          {batches.length === 0 ? (
+            <p className="mt-3 rounded-xl bg-[var(--space-surface-alt)] px-4 py-3 text-sm">
+              {t("Todavía no hay lotes de publicidad impresa. Crea el primero aquí arriba.")}
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-3">
+              {batches.map((batch) => (
+                <li
+                  key={batch.id}
+                  className="rounded-2xl border border-[var(--border)] p-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-[#a31621] px-2.5 py-0.5 text-xs font-extrabold text-white">
+                          {batch.percent}% OFF
+                        </span>
+                        <span className="font-bold leading-snug">
+                          {batch.name}
+                        </span>
+                        {batch.active ? (
+                          <span className="rounded-full bg-[#e8f7ee] px-2 py-0.5 text-xs font-bold text-[#0d6e35]">
+                            {t("Activa ahora")}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-[var(--space-surface-alt)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
+                            {t("Lote apagado")}
+                          </span>
+                        )}
+                      </p>
+                      <p className="mt-1 text-sm text-[var(--dim)]">
+                        {t("{used} de {total} códigos usados", {
+                          used: batch.usedCodes,
+                          total: batch.totalCodes,
+                        })}
+                        {" · "}
+                        {t("{orders} pedidos · {sales} en ventas", {
+                          orders: batch.ordersCount,
+                          sales: money(batch.salesCents),
+                        })}
+                      </p>
+                      <p className="text-sm text-[var(--dim)]">
+                        {vigenciaLabel(batch)}
+                        {batch.minSubtotal > 0
+                          ? t(" · en pedidos desde {min}", {
+                              min: money(batch.minSubtotal),
+                            })
+                          : ""}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={downloadPdf.isPending}
+                      onClick={() => downloadPdf.mutate(batch)}
+                      className="min-h-11 rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+                    >
+                      {downloadPdf.isPending
+                        ? t("Generando…")
+                        : t("Imprimir tarjetas")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={downloadCsv.isPending}
+                      onClick={() => downloadCsv.mutate(batch)}
+                      className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold disabled:opacity-50"
+                    >
+                      {downloadCsv.isPending
+                        ? t("Descargando…")
+                        : t("Descargar códigos")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={toggle.isPending}
+                      onClick={() => toggle.mutate(batch)}
+                      className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2 disabled:opacity-50"
+                    >
+                      {batch.active
+                        ? t("Apagar el lote")
+                        : t("Encender el lote")}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      <div className="mt-6 rounded-2xl border border-[var(--border)] p-4">
+        <h4 className="font-bold">{t("Crear un lote de códigos")}</h4>
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="batch-name" className="text-sm font-semibold">
+              {t("Nombre de la campaña")}
+            </label>
+            <input
+              id="batch-name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder={t("Ej. Volantes de marzo")}
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label htmlFor="batch-percent" className="text-sm font-semibold">
+              {t("% de descuento")}
+            </label>
+            <input
+              id="batch-percent"
+              type="number"
+              min={1}
+              max={90}
+              value={percent}
+              onChange={(event) => setPercent(event.target.value)}
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label htmlFor="batch-quantity" className="text-sm font-semibold">
+              {t("Cantidad de códigos")}
+            </label>
+            <select
+              id="batch-quantity"
+              value={quantityChoice}
+              onChange={(event) => setQuantityChoice(event.target.value)}
+              className={inputClass}
+            >
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="200">200</option>
+              <option value="otro">{t("Otro")}</option>
+            </select>
+            {quantityChoice === "otro" ? (
+              <input
+                aria-label={t("Cantidad de códigos")}
+                type="number"
+                min={10}
+                max={500}
+                value={quantityOther}
+                onChange={(event) => setQuantityOther(event.target.value)}
+                className={inputClass}
+              />
+            ) : null}
+          </div>
+          <div>
+            <label htmlFor="batch-prefix" className="text-sm font-semibold">
+              {t("Prefijo de los códigos")}
+            </label>
+            <input
+              id="batch-prefix"
+              value={prefix}
+              onChange={(event) =>
+                setPrefix(event.target.value.toUpperCase())
+              }
+              placeholder={t("Ej. VOLANTE")}
+              autoCapitalize="characters"
+              autoComplete="off"
+              className={inputClass + " uppercase"}
+            />
+            <p className="mt-1 text-xs text-[var(--dim)]">
+              {t("Los códigos salen como PREFIJO-XXXXXX, con letras y números al azar.")}
+            </p>
+          </div>
+          <div>
+            <label htmlFor="batch-min" className="text-sm font-semibold">
+              {t("Subtotal mínimo (opcional)")}
+            </label>
+            <input
+              id="batch-min"
+              value={minSubtotal}
+              onChange={(event) => setMinSubtotal(event.target.value)}
+              placeholder="30.00"
+              inputMode="decimal"
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <span className="text-sm font-semibold">
+              {t("Vigencia (opcional)")}
+            </span>
+            <div className="mt-1.5 grid grid-cols-2 gap-2">
+              <label className="text-xs font-semibold text-[var(--dim)]">
+                {t("Desde")}
+                <input
+                  type="date"
+                  value={startsAt}
+                  onChange={(event) => setStartsAt(event.target.value)}
+                  className={inputClass}
+                />
+              </label>
+              <label className="text-xs font-semibold text-[var(--dim)]">
+                {t("Hasta")}
+                <input
+                  type="date"
+                  value={endsAt}
+                  onChange={(event) => setEndsAt(event.target.value)}
+                  className={inputClass}
+                />
+              </label>
+            </div>
+          </div>
+          <div className="sm:col-span-2">
+            <label htmlFor="batch-card-text" className="text-sm font-semibold">
+              {t("Texto de la tarjeta")}
+            </label>
+            <input
+              id="batch-card-text"
+              value={cardText}
+              onChange={(event) => setCardText(event.target.value)}
+              placeholder={t("{percent}% de descuento en tu pedido en línea", {
+                percent:
+                  Number.isFinite(percentValue) && percentValue > 0
+                    ? percentValue
+                    : 25,
+              })}
+              className={inputClass}
+            />
+          </div>
+        </div>
+        {error ? (
+          <p
+            role="alert"
+            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          >
+            {terr(error)}
+          </p>
+        ) : null}
+        <button
+          type="button"
+          disabled={create.isPending}
+          onClick={submit}
+          className="mt-4 min-h-12 rounded-lg bg-black px-6 font-semibold text-white disabled:opacity-50"
+        >
+          {create.isPending ? t("Creando…") : t("Crear el lote")}
+        </button>
       </div>
     </section>
   );

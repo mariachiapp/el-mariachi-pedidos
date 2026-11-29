@@ -355,6 +355,91 @@ export const FIELDS = {
       "step": "any"
     }
   },
+  "createPromoBatch": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "name": {
+      "name": "name",
+      "required": true
+    },
+    "percent": {
+      "name": "percent",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "quantity": {
+      "name": "quantity",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "prefix": {
+      "name": "prefix",
+      "required": true
+    },
+    "minSubtotal": {
+      "name": "minSubtotal",
+      "type": "number",
+      "step": "any"
+    },
+    "startsAt": {
+      "name": "startsAt"
+    },
+    "endsAt": {
+      "name": "endsAt"
+    },
+    "cardText": {
+      "name": "cardText"
+    }
+  },
+  "listPromoBatches": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "setPromoBatchActive": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "active": {
+      "name": "active",
+      "required": true,
+      "type": "checkbox"
+    }
+  },
+  "downloadPromoBatchPdf": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "lang": {
+      "name": "lang"
+    }
+  },
+  "downloadPromoBatchCsv": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
   "validateCoupon": {
     "code": {
       "name": "code",
