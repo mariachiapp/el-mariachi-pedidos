@@ -386,6 +386,15 @@ export const FIELDS = {
       "name": "phone"
     }
   },
+  "getCartSuggestions": {
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "items": {
+      "name": "items"
+    }
+  },
   "suggestAddresses": {
     "query": {
       "name": "query",

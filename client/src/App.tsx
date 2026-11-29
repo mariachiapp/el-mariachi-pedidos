@@ -4595,6 +4595,8 @@ function CartPanel({
   cart,
   setCart,
   menu,
+  menuItems,
+  onOpenDish,
   branch,
   name,
   setName,
@@ -4647,6 +4649,12 @@ function CartPanel({
   cart: LineInput[];
   setCart: (cart: LineInput[]) => void;
   menu: MenuEntry[];
+  // Platillos tal como los devolvió getMenu (con su foto) para las
+  // tarjetas de sugerencia; el menú de trabajo (`menu`) no trae foto.
+  menuItems: MenuItemData[];
+  // Abre el constructor de un platillo (para las sugerencias que
+  // necesitan elegir carne u opciones antes de entrar al carrito).
+  onOpenDish: (product: number) => void;
   branch: Branch;
   name: string;
   setName: (value: string) => void;
@@ -4748,6 +4756,75 @@ function CartPanel({
         ? expressQuote.fee
         : deliveryQuote.fee
       : 0;
+  // «Completa tu pedido»: el servidor sugiere hasta 3 platillos que
+  // acompañan lo que ya trae el carrito (bebida si falta, postre si
+  // falta, los más vendidos). Se vuelve a pedir cuando cambia el
+  // contenido del carrito; lo sugerido que ya entró al carrito se
+  // filtra aquí también, para que desaparezca al momento de agregarlo.
+  const cartKeys = useMemo(
+    () =>
+      [
+        ...new Set(
+          cart
+            .map((line) => menu[line.product]?.key)
+            .filter((key): key is string => !!key),
+        ),
+      ],
+    [cart, menu],
+  );
+  const suggestionsQuery = useQuery({
+    queryKey: ["cart-suggestions", branch, cartKeys.join(",")],
+    queryFn: () => api.getCartSuggestions({ branch, items: cartKeys }),
+    enabled: cart.length > 0,
+    staleTime: 30000,
+  });
+  const suggestionKeys = (suggestionsQuery.data?.suggestions ?? [])
+    .map((suggestion) => suggestion.key)
+    .filter((key) => !cartKeys.includes(key));
+  // Agregar una sugerencia: si el platillo tiene una sola
+  // presentación y nada que elegir, entra directo al carrito; si
+  // hay que elegir (presentación, carne, opciones…), se abre su
+  // constructor como desde el menú, sin preseleccionar nada a
+  // escondidas.
+  const addSuggestion = (key: string) => {
+    const product = menu.findIndex((entry) => entry.key === key);
+    const entry = menu[product];
+    if (!entry) return;
+    const variantKeys = Object.keys(entry.variants);
+    const onlyVariant = variantKeys.length === 1 ? variantKeys[0] : undefined;
+    const simple =
+      onlyVariant != null &&
+      Object.keys(entry.choices).length === 0 &&
+      !isCustomKind(entry, onlyVariant);
+    if (!simple) {
+      onOpenDish(product);
+      return;
+    }
+    const line: LineInput = {
+      product,
+      variant: onlyVariant,
+      options: [],
+      count: 1,
+    };
+    const match = cart.find(
+      (candidate) =>
+        candidate.product === line.product &&
+        candidate.variant === line.variant &&
+        JSON.stringify(candidate.options) === JSON.stringify(line.options) &&
+        JSON.stringify(candidate.custom) === JSON.stringify(line.custom),
+    );
+    if (match) {
+      setCart(
+        cart.map((candidate) =>
+          candidate === match
+            ? { ...candidate, count: Math.min(99, candidate.count + 1) }
+            : candidate,
+        ),
+      );
+    } else if (cart.length < 100) {
+      setCart([...cart, line]);
+    }
+  };
   // Descuento del cupón de Marketing aplicado: se calcula con la
   // misma regla compartida que usa el servidor (promoDiscountCents)
   // sobre las líneas ya cotizadas y las claves de sus platillos. Si
@@ -5257,6 +5334,65 @@ function CartPanel({
                   );
                 })}
               </div>
+
+              {suggestionKeys.length > 0 ? (
+                <section
+                  className="mt-6"
+                  aria-label={t("Completa tu pedido")}
+                >
+                  <h3 className="text-base font-bold">
+                    {t("Completa tu pedido")}
+                  </h3>
+                  <div className="mt-3 flex gap-3 overflow-x-auto pb-1">
+                    {suggestionKeys.map((key) => {
+                      const product = menu.findIndex(
+                        (entry) => entry.key === key,
+                      );
+                      const entry = menu[product];
+                      const item = menuItems.find(
+                        (candidate) => candidate.key === key,
+                      );
+                      if (!entry || !item) return null;
+                      const prices = Object.values(entry.variants);
+                      const minPrice = Math.min(...prices);
+                      return (
+                        <article
+                          key={key}
+                          className="w-36 shrink-0 overflow-hidden rounded-xl bg-[var(--space-surface-alt)]"
+                        >
+                          <img
+                            src={productPhoto(item)}
+                            alt={t("Foto de {name}", {
+                              name: tx(item.name),
+                            })}
+                            className="h-20 w-full object-cover"
+                          />
+                          <div className="p-2.5">
+                            <p className="line-clamp-2 min-h-10 text-sm font-bold leading-snug">
+                              {tx(item.name)}
+                            </p>
+                            <p className="mt-0.5 text-sm">
+                              {prices.length > 1
+                                ? t("Desde {price}", {
+                                    price: money(minPrice),
+                                  })
+                                : money(minPrice)}
+                            </p>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => addSuggestion(key)}
+                              className="mt-2 min-h-10 w-full rounded-full bg-black px-3 text-sm font-semibold text-white disabled:opacity-40"
+                            >
+                              {t("Agregar")}
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
 
               <fieldset className="mt-6">
                 <legend className="text-base font-bold">{t("Propina")}</legend>
@@ -20046,6 +20182,8 @@ export function App() {
           cart={cart}
           setCart={setCart}
           menu={menu}
+          menuItems={menuItems}
+          onOpenDish={openDish}
           branch={branch}
           name={name}
           setName={setName}
