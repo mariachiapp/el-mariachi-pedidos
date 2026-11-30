@@ -2635,6 +2635,7 @@ function ReceiptBreakdown({
   subtotal,
   discount = 0,
   couponCode = null,
+  discountSource = null,
   deliveryFee = 0,
   deliveryKm = null,
   showDelivery = false,
@@ -2649,6 +2650,9 @@ function ReceiptBreakdown({
   subtotal: number;
   discount?: number;
   couponCode?: string | null;
+  // "welcome" cuando el descuento es el 30% de bienvenida del
+  // primer pedido: su renglón se nombra como tal, no como cupón.
+  discountSource?: string | null;
   deliveryFee?: number;
   deliveryKm?: number | null;
   showDelivery?: boolean;
@@ -2668,8 +2672,10 @@ function ReceiptBreakdown({
   if (discount > 0) {
     rows.push({
       label:
-        t("Descuento") +
-        (couponCode ? t(" (cupón {code})", { code: couponCode }) : ""),
+        discountSource === "welcome"
+          ? t("Descuento de bienvenida · Primer pedido −30%")
+          : t("Descuento") +
+            (couponCode ? t(" (cupón {code})", { code: couponCode }) : ""),
       value: "−" + money(discount),
     });
   }
@@ -3913,9 +3919,7 @@ function AccountPanel({
         </p>
       ) : null}
 
-      {token && accountQuery.isPending ? (
-        <p className="mt-4 text-sm text-[var(--dim)]">{t("Cargando…")}</p>
-      ) : account ? (
+      {account ? (
         <div className="mt-4 space-y-3">
           <p className="rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
             {account.verified
@@ -3923,6 +3927,18 @@ function AccountPanel({
               : t("Cuenta sin verificar.")}
             <span className="block font-normal">{account.email}</span>
           </p>
+          {account.welcomeEligible ? (
+            <div className="rounded-lg bg-[#fff7e6] px-4 py-3">
+              <p className="text-sm font-bold">
+                {t("Tu primer pedido tiene 30% de descuento")}
+              </p>
+              <p className="mt-0.5 text-sm text-[var(--dim)]">
+                {t(
+                  "Como acabas de registrarte, tu primer pedido lleva 30% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.",
+                )}
+              </p>
+            </div>
+          ) : null}
           <div>
             <label
               htmlFor="account-name"
@@ -3987,6 +4003,34 @@ function AccountPanel({
           >
             {t("Cerrar sesión")}
           </button>
+        </div>
+      ) : token ? (
+        // Hay sesión en este dispositivo: el formulario de entrada
+        // NO vuelve a salir mientras la cuenta carga (o si la
+        // consulta falla); solo sale cuando no hay sesión o el
+        // servidor confirma que el token ya no vale (el efecto de
+        // arriba lo limpia y entonces sí aparece el formulario).
+        <div className="mt-4">
+          {accountQuery.isError ? (
+            <>
+              <p role="alert" className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+                {t(
+                  "No se pudo revisar tu sesión. Revisa tu conexión e inténtalo de nuevo.",
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={() => void accountQuery.refetch()}
+                className="mt-3 min-h-11 w-full rounded-full border border-[var(--border)] px-4 font-semibold"
+              >
+                {t("Reintentar")}
+              </button>
+            </>
+          ) : (
+            <p className="text-sm text-[var(--dim)]">
+              {t("Revisando tu sesión…")}
+            </p>
+          )}
         </div>
       ) : (
         <div className="mt-4">
@@ -4984,6 +5028,23 @@ function CartPanel({
     enabled: accountToken != null,
   });
   const checkoutAccount = checkoutAccountQuery.data?.account ?? null;
+  // Si el servidor confirma que el token ya no vale (la cuenta
+  // respondió null), la sesión se limpia: solo entonces el bloque
+  // de abajo vuelve a ofrecer entrar o seguir como invitado.
+  useEffect(() => {
+    if (
+      accountToken &&
+      checkoutAccountQuery.isSuccess &&
+      !checkoutAccountQuery.data?.account
+    ) {
+      onAccountSession(null);
+    }
+  }, [
+    accountToken,
+    checkoutAccountQuery.isSuccess,
+    checkoutAccountQuery.data,
+    onAccountSession,
+  ]);
   const [continueMode, setContinueMode] = useState<"guest" | "login">(
     "guest",
   );
@@ -5101,17 +5162,40 @@ function CartPanel({
   });
   const promoBelowMinimum =
     appliedPromo != null && appliedPromo.minSubtotal > subtotal;
-  const discount = (() => {
-    if (!appliedPromo || promoBelowMinimum) return 0;
-    const validLines: { label: string; count: number; cents: number }[] = [];
-    const validKeys: (string | null)[] = [];
-    priced.forEach((line, index) => {
-      if (!line) return;
-      validLines.push(line);
-      validKeys.push(menu[cart[index]?.product ?? -1]?.key ?? null);
-    });
-    return promoDiscountCents(appliedPromo, validLines, validKeys);
-  })();
+  // Líneas válidas ya cotizadas, compartidas por el cálculo del
+  // cupón y el de la bienvenida.
+  const validLines: { label: string; count: number; cents: number }[] = [];
+  const validKeys: (string | null)[] = [];
+  priced.forEach((line, index) => {
+    if (!line) return;
+    validLines.push(line);
+    validKeys.push(menu[cart[index]?.product ?? -1]?.key ?? null);
+  });
+  const couponDiscount =
+    !appliedPromo || promoBelowMinimum
+      ? 0
+      : promoDiscountCents(appliedPromo, validLines, validKeys);
+  // Descuento de bienvenida: 30% del subtotal en el primer pedido
+  // de una cuenta recién registrada (el servidor decide la
+  // elegibilidad y lo recalcula igual al crear el pedido). Si el
+  // cliente también trae un cupón, se muestra y se cobra SOLO el
+  // mayor de los dos, como hace el servidor.
+  const welcomeDiscount = checkoutAccount?.welcomeEligible
+    ? promoDiscountCents(
+        {
+          kind: PROMO_KIND_PERCENT,
+          percent: 30,
+          itemKey: null,
+          itemKeys: [],
+          buyQty: 0,
+          getQty: 0,
+        },
+        validLines,
+        validKeys,
+      )
+    : 0;
+  const discount = Math.max(couponDiscount, welcomeDiscount);
+  const discountIsWelcome = welcomeDiscount > couponDiscount;
   // Descuento de UNA línea con el cupón aplicado, para mostrar el
   // precio rebajado en la línea misma y no solo en el total: en
   // porcentaje, el precio por pieza ya rebajado (el mismo que
@@ -5119,7 +5203,10 @@ function CartPanel({
   // gratis de esa línea a su precio. El descuento exacto del pedido
   // es el del desglose de abajo (el servidor lo recalcula igual).
   const lineDiscountAt = (index: number): number => {
-    if (!appliedPromo || promoBelowMinimum || discount <= 0) return 0;
+    // Si el descuento que manda es el de bienvenida, las líneas no
+    // llevan rebaja por cupón: el descuento va en el desglose.
+    if (!appliedPromo || promoBelowMinimum || couponDiscount <= 0 || discountIsWelcome)
+      return 0;
     const line = priced[index];
     const cartLine = cart[index];
     if (!line || !cartLine) return 0;
@@ -5705,8 +5792,8 @@ function CartPanel({
                       <b className="text-base">{appliedPromo.code}</b>
                       <span className="block font-medium text-[#0d6e35]">
                         {appliedPromo.description}
-                        {discount > 0
-                          ? t(" · Te ahorras {amount}", { amount: money(discount) })
+                        {couponDiscount > 0
+                          ? t(" · Te ahorras {amount}", { amount: money(couponDiscount) })
                           : ""}
                       </span>
                       {promoBelowMinimum ? (
@@ -5716,7 +5803,7 @@ function CartPanel({
                             rest: money(appliedPromo.minSubtotal - subtotal),
                           })}
                         </span>
-                      ) : discount === 0 &&
+                      ) : couponDiscount === 0 &&
                         appliedPromo.kind === PROMO_KIND_BOGO ? (
                         <span className="block font-semibold text-[#8a5a00]">
                           {t("Agrega al menos {n} piezas de «{name}» para que aplique la promoción.", {
@@ -5726,7 +5813,7 @@ function CartPanel({
                               : t("el platillo"),
                           })}
                         </span>
-                      ) : discount === 0 &&
+                      ) : couponDiscount === 0 &&
                         appliedPromo.kind === PROMO_KIND_PERCENT &&
                         appliedPromo.itemKeys.length > 0 ? (
                         <span className="block font-semibold text-[#8a5a00]">
@@ -5832,11 +5919,19 @@ function CartPanel({
                         })
                       : t("Lo antes posible")}
                 </p>
+                {discountIsWelcome ? (
+                  <p className="mt-3 rounded-lg bg-[#fff7e6] px-4 py-3 text-sm font-semibold">
+                    {t(
+                      "Tu descuento de bienvenida del 30% ya va aplicado en este primer pedido.",
+                    )}
+                  </p>
+                ) : null}
                 <div className="mt-3">
                   <ReceiptBreakdown
                   subtotal={totals.subtotal}
                   discount={totals.discount}
-                  couponCode={appliedPromo?.code ?? null}
+                  couponCode={discountIsWelcome ? null : (appliedPromo?.code ?? null)}
+                  discountSource={discountIsWelcome ? "welcome" : null}
                   deliveryFee={totals.deliveryFee}
                   deliveryKm={deliveryQuote ? deliveryQuote.km : null}
                   showDelivery={isDelivery}
@@ -5909,7 +6004,7 @@ function CartPanel({
                     </p>
                   ) : null}
                 </div>
-                {!checkoutAccount ? (
+                {!checkoutAccount && !accountToken ? (
                   <div>
                     <label
                       htmlFor="checkout-email"
@@ -6027,6 +6122,15 @@ function CartPanel({
                     <span className="block font-normal">
                       {checkoutAccount.email}
                     </span>
+                  </p>
+                ) : accountToken ? (
+                  // Con sesión en el dispositivo, mientras la cuenta
+                  // carga (o la consulta falla) NO se ofrece entrar
+                  // ni seguir como invitado: ya entró. Si el token ya
+                  // no vale, el efecto de arriba lo limpia y las
+                  // opciones vuelven solas.
+                  <p className="mt-2 text-sm text-[var(--dim)]">
+                    {t("Revisando tu sesión…")}
                   </p>
                 ) : (
                   <>
@@ -7156,10 +7260,14 @@ function KitchenTicket({
         <p className="mt-1 text-xs font-medium text-[var(--dim)]">
           {t("Subtotal {amount}", { amount: money(order.subtotal) })}
           {order.discount > 0
-            ? t(" · Descuento {code}−{amount}", {
-                code: order.couponCode ? order.couponCode + " " : "",
-                amount: money(order.discount),
-              })
+            ? order.discountSource === "welcome"
+              ? t(" · Descuento de bienvenida −{amount}", {
+                  amount: money(order.discount),
+                })
+              : t(" · Descuento {code}−{amount}", {
+                  code: order.couponCode ? order.couponCode + " " : "",
+                  amount: money(order.discount),
+                })
             : ""}
           {order.deliveryFee > 0
             ? t(" · Envío {amount}", { amount: money(order.deliveryFee) })
@@ -7579,6 +7687,7 @@ function PrintTicketModal({
               subtotal={order.subtotal}
               discount={order.discount}
               couponCode={order.couponCode}
+              discountSource={order.discountSource}
               deliveryFee={order.deliveryFee}
               deliveryKm={order.deliveryKm}
               showDelivery={order.deliveryFee > 0}
@@ -11620,7 +11729,7 @@ function AdminReports() {
                   ...(report.totals.discounts > 0
                     ? [
                         {
-                          label: t("Descuentos por cupones"),
+                          label: t("Descuentos (cupones y bienvenida)"),
                           value: "−" + money(report.totals.discounts),
                         },
                       ]
@@ -11760,9 +11869,13 @@ function AdminReports() {
                     <p className="mt-0.5 text-xs text-[var(--dim)]">
                       {t("Subtotal {amount}", { amount: money(order.subtotal) })}
                       {order.discount > 0
-                        ? t(" · Descuento −{amount}", {
-                            amount: money(order.discount),
-                          })
+                        ? order.discountSource === "welcome"
+                          ? t(" · Descuento de bienvenida −{amount}", {
+                              amount: money(order.discount),
+                            })
+                          : t(" · Descuento −{amount}", {
+                              amount: money(order.discount),
+                            })
                         : ""}
                       {order.deliveryFee > 0
                         ? t(" · Envío {amount}", {
@@ -21736,6 +21849,7 @@ export function App() {
                     subtotal={trackedOrder.subtotal}
                     discount={trackedOrder.discount}
                     couponCode={trackedOrder.couponCode}
+                    discountSource={trackedOrder.discountSource}
                     deliveryFee={trackedOrder.deliveryFee}
                     deliveryKm={trackedOrder.deliveryKm}
                     showDelivery={trackedOrder.deliveryFee > 0}
@@ -22076,6 +22190,7 @@ export function App() {
                     subtotal={trackedOrder.subtotal}
                     discount={trackedOrder.discount}
                     couponCode={trackedOrder.couponCode}
+                    discountSource={trackedOrder.discountSource}
                     deliveryFee={trackedOrder.deliveryFee}
                     deliveryKm={trackedOrder.deliveryKm}
                     showDelivery={trackedOrder.deliveryFee > 0}
@@ -22361,6 +22476,7 @@ export function App() {
                                   subtotal={order.subtotal}
                                   discount={order.discount}
                                   couponCode={order.couponCode}
+                                  discountSource={order.discountSource}
                                   deliveryFee={order.deliveryFee}
                                   deliveryKm={order.deliveryKm}
                                   showDelivery={order.deliveryFee > 0}
