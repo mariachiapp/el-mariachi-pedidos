@@ -4406,10 +4406,17 @@ const accountViewSchema = z.object({
   // de descuento de bienvenida y el carrito lo refleja en el total
   // (el servidor lo aplica al crear el pedido, sin código).
   welcomeEligible: z.boolean(),
+  // Dirección de su foto de perfil (archivo propio servido como
+  // /files/…); null mientras no suba una: la app muestra su inicial.
+  photoUrl: z.string().nullable(),
 });
 type AccountView = z.infer<typeof accountViewSchema>;
 
-function toAccountView(row: CustomerRow, welcomeEligible = false): AccountView {
+function toAccountView(
+  row: CustomerRow,
+  welcomeEligible = false,
+  photoUrl: string | null = null,
+): AccountView {
   return {
     name: row.name,
     email: row.email ?? "",
@@ -4419,16 +4426,22 @@ function toAccountView(row: CustomerRow, welcomeEligible = false): AccountView {
     profileKey: row.profileKey,
     registeredAt: row.createdAt.toISOString(),
     welcomeEligible,
+    photoUrl,
   };
 }
 
 // La vista de la cuenta con su elegibilidad de bienvenida leída de
-// sus pedidos (la misma regla que aplica el descuento al pedir).
+// sus pedidos (la misma regla que aplica el descuento al pedir) y
+// la dirección de su foto de perfil, si ya subió una.
 async function accountViewFor(
   ctx: Ctx,
   row: CustomerRow,
 ): Promise<AccountView> {
-  return toAccountView(row, await welcomeDiscountEligible(ctx, row.id));
+  return toAccountView(
+    row,
+    await welcomeDiscountEligible(ctx, row.id),
+    row.photoKey ? await ctx.blobs.getUrl(row.photoKey) : null,
+  );
 }
 
 const staffUserViewSchema = z.object({
@@ -9451,6 +9464,49 @@ export const Actions = {
           phone: digits,
           marketingConsent: args.marketingConsent ? 1 : 0,
         }),
+      };
+    },
+  }),
+
+  setAccountPhoto: defineAction({
+    description:
+      "Sube la foto de perfil del cliente con sesión vigente: recibe la imagen en base64 (JPEG, PNG o WebP, hasta unos 4 MB, igual que las fotos del menú), la guarda como archivo propio del cliente y la deja como su foto de perfil. Los invitados no tienen foto: sin sesión vigente no se guarda nada. Devuelve la cuenta actualizada, con la dirección de la foto.",
+    request: z.object({
+      token: z.string().min(1).max(200),
+      image: z.object({
+        dataBase64: z.string().min(1),
+        mimeType: z.string(),
+      }),
+    }),
+    response: z.object({ account: accountViewSchema }),
+    privileged: [privileged.authHashValue],
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ account: AccountView }> {
+      const account = await findCustomerBySession(ctx, args.token);
+      if (!account) {
+        throw new Error("Tu sesión venció. Inicia sesión de nuevo.");
+      }
+      const { bytes, extension } = decodePortalImage(args.image);
+      const blobKey =
+        "customer-photos/" +
+        account.id +
+        "-" +
+        Date.now().toString(36) +
+        "." +
+        extension;
+      await ctx.blobs.put(blobKey, bytes, {
+        contentType: args.image.mimeType,
+      });
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.customers)
+        .set({ photoKey: blobKey, updatedAt: new Date() })
+        .where(eq(schema.customers.id, account.id));
+      ctx.invalidateQueries();
+      return {
+        account: await accountViewFor(ctx, { ...account, photoKey: blobKey }),
       };
     },
   }),

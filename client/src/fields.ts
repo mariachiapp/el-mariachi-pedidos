@@ -1626,6 +1626,22 @@ export const FIELDS = {
       "type": "checkbox"
     }
   },
+  "setAccountPhoto": {
+    "token": {
+      "name": "token",
+      "required": true
+    },
+    "image": {
+      "dataBase64": {
+        "name": "dataBase64",
+        "required": true
+      },
+      "mimeType": {
+        "name": "mimeType",
+        "required": true
+      }
+    }
+  },
   "changeAccountPassword": {
     "token": {
       "name": "token",
