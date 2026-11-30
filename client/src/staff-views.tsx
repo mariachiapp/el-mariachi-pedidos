@@ -498,6 +498,14 @@ function KitchenTicket({
             ? t(" · Propina {amount}", { amount: money(order.tip) })
             : ""}
         </p>
+        {order.itemRemovals > 0 && order.paymentStatus !== "pagado" ? (
+          <p className="mt-1 text-sm font-bold text-[#b02a12]">
+            {t("Artículo no disponible: se descuentan {amount} · A cobrar: {due}", {
+              amount: money(order.itemRemovals),
+              due: money(order.amountDue),
+            })}
+          </p>
+        ) : null}
       </div>
       {isDelivery ? (
         <p
@@ -913,6 +921,7 @@ function PrintTicketModal({
               tvq={order.tvq}
               tip={order.tip}
               total={order.total}
+              itemRemovals={order.itemRemovals}
             />
             <p className="mt-2 text-base">
               {order.paymentStatus === "pagado"
@@ -1837,7 +1846,6 @@ function KitchenLineSwap({
   if (!line) return null;
   const dishName = tx(ticketLine(line).dish);
   const canOffer =
-    order.paymentStatus === "pagado" &&
     line.selections.length > 0 &&
     (!swap || swap.state === "accepted" || swap.state === "prepared");
   const waitingMs = swap ? now - swap.offeredAt : 0;
@@ -1926,7 +1934,12 @@ function KitchenLineSwap({
           {t("Reembolso por artículo no disponible")}
           {swap.refundCents != null && swap.refundCents > 0
             ? " · " + money(swap.refundCents)
-            : " · " + t("marcado a mano (sin pago en línea)")}
+            : swap.removedCents != null && swap.removedCents > 0
+              ? " · " +
+                t("no se cobra {amount}", {
+                  amount: money(swap.removedCents),
+                })
+              : " · " + t("marcado a mano (sin pago en línea)")}
         </p>
       ) : null}
       {decisionDue ? (

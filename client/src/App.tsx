@@ -783,7 +783,12 @@ export function LineSwapNote({ line }: { line: OrderLineData }) {
         {t("Reembolso por artículo no disponible")}
         {swap.refundCents != null && swap.refundCents > 0
           ? " · " + money(swap.refundCents)
-          : ""}
+          : swap.removedCents != null && swap.removedCents > 0
+            ? " · " +
+              t("no se cobra {amount}", {
+                amount: money(swap.removedCents),
+              })
+            : ""}
       </p>
     );
   }
@@ -2910,6 +2915,7 @@ export function ReceiptBreakdown({
   tip = 0,
   tipPercent = null,
   total,
+  itemRemovals = 0,
   print = false,
 }: {
   subtotal: number;
@@ -2927,6 +2933,11 @@ export function ReceiptBreakdown({
   tip?: number;
   tipPercent?: number | null;
   total: number;
+  // Lo retirado del cobro por artículos no disponibles en un
+  // pedido sin pago en línea (línea + su parte de impuestos, ya
+  // calculado por el servidor): se muestra como renglón negativo
+  // y el total final es lo que el cliente sí paga.
+  itemRemovals?: number;
   print?: boolean;
 }) {
   const { t } = useLang();
@@ -2978,7 +2989,17 @@ export function ReceiptBreakdown({
       value: money(tip),
     });
   }
-  rows.push({ label: t("Total"), value: money(total), isTotal: true });
+  if (itemRemovals > 0) {
+    rows.push({
+      label: t("Artículo no disponible (no se cobra)"),
+      value: "−" + money(itemRemovals),
+    });
+  }
+  rows.push({
+    label: t("Total"),
+    value: money(total - itemRemovals),
+    isTotal: true,
+  });
   const taxNote = t(
     "Impuestos calculados sobre {money} (subtotal{d}{e}). La propina no lleva impuestos.",
     {
@@ -11767,6 +11788,7 @@ export function App() {
                     tvq={trackedOrder.tvq}
                     tip={trackedOrder.tip}
                     total={trackedOrder.total}
+                    itemRemovals={trackedOrder.itemRemovals}
                   />
                 </div>
               </section>
@@ -12116,6 +12138,7 @@ export function App() {
                     tvq={trackedOrder.tvq}
                     tip={trackedOrder.tip}
                     total={trackedOrder.total}
+                    itemRemovals={trackedOrder.itemRemovals}
                   />
                 </div>
                 <OrderCancelControl
