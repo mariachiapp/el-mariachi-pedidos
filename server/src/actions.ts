@@ -16,6 +16,11 @@ import {
   uberConfigFromEnv,
 } from "./uber";
 import { brevoConfigFromEnv, sendLoginCodeEmail } from "./email";
+import {
+  notifyCouriersDeliveryPush,
+  notifyKitchenNewOrderPush,
+  vapidPublicKey,
+} from "./push";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or } from "drizzle-orm";
 import * as schema from "./schema";
 import {
@@ -3944,6 +3949,21 @@ export async function notifyOrderSms(
   event: SmsEvent,
   courierName?: string | null,
 ): Promise<void> {
+  // Avisos push al personal en los mismos momentos que el SMS al
+  // cliente, pero independientes de Twilio: «recibido» avisa a la
+  // cocina de la sucursal (el timbre de la página no suena con la
+  // pantalla bloqueada; el push sí) y «listo» en una entrega a
+  // domicilio avisa a los repartidores. Cada aviso se protege
+  // solo: un push jamás detiene el pedido ni el SMS.
+  if (event === "recibido") {
+    await notifyKitchenNewOrderPush(ctx, order);
+  } else if (
+    event === "listo" &&
+    (order.fulfillment ?? FULFILLMENT_PICKUP) === FULFILLMENT_DELIVERY &&
+    order.deliveryMode !== DELIVERY_MODE_EXPRESS
+  ) {
+    await notifyCouriersDeliveryPush(ctx, order);
+  }
   try {
     const settings = await loadSmsSettings(ctx);
     if (settings.enabled !== 1) return;
@@ -8768,6 +8788,10 @@ export const Actions = {
           // Sin coordenadas: el mapa simplemente no se muestra.
         }
       }
+      // Aviso push al repartidor asignado: su teléfono suena
+      // aunque la pantalla esté bloqueada. Nunca detiene la
+      // asignación.
+      await notifyCouriersDeliveryPush(ctx, finalRow, args.courierId, true);
       return { order: await toOrderPublic(ctx, finalRow) };
     },
   }),
@@ -10842,6 +10866,90 @@ export const Actions = {
       });
       ctx.invalidateQueries();
       return { ok: true, audience: audience.length, sent, failed };
+    },
+  }),
+
+  getPushPublicKey: defineAction({
+    description:
+      "Devuelve la clave pública de VAPID para que el navegador de un aparato del personal se suscriba a los avisos push (pedido nuevo en cocina, entrega lista o asignada en repartidores). La clave pública no es secreta; cadena vacía si el servidor no tiene las claves VAPID configuradas y los avisos push están apagados.",
+    request: z.object({}),
+    response: z.object({ publicKey: z.string() }),
+    async handler() {
+      return { publicKey: vapidPublicKey() };
+    },
+  }),
+
+  subscribePush: defineAction({
+    description:
+      "Suscribe el aparato del personal (tablet de cocina o teléfono del repartidor) a los avisos push: con la pantalla bloqueada, el aparato suena cuando entra un pedido nuevo (cocina de su sucursal) o cuando una entrega queda lista o se le asigna (repartidor). Exige la sesión del rol correspondiente, como el resto de sus áreas; la suscripción se guarda por endpoint (único por aparato y navegador) y al volver a suscribirse se actualiza la misma fila.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      role: z.enum(["cocina", "repartidor"]),
+      branch: z.enum(BRANCHES).optional(),
+      driverId: z.number().int().positive().optional(),
+      endpoint: z.string().min(10).max(1000),
+      p256dh: z.string().min(10).max(200),
+      auth: z.string().min(8).max(100),
+      userAgent: z.string().max(300).default(""),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args) {
+      if (args.role === "cocina") {
+        await requireKitchenAccess(ctx, args.staffToken);
+      } else {
+        await requireCourierAccess(ctx, args.staffToken);
+      }
+      const user = args.staffToken
+        ? await findStaffBySession(ctx, args.staffToken)
+        : null;
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const values = {
+        endpoint: args.endpoint,
+        p256dh: args.p256dh,
+        auth: args.auth,
+        role: args.role,
+        branch: args.role === "cocina" ? (args.branch ?? null) : null,
+        staffUserId: user?.id ?? null,
+        driverId:
+          args.role === "repartidor" ? (args.driverId ?? null) : null,
+        userAgent: args.userAgent,
+        lastSeenAt: now,
+      };
+      const existing = await db
+        .select()
+        .from(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.endpoint, args.endpoint))
+        .limit(1);
+      if (existing[0]) {
+        await db
+          .update(schema.pushSubscriptions)
+          .set(values)
+          .where(eq(schema.pushSubscriptions.id, existing[0].id));
+      } else {
+        await db
+          .insert(schema.pushSubscriptions)
+          .values({ ...values, createdAt: now });
+      }
+      return { ok: true as const };
+    },
+  }),
+
+  unsubscribePush: defineAction({
+    description:
+      "Quita la suscripción push de este aparato del personal: deja de sonar con los avisos de pedidos y entregas. Exige una sesión vigente del personal, como las demás lecturas compartidas de sus áreas.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      endpoint: z.string().min(10).max(1000),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args) {
+      await requireStaffAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.endpoint, args.endpoint));
+      return { ok: true as const };
     },
   }),
 } satisfies ActionsModule;

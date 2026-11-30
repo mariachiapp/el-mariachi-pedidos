@@ -1934,5 +1934,47 @@ export const FIELDS = {
     "image": {
       "name": "image"
     }
+  },
+  "getPushPublicKey": {},
+  "subscribePush": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "role": {
+      "name": "role",
+      "required": true
+    },
+    "branch": {
+      "name": "branch"
+    },
+    "driverId": {
+      "name": "driverId",
+      "type": "number",
+      "step": "any"
+    },
+    "endpoint": {
+      "name": "endpoint",
+      "required": true
+    },
+    "p256dh": {
+      "name": "p256dh",
+      "required": true
+    },
+    "auth": {
+      "name": "auth",
+      "required": true
+    },
+    "userAgent": {
+      "name": "userAgent"
+    }
+  },
+  "unsubscribePush": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "endpoint": {
+      "name": "endpoint",
+      "required": true
+    }
   }
 } as const;

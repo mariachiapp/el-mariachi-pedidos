@@ -8388,6 +8388,14 @@ export function App() {
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
+      // Aviso push del personal tocado (?vista=cocina o
+      // ?vista=repartidor): la app abre directo en esa área, igual
+      // que el service worker le pide al hacer clic en la
+      // notificación con la pantalla bloqueada.
+      const targetView = params.get("vista");
+      if (targetView === "cocina" || targetView === "repartidor") {
+        setView(targetView);
+      }
       if (params.has("billetera")) {
         setView("perfil");
         void queryClient.invalidateQueries({ queryKey: ["wallet"] });

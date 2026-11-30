@@ -859,3 +859,47 @@ export const smsLog = sqliteTable("sms_log", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// Suscripciones de avisos push (Web Push) de los aparatos del
+// personal: la tablet de cocina y el teléfono de cada repartidor.
+// El sonido de la página no puede sonar con la pantalla bloqueada
+// (el navegador congela la página), así que el aviso de pedido
+// nuevo / entrega lista también sale como notificación push, que
+// sí suena con la pantalla bloqueada. El endpoint es único por
+// aparato y navegador: al volver a suscribirse se actualiza la
+// misma fila. Las suscripciones muertas (el servicio de avisos
+// responde 404/410) se borran solas al intentar mandar.
+export const pushSubscriptions = sqliteTable(
+  "push_subscriptions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // URL del servicio de avisos de ese navegador (FCM, Apple,
+    // Mozilla…), única por aparato/navegador.
+    endpoint: text("endpoint").notNull(),
+    // Claves de cifrado del aparato (RFC 8291): sin ellas el
+    // servidor no puede mandar nada legible a ese aparato.
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    // cocina | repartidor
+    role: text("role").notNull(),
+    // Sucursal que atiende el aparato de cocina; null en
+    // repartidores y en cocinas que atienden todas.
+    branch: text("branch"),
+    // Cuenta del personal dueña de la sesión con que se suscribió
+    // (null en el arranque, cuando aún no hay cuentas).
+    staffUserId: integer("staff_user_id"),
+    // Repartidor elegido en ese aparato (drivers.id), para los
+    // avisos de asignación directa; null si aún no elige nombre.
+    driverId: integer("driver_id"),
+    userAgent: text("user_agent").notNull().default(""),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("push_subscriptions_endpoint").on(table.endpoint),
+  ],
+);

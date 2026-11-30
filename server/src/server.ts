@@ -258,7 +258,7 @@ async function serveStatic(pathname: string): Promise<Response | null> {
   // se guarda un día.
   const cacheControl = fileName.startsWith("assets/")
     ? "public, max-age=31536000, immutable"
-    : fileName === "index.html"
+    : fileName === "index.html" || fileName === "sw.js"
       ? "no-cache"
       : "public, max-age=86400";
   return new Response(file, {

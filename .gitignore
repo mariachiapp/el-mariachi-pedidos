@@ -4,3 +4,4 @@ data/
 .env
 .tsbuildinfo*
 .bun-cache/
+.vapid-keys.txt
