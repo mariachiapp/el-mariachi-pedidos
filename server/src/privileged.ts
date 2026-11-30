@@ -24,6 +24,7 @@ appUrl,
 getStripe,
 getStripeOrNull,
 isLiveKey,
+stripePublishableKey,
 } from "./stripe";
 import { placesAutocomplete, placesDetails } from "./places";
 import {
@@ -57,6 +58,10 @@ export const privileged = definePrivilegedContracts({
       connected: z.boolean(),
       livemode: z.boolean(),
       accountName: z.string(),
+      // Clave publicable (pk_…): el cliente la usa para montar el
+      // pago incrustado con Stripe.js. Vacía si el dueño aún no la
+      // puso en el servidor: el cliente cae al pago de siempre.
+      publishableKey: z.string(),
     }),
     timeoutMs: 30000,
   },
@@ -182,11 +187,42 @@ export const privileged = definePrivilegedContracts({
     }),
     timeoutMs: 30000,
   },
+  // Crea el PaymentIntent del pago incrustado (Payment Element):
+  // el intento nace SIN confirmar — el cliente lo confirma desde el
+  // formulario montado en la app con Stripe.js — y trae los métodos
+  // automáticos de Stripe (tarjeta y, donde el teléfono y la cuenta
+  // lo permitan, Apple Pay / Google Pay dentro del mismo elemento).
+  // Con cliente de billetera y su permiso (saveCard), la tarjeta
+  // usada queda guardada para la próxima (setup_future_usage).
+  stripeCreatePaymentIntent: {
+    request: z.object({
+      amountCents: z.number().int().positive().max(10000000),
+      orderKey: z.string().min(1).max(80),
+      // cus_… del perfil del comprador, cuando pide con su
+      // billetera; null = invitado (sin guardar tarjeta).
+      customerId: z.string().max(120).nullable().default(null),
+      saveCard: z.boolean().default(false),
+      description: z.string().min(1).max(200),
+    }),
+    response: z.object({
+      paymentIntentId: z.string(),
+      clientSecret: z.string(),
+      status: z.string(),
+      livemode: z.boolean(),
+    }),
+    timeoutMs: 30000,
+  },
   stripeGetPaymentIntent: {
     request: z.object({ paymentIntentId: z.string().min(1).max(120) }),
     response: z.object({
       status: z.string(),
       amountReceived: z.number().int(),
+      // Monto del intento y su secreto de cliente: el secreto sirve
+      // para retomar un pago incrustado a medias (el cliente vuelve
+      // a montar el formulario con el mismo intento); el monto, para
+      // comprobar que el intento es por el total del pedido.
+      amount: z.number().int(),
+      clientSecret: z.string().nullable(),
     }),
     timeoutMs: 30000,
   },
@@ -812,18 +848,30 @@ function pdfText(
 
 export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   async stripeStatus() {
+    const publishableKey = stripePublishableKey();
     try {
       const account = await resolveAccount();
       if (!account) {
-        return { connected: false, livemode: false, accountName: "" };
+        return {
+          connected: false,
+          livemode: false,
+          accountName: "",
+          publishableKey,
+        };
       }
       return {
         connected: true,
         livemode: account.livemode,
         accountName: account.name,
+        publishableKey,
       };
     } catch {
-      return { connected: false, livemode: false, accountName: "" };
+      return {
+        connected: false,
+        livemode: false,
+        accountName: "",
+        publishableKey,
+      };
     }
   },
 
@@ -1546,6 +1594,51 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     };
   },
 
+  // El PaymentIntent del pago incrustado: nace sin confirmar, a
+  // nombre del cliente de Stripe del perfil cuando lo hay. La
+  // metadata lleva la clave del pedido: el webhook de Stripe
+  // (payment_intent.succeeded) encuentra el pedido por ella, igual
+  // que con los pagos de Checkout y de tarjeta guardada.
+  async stripeCreatePaymentIntent(args) {
+    const account = await resolveAccount();
+    if (!account) {
+      throw new Error("La cuenta de Stripe no está conectada.");
+    }
+    const intent = await callStripeTool("stripe_api_write", {
+      stripe_api_operation_id: "PostPaymentIntents",
+      stripe_context: account.context,
+      livemode: account.livemode,
+      parameters: {
+        amount: args.amountCents,
+        currency: "cad",
+        // Tarjeta y billeteras (Apple Pay / Google Pay) según lo
+        // que la cuenta y el teléfono del cliente permitan: el
+        // Payment Element los muestra dentro del mismo formulario.
+        automatic_payment_methods: { enabled: true },
+        description: args.description,
+        metadata: { app: "el-mariachi-pedidos", order_key: args.orderKey },
+        ...(args.customerId ? { customer: args.customerId } : {}),
+        // Solo con cliente y con su permiso expreso en el pago: la
+        // tarjeta que use queda guardada en su billetera.
+        ...(args.customerId && args.saveCard
+          ? { setup_future_usage: "off_session" }
+          : {}),
+      },
+    });
+    if (
+      typeof intent.id !== "string" ||
+      typeof intent.client_secret !== "string"
+    ) {
+      throw new Error("Stripe no devolvió el pago.");
+    }
+    return {
+      paymentIntentId: intent.id,
+      clientSecret: intent.client_secret,
+      status: typeof intent.status === "string" ? intent.status : "",
+      livemode: account.livemode,
+    };
+  },
+
   async stripeGetPaymentIntent(args) {
     const account = await resolveAccount();
     if (!account) {
@@ -1563,6 +1656,11 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         typeof intent.amount_received === "number"
           ? intent.amount_received
           : 0,
+      amount: typeof intent.amount === "number" ? intent.amount : 0,
+      clientSecret:
+        typeof intent.client_secret === "string"
+          ? intent.client_secret
+          : null,
     };
   },
 

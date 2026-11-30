@@ -6154,6 +6154,9 @@ export const Actions = {
       connected: z.boolean(),
       livemode: z.boolean(),
       accountName: z.string(),
+      // Clave publicable para el pago incrustado (Stripe.js);
+      // vacía = la app usa la página de Stripe de siempre.
+      publishableKey: z.string(),
     }),
     privileged: [privileged.stripeStatus],
     async handler(ctx) {
@@ -6443,13 +6446,25 @@ export const Actions = {
         await validateOrderRequest(ctx, args);
       // Idempotencia: si el pedido ya existe con su sesión de pago, se
       // devuelve la misma página de Stripe en vez de duplicar el cobro.
+      // Un pedido que nació en el pago incrustado (en «procesando»,
+      // sin página de Stripe y sin cancelar) SÍ sigue: abajo se le
+      // crea su página, para que el cliente siempre tenga la salida
+      // de pagar en Stripe si el formulario incrustado le falla.
       const existingRow = await findOrderByKey(ctx, args.key);
       if (existingRow) {
-        return {
-          order: toOrder(existingRow),
-          checkoutUrl: existingRow.stripeCheckoutUrl ?? null,
-          livemode: existingRow.stripeLivemode === 1,
-        };
+        const resumable =
+          !existingRow.cancelledAt &&
+          !existingRow.stripeCheckoutUrl &&
+          (existingRow.paymentStatus === "procesando" ||
+            (existingRow.paymentStatus === "pendiente" &&
+              !!existingRow.stripePaymentIntentId));
+        if (!resumable) {
+          return {
+            order: toOrder(existingRow),
+            checkoutUrl: existingRow.stripeCheckoutUrl ?? null,
+            livemode: existingRow.stripeLivemode === 1,
+          };
+        }
       }
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
@@ -6518,6 +6533,17 @@ export const Actions = {
           walletCustomer = null;
         }
       }
+      // Retoma de un pedido del pago incrustado: la página que se
+      // cree debe ser por el total que el pedido ya trae; si el
+      // carrito cambió el total, no se crea ninguna página y el
+      // cliente se queda con su pedido en proceso.
+      if (existingRow && priced.totals.total !== existingRow.total) {
+        return {
+          order: toOrder(existingRow),
+          checkoutUrl: null,
+          livemode: existingRow.stripeLivemode === 1,
+        };
+      }
       const session = await ctx.executePrivileged(
         privileged.stripeCreateCheckout,
         {
@@ -6545,6 +6571,29 @@ export const Actions = {
           cancelUrl: appUrl() + "/?pago=cancelado",
         },
       );
+      if (existingRow) {
+        // La página queda pegada al pedido que ya existía (nació en
+        // el pago incrustado): no se duplica el pedido. Si había
+        // caído a «pendiente» por un intento rechazado, vuelve a
+        // «procesando»: su pago otra vez va en línea.
+        const db = ctx.db<typeof schema>();
+        await db
+          .update(schema.orders)
+          .set({
+            stripeSessionId: session.sessionId,
+            stripeCheckoutUrl: session.url,
+            stripeLivemode: session.livemode ? 1 : 0,
+            paymentStatus: "procesando",
+          })
+          .where(eq(schema.orders.id, existingRow.id));
+        ctx.invalidateQueries();
+        const updated = await findOrderByKey(ctx, args.key);
+        return {
+          order: toOrder(updated ?? existingRow),
+          checkoutUrl: session.url,
+          livemode: session.livemode,
+        };
+      }
       const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
         paymentStatus: "procesando",
         stripeSessionId: session.sessionId,
@@ -6608,6 +6657,302 @@ export const Actions = {
         // Solo la recogida puede caer a «paga al recoger»: la entrega a
         // domicilio se paga solo con tarjeta, así que su pedido se
         // queda en «procesando» y nunca pasa a pagar al recibir.
+        if (row.fulfillment === FULFILLMENT_DELIVERY) {
+          return { order: toOrder(row) };
+        }
+        await db
+          .update(schema.orders)
+          .set({ paymentStatus: "pendiente" })
+          .where(eq(schema.orders.id, row.id));
+        ctx.invalidateQueries();
+        return { order: toOrder({ ...row, paymentStatus: "pendiente" }) };
+      }
+      return { order: toOrder(row) };
+    },
+  }),
+
+  startEmbeddedCardPayment: defineAction({
+    description:
+      "Crea el pedido (para recoger o de entrega a domicilio, con el envío cotizado igual que siempre) y su PaymentIntent de Stripe para pagarlo SIN salir de la app, en el formulario incrustado (Payment Element): el servidor cotiza las líneas, calcula TPS/TVQ y el descuento que aplique (incluido el 30% de bienvenida) y devuelve el secreto del intento para que el cliente confirme el pago en el formulario. Si el pedido ya existía en proceso, devuelve el mismo intento mientras siga vivo y por el mismo total; si el intento murió o el total cambió, crea uno nuevo y actualiza el pedido en proceso.",
+    request: orderRequestSchema.extend({
+      // Permiso del cliente con billetera para guardar la tarjeta
+      // que use en este pago: viaja al intento como
+      // setup_future_usage. Sin perfil o sin permiso, no se guarda.
+      saveCard: z.boolean().default(false),
+    }),
+    response: z.object({
+      order: orderSchema,
+      // Secreto del PaymentIntent para montar el formulario;
+      // null cuando el pedido ya quedó pagado o cuando el camino
+      // que queda es la página de Stripe (checkoutUrl).
+      clientSecret: z.string().nullable(),
+      checkoutUrl: z.string().nullable(),
+      livemode: z.boolean(),
+    }),
+    privileged: [
+      privileged.stripeCreatePaymentIntent,
+      privileged.stripeGetPaymentIntent,
+      privileged.deliveryQuote,
+      privileged.stripeStatus,
+      privileged.stripeUpsertCustomer,
+    ],
+    async handler(ctx, args) {
+      const { phone, pickupTime, delivery, details } =
+        await validateOrderRequest(ctx, args);
+      const description = translate(args.lang, "Pedido El Mariachi #{key}", {
+        key: args.key.slice(0, 8),
+      });
+      // Con perfil (billetera), el intento sale a nombre de su
+      // cliente de Stripe: hace falta para poder guardar la tarjeta
+      // si el cliente lo permite. Sin perfil, o si la billetera
+      // falla, el pago sigue como invitado, igual que en Checkout.
+      const resolveWalletCustomer =
+        async (): Promise<CustomerRow | null> => {
+          if (!args.profileKey) return null;
+          try {
+            const row = await ensureCustomerRow(ctx, args.profileKey);
+            const withContact =
+              row.name || row.phone
+                ? row
+                : { ...row, name: args.name, phone };
+            return await ensureStripeCustomer(ctx, withContact);
+          } catch {
+            return null;
+          }
+        };
+      let existingRow = await findOrderByKey(ctx, args.key);
+      if (existingRow) {
+        // El pedido ya pagó o ya se canceló: no se crea otro cobro.
+        // Sí se retoma si sigue en proceso de pago en línea, o si su
+        // intento fue rechazado y el de recogida cayó a «pendiente»
+        // (trae su intento y ninguna página): el cliente reintenta
+        // aquí mismo sin duplicar el pedido.
+        const resumable =
+          !existingRow.cancelledAt &&
+          !existingRow.stripeCheckoutUrl &&
+          (existingRow.paymentStatus === "procesando" ||
+            (existingRow.paymentStatus === "pendiente" &&
+              !!existingRow.stripePaymentIntentId));
+        if (!resumable) {
+          return {
+            order: toOrder(existingRow),
+            clientSecret: null,
+            checkoutUrl: existingRow.stripeCheckoutUrl ?? null,
+            livemode: existingRow.stripeLivemode === 1,
+          };
+        }
+        if (existingRow.paymentStatus !== "procesando") {
+          const dbResume = ctx.db<typeof schema>();
+          await dbResume
+            .update(schema.orders)
+            .set({ paymentStatus: "procesando" })
+            .where(eq(schema.orders.id, existingRow.id));
+          ctx.invalidateQueries();
+          existingRow = { ...existingRow, paymentStatus: "procesando" };
+        }
+        const menu = await loadMenuEntries(ctx, args.branch);
+        const pricedLines = priceOrderLines(args, menu);
+        const coupon = await resolveOrderDiscount(
+          ctx,
+          args,
+          pricedLines,
+          menu,
+        );
+        const priced = priceOrderItems(
+          args,
+          menu,
+          delivery?.fee ?? 0,
+          coupon.discount,
+        );
+        if (existingRow.stripePaymentIntentId) {
+          let intent: {
+            status: string;
+            amount: number;
+            clientSecret: string | null;
+          } | null = null;
+          try {
+            intent = await ctx.executePrivileged(
+              privileged.stripeGetPaymentIntent,
+              { paymentIntentId: existingRow.stripePaymentIntentId },
+            );
+          } catch {
+            intent = null;
+          }
+          if (intent?.status === "succeeded") {
+            // El cargo ya pasó y la app no alcanzó a enterarse: no
+            // se crea otro intento; confirmEmbeddedCardPayment (o
+            // el webhook) marca el pedido pagado.
+            return {
+              order: toOrder(existingRow),
+              clientSecret: null,
+              checkoutUrl: null,
+              livemode: existingRow.stripeLivemode === 1,
+            };
+          }
+          const reusable =
+            intent != null &&
+            intent.clientSecret != null &&
+            intent.amount === existingRow.total &&
+            priced.totals.total === existingRow.total &&
+            (intent.status === "requires_payment_method" ||
+              intent.status === "requires_confirmation" ||
+              intent.status === "requires_action" ||
+              intent.status === "processing");
+          if (reusable && intent) {
+            return {
+              order: toOrder(existingRow),
+              clientSecret: intent.clientSecret,
+              checkoutUrl: null,
+              livemode: existingRow.stripeLivemode === 1,
+            };
+          }
+        }
+        // El intento anterior ya no sirve (cancelado en Stripe o el
+        // carrito cambió el total): se crea uno nuevo por el total
+        // actual y el pedido en proceso se actualiza con él y con
+        // las líneas recalculadas. El pedido aún no se paga, así
+        // que ningún código impreso se ha reclamado todavía.
+        const walletCustomer = await resolveWalletCustomer();
+        const created = await ctx.executePrivileged(
+          privileged.stripeCreatePaymentIntent,
+          {
+            amountCents: priced.totals.total,
+            orderKey: args.key,
+            customerId: walletCustomer?.stripeCustomerId ?? null,
+            saveCard: args.saveCard,
+            description,
+          },
+        );
+        const db = ctx.db<typeof schema>();
+        await db
+          .update(schema.orders)
+          .set({
+            linesJson: JSON.stringify(priced.lines),
+            subtotal: priced.totals.subtotal,
+            discount: priced.totals.discount,
+            couponCode: coupon.couponCode,
+            discountSource: coupon.discountSource,
+            tps: priced.totals.tps,
+            tvq: priced.totals.tvq,
+            tip: priced.totals.tip,
+            total: priced.totals.total,
+            stripePaymentIntentId: created.paymentIntentId,
+            stripeLivemode: created.livemode ? 1 : 0,
+          })
+          .where(eq(schema.orders.id, existingRow.id));
+        ctx.invalidateQueries();
+        const updated = await findOrderByKey(ctx, args.key);
+        return {
+          order: toOrder(updated ?? existingRow),
+          clientSecret: created.clientSecret,
+          checkoutUrl: null,
+          livemode: created.livemode,
+        };
+      }
+      const menu = await loadMenuEntries(ctx, args.branch);
+      const pricedLines = priceOrderLines(args, menu);
+      const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
+      const priced = priceOrderItems(
+        args,
+        menu,
+        delivery?.fee ?? 0,
+        coupon.discount,
+      );
+      const walletCustomer = await resolveWalletCustomer();
+      const created = await ctx.executePrivileged(
+        privileged.stripeCreatePaymentIntent,
+        {
+          amountCents: priced.totals.total,
+          orderKey: args.key,
+          customerId: walletCustomer?.stripeCustomerId ?? null,
+          saveCard: args.saveCard,
+          description,
+        },
+      );
+      const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
+        paymentStatus: "procesando",
+        stripePaymentIntentId: created.paymentIntentId,
+        stripeLivemode: created.livemode ? 1 : 0,
+        customerId: walletCustomer?.id ?? coupon.accountId,
+        couponCode: coupon.couponCode,
+        discountSource: coupon.discountSource,
+      });
+      return {
+        order: toOrder(row),
+        clientSecret: created.clientSecret,
+        checkoutUrl: null,
+        livemode: created.livemode,
+      };
+    },
+  }),
+
+  confirmEmbeddedCardPayment: defineAction({
+    description:
+      "Confirma en Stripe el pago incrustado de un pedido: consulta su PaymentIntent y solo lo marca 'pagado' si el cargo pasó Y el monto recibido es exactamente el total del pedido; al pagarse salen el aviso SMS de recibido, la entrega exprés si aplica y el reclamo del código impreso, una sola vez (el webhook de Stripe es el segundo camino y no duplica nada). Si el banco rechazó el intento, un pedido para recoger vuelve a 'pendiente' (paga al recoger) y uno de entrega se queda en 'procesando', porque la entrega se paga solo con tarjeta.",
+    request: z.object({ key: z.string().min(8).max(80) }),
+    response: z.object({ order: orderSchema.nullable() }),
+    privileged: [privileged.stripeGetPaymentIntent, privileged.twilioSendSms],
+    async handler(ctx, args) {
+      const row = await findOrderByKey(ctx, args.key);
+      if (!row) return { order: null };
+      // Un pedido cancelado no se «revive» aunque el cargo se
+      // confirme un segundo después.
+      if (row.cancelledAt) return { order: toOrder(row) };
+      if (
+        row.paymentStatus !== "procesando" ||
+        !row.stripePaymentIntentId
+      ) {
+        return { order: toOrder(row) };
+      }
+      let intent: { status: string; amountReceived: number };
+      try {
+        intent = await ctx.executePrivileged(
+          privileged.stripeGetPaymentIntent,
+          { paymentIntentId: row.stripePaymentIntentId },
+        );
+      } catch {
+        // Stripe no respondió: el estado queda como está y el
+        // seguimiento lo vuelve a intentar en unos segundos.
+        return { order: toOrder(row) };
+      }
+      const db = ctx.db<typeof schema>();
+      if (intent.status === "succeeded") {
+        // El monto cobrado debe ser el total del pedido: si Stripe
+        // dice otra cosa, el pedido NO se marca pagado y el caso
+        // queda anotado para revisión manual.
+        if (intent.amountReceived !== row.total) {
+          console.error(
+            "[pago-incrustado] El intento " +
+              row.stripePaymentIntentId +
+              " del pedido #" +
+              row.id +
+              " figura cobrado por " +
+              intent.amountReceived +
+              " centavos, pero el total del pedido es " +
+              row.total +
+              ": NO se marca pagado; hay que revisarlo a mano.",
+          );
+          return { order: toOrder(row) };
+        }
+        await db
+          .update(schema.orders)
+          .set({ paymentStatus: "pagado" })
+          .where(eq(schema.orders.id, row.id));
+        ctx.invalidateQueries();
+        const paidRow = { ...row, paymentStatus: "pagado" };
+        await notifyOrderSms(ctx, paidRow, "recibido");
+        // Si eligió entrega exprés, aquí se crea con el socio (con
+        // el pago ya confirmado): un fallo no toca el pago.
+        await ensureExpressDelivery(ctx, paidRow);
+        // Con el pago confirmado, el código impreso de un solo uso
+        // que traiga el pedido queda reclamado. Nunca detiene el flujo.
+        await claimUniquePromoCode(ctx, paidRow);
+        return { order: toOrder(paidRow) };
+      }
+      if (
+        intent.status === "requires_payment_method" ||
+        intent.status === "canceled"
+      ) {
         if (row.fulfillment === FULFILLMENT_DELIVERY) {
           return { order: toOrder(row) };
         }

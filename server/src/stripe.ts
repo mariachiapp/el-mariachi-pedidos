@@ -21,6 +21,17 @@ export function isLiveKey(): boolean {
   return key.startsWith("sk_live_") || key.startsWith("rk_live_");
 }
 
+// Clave PUBLICABLE de Stripe (pk_live_… / pk_test_…): la necesita el
+// navegador para montar el formulario de pago incrustado (Payment
+// Element) con Stripe.js. No es secreta — está hecha para viajar al
+// cliente — pero vive en una variable de entorno propia
+// (STRIPE_PUBLISHABLE_KEY) para no mezclarla con la secreta. Vacía
+// si el dueño aún no la puso: en ese caso la app sigue con el pago
+// de siempre (la página de Stripe Checkout).
+export function stripePublishableKey(): string {
+  return (process.env.STRIPE_PUBLISHABLE_KEY ?? "").trim();
+}
+
 let stripe: Stripe | null = null;
 
 export function getStripe(): Stripe {
