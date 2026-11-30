@@ -4238,6 +4238,48 @@ function ProfileView({
     null,
   );
 
+  // La cuenta de este dispositivo (si hay sesión): la misma consulta
+  // que usa el panel «Mi cuenta» — comparten caché. De ella salen el
+  // encabezado (nombre, correo y foto) y el estado invitado.
+  const accountQuery = useQuery({
+    queryKey: ["my-account", accountToken],
+    queryFn: () => api.getMyAccount({ token: accountToken ?? "" }),
+    enabled: accountToken != null,
+  });
+  const account = accountQuery.data?.account ?? null;
+  // Hay token pero la cuenta aún no resolvió: la sesión se está
+  // revisando y el encabezado no enseña ni invitado ni identidad.
+  const sessionChecking =
+    accountToken != null && account == null && !accountQuery.isSuccess;
+
+  // Foto de perfil de la cuenta: se sube como las fotos del menú
+  // (base64) y el servidor la guarda como archivo del cliente.
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const [photoError, setPhotoError] = useState("");
+  const [photoNotice, setPhotoNotice] = useState("");
+  const setPhoto = useMutation({
+    mutationFn: async (file: File) => {
+      const { dataBase64, mimeType } = await fileToBase64(file);
+      return api.setAccountPhoto({
+        token: accountToken ?? "",
+        image: { dataBase64, mimeType },
+      });
+    },
+    onSuccess: () => {
+      setPhotoError("");
+      setPhotoNotice(t("Foto guardada."));
+      void queryClient.invalidateQueries({ queryKey: ["my-account"] });
+    },
+    onError: (error) => {
+      setPhotoNotice("");
+      setPhotoError(
+        error instanceof Error
+          ? terr(error.message)
+          : t("No se pudo guardar la foto. Inténtalo de nuevo."),
+      );
+    },
+  });
+
   // El formulario se llena con los datos guardados en cuanto la
   // billetera carga; después manda lo que el cliente escriba.
   useEffect(() => {
@@ -4350,7 +4392,6 @@ function ProfileView({
   };
 
   const cards = wallet?.cards ?? [];
-  const displayName = wallet?.name.trim() ? wallet.name : t("Tu perfil");
   const walletBusy =
     addCard.isPending || removeCard.isPending || makeDefault.isPending;
 
@@ -4360,25 +4401,156 @@ function ProfileView({
 
   return (
     <main className="mt-5">
-      {/* Encabezado del perfil: su nombre (o «Tu perfil») y su teléfono. */}
+      {/* Encabezado: con sesión, su foto (o su inicial), su nombre y
+          su correo; sin sesión, el estado «Invitado» dicho en claro.
+          El nombre y el teléfono que el dispositivo guardó para
+          llenar pedidos NO se presentan como si fueran una cuenta. */}
       <div className="flex items-center gap-4">
-        <span
-          aria-hidden="true"
-          className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-black text-2xl font-bold text-white"
-        >
-          {(displayName.trim().charAt(0) || "P").toUpperCase()}
-        </span>
+        {account ? (
+          <button
+            type="button"
+            aria-label={t("Editar foto")}
+            title={t("Editar foto")}
+            disabled={setPhoto.isPending}
+            onClick={() => photoInputRef.current?.click()}
+            className="relative h-16 w-16 shrink-0 rounded-full disabled:opacity-60"
+          >
+            {account.photoUrl ? (
+              <img
+                src={account.photoUrl}
+                alt={t("Foto de perfil")}
+                className="h-16 w-16 rounded-full object-cover"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="flex h-16 w-16 items-center justify-center rounded-full bg-black text-2xl font-bold text-white"
+              >
+                {(account.name.trim().charAt(0) || "P").toUpperCase()}
+              </span>
+            )}
+            <span
+              aria-hidden="true"
+              className="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-[var(--accent)] text-white"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="h-3.5 w-3.5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+            </span>
+          </button>
+        ) : (
+          <span
+            aria-hidden="true"
+            className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-[var(--dim)]"
+          >
+            {sessionChecking ? (
+              <span className="text-2xl font-bold">…</span>
+            ) : (
+              <svg
+                viewBox="0 0 24 24"
+                className="h-8 w-8"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="12" cy="8" r="4" />
+                <path d="M4 21c1.5-3.6 4.5-5.4 8-5.4s6.5 1.8 8 5.4" />
+              </svg>
+            )}
+          </span>
+        )}
         <div className="min-w-0">
-          <h2 className="truncate text-2xl font-bold">{displayName}</h2>
-          {wallet?.phone ? (
-            <p className="text-sm text-[var(--dim)]">{wallet.phone}</p>
-          ) : null}
-          {wallet?.email ? (
+          <h2 className="truncate text-2xl font-bold">
+            {account
+              ? account.name.trim() || t("Tu perfil")
+              : sessionChecking
+                ? t("Revisando tu sesión…")
+                : t("Invitado")}
+          </h2>
+          {account ? (
             <p className="truncate text-sm text-[var(--dim)]">
-              {wallet.email}
+              {account.email}
             </p>
+          ) : sessionChecking ? null : (
+            <p className="text-sm text-[var(--dim)]">
+              {t("Estás pidiendo como invitado")}
+            </p>
+          )}
+          {account ? (
+            <button
+              type="button"
+              disabled={setPhoto.isPending}
+              onClick={() => photoInputRef.current?.click()}
+              className="mt-0.5 text-sm font-semibold text-[var(--accent)] disabled:opacity-50"
+            >
+              {setPhoto.isPending ? t("Subiendo foto…") : t("Editar foto")}
+            </button>
           ) : null}
         </div>
+        <input
+          ref={photoInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) {
+              setPhotoError("");
+              setPhotoNotice("");
+              setPhoto.mutate(file);
+            }
+          }}
+        />
+      </div>
+      {photoError ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {photoError}
+        </p>
+      ) : null}
+      {photoNotice ? (
+        <p className="mt-3 rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
+          {photoNotice}
+        </p>
+      ) : null}
+
+      {/* Sin sesión: el botón grande de entrada, en el rojo de la
+          marca, lleva al bloque «Mi cuenta» de aquí abajo. */}
+      {!account && !sessionChecking ? (
+        <button
+          type="button"
+          onClick={() => scrollToSection("perfil-cuenta")}
+          className="mt-5 min-h-12 w-full rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
+        >
+          {t("Iniciar sesión / Crear cuenta")}
+        </button>
+      ) : null}
+
+      {/* Tu cuenta: entrada con código por correo y, ya dentro, los
+          datos de la cuenta, su tarjeta de bienvenida y «Cerrar
+          sesión» al final. Vive ARRIBA, justo bajo el encabezado:
+          ya no queda enterrada en medio del perfil del dispositivo. */}
+      <div id="perfil-cuenta" className="mt-6 scroll-mt-4">
+        <AccountPanel
+          profileKey={profileKey}
+          onAdoptProfileKey={onAdoptProfileKey}
+          token={accountToken}
+          onTokenChange={onAccountTokenChange}
+        />
       </div>
 
       {/* Accesos rápidos, como en el ejemplo: Favoritos, Billetera y Pedidos. */}
@@ -4411,15 +4583,6 @@ function ProfileView({
           <span className="text-sm font-semibold">{t("Pedidos")}</span>
         </button>
       </div>
-
-      {/* Tu cuenta: registro con correo y contraseña, verificación
-          por código SMS, sesión y preferencias de promociones. */}
-      <AccountPanel
-        profileKey={profileKey}
-        onAdoptProfileKey={onAdoptProfileKey}
-        token={accountToken}
-        onTokenChange={onAccountTokenChange}
-      />
 
       {/* Tus datos: nombre, teléfono y correo que llenan sus pedidos. */}
       <section aria-labelledby="perfil-datos" className="mt-8">
