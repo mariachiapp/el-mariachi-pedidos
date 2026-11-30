@@ -33,13 +33,17 @@ import {
   PICKUP_ASAP,
   PROMO_KIND_BOGO,
   PROMO_KIND_PERCENT,
+  VARIANT_OPTION_GROUP,
   branchStatusAt,
   discountedCents,
   isOrderDelivered,
   isOrderPickedUp,
+  optionGroupLabel,
+  optionPriceDelta,
   ticketLine,
   type Branch,
   type DayHours,
+  type MenuEntry,
 } from "../../server/src/catalog";
 import {
   useLang,
@@ -456,6 +460,10 @@ function KitchenTicket({
                   </div>
                 ))}
               </dl>
+              {/* Cambio de artículo de esta línea: ofrecer el cambio
+                  si una opción se acabó, y el estado/resolución del
+                  cambio cuando ya se ofreció. */}
+              <KitchenLineSwap order={order} lineIndex={index} now={now} />
             </section>
           );
         })}
@@ -1382,6 +1390,741 @@ function StaffPushControl({
   );
 }
 
+// ---------- Cocina: disponibilidad del menú y cambios ----------
+//
+// La pestaña «Disponibilidad del menú»: la cocina busca un platillo,
+// una bebida o una opción (guarnición, carne…) y la marca agotada
+// SOLO en su sucursal, «por hoy» (se reactiva sola mañana) o «hasta
+// reactivarlo», o la reactiva en un toque. Edita los mismos datos
+// que el Portal; el menú del cliente se actualiza al momento.
+
+type SoldOutMark = { mode: "today" | "until"; expiresAt: number | null };
+
+function soldOutChipText(
+  t: (spanish: string, vars?: Record<string, string | number>) => string,
+  off: SoldOutMark,
+): string {
+  return off.mode === "today"
+    ? t("Agotado por hoy")
+    : t("Agotado hasta reactivarlo");
+}
+
+function KitchenAvailability({
+  branch: homeBranch,
+  onNotice,
+}: {
+  branch: Branch;
+  onNotice: (message: string) => void;
+}) {
+  const { t, tx, terr } = useLang();
+  const staffToken = loadStaffToken("cocina") ?? undefined;
+  const queryClient = useQueryClient();
+  // La sucursal que se está editando: por defecto la del tablero (la
+  // de la cuenta de cocina), y se recuerda la última usada aquí.
+  const [branch, setBranch] = useState<Branch>(() => {
+    try {
+      const saved = localStorage.getItem(
+        "mariachi.kitchenAvailabilityBranch",
+      );
+      if (saved && (BRANCHES as readonly string[]).includes(saved)) {
+        return saved as Branch;
+      }
+    } catch {
+      // Sin almacenamiento: la sucursal del tablero.
+    }
+    return homeBranch;
+  });
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState("");
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+
+  const availability = useQuery({
+    queryKey: ["cocina-disponibilidad", branch],
+    queryFn: () => api.getKitchenAvailability({ staffToken, branch }),
+    refetchInterval: 15000,
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const items = useMemo(
+    () => availability.data?.items ?? [],
+    [availability.data],
+  );
+
+  const setSoldOut = useMutation({
+    mutationFn: (input: {
+      target: "item" | "option";
+      itemKey: string;
+      group?: string;
+      option?: string;
+      mode: "today" | "until" | "on";
+      label: string;
+    }) =>
+      api.setKitchenSoldOut({
+        staffToken,
+        branch,
+        target: input.target,
+        itemKey: input.itemKey,
+        group: input.group,
+        option: input.option,
+        mode: input.mode,
+      }),
+    onSuccess: (_data, input) => {
+      setError("");
+      onNotice(
+        input.mode === "on"
+          ? t("{name} está disponible otra vez en esta sucursal.", {
+              name: input.label,
+            })
+          : input.mode === "today"
+            ? t("{name}: agotado por hoy en esta sucursal.", {
+                name: input.label,
+              })
+            : t("{name}: agotado en esta sucursal hasta reactivarlo.", {
+                name: input.label,
+              }),
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["cocina-disponibilidad"],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["menu"] });
+    },
+    onError: (mutationError) => {
+      setError(
+        mutationError instanceof Error
+          ? mutationError.message
+          : t("No se guardó el cambio. Vuelve a intentarlo."),
+      );
+    },
+  });
+  const busy = setSoldOut.isPending;
+
+  const searching = query.trim().length > 0;
+  const q = query.trim().toLowerCase();
+  const visible = items.filter((item) => {
+    if (!searching) return true;
+    if (item.name.toLowerCase().includes(q)) return true;
+    if (item.category.toLowerCase().includes(q)) return true;
+    return item.options.some((option) =>
+      option.option.toLowerCase().includes(q),
+    );
+  });
+
+  const markButtons = (
+    target: "item" | "option",
+    itemKey: string,
+    label: string,
+    group?: string,
+    option?: string,
+  ) => (
+    <span className="flex flex-wrap gap-2">
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() =>
+          setSoldOut.mutate({ target, itemKey, group, option, mode: "today", label })
+        }
+        className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+      >
+        {t("Agotado por hoy")}
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() =>
+          setSoldOut.mutate({ target, itemKey, group, option, mode: "until", label })
+        }
+        className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+      >
+        {t("Agotado hasta reactivarlo")}
+      </button>
+    </span>
+  );
+  const reactivateButton = (
+    target: "item" | "option",
+    itemKey: string,
+    label: string,
+    group?: string,
+    option?: string,
+  ) => (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() =>
+        setSoldOut.mutate({ target, itemKey, group, option, mode: "on", label })
+      }
+      className="min-h-11 rounded-full bg-[#06c167] px-4 font-bold text-white disabled:opacity-50"
+    >
+      {t("Reactivar")}
+    </button>
+  );
+
+  return (
+    <section className="mt-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="text-sm font-bold" htmlFor="cocina-dispo-sucursal">
+          {t("Sucursal")}
+        </label>
+        <select
+          id="cocina-dispo-sucursal"
+          value={branch}
+          onChange={(event) => {
+            const next = event.target.value as Branch;
+            setBranch(next);
+            try {
+              localStorage.setItem(
+                "mariachi.kitchenAvailabilityBranch",
+                next,
+              );
+            } catch {
+              // Sin almacenamiento: vale por esta sesión.
+            }
+          }}
+          className="min-h-12 cursor-pointer rounded-xl bg-[var(--space-surface-alt)] px-3 py-2 font-semibold outline-none focus:ring-2 focus:ring-black"
+        >
+          {BRANCHES.map((candidate) => (
+            <option key={candidate} value={candidate}>
+              {candidate}
+            </option>
+          ))}
+        </select>
+      </div>
+      <input
+        type="search"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder={t("Buscar platillo, bebida u opción…")}
+        aria-label={t("Buscar en el menú")}
+        className="mt-3 min-h-12 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-base outline-none focus:ring-2 focus:ring-black"
+      />
+      <p className="mt-2 text-sm text-[var(--dim)]">
+        {t("Lo que marques agotado aquí deja de venderse en ESTA sucursal al momento. «Por hoy» se reactiva solo mañana.")}
+      </p>
+      {error ? (
+        <p
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          role="alert"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      {availability.isPending ? (
+        <SkeletonRows count={5} />
+      ) : availability.isError ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("Sin conexión con cocina.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void availability.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : visible.length === 0 ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("Nada en el menú coincide con tu búsqueda.")}
+        </p>
+      ) : (
+        <div className="mt-3 space-y-3">
+          {visible.map((item) => {
+            const expanded = searching || expandedKey === item.key;
+            return (
+              <article
+                key={item.key}
+                className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h4 className="text-lg font-extrabold leading-tight">
+                      {tx(item.name)}
+                    </h4>
+                    <p className="text-sm text-[var(--dim)]">
+                      {tx(item.category)}
+                      {!item.globalAvailable
+                        ? " · " + t("Apagado en general (Portal)")
+                        : ""}
+                    </p>
+                  </div>
+                  {item.off ? (
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-[#fdecea] px-3 py-1.5 text-sm font-bold text-[#b02a12]">
+                        {soldOutChipText(t, item.off)}
+                      </span>
+                      {reactivateButton("item", item.key, tx(item.name))}
+                    </span>
+                  ) : (
+                    markButtons("item", item.key, tx(item.name))
+                  )}
+                </div>
+                {item.options.length > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      onClick={() =>
+                        setExpandedKey(expanded && !searching ? null : item.key)
+                      }
+                      className="mt-3 flex min-h-11 items-center gap-1 text-sm font-bold text-[var(--dim)]"
+                    >
+                      {expanded
+                        ? t("Ocultar opciones")
+                        : t("Opciones ({n})", { n: item.options.length })}
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        className={
+                          "h-4 w-4 transition-transform " +
+                          (expanded ? "rotate-180" : "")
+                        }
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M6 9l6 6 6-6" />
+                      </svg>
+                    </button>
+                    {expanded ? (
+                      <ul className="mt-1 divide-y divide-[var(--border)]">
+                        {item.options.map((option) => (
+                          <li
+                            key={option.group + "|" + option.option}
+                            className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                          >
+                            <span className="min-w-0 text-sm">
+                              <span className="font-semibold text-[var(--dim)]">
+                                {tx(
+                                  optionGroupLabel(option.group, item.kind),
+                                )}
+                                :{" "}
+                              </span>
+                              <b>{tx(option.option)}</b>
+                              {option.off ? (
+                                <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#b02a12]">
+                                  {soldOutChipText(t, option.off)}
+                                </span>
+                              ) : null}
+                            </span>
+                            {option.off
+                              ? reactivateButton(
+                                  "option",
+                                  item.key,
+                                  tx(option.option),
+                                  option.group,
+                                  option.option,
+                                )
+                              : markButtons(
+                                  "option",
+                                  item.key,
+                                  tx(option.option),
+                                  option.group,
+                                  option.option,
+                                )}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </>
+                ) : null}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// El cambio de artículo de UNA línea de la comanda: el estado del
+// cambio (esperando respuesta, confirmado, rechazado, reembolsado),
+// el aviso de los 10 minutos con sus tres salidas, y el formulario
+// «Ofrecer cambio» con las alternativas del mismo grupo y precio.
+function KitchenLineSwap({
+  order,
+  lineIndex,
+  now,
+}: {
+  order: Order;
+  lineIndex: number;
+  now: number;
+}) {
+  const { t, tx, terr } = useLang();
+  const staffToken = loadStaffToken("cocina") ?? undefined;
+  const queryClient = useQueryClient();
+  const line = order.lines[lineIndex];
+  const swap = line?.swap ?? null;
+  const [formOpen, setFormOpen] = useState(false);
+  const [selectionIdx, setSelectionIdx] = useState(0);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [markMode, setMarkMode] = useState<"today" | "until" | null>(null);
+  const [error, setError] = useState("");
+
+  const availability = useQuery({
+    queryKey: ["cocina-disponibilidad", order.branch],
+    queryFn: () =>
+      api.getKitchenAvailability({
+        staffToken,
+        branch: order.branch as Branch,
+      }),
+    enabled: formOpen,
+    ...STAFF_CACHE,
+  });
+  const item = useMemo(
+    () =>
+      availability.data?.items.find(
+        (candidate) => candidate.key === line?.itemKey,
+      ) ?? null,
+    [availability.data, line?.itemKey],
+  );
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+    void queryClient.invalidateQueries({
+      queryKey: ["cocina-disponibilidad"],
+    });
+    void queryClient.invalidateQueries({ queryKey: ["menu"] });
+  };
+  const onError = (mutationError: unknown) => {
+    setError(
+      mutationError instanceof Error
+        ? mutationError.message
+        : t("No se guardó el cambio. Vuelve a intentarlo."),
+    );
+  };
+  const offer = useMutation({
+    mutationFn: () =>
+      api.offerItemSwap({
+        staffToken,
+        orderId: order.id,
+        lineIndex,
+        selectionIndex: selectionIdx,
+        offeredOptions: picked,
+        soldOutMode: markMode ?? undefined,
+      }),
+    onSuccess: () => {
+      setError("");
+      setFormOpen(false);
+      invalidate();
+    },
+    onError,
+  });
+  const refund = useMutation({
+    mutationFn: () =>
+      api.refundOrderItem({ staffToken, orderId: order.id, lineIndex }),
+    onSuccess: () => {
+      setError("");
+      invalidate();
+    },
+    onError,
+  });
+  const resolve = useMutation({
+    mutationFn: (decision: "wait" | "prepare-first" | "refund") =>
+      api.resolveSwapTimeout({
+        staffToken,
+        orderId: order.id,
+        lineIndex,
+        decision,
+      }),
+    onSuccess: () => {
+      setError("");
+      invalidate();
+    },
+    onError,
+  });
+  const busy = offer.isPending || refund.isPending || resolve.isPending;
+
+  if (!line) return null;
+  const dishName = tx(ticketLine(line).dish);
+  const canOffer =
+    order.paymentStatus === "pagado" &&
+    line.selections.length > 0 &&
+    (!swap || swap.state === "accepted" || swap.state === "prepared");
+  const waitingMs = swap ? now - swap.offeredAt : 0;
+  const decisionDue =
+    swap?.state === "offered" &&
+    waitingMs >= 10 * 60 * 1000 &&
+    (swap.snoozedUntil == null || now >= swap.snoozedUntil);
+
+  // Alternativas del mismo grupo y precio para la selección elegida
+  // del formulario, calculadas con los datos de disponibilidad de la
+  // sucursal del pedido (las apagadas no se pueden ofrecer).
+  const selection = line.selections[selectionIdx] ?? line.selections[0];
+  const alternatives: string[] = (() => {
+    if (!item || !selection) return [];
+    const groupOptions =
+      selection.group === VARIANT_OPTION_GROUP
+        ? Object.keys(item.variants)
+        : item.options
+            .filter((option) => option.group === selection.group)
+            .map((option) => option.option);
+    const offSet = new Set(
+      item.options
+        .filter((option) => option.off)
+        .map((option) => option.group + "|" + option.option),
+    );
+    const choices: Record<string, string[]> = {};
+    for (const option of item.options) {
+      if (option.group === VARIANT_OPTION_GROUP) continue;
+      (choices[option.group] ??= []).push(option.option);
+    }
+    const entryLike = {
+      kind: item.kind,
+      variants: item.variants,
+      choices,
+    } as unknown as MenuEntry;
+    const fromDelta = optionPriceDelta(
+      entryLike,
+      selection.group,
+      selection.option,
+    );
+    return groupOptions.filter(
+      (option) =>
+        option !== selection.option &&
+        !offSet.has(selection.group + "|" + option) &&
+        optionPriceDelta(entryLike, selection.group, option) === fromDelta,
+    );
+  })();
+
+  return (
+    <div className="mt-2">
+      {swap?.state === "offered" ? (
+        <p className="inline-block rounded-full bg-[#fdf3e3] px-3 py-1.5 text-sm font-bold text-[#8a5a00]">
+          {t("Esperando respuesta del cliente")} ·{" "}
+          {Math.max(0, Math.floor(waitingMs / 60000))} min
+        </p>
+      ) : null}
+      {swap?.state === "accepted" || swap?.state === "prepared" ? (
+        <p className="rounded-lg bg-[#e8f7ee] px-3 py-2 text-sm font-bold text-[#0d6e35]">
+          {swap.state === "accepted"
+            ? t("Cambio confirmado por el cliente · {dish} con {option}", {
+                dish: dishName,
+                option: tx(swap.chosenOption ?? ""),
+              })
+            : t("Sin respuesta: se prepara con {option} (primera alternativa ofrecida)", {
+                option: tx(swap.chosenOption ?? ""),
+              })}
+        </p>
+      ) : null}
+      {swap?.state === "rejected" ? (
+        <div className="rounded-lg bg-[#fdecea] px-3 py-2">
+          <p className="text-sm font-bold text-[#b02a12]">
+            {t("El cliente pidió ayuda/reembolso")}
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => refund.mutate()}
+            className="mt-2 min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
+          >
+            {t("Reembolsar artículo")}
+          </button>
+        </div>
+      ) : null}
+      {swap?.state === "refunded" ? (
+        <p className="rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm font-bold text-[var(--dim)]">
+          {t("Reembolso por artículo no disponible")}
+          {swap.refundCents != null && swap.refundCents > 0
+            ? " · " + money(swap.refundCents)
+            : " · " + t("marcado a mano (sin pago en línea)")}
+        </p>
+      ) : null}
+      {decisionDue ? (
+        <div className="mt-2 rounded-lg border-2 border-[#e8a33d] bg-[#fdf3e3] px-3 py-2">
+          <p className="text-sm font-bold text-[#8a5a00]">
+            {t("El cliente no respondió en 10 minutos. ¿Qué hacemos con este artículo?")}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => resolve.mutate("wait")}
+              className="min-h-11 rounded-full bg-white px-4 font-bold text-[#8a5a00] ring-1 ring-[#e8a33d] disabled:opacity-50"
+            >
+              {t("Seguir esperando")}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => resolve.mutate("prepare-first")}
+              className="min-h-11 rounded-full bg-black px-4 font-bold text-white disabled:opacity-50"
+            >
+              {t("Preparar con la primera alternativa ofrecida")}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => resolve.mutate("refund")}
+              className="min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
+            >
+              {t("Reembolsar el artículo y completar sin él")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {canOffer && !formOpen ? (
+        <button
+          type="button"
+          onClick={() => {
+            setFormOpen(true);
+            setSelectionIdx(0);
+            setPicked([]);
+            setMarkMode(null);
+            setError("");
+          }}
+          className="mt-2 min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-bold"
+        >
+          {t("Ofrecer cambio")}
+        </button>
+      ) : null}
+      {formOpen ? (
+        <div className="mt-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+          <p className="text-sm font-bold">
+            {t("¿Qué se acabó en este artículo?")}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {line.selections.map((candidate, index) => (
+              <button
+                key={index}
+                type="button"
+                aria-pressed={selectionIdx === index}
+                onClick={() => {
+                  setSelectionIdx(index);
+                  setPicked([]);
+                }}
+                className={
+                  "min-h-11 rounded-full px-4 font-bold " +
+                  (selectionIdx === index
+                    ? "bg-black text-white"
+                    : "bg-[var(--space-surface-alt)]")
+                }
+              >
+                {tx(optionGroupLabel(candidate.group, item?.kind))}:{" "}
+                {tx(candidate.option)}
+              </button>
+            ))}
+          </div>
+          {selection ? (
+            <>
+              <p className="mt-3 text-sm font-bold">
+                {t("Alternativas del mismo precio para ofrecer")}
+              </p>
+              {availability.isPending ? (
+                <SkeletonBar className="mt-2 h-11 w-full" />
+              ) : alternatives.length === 0 ? (
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  {t("No hay otra opción del mismo grupo y precio disponible en esta sucursal.")}
+                </p>
+              ) : (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {alternatives.map((option) => {
+                    const active = picked.includes(option);
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          setPicked((current) =>
+                            active
+                              ? current.filter((value) => value !== option)
+                              : [...current, option],
+                          )
+                        }
+                        className={
+                          "min-h-11 rounded-full px-4 font-bold " +
+                          (active
+                            ? "bg-[#a31621] text-white"
+                            : "bg-[var(--space-surface-alt)]")
+                        }
+                      >
+                        {tx(option)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <p className="mt-3 text-sm font-bold">
+                {t("Marcar «{option}» como agotado", {
+                  option: tx(selection.option),
+                })}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  aria-pressed={markMode === "today"}
+                  onClick={() =>
+                    setMarkMode(markMode === "today" ? null : "today")
+                  }
+                  className={
+                    "min-h-11 rounded-full px-4 font-bold " +
+                    (markMode === "today"
+                      ? "bg-black text-white"
+                      : "bg-[var(--space-surface-alt)]")
+                  }
+                >
+                  {t("Agotado por hoy")}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={markMode === "until"}
+                  onClick={() =>
+                    setMarkMode(markMode === "until" ? null : "until")
+                  }
+                  className={
+                    "min-h-11 rounded-full px-4 font-bold " +
+                    (markMode === "until"
+                      ? "bg-black text-white"
+                      : "bg-[var(--space-surface-alt)]")
+                  }
+                >
+                  {t("Agotado hasta reactivarlo")}
+                </button>
+              </div>
+              {error ? (
+                <p
+                  className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+                  role="alert"
+                >
+                  {terr(error)}
+                </p>
+              ) : null}
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy || picked.length === 0}
+                  onClick={() => offer.mutate()}
+                  className="min-h-12 flex-1 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
+                >
+                  {t("Enviar oferta al cliente")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormOpen(false)}
+                  className="min-h-12 rounded-full bg-[var(--space-surface-alt)] px-4 font-bold"
+                >
+                  {t("Cancelar")}
+                </button>
+              </div>
+              <p className="mt-2 text-xs text-[var(--dim)]">
+                {t("Al cliente le llega un SMS con su enlace de seguimiento para responder. El resto del pedido sigue su curso.")}
+              </p>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      {!formOpen && error ? (
+        <p
+          className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+          role="alert"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function KitchenDisplay({
   branch,
   branchNotice,
@@ -1415,13 +2158,17 @@ function KitchenDisplay({
   // y se muestra el aviso a pantalla completa hasta que tocan la
   // pantalla, como en la tablet de Uber Eats.
   const [alertOrders, setAlertOrders] = useState<Order[]>([]);
-  // Panel «Disponibilidad de platillos» del tablero: normalmente va
-  // cerrado para no estorbar entre pedidos; el personal lo abre
-  // cuando algo se acaba en esta sucursal. `notice` muestra el
-  // resultado de cada cambio de disponibilidad (lo pone el propio
-  // panel al guardar).
-  const [availabilityOpen, setAvailabilityOpen] = useState(false);
+  // Las dos pestañas del tablero: «Pedidos» (la comanda de siempre)
+  // y «Disponibilidad del menú» (apagar lo que se acabó en esta
+  // sucursal, por hoy o hasta reactivarlo). `notice` muestra el
+  // resultado de cada cambio de disponibilidad.
+  const [tab, setTab] = useState<"pedidos" | "disponibilidad">("pedidos");
   const [notice, setNotice] = useState("");
+  // Estados de cambio de artículo ya vistos por línea (pedido:línea
+  // → estado): cuando una línea pasa de «esperando respuesta» a
+  // aceptada/rechazada, la cocina se entera con el timbre fuerte y
+  // la voz, además del aviso push. La primera carga solo anota.
+  const swapStatesRef = useRef<Map<string, string> | null>(null);
   // Avisos hablados de entregas exprés: el rastreador anota el
   // estado exprés de cada pedido entre un refresco del tablero y
   // el siguiente, y solo avisa en los CAMBIOS (ya viene el
@@ -1466,30 +2213,6 @@ function KitchenDisplay({
   const couriers = useMemo(
     () => couriersQuery.data?.couriers ?? [],
     [couriersQuery.data],
-  );
-  // El menú vigente, para el panel de disponibilidad de ESTA
-  // sucursal: si algo se acaba aquí, el personal lo apaga desde el
-  // propio tablero sin esperar al encargado del portal. Es la misma
-  // consulta «menu» que usa el resto de la app (caché compartida).
-  const menuQuery = useQuery({
-    queryKey: ["menu"],
-    queryFn: () => api.getMenu({}),
-    staleTime: 30000,
-    gcTime: STAFF_GC_TIME,
-  });
-  const menuItems = useMemo(
-    () => menuQuery.data?.items ?? [],
-    [menuQuery.data],
-  );
-  // Cuántos platillos están marcados no disponibles SOLO en esta
-  // sucursal: la insignia del botón del panel, para que el personal
-  // vea de un vistazo si hay algo apagado aquí.
-  const offHereCount = useMemo(
-    () =>
-      menuItems.filter((item) =>
-        item.unavailableBranches.includes(branch),
-      ).length,
-    [menuItems, branch],
   );
   const orders = useMemo(
     () => kitchen.data?.orders ?? [],
@@ -1581,6 +2304,68 @@ function KitchenDisplay({
         if (audio) playCourierChime(audio);
         speakKitchenAnnouncement(text, lang);
       }
+    }
+  }, [kitchen.data, orders, soundOn, t, lang]);
+
+  // Respuestas del cliente a los cambios de artículo: cuando una
+  // línea en espera pasa a aceptada o rechazada entre un refresco y
+  // el siguiente, suena el timbre fuerte y la voz lo dice (si el
+  // sonido del tablero está activado); la comanda muestra el detalle
+  // en la propia línea. La primera carga solo anota los estados.
+  useEffect(() => {
+    if (!kitchen.data) return;
+    if (swapStatesRef.current === null) {
+      const seed = new Map<string, string>();
+      for (const order of orders) {
+        order.lines.forEach((line, index) => {
+          if (line.swap) {
+            seed.set(order.id + ":" + index, line.swap.state);
+          }
+        });
+      }
+      swapStatesRef.current = seed;
+      return;
+    }
+    const seen = swapStatesRef.current;
+    for (const order of orders) {
+      order.lines.forEach((line, index) => {
+        if (!line.swap) return;
+        const key = order.id + ":" + index;
+        const previous = seen.get(key);
+        seen.set(key, line.swap.state);
+        if (previous !== "offered") return;
+        if (
+          line.swap.state !== "accepted" &&
+          line.swap.state !== "rejected"
+        ) {
+          return;
+        }
+        const text =
+          line.swap.state === "accepted"
+            ? t("El cliente aceptó el cambio del pedido número {n}", {
+                n: order.id,
+              })
+            : t(
+                "El cliente pidió ayuda o reembolso en el pedido número {n}",
+                { n: order.id },
+              );
+        setExpressBanner({
+          text,
+          warn: line.swap.state === "rejected",
+        });
+        if (expressBannerTimerRef.current) {
+          clearTimeout(expressBannerTimerRef.current);
+        }
+        expressBannerTimerRef.current = setTimeout(
+          () => setExpressBanner(null),
+          12000,
+        );
+        if (soundOn) {
+          const audio = unlockKitchenAudio();
+          if (audio) playKitchenChime(audio);
+          speakKitchenAnnouncement(text, lang);
+        }
+      });
     }
   }, [kitchen.data, orders, soundOn, t, lang]);
 
@@ -1876,56 +2661,48 @@ function KitchenDisplay({
           {expressBanner.text}
         </p>
       ) : null}
-      <div className="mt-4 rounded-2xl border border-[var(--border)]">
+      {/* Las dos pestañas de la cocina: la comanda de siempre y la
+          disponibilidad del menú en esta sucursal. Botones grandes,
+          de toque fácil con las manos ocupadas. */}
+      <div
+        className="mt-4 grid grid-cols-2 gap-2"
+        role="tablist"
+        aria-label={t("Secciones de la cocina")}
+      >
         <button
           type="button"
-          aria-expanded={availabilityOpen}
-          onClick={() => setAvailabilityOpen((open) => !open)}
-          className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left"
+          role="tab"
+          aria-selected={tab === "pedidos"}
+          onClick={() => setTab("pedidos")}
+          className={
+            "min-h-14 rounded-2xl px-4 text-lg font-extrabold " +
+            (tab === "pedidos"
+              ? "bg-[#a31621] text-white"
+              : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+          }
         >
-          <span className="text-lg font-extrabold">
-            {t("Disponibilidad de platillos")}
-          </span>
-          <span className="flex shrink-0 items-center gap-2">
-            {offHereCount > 0 ? (
-              <span className="rounded-full bg-[#fdecea] px-2.5 py-0.5 text-sm font-bold text-[#b02a12]">
-                {offHereCount === 1
-                  ? t("1 platillo no disponible aquí")
-                  : t("{n} platillos no disponibles aquí", {
-                      n: offHereCount,
-                    })}
-              </span>
-            ) : null}
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              className={
-                "h-5 w-5 transition-transform " +
-                (availabilityOpen ? "rotate-180" : "")
-              }
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M6 9l6 6 6-6" />
-            </svg>
-          </span>
+          {t("Pedidos")}
         </button>
-        {availabilityOpen ? (
-          <div className="border-t border-[var(--border)] px-4 pb-5">
-            <AdminBranchAvailability
-              branch={branch}
-              items={menuItems}
-              loading={menuQuery.isPending}
-              error={menuQuery.isError}
-              onRetry={() => void menuQuery.refetch()}
-              onNotice={setNotice}
-            />
-          </div>
-        ) : null}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "disponibilidad"}
+          onClick={() => setTab("disponibilidad")}
+          className={
+            "min-h-14 rounded-2xl px-4 text-lg font-extrabold " +
+            (tab === "disponibilidad"
+              ? "bg-[#a31621] text-white"
+              : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+          }
+        >
+          {t("Disponibilidad del menú")}
+        </button>
       </div>
+      {tab === "disponibilidad" ? (
+        <KitchenAvailability branch={branch} onNotice={setNotice} />
+      ) : null}
+      {tab === "pedidos" ? (
+        <>
       {kitchen.isPending ? (
         <KitchenSkeleton />
       ) : kitchen.isError ? (
@@ -2102,6 +2879,8 @@ function KitchenDisplay({
             ))}
           </ul>
         </section>
+      ) : null}
+        </>
       ) : null}
 
       {alertActive && alertHeadline ? (
@@ -4839,6 +5618,11 @@ function AdminReports() {
                       })}
                       {order.tip > 0
                         ? t(" · Propina {amount}", { amount: money(order.tip) })
+                        : ""}
+                      {order.itemRefunds > 0
+                        ? t(" · Reembolso por artículo no disponible −{amount}", {
+                            amount: money(order.itemRefunds),
+                          })
                         : ""}
                     </p>
                   </li>

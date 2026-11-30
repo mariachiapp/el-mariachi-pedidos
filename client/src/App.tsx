@@ -91,10 +91,13 @@ isMeatVariantKind,
 isOptionUnavailable,
 modifiersFor,
 optionGroupLabel,
+optionGroupsFor,
+optionPriceDelta,
 orderTotals,
 pickupSlotsForHours,
 priceLine,
 promoDiscountCents,
+selectionsForLine,
 tacoCount,
 ticketLine,
 tipCentsFor,
@@ -732,6 +735,218 @@ function OrderHelpCard({
 // ---------- Cancelar el pedido (el cliente, desde su seguimiento) ----------
 //
 // La política la hace cumplir el servidor (acción cancelOrder); este
+// ---------- Cambio de artículo (cliente) ----------
+//
+// Cuando a la cocina se le acaba una opción que el cliente ya había
+// elegido y pagado, le ofrece un cambio entre alternativas del mismo
+// grupo y precio. La tarjeta aparece en el seguimiento del pedido
+// (con cuenta o con el enlace privado de invitado) y se responde
+// con un toque; la elección queda guardada en el pedido y se ve en
+// el recibo. Si ninguna sirve, el cliente pide ayuda o reembolso y
+// la cocina lo resuelve (reembolso del artículo desde la comanda).
+
+type OrderLineData = Order["lines"][number];
+
+// Nota breve del estado del cambio bajo una línea del recibo.
+export function LineSwapNote({ line }: { line: OrderLineData }) {
+  const { t, tx } = useLang();
+  const swap = line.swap;
+  if (!swap) return null;
+  if (swap.state === "accepted") {
+    return (
+      <p className="mt-0.5 text-xs font-semibold text-[#0d6e35]">
+        {t("Cambio confirmado: ahora va con {option}", {
+          option: tx(swap.chosenOption ?? ""),
+        })}
+      </p>
+    );
+  }
+  if (swap.state === "prepared") {
+    return (
+      <p className="mt-0.5 text-xs font-semibold text-[#0d6e35]">
+        {t("La cocina lo prepara con {option} (la primera alternativa ofrecida)", {
+          option: tx(swap.chosenOption ?? ""),
+        })}
+      </p>
+    );
+  }
+  if (swap.state === "rejected") {
+    return (
+      <p className="mt-0.5 text-xs font-semibold text-[#b02a12]">
+        {t("Pediste ayuda o reembolso por este artículo")}
+      </p>
+    );
+  }
+  if (swap.state === "refunded") {
+    return (
+      <p className="mt-0.5 text-xs font-semibold text-[var(--dim)]">
+        {t("Reembolso por artículo no disponible")}
+        {swap.refundCents != null && swap.refundCents > 0
+          ? " · " + money(swap.refundCents)
+          : ""}
+      </p>
+    );
+  }
+  return (
+    <p className="mt-0.5 text-xs font-semibold text-[#8a5a00]">
+      {t("La cocina te ofreció un cambio: respóndelo en la tarjeta de arriba")}
+    </p>
+  );
+}
+
+function OrderSwapCards({
+  order,
+  orderKey,
+}: {
+  order: Order;
+  orderKey: string;
+}) {
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [showOthers, setShowOthers] = useState<Record<number, boolean>>({});
+  const [error, setError] = useState("");
+  const menuQuery = useQuery({
+    queryKey: ["menu"],
+    queryFn: () => api.getMenu({}),
+  });
+  const answer = useMutation({
+    mutationFn: (input: { lineIndex: number; choice: string | null }) =>
+      api.answerItemSwap({
+        key: orderKey,
+        lineIndex: input.lineIndex,
+        choice: input.choice,
+      }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["order-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["my-orders"] });
+    },
+    onError: (mutationError) => {
+      setError(
+        mutationError instanceof Error
+          ? mutationError.message
+          : t("No se pudo guardar tu respuesta. Inténtalo de nuevo."),
+      );
+    },
+  });
+  const pending = order.lines
+    .map((line, index) => ({ line, index }))
+    .filter(({ line }) => line.swap?.state === "offered");
+  if (pending.length === 0) return null;
+  const items = menuQuery.data?.items ?? [];
+  return (
+    <div className="mt-5 space-y-3">
+      {pending.map(({ line, index }) => {
+        const swap = line.swap;
+        if (!swap) return null;
+        const { dish } = ticketLine(line);
+        const item = items.find(
+          (candidate) => candidate.key === line.itemKey,
+        );
+        const entry = item ? toMenuEntry(item, order.branch) : null;
+        // «Ver otras opciones»: las demás del mismo grupo y precio
+        // que siguen disponibles en esta sucursal (el servidor
+        // valida la elección final de todos modos).
+        const others: string[] = (() => {
+          if (!entry) return [];
+          const groupOptions =
+            swap.group === VARIANT_OPTION_GROUP
+              ? Object.keys(entry.variants)
+              : (entry.choices[swap.group] ?? []);
+          const fromDelta = optionPriceDelta(entry, swap.group, swap.fromOption);
+          return groupOptions.filter(
+            (option) =>
+              option !== swap.fromOption &&
+              !swap.offeredOptions.includes(option) &&
+              !isOptionUnavailable(entry, swap.group, option) &&
+              optionPriceDelta(entry, swap.group, option) === fromDelta,
+          );
+        })();
+        return (
+          <section
+            key={index}
+            className="rounded-2xl border-2 border-[#a31621] bg-white p-4"
+            aria-label={t("Un cambio en tu pedido")}
+          >
+            <p className="text-sm font-bold uppercase tracking-wide text-[#a31621]">
+              {t("Un cambio en tu pedido")}
+            </p>
+            <h4 className="mt-1 text-xl font-extrabold leading-tight">
+              {t("Se nos acabó un ingrediente")}
+            </h4>
+            <p className="mt-1 text-sm">
+              {t(
+                "Tu {dish} lleva {from}, y se nos acabó en esta sucursal. Sin costo extra, ¿con qué lo preparamos?",
+                { dish: tx(dish), from: tx(swap.fromOption) },
+              )}
+            </p>
+            <div className="mt-3 grid gap-2">
+              {swap.offeredOptions.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  disabled={answer.isPending}
+                  onClick={() =>
+                    answer.mutate({ lineIndex: index, choice: option })
+                  }
+                  className="min-h-14 rounded-xl bg-[#a31621] px-4 text-base font-bold text-white disabled:opacity-50"
+                >
+                  {t("Con {option}", { option: tx(option) })}
+                </button>
+              ))}
+            </div>
+            {others.length > 0 ? (
+              showOthers[index] ? (
+                <div className="mt-2 grid gap-2">
+                  {others.map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      disabled={answer.isPending}
+                      onClick={() =>
+                        answer.mutate({ lineIndex: index, choice: option })
+                      }
+                      className="min-h-14 rounded-xl bg-[var(--space-surface-alt)] px-4 text-base font-bold disabled:opacity-50"
+                    >
+                      {t("Con {option}", { option: tx(option) })}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShowOthers((current) => ({ ...current, [index]: true }))
+                  }
+                  className="mt-3 min-h-11 font-bold text-[#a31621] underline"
+                >
+                  {t("Ver otras opciones")}
+                </button>
+              )
+            ) : null}
+            <button
+              type="button"
+              disabled={answer.isPending}
+              onClick={() => answer.mutate({ lineIndex: index, choice: null })}
+              className="mt-3 flex min-h-11 items-center font-bold text-[#b02a12] disabled:opacity-50"
+            >
+              {t("Ninguna me sirve — pedir ayuda o reembolso")}
+            </button>
+            {error ? (
+              <p
+                className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+                role="alert"
+              >
+                {terr(error)}
+              </p>
+            ) : null}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
 // control solo presenta el caso que le toca al cliente según su
 // pedido: sin pagar = gratis siempre; pagado con entrega exprés =
 // cancela pero SIN reembolso (aviso en rojo antes de confirmar);
@@ -5065,6 +5280,22 @@ function ProfileView({
   );
 }
 
+// Un problema de disponibilidad del carrito en la sucursal elegida:
+// el platillo completo se agotó ahí (type "dish") o una de las
+// opciones elegidas de la línea se agotó (type "option", con las
+// alternativas que sí quedan para elegir otra en el momento).
+export interface CartProblem {
+  lineIndex: number;
+  type: "dish" | "option";
+  dishName: string;
+  group?: string;
+  option?: string;
+  // Posición de la opción dentro de input.options; -1 = la
+  // presentación (input.variant).
+  selectionIndex?: number;
+  alternatives: string[];
+}
+
 function CartPanel({
   cart,
   setCart,
@@ -5106,6 +5337,8 @@ function CartPanel({
   slots,
   branchNotice,
   message,
+  cartProblems,
+  onFixCartProblem,
   busy,
   embeddedPublishableKey,
   embeddedPayRef,
@@ -5181,6 +5414,10 @@ function CartPanel({
   slots: string[];
   branchNotice: string | null;
   message: string;
+  // Problemas de disponibilidad detectados antes de pagar y cómo
+  // corregirlos (elegir otra opción o quitar el artículo).
+  cartProblems: CartProblem[];
+  onFixCartProblem: (problem: CartProblem, alternative: string | null) => void;
   busy: boolean;
   // Pago incrustado (Payment Element): clave publicable de Stripe
   // cuando está disponible (null = pago con la página de Stripe de
@@ -6580,6 +6817,79 @@ function CartPanel({
                   </div>
                 ) : null}
               </fieldset>
+
+              {cartProblems.length > 0 ? (
+                <div
+                  className="mt-4 rounded-xl border-2 border-[#a31621] bg-white p-4"
+                  role="alert"
+                >
+                  <p className="font-extrabold text-[#a31621]">
+                    {t("Algo se agotó en esta sucursal")}
+                  </p>
+                  {cartProblems.map((problem, problemIndex) => (
+                    <div
+                      key={problemIndex}
+                      className="mt-3 border-t border-[var(--border)] pt-3 first:border-t-0 first:pt-0"
+                    >
+                      {problem.type === "dish" ? (
+                        <>
+                          <p className="text-sm">
+                            {t("«{dish}» se agotó en esta sucursal.", {
+                              dish: tx(problem.dishName),
+                            })}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => onFixCartProblem(problem, null)}
+                            className="mt-2 min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white"
+                          >
+                            {t("Quitar del carrito")}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-sm">
+                            {t(
+                              "De tu «{dish}» se acabó «{option}». Elige otra opción:",
+                              {
+                                dish: tx(problem.dishName),
+                                option: tx(problem.option ?? ""),
+                              },
+                            )}
+                          </p>
+                          {problem.alternatives.length > 0 ? (
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              {problem.alternatives.map((alternative) => (
+                                <button
+                                  key={alternative}
+                                  type="button"
+                                  onClick={() =>
+                                    onFixCartProblem(problem, alternative)
+                                  }
+                                  className="min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white"
+                                >
+                                  {tx(alternative)}
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="mt-1 text-sm text-[var(--dim)]">
+                              {t("No queda otra opción para este artículo.")}
+                            </p>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onFixCartProblem(problem, null)}
+                            className="mt-2 min-h-11 font-bold text-[#b02a12] underline"
+                          >
+                            {t("Quitar del carrito")}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
 
               {message ? (
                 <p className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]" role="alert">
@@ -8575,6 +8885,97 @@ export function App() {
     quoteSignatureRef.current = quoteSignature;
   }, [quoteSignature]);
   const [cartMessage, setCartMessage] = useState("");
+  // Problemas de disponibilidad del carrito en la sucursal elegida,
+  // detectados con el menú FRESCO justo antes de pagar: una opción
+  // (o el platillo) que se agotó desde que se armó el carrito. El
+  // cliente elige otra opción (o quita el artículo) y recién
+  // entonces puede pagar; el servidor lo vuelve a exigir al crear
+  // el pedido. El menú fresco del último chequeo queda en el ref
+  // para recalcular tras cada corrección sin volver a pedirlo.
+  const [cartProblems, setCartProblems] = useState<CartProblem[]>([]);
+  const freshMenuRef = useRef<MenuEntry[] | null>(null);
+
+  const computeCartProblems = (
+    lines: LineInput[],
+    freshMenu: MenuEntry[],
+  ): CartProblem[] => {
+    const problems: CartProblem[] = [];
+    lines.forEach((line, lineIndex) => {
+      const currentEntry = menu[line.product];
+      const freshEntry = currentEntry
+        ? freshMenu.find((entry) => entry.key === currentEntry.key)
+        : undefined;
+      if (!freshEntry) {
+        problems.push({
+          lineIndex,
+          type: "dish",
+          dishName: currentEntry?.name ?? "",
+          alternatives: [],
+        });
+        return;
+      }
+      const selections = selectionsForLine(freshEntry, line);
+      for (const selection of selections) {
+        if (!isOptionUnavailable(freshEntry, selection.group, selection.option)) {
+          continue;
+        }
+        const groupOptions =
+          selection.group === VARIANT_OPTION_GROUP
+            ? Object.keys(freshEntry.variants)
+            : (optionGroupsFor(freshEntry)[selection.group] ??
+              freshEntry.choices[selection.group] ??
+              []);
+        problems.push({
+          lineIndex,
+          type: "option",
+          dishName: freshEntry.name,
+          group: selection.group,
+          option: selection.option,
+          selectionIndex: selection.index,
+          alternatives: groupOptions.filter(
+            (option) =>
+              option !== selection.option &&
+              !isOptionUnavailable(freshEntry, selection.group, option),
+          ),
+        });
+        break;
+      }
+    });
+    return problems;
+  };
+
+  const fixCartProblem = (
+    problem: CartProblem,
+    alternative: string | null,
+  ) => {
+    let next: LineInput[];
+    if (problem.type === "dish" || alternative === null) {
+      next = cart.filter((_, index) => index !== problem.lineIndex);
+    } else {
+      next = cart.map((line, index) => {
+        if (index !== problem.lineIndex) return line;
+        if (problem.selectionIndex === -1) {
+          return { ...line, variant: alternative };
+        }
+        const options = [...line.options];
+        if (problem.selectionIndex != null) {
+          options[problem.selectionIndex] = alternative;
+        }
+        return { ...line, options };
+      });
+    }
+    setCart(next);
+    const freshMenu = freshMenuRef.current;
+    const remaining = freshMenu ? computeCartProblems(next, freshMenu) : [];
+    setCartProblems(remaining);
+    if (remaining.length === 0) setCartMessage("");
+  };
+
+  // Al cambiar de sucursal, los problemas de disponibilidad de la
+  // anterior ya no aplican: el próximo intento de pago re-chequea.
+  useEffect(() => {
+    setCartProblems([]);
+  }, [branch]);
   // «Me encanta»: claves de los platillos que el cliente guardó en
   // este dispositivo (localStorage). Sin cuentas de cliente, los
   // favoritos viven en el teléfono y se quedan aunque cierre la app.
@@ -10078,7 +10479,44 @@ export function App() {
     setDraft(null);
   };
 
-  const submitOrder = () => {
+  const submitOrder = async () => {
+    // Disponibilidad fresca ANTES de pagar: si algo del carrito se
+    // agotó en esta sucursal desde que se armó (una guarnición, una
+    // carne o el platillo completo), el pago se detiene y el
+    // cliente elige otra opción en el propio carrito. El servidor
+    // lo vuelve a exigir al crear el pedido (priceLine rechaza la
+    // opción agotada), así que esto es la versión amable de esa
+    // misma regla. Sin conexión, el chequeo se salta y manda el
+    // servidor.
+    if (cart.length > 0) {
+      try {
+        const fresh = await queryClient.fetchQuery({
+          queryKey: ["menu"],
+          queryFn: () => api.getMenu({}),
+          staleTime: 0,
+        });
+        const freshMenu = (fresh.items ?? [])
+          .filter(
+            (item) =>
+              item.available && !item.unavailableBranches.includes(branch),
+          )
+          .map((item) => toMenuEntry(item, branch));
+        freshMenuRef.current = freshMenu;
+        const problems = computeCartProblems(cart, freshMenu);
+        setCartProblems(problems);
+        if (problems.length > 0) {
+          setCartMessage(
+            t(
+              "Algo de tu carrito se acaba de agotar en esta sucursal. Elige otra opción para continuar.",
+            ),
+          );
+          return;
+        }
+      } catch {
+        // Sin conexión para refrescar el menú: se sigue y el
+        // servidor valida la disponibilidad al crear el pedido.
+      }
+    }
     if (createOrder.isPending || startCardPayment.isPending || payWithSavedCard.isPending || startEmbeddedCardPayment.isPending || confirmEmbeddedCardPayment.isPending || !cart.length) return;
     const isDelivery = fulfillment === "entrega";
     // Estado de la sucursal según el portal: en pausa o desactivada no
@@ -11390,6 +11828,13 @@ export function App() {
                     ))}
                   </div>
                 )}
+                {/* Cambio de artículo ofrecido por la cocina: la
+                    tarjeta para responder va aquí, bien visible,
+                    antes del detalle del pedido. */}
+                <OrderSwapCards
+                  order={trackedOrder}
+                  orderKey={trackingKey ?? ""}
+                />
                 <dl className="mt-5 space-y-2 text-sm">
                   <div className="flex justify-between gap-3">
                     <dt className="text-[var(--dim)]">{t("Pedido")}</dt>
@@ -11652,6 +12097,7 @@ export function App() {
                               price: money(line.cents),
                             })}
                           </p>
+                          <LineSwapNote line={line} />
                         </div>
                       </div>
                     );
@@ -12312,6 +12758,8 @@ export function App() {
           slots={branchSlots}
           branchNotice={branchNotice}
           message={cartMessage}
+          cartProblems={cartProblems}
+          onFixCartProblem={fixCartProblem}
           busy={createOrder.isPending || startCardPayment.isPending || payWithSavedCard.isPending || startEmbeddedCardPayment.isPending || confirmEmbeddedCardPayment.isPending}
           embeddedPublishableKey={
             embeddedAvailable
