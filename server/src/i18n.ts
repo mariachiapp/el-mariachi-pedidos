@@ -6951,6 +6951,10 @@ Object.assign(STRINGS, {
     fr: "Le formulaire de paiement ne s'est pas chargé.",
     en: "The payment form didn't load.",
   },
+  "El formulario de pago no cargó bien. Puedes pagar en la página segura de Stripe, sin perder tu pedido.": {
+    fr: "Le formulaire de paiement ne s'est pas bien chargé. Tu peux payer sur la page sécurisée de Stripe, sans perdre ta commande.",
+    en: "The payment form didn't load properly. You can pay on Stripe's secure page without losing your order.",
+  },
   "Pagar en la página segura de Stripe": {
     fr: "Payer sur la page sécurisée de Stripe",
     en: "Pay on Stripe's secure page",
