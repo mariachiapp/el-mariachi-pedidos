@@ -3916,6 +3916,41 @@ Object.assign(STRINGS, {
     en: "Couldn't assign the courier. Try again.",
   },
   "Sonido activado": { fr: "Son activé", en: "Sound on" },
+  "Avisos con pantalla bloqueada": {
+    fr: "Alertes écran verrouillé",
+    en: "Locked-screen alerts",
+  },
+  "Avisos con pantalla bloqueada: activados": {
+    fr: "Alertes écran verrouillé : activées",
+    en: "Locked-screen alerts: on",
+  },
+  "Activar avisos": { fr: "Activer les alertes", en: "Turn on alerts" },
+  "Desactivar": { fr: "Désactiver", en: "Turn off" },
+  "Un momento…": { fr: "Un instant…", en: "One moment…" },
+  "Activa los avisos para que esta tablet suene cuando entre un pedido nuevo, aunque la pantalla esté bloqueada o la app cerrada.": {
+    fr: "Active les alertes pour que cette tablette sonne quand une nouvelle commande arrive, même si l'écran est verrouillé ou l'app fermée.",
+    en: "Turn on alerts so this tablet rings when a new order arrives, even if the screen is locked or the app is closed.",
+  },
+  "Activa los avisos para que tu teléfono suene cuando una entrega esté lista o te la asignen, aunque la pantalla esté bloqueada o la app cerrada.": {
+    fr: "Active les alertes pour que ton téléphone sonne quand une livraison est prête ou qu'on te l'assigne, même si l'écran est verrouillé ou l'app fermée.",
+    en: "Turn on alerts so your phone rings when a delivery is ready or assigned to you, even if the screen is locked or the app is closed.",
+  },
+  "Para que este aparato suene con la pantalla bloqueada, agrega la app a la pantalla de inicio (Compartir y luego «Agregar a inicio») y ábrela desde ahí: iOS solo manda los avisos a la app instalada.": {
+    fr: "Pour que cet appareil sonne avec l'écran verrouillé, ajoute l'app à l'écran d'accueil (Partager, puis « Ajouter à l'écran d'accueil ») et ouvre-la depuis là : iOS n'envoie les alertes qu'à l'app installée.",
+    en: "For this device to ring with the screen locked, add the app to the home screen (Share, then “Add to Home Screen”) and open it from there: iOS only sends alerts to the installed app.",
+  },
+  "Los avisos con pantalla bloqueada aún no están encendidos en el servidor.": {
+    fr: "Les alertes écran verrouillé ne sont pas encore activées sur le serveur.",
+    en: "Locked-screen alerts are not switched on at the server yet.",
+  },
+  "Este navegador bloqueó los avisos. Actívalos en los ajustes del sitio para que el aparato suene con la pantalla bloqueada.": {
+    fr: "Ce navigateur a bloqué les alertes. Active-les dans les réglages du site pour que l'appareil sonne avec l'écran verrouillé.",
+    en: "This browser blocked the alerts. Turn them on in the site settings so the device rings with the screen locked.",
+  },
+  "No se pudieron activar los avisos. Revisa la conexión e inténtalo de nuevo.": {
+    fr: "Impossible d'activer les alertes. Vérifie la connexion et réessaie.",
+    en: "Couldn't turn on the alerts. Check the connection and try again.",
+  },
   "Pantalla siempre encendida mientras Cocina está abierta": {
     fr: "Écran toujours allumé pendant que la Cuisine est ouverte",
     en: "Screen stays on while the Kitchen board is open",
