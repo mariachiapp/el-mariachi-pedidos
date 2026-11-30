@@ -15,11 +15,27 @@
 // ventana dentro de la misma página. Si Stripe.js no carga, la
 // sección avisa y la app sigue con el pago de siempre (la página
 // de Stripe): nunca es un callejón sin salida.
+//
+// FALLO REAL QUE MOTIVÓ LA RED DE SEGURIDAD (2026-11-29): en el
+// teléfono del dueño el esqueleto se quedó para siempre. Con
+// Stripe.js real se probó la causa: la sesión diferida de
+// Elements contra api.stripe.com devolvió 401 y el elemento
+// disparó su evento «loaderror»… que nadie escuchaba — el
+// formulario solo esperaba «ready», así que un formulario que no
+// puede nacer dejaba la pantalla muda y el botón apagado. Por
+// eso ahora: (1) el elemento reporta también «loaderror» y ese
+// error muestra el aviso con el botón de respaldo, (2) un
+// temporizador duro de 10 s convierte CUALQUIER espera sin
+// «ready» (red lenta, Stripe.js colgado, sesión rechazada) en
+// ese mismo aviso — el esqueleto infinito es imposible — y
+// (3) Stripe.js se precarga en cuanto la app conoce la clave
+// publicable (preloadEmbeddedStripe), para que al elegir
+// «Tarjeta en línea» el formulario ya venga caliente.
 
-import { useEffect, useState } from "react";
-import type { MutableRefObject } from "react";
+import { Component, useCallback, useEffect, useRef, useState } from "react";
+import type { MutableRefObject, ReactNode } from "react";
 import { loadStripe } from "@stripe/stripe-js";
-import type { Appearance } from "@stripe/stripe-js";
+import type { Appearance, Stripe } from "@stripe/stripe-js";
 import {
   Elements,
   PaymentElement,
@@ -35,7 +51,48 @@ export type EmbeddedPhase =
   | "ready"
   | "processing"
   | "verifying"
+  | "failed"
   | "unavailable";
+
+// Tiempo máximo que el formulario puede tardar en estar listo
+// antes de ofrecer el respaldo (la página de Stripe). Con
+// Stripe.js precargado, un «ready» sano tarda 1–3 s aun en móvil;
+// 10 s deja margen de sobra para redes lentas sin convertir la
+// espera en un callejón: pasado el límite, el cliente ve el
+// aviso y el botón de respaldo, nunca un esqueleto eterno.
+export const EMBEDDED_LOAD_TIMEOUT_MS = 10_000;
+
+// La promesa de Stripe.js se comparte por clave en todo el app:
+// la precarga y la sección usan LA MISMA carga (loadStripe ya
+// deduplica por dentro; este caché hace explícito el compartir y
+// da un solo lugar donde anotar el fallo de la precarga).
+const stripePromiseCache = new Map<string, Promise<Stripe | null>>();
+function stripePromiseFor(publishableKey: string): Promise<Stripe | null> {
+  const cached = stripePromiseCache.get(publishableKey);
+  if (cached) return cached;
+  const promise = loadStripe(publishableKey);
+  stripePromiseCache.set(publishableKey, promise);
+  return promise;
+}
+
+// Precarga de Stripe.js: la App la llama en cuanto conoce la
+// clave publicable (al cargar el estado de Stripe), mucho antes
+// de que el cliente abra el carrito. Así, cuando elige «Tarjeta
+// en línea», Stripe.js y su controlador ya llegaron y el
+// formulario solo espera su sesión. Es de mejor esfuerzo: si la
+// precarga falla, la sección lo detecta al montar y ofrece el
+// respaldo de siempre; aquí solo se anota en consola.
+export function preloadEmbeddedStripe(publishableKey: string): void {
+  stripePromiseFor(publishableKey)
+    .then((stripe) => {
+      if (!stripe) {
+        console.warn("[pago incrustado] La precarga de Stripe.js no devolvió Stripe.");
+      }
+    })
+    .catch((error) => {
+      console.warn("[pago incrustado] La precarga de Stripe.js falló:", error);
+    });
+}
 
 // Lo que la App devuelve cuando el cliente toca «Pagar»: el
 // secreto del intento creado en el servidor, o null cuando el
@@ -132,8 +189,62 @@ function EmbeddedForm(props: {
   const stripe = useStripe();
   const elements = useElements();
   const [ready, setReady] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { onPhase, onPaid, payRef } = props;
+  // Espejos en refs para el temporizador y los eventos del
+  // elemento: sus cierres no deben depender del render en curso.
+  const readyRef = useRef(false);
+  const failedRef = useRef(false);
+
+  // El formulario no pudo nacer (Stripe rechazó su sesión, el
+  // elemento avisó «loaderror», o pasó el tiempo límite sin
+  // «ready»): se apaga el esqueleto, se desregistra la función de
+  // pago (el botón principal cae entonces al pago de respaldo) y
+  // se muestra el aviso con el botón «Pagar en la página segura
+  // de Stripe». El motivo técnico de Stripe va a la consola, no
+  // a la cara del cliente.
+  const failLoad = useCallback(
+    (stripeMessage?: string) => {
+      if (readyRef.current || failedRef.current) return;
+      failedRef.current = true;
+      if (stripeMessage) {
+        console.warn("[pago incrustado] El elemento no cargó:", stripeMessage);
+      }
+      setLoadFailed(true);
+      setError(
+        t(
+          "El formulario de pago no cargó bien. Puedes pagar en la página segura de Stripe, sin perder tu pedido.",
+        ),
+      );
+      payRef.current = null;
+      onPhase("failed");
+    },
+    [onPhase, payRef, t],
+  );
+
+  // Temporizador duro: si a los 10 s el elemento no ha dicho
+  // «ready», la espera termina en el respaldo. Cubre lo que
+  // ningún evento cubre: Stripe.js que nunca resuelve, una red
+  // que deja la sesión colgada, un iframe bloqueado en silencio.
+  useEffect(() => {
+    const timer = setTimeout(() => failLoad(), EMBEDDED_LOAD_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [failLoad]);
+
+  // El elemento por fin cargó: si había saltado el respaldo por
+  // el temporizador y el cliente aún no lo tocó, el formulario
+  // vuelve a mandar y el aviso se retira.
+  const handleReady = useCallback(() => {
+    readyRef.current = true;
+    setReady(true);
+    if (failedRef.current) {
+      failedRef.current = false;
+      setLoadFailed(false);
+      setError(null);
+    }
+    onPhase("ready");
+  }, [onPhase]);
 
   // El monto del elemento sigue al total del carrito mientras el
   // cliente aún edita su pedido (el cobro real lo fija el servidor
@@ -147,7 +258,7 @@ function EmbeddedForm(props: {
 
   // La función de pago que usa el botón principal de la app.
   useEffect(() => {
-    if (!stripe || !elements) {
+    if (!stripe || !elements || loadFailed) {
       payRef.current = null;
       return;
     }
@@ -220,28 +331,28 @@ function EmbeddedForm(props: {
     return () => {
       payRef.current = null;
     };
-  }, [stripe, elements, payRef, onPhase, onPaid, t]);
+  }, [stripe, elements, payRef, onPhase, onPaid, t, loadFailed]);
 
   return (
     <div>
-      <div className="relative min-h-[290px]">
+      <div className={"relative " + (loadFailed ? "" : "min-h-[290px]")}>
         <div
           className={
-            "transition-opacity duration-200 " +
-            (ready ? "opacity-100" : "pointer-events-none opacity-0")
+            loadFailed
+              ? "hidden"
+              : "transition-opacity duration-200 " +
+                (ready ? "opacity-100" : "pointer-events-none opacity-0")
           }
         >
           <PaymentElement
             options={{
               layout: { type: "tabs", defaultCollapsed: false },
             }}
-            onReady={() => {
-              setReady(true);
-              onPhase("ready");
-            }}
+            onReady={handleReady}
+            onLoadError={(event) => failLoad(event.error.message)}
           />
         </div>
-        {!ready ? (
+        {!ready && !loadFailed ? (
           <div className="absolute inset-0">
             <EmbeddedSkeleton />
           </div>
@@ -268,6 +379,58 @@ function EmbeddedForm(props: {
   );
 }
 
+// Aviso + botón de respaldo cuando ni siquiera se pudo montar
+// Elements (la frontera de error lo muestra): el mismo escape de
+// siempre, la página segura de Stripe con el mismo pedido.
+function EmbeddedMountFallback(props: {
+  onPhase: (phase: EmbeddedPhase) => void;
+  onFallback: () => void;
+}) {
+  const { t } = useLang();
+  const { onPhase } = props;
+  useEffect(() => {
+    onPhase("failed");
+  }, [onPhase]);
+  return (
+    <div>
+      <p
+        role="alert"
+        className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+      >
+        {t(
+          "El formulario de pago no cargó bien. Puedes pagar en la página segura de Stripe, sin perder tu pedido.",
+        )}
+      </p>
+      <button
+        type="button"
+        onClick={props.onFallback}
+        className="mt-2 min-h-11 w-full rounded-lg border border-[var(--border)] bg-white px-4 text-sm font-semibold text-[var(--text)]"
+      >
+        {t("Pagar en la página segura de Stripe")}
+      </button>
+    </div>
+  );
+}
+
+// Frontera de error del montaje: si Elements o el elemento
+// lanzan al renderizar (opciones, iframe bloqueado de raíz…), la
+// pantalla no se cae: queda el aviso con el respaldo.
+class EmbeddedErrorBoundary extends Component<
+  { children: ReactNode; fallback: ReactNode },
+  { hasError: boolean }
+> {
+  override state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  override componentDidCatch(error: unknown) {
+    console.warn("[pago incrustado] Error al montar el pago:", error);
+  }
+  override render() {
+    return this.state.hasError ? this.props.fallback : this.props.children;
+  }
+}
+
 export function EmbeddedPaymentSection(props: {
   publishableKey: string;
   amountCents: number;
@@ -279,11 +442,14 @@ export function EmbeddedPaymentSection(props: {
   onFallback: () => void;
 }) {
   const { onUnavailable, onPhase } = props;
-  // Stripe.js se pide una sola vez por clave: la sección monta en
-  // cuanto el cliente elige pagar con tarjeta, así que para cuando
-  // termina de revisar su pedido el formulario ya está listo.
+  // Stripe.js se pide una sola vez por clave (la misma promesa
+  // que calienta la precarga de la App): la sección monta en
+  // cuanto el cliente elige pagar con tarjeta, así que para
+  // cuando termina de revisar su pedido el formulario ya está
+  // listo. Si Stripe.js no llega (script bloqueado o rechazado),
+  // la app apaga el modo incrustado y manda el pago de siempre.
   const [stripePromise] = useState(() => {
-    const promise = loadStripe(props.publishableKey);
+    const promise = stripePromiseFor(props.publishableKey);
     promise
       .then((stripe) => {
         if (!stripe) onUnavailable();
@@ -297,24 +463,33 @@ export function EmbeddedPaymentSection(props: {
 
   return (
     <div className="embedded-payment-in">
-      <Elements
-        stripe={stripePromise}
-        options={{
-          mode: "payment",
-          amount: Math.max(1, props.amountCents),
-          currency: "cad",
-          locale: props.lang,
-          appearance: EMBEDDED_APPEARANCE,
-        }}
+      <EmbeddedErrorBoundary
+        fallback={
+          <EmbeddedMountFallback
+            onPhase={props.onPhase}
+            onFallback={props.onFallback}
+          />
+        }
       >
-        <EmbeddedForm
-          amountCents={props.amountCents}
-          payRef={props.payRef}
-          onPaid={props.onPaid}
-          onPhase={props.onPhase}
-          onFallback={props.onFallback}
-        />
-      </Elements>
+        <Elements
+          stripe={stripePromise}
+          options={{
+            mode: "payment",
+            amount: Math.max(1, props.amountCents),
+            currency: "cad",
+            locale: props.lang,
+            appearance: EMBEDDED_APPEARANCE,
+          }}
+        >
+          <EmbeddedForm
+            amountCents={props.amountCents}
+            payRef={props.payRef}
+            onPaid={props.onPaid}
+            onPhase={props.onPhase}
+            onFallback={props.onFallback}
+          />
+        </Elements>
+      </EmbeddedErrorBoundary>
     </div>
   );
 }

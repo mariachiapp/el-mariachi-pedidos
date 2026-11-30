@@ -34,6 +34,7 @@ import { ExpressAnnouncementTracker } from "./express-announce";
 import { PhoneInput, isValidPhoneValue } from "./phone-input";
 import {
   EmbeddedPaymentSection,
+  preloadEmbeddedStripe,
   type EmbeddedPayFn,
   type EmbeddedPhase,
 } from "./embedded-payment";
@@ -6573,7 +6574,10 @@ function CartPanel({
             <button
               type="button"
               disabled={
-                busy || (embeddedActive && embeddedPhase !== "ready")
+                busy ||
+                (embeddedActive &&
+                  embeddedPhase !== "ready" &&
+                  embeddedPhase !== "failed")
               }
               onClick={onSubmit}
               className="flex min-h-14 w-full items-center justify-between rounded-lg bg-[var(--accent)] px-4 text-base font-semibold text-white disabled:opacity-50"
@@ -19710,6 +19714,14 @@ export function App() {
     queryFn: () => api.getStripeStatus({}),
     staleTime: 60000,
   });
+  // Precarga de Stripe.js en cuanto se conoce la clave publicable
+  // (al abrir la app, mucho antes del carrito): cuando el cliente
+  // elige «Tarjeta en línea», el formulario incrustado ya viene
+  // caliente y solo espera su sesión, en vez de cargar todo frío.
+  useEffect(() => {
+    const key = stripeStatus.data?.publishableKey;
+    if (key) preloadEmbeddedStripe(key);
+  }, [stripeStatus.data?.publishableKey]);
   // El pago incrustado está disponible cuando Stripe está conectado
   // y el servidor ya tiene su clave publicable; si Stripe.js falló
   // al cargar en este teléfono, se apaga y manda el pago de siempre.
@@ -23261,7 +23273,19 @@ export function App() {
           onEmbeddedUnavailable={() => setEmbeddedUnavailable(true)}
           onEmbeddedFallback={() => {
             const cardArgs = lastCardArgsRef.current;
-            if (cardArgs) startCardPayment.mutate(cardArgs);
+            if (cardArgs) {
+              // El pedido ya nació en el intento incrustado: la
+              // sesión de Stripe se crea sobre ese mismo pedido.
+              startCardPayment.mutate(cardArgs);
+            } else {
+              // El formulario ni siquiera cargó (aún no hay datos
+              // de un intento): se apaga el modo incrustado y el
+              // envío normal del pedido cae solo al pago de
+              // siempre, porque la función incrustada ya se
+              // desregistró al fallar la carga.
+              setEmbeddedUnavailable(true);
+              submitOrder();
+            }
           }}
           saveCard={saveCard}
           onSaveCardChange={setSaveCard}
