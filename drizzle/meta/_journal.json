@@ -239,6 +239,13 @@
       "when": 1795910000000,
       "tag": "0034_add_express_status_to_orders",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1795920000000,
+      "tag": "0035_add_discount_source_to_orders",
+      "breakpoints": true
     }
   ]
 }
