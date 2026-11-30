@@ -628,6 +628,11 @@ export const customers = sqliteTable(
     sessionExpiresAt: integer("session_expires_at", {
       mode: "timestamp_ms",
     }),
+    // Foto de perfil del cliente registrado: clave del archivo en
+    // el almacén de blobs (customer-photos/…), subida desde su
+    // Perfil. Null mientras no suba una (y siempre en los perfiles
+    // de dispositivo sin cuenta): la app muestra su inicial.
+    photoKey: text("photo_key"),
     // Cliente de Stripe del dueño al que se guardan las tarjetas.
     // Null hasta que el cliente agrega una tarjeta o paga en línea
     // con su perfil.
