@@ -467,6 +467,11 @@ export const privileged = definePrivilegedContracts({
             // Reembolsos parciales por artículo no disponible del
             // pedido (centavos devueltos tras la venta).
             itemRefunds: z.number().int().nonnegative().default(0),
+            // Devuelto por diferencias de precio de cambios
+            // aceptados (centavos) y diferencias absorbidas por la
+            // casa (centavos, costo asumido, no devolución).
+            swapDiffRefunds: z.number().int().nonnegative().default(0),
+            swapAbsorbed: z.number().int().nonnegative().default(0),
           }),
         ),
       }),
@@ -685,6 +690,8 @@ const PDF_TEXT: Record<
     taxTotal: "Total de impuestos (TPS + TVQ)",
     tips: "Propinas (sin impuestos)",
     itemRefunds: "Reembolso por artículo no disponible (devuelto)",
+    swapDiffRefunds: "Reembolso por diferencia de cambio (devuelto)",
+    swapAbsorbed: "Diferencia absorbida por la casa",
     periodTotal: "TOTAL DEL PERIODO",
     paidOnline: "Pagados en línea con tarjeta ({n} pedidos)",
     payAtPickup: "Por cobrar al recoger ({n} pedidos)",
@@ -742,6 +749,8 @@ const PDF_TEXT: Record<
     taxTotal: "Total des taxes (TPS + TVQ)",
     tips: "Pourboires (sans taxes)",
     itemRefunds: "Remboursement pour article non disponible (retourné)",
+    swapDiffRefunds: "Remboursement pour différence de changement (retourné)",
+    swapAbsorbed: "Différence absorbée par la maison",
     periodTotal: "TOTAL DE LA PÉRIODE",
     paidOnline: "Payées en ligne par carte ({n} commandes)",
     payAtPickup: "À percevoir à la récupération ({n} commandes)",
@@ -799,6 +808,8 @@ const PDF_TEXT: Record<
     taxTotal: "Total taxes (GST + QST)",
     tips: "Tips (untaxed)",
     itemRefunds: "Refund for unavailable item (returned)",
+    swapDiffRefunds: "Swap difference refund (returned)",
+    swapAbsorbed: "Difference absorbed by the house",
     periodTotal: "PERIOD TOTAL",
     paidOnline: "Paid online by card ({n} orders)",
     payAtPickup: "To collect at pickup ({n} orders)",
@@ -1817,6 +1828,24 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     );
     if (itemRefundsTotal > 0) {
       summaryRow(pt("itemRefunds"), formatPdfMoney(-itemRefundsTotal));
+    }
+    // Diferencias de precio de cambios aceptados: lo devuelto al
+    // cliente porque eligió una alternativa más barata, y lo que la
+    // casa absorbió cuando eligió una más cara (costo asumido, no
+    // devolución). Cada una en su propia fila, sin tocar el total.
+    const swapDiffRefundsTotal = report.orders.reduce(
+      (sum, order) => sum + (order.swapDiffRefunds ?? 0),
+      0,
+    );
+    if (swapDiffRefundsTotal > 0) {
+      summaryRow(pt("swapDiffRefunds"), formatPdfMoney(-swapDiffRefundsTotal));
+    }
+    const swapAbsorbedTotal = report.orders.reduce(
+      (sum, order) => sum + (order.swapAbsorbed ?? 0),
+      0,
+    );
+    if (swapAbsorbedTotal > 0) {
+      summaryRow(pt("swapAbsorbed"), formatPdfMoney(-swapAbsorbedTotal));
     }
     ensure(19);
     drawRule(y + 11);
