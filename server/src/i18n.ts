@@ -1554,6 +1554,22 @@ Object.assign(STRINGS, {
     fr: "marqué à la main (sans paiement en ligne)",
     en: "marked manually (no online payment)",
   },
+  "Ese pedido ya terminó: no se puede ofrecer un cambio.": {
+    fr: "Cette commande est déjà terminée : impossible d'offrir un changement.",
+    en: "That order is already finished: a swap can't be offered.",
+  },
+  "no se cobra {amount}": {
+    fr: "non facturé : {amount}",
+    en: "not charged: {amount}",
+  },
+  "Artículo no disponible (no se cobra)": {
+    fr: "Article non disponible (non facturé)",
+    en: "Unavailable item (not charged)",
+  },
+  "Artículo no disponible: se descuentan {amount} · A cobrar: {due}": {
+    fr: "Article non disponible : {amount} en moins · À percevoir : {due}",
+    en: "Unavailable item: {amount} off · To collect: {due}",
+  },
   "El cliente no respondió en 10 minutos. ¿Qué hacemos con este artículo?": {
     fr: "Le client n'a pas répondu depuis 10 minutes. Que fait-on avec cet article ?",
     en: "The customer hasn't answered in 10 minutes. What should we do with this item?",
