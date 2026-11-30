@@ -6723,6 +6723,65 @@ export function kitchenAudioReady(): boolean {
   return sharedKitchenAudio != null && sharedKitchenAudio.state === "running";
 }
 
+// Cadena de salida de las alertas sonoras: una ganancia maestra
+// alta y un compresor que trabaja de limitador. Los pitidos salen
+// casi a nivel máximo sin llegar nunca a la distorsión por recorte
+// (clipping): si la suma de osciladores pasara de lo seguro, el
+// compresor la baja de forma suave en vez de dejarla reventar.
+// Antes cada tono iba directo al destino con pico de ganancia de
+// 0.22 en onda senoidal, y en una cocina con ruido el aviso casi
+// no se oía: ese era el problema que reportó el dueño.
+function alertOutputChain(audio: AudioContext): AudioNode {
+  const master = audio.createGain();
+  master.gain.value = 0.9;
+  const limiter = audio.createDynamicsCompressor();
+  limiter.threshold.value = -12;
+  limiter.knee.value = 18;
+  limiter.ratio.value = 12;
+  limiter.attack.value = 0.002;
+  limiter.release.value = 0.2;
+  master.connect(limiter);
+  limiter.connect(audio.destination);
+  return master;
+}
+
+// Un pitido de alerta: onda cuadrada (rica en armónicos, se percibe
+// mucho más fuerte que una senoidal al mismo nivel y atraviesa el
+// ruido de una cocina) reforzada con su octava en senoidal. Ataque
+// casi instantáneo y pico de ganancia de 0.9 — frente al 0.22 de
+// antes — con una caída corta al final para que no chasquee.
+function scheduleAlertBeep(
+  audio: AudioContext,
+  output: AudioNode,
+  frequency: number,
+  at: number,
+  duration: number,
+) {
+  const gain = audio.createGain();
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(0.9, at + 0.012);
+  gain.gain.setValueAtTime(0.9, Math.max(at + 0.012, at + duration - 0.03));
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + duration);
+  gain.connect(output);
+
+  const fundamental = audio.createOscillator();
+  fundamental.type = "square";
+  fundamental.frequency.value = frequency;
+  fundamental.connect(gain);
+  fundamental.start(at);
+  fundamental.stop(at + duration + 0.05);
+
+  const octave = audio.createOscillator();
+  octave.type = "sine";
+  octave.frequency.value = frequency * 2;
+  const octaveGain = audio.createGain();
+  octaveGain.gain.value = 0.35;
+  octave.connect(octaveGain);
+  octaveGain.connect(gain);
+  octave.start(at);
+  octave.stop(at + duration + 0.05);
+}
+
 export function playKitchenChime(audio: AudioContext) {
   try {
     if (audio.state === "suspended") void audio.resume();
@@ -6731,20 +6790,21 @@ export function playKitchenChime(audio: AudioContext) {
     // sonarían todos juntos al desbloquear. El ciclo del aviso lo
     // reintenta cada pocos segundos.
     if (audio.state !== "running") return;
+    const output = alertOutputChain(audio);
     const start = audio.currentTime;
-    [1046, 1046, 1318].forEach((frequency, index) => {
-      const offset = index * 0.22;
-      const oscillator = audio.createOscillator();
-      const gain = audio.createGain();
-      oscillator.type = "sine";
-      oscillator.frequency.value = frequency;
-      gain.gain.setValueAtTime(0.0001, start + offset);
-      gain.gain.exponentialRampToValueAtTime(0.22, start + offset + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + offset + 0.18);
-      oscillator.connect(gain);
-      gain.connect(audio.destination);
-      oscillator.start(start + offset);
-      oscillator.stop(start + offset + 0.2);
+    // El motivo de cocina (dos tonos iguales y uno alto, en la banda
+    // de 1–3 kHz que mejor se oye entre ruido) suena DOS veces por
+    // llamada: seis pitidos en ~1,6 s. El ciclo del tablero ya lo
+    // repite cada 4 s mientras el pedido siga sin atender.
+    [1175, 1175, 1568].forEach((frequency, index) => {
+      scheduleAlertBeep(audio, output, frequency, start + index * 0.24, 0.19);
+      scheduleAlertBeep(
+        audio,
+        output,
+        frequency,
+        start + 0.92 + index * 0.24,
+        0.19,
+      );
     });
   } catch {
     // Sin sonido disponible: el aviso visual sigue funcionando.
@@ -6761,20 +6821,20 @@ export function playCourierChime(audio: AudioContext) {
   try {
     if (audio.state === "suspended") void audio.resume();
     if (audio.state !== "running") return;
+    const output = alertOutputChain(audio);
     const start = audio.currentTime;
-    [784, 988, 1175].forEach((frequency, index) => {
-      const offset = index * 0.18;
-      const oscillator = audio.createOscillator();
-      const gain = audio.createGain();
-      oscillator.type = "sine";
-      oscillator.frequency.value = frequency;
-      gain.gain.setValueAtTime(0.0001, start + offset);
-      gain.gain.exponentialRampToValueAtTime(0.22, start + offset + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + offset + 0.16);
-      oscillator.connect(gain);
-      gain.connect(audio.destination);
-      oscillator.start(start + offset);
-      oscillator.stop(start + offset + 0.18);
+    // La subida de tres tonos del repartidor suena DOS veces por
+    // llamada (seis pitidos en ~1,35 s), con la misma fuerza que el
+    // timbre de cocina: ver alertOutputChain y scheduleAlertBeep.
+    [988, 1319, 1760].forEach((frequency, index) => {
+      scheduleAlertBeep(audio, output, frequency, start + index * 0.2, 0.16);
+      scheduleAlertBeep(
+        audio,
+        output,
+        frequency,
+        start + 0.78 + index * 0.2,
+        0.16,
+      );
     });
   } catch {
     // Sin sonido disponible: el aviso visual verde sigue funcionando.
@@ -6793,6 +6853,10 @@ export function speakKitchenAnnouncement(text: string, lang: Lang) {
     synth.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = localeFor(lang);
+    // Volumen al máximo que permite la síntesis de voz (1 es el
+    // tope de la API): el aviso hablado acompaña al timbre fuerte,
+    // no lo sustituye.
+    utterance.volume = 1;
     synth.speak(utterance);
   } catch {
     // Sin voz disponible: el aviso visual sigue funcionando.
