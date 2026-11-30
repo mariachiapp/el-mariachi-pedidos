@@ -19,6 +19,7 @@ import { brevoConfigFromEnv, sendLoginCodeEmail } from "./email";
 import {
   notifyCouriersDeliveryPush,
   notifyKitchenNewOrderPush,
+  notifyKitchenSwapPush,
   vapidPublicKey,
 } from "./push";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or } from "drizzle-orm";
@@ -65,9 +66,11 @@ hhmmToMinutes,
 isMeatVariantKind,
 menuKey,
 optionGroupsFor,
+optionPriceDelta,
 orderTotals,
 priceLine,
 promoDiscountCents,
+selectionsForLine,
 tipCentsFor,
 validatePickupTimeFor,
 type DayHours,
@@ -97,10 +100,40 @@ const lineInputSchema = z.object({
   custom: customSchema.optional(),
 });
 
+// El cambio de artículo de una línea, tal como viaja al cliente y a
+// la cocina (la foto completa vive en lines_json; esto es la vista).
+const lineSwapSchema = z.object({
+  state: z.enum(["offered", "accepted", "rejected", "refunded", "prepared"]),
+  group: z.string(),
+  fromOption: z.string(),
+  offeredOptions: z.array(z.string()),
+  chosenOption: z.string().nullable(),
+  offeredAt: z.number(),
+  // Tras «seguir esperando», la comanda no vuelve a mostrar el
+  // aviso de los 10 minutos hasta este instante (ms). Null si la
+  // cocina aún no pospone.
+  snoozedUntil: z.number().nullable(),
+  resolution: z.string().nullable(),
+  refundCents: z.number().nullable(),
+});
+
 const orderLineSchema = z.object({
   label: z.string(),
   count: z.number(),
   cents: z.number(),
+  // Clave del platillo de la línea (para que la cocina sepa qué
+  // opciones puede ofrecer de cambio). Vacía en pedidos viejos.
+  itemKey: z.string(),
+  // Las opciones elegidas, con su grupo: la cocina toca una para
+  // ofrecer el cambio, y el cliente ve qué se le cambió.
+  selections: z.array(
+    z.object({
+      index: z.number(),
+      group: z.string(),
+      option: z.string(),
+    }),
+  ),
+  swap: lineSwapSchema.nullable(),
 });
 
 const orderSchema = z.object({
@@ -203,6 +236,341 @@ export function cancellationRefundOf(
   return "not-paid";
 }
 
+// Lee las líneas guardadas de un pedido (la foto completa, con los
+// datos del cambio de artículo). Lista vacía si el JSON no parsea.
+function parseOrderLines(row: OrderRow): PricedLine[] {
+  try {
+    const parsed: unknown = JSON.parse(row.linesJson);
+    if (Array.isArray(parsed)) return parsed as PricedLine[];
+  } catch {
+    // Líneas ilegibles: se tratan como ninguna.
+  }
+  return [];
+}
+
+// Guarda las líneas de un pedido (al ofrecer/aceptar/reembolsar un
+// cambio de artículo la foto cambia y hay que persistirla).
+async function saveOrderLines(
+  ctx: Ctx,
+  orderId: number,
+  lines: PricedLine[],
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  await db
+    .update(schema.orders)
+    .set({ linesJson: JSON.stringify(lines) })
+    .where(eq(schema.orders.id, orderId));
+}
+
+// Total reembolsado por artículos no disponibles en un pedido
+// (centavos): la suma de los reembolsos parciales guardados en las
+// líneas con cambio resuelto como reembolso. Lo usa el reporte de
+// ventas del Portal para mostrar «Reembolso por artículo no
+// disponible» sin tocar los totales de la venta.
+function orderItemRefundsCents(row: OrderRow): number {
+  return parseOrderLines(row).reduce(
+    (sum, line) =>
+      line.swap?.state === "refunded"
+        ? sum + (line.swap.refundCents ?? 0)
+        : sum,
+    0,
+  );
+}
+
+// ---------- Cambio de artículo: cocina ↔ cliente (migración 0038) ----------
+//
+// La cocina descubre a media preparación que una opción elegida se
+// acabó en su sucursal. En vez de sustituir en silencio, le ofrece
+// al cliente un cambio entre las alternativas del MISMO grupo y del
+// MISMO precio: el cliente responde desde el seguimiento de su
+// pedido (con cuenta o con su enlace privado) y la cocina se entera
+// con el timbre fuerte y un aviso push. Si el cliente no quiere
+// ninguna, la cocina puede reembolsar SOLO ese artículo (su línea y
+// su parte proporcional de impuestos) al método de pago original.
+//
+// Regla de tiempos aprobada (nada se decide solo): a los 5 minutos
+// sin respuesta sale UN SMS recordatorio; a los 10, la comanda le
+// muestra a la cocina tres salidas (seguir esperando, preparar con
+// la primera alternativa ofrecida o reembolsar el artículo). Como la
+// app no tiene un reloj interno (el mismo espíritu que la
+// auto-reparación de Exprés), los tiempos se evalúan cada vez que el
+// pedido se lee — el seguimiento del cliente y la comanda consultan
+// el pedido cada pocos segundos, así que en la práctica el
+// recordatorio sale en la primera lectura tras cumplirse los 5
+// minutos.
+
+const SWAP_REMINDER_MS = 5 * 60 * 1000;
+const SWAP_DECISION_MS = 10 * 60 * 1000;
+
+// Entradas del menú de UNA sucursal sin filtrar por disponibilidad
+// del platillo (para re-cotizar una línea ya pedida y para calcular
+// las alternativas de un cambio): cada entrada trae las opciones no
+// disponibles en esa sucursal, tal como las respeta priceLine.
+async function branchEntriesAll(
+  ctx: Ctx,
+  branch: string,
+): Promise<MenuEntry[]> {
+  const rows = await loadMenuRows(ctx);
+  const unavailableOptions = await loadUnavailableOptions(ctx);
+  return rows.map((row) => {
+    const entry = rowToEntry(row);
+    entry.unavailableOptions = (unavailableOptions.get(row.itemKey) ?? [])
+      .filter((option) => option.branch === branch)
+      .map(({ group, option }) => ({ group, option }));
+    return entry;
+  });
+}
+
+function entryOptionUnavailable(
+  entry: MenuEntry,
+  group: string,
+  option: string,
+): boolean {
+  return (entry.unavailableOptions ?? []).some(
+    (unavailable) =>
+      unavailable.group === group && unavailable.option === option,
+  );
+}
+
+// Las opciones de un grupo para efectos de cambio: la presentación
+// (grupo __variant__) son las variantes del platillo; los demás
+// grupos salen de sus grupos de elección.
+function swapGroupOptions(entry: MenuEntry, group: string): string[] {
+  if (group === VARIANT_OPTION_GROUP) return Object.keys(entry.variants);
+  return optionGroupsFor(entry)[group] ?? entry.choices[group] ?? [];
+}
+
+// Alternativas ofrecibles de un cambio: las demás opciones del MISMO
+// grupo, disponibles en la sucursal y con el MISMO precio que la
+// opción que se acabó (regla v1 aprobada: solo igual precio).
+function swapAlternatives(
+  entry: MenuEntry,
+  group: string,
+  fromOption: string,
+): string[] {
+  const fromDelta = optionPriceDelta(entry, group, fromOption);
+  return swapGroupOptions(entry, group).filter(
+    (option) =>
+      option !== fromOption &&
+      !entryOptionUnavailable(entry, group, option) &&
+      optionPriceDelta(entry, group, option) === fromDelta,
+  );
+}
+
+// Aplica la opción elegida a la línea: re-cotiza contra el platillo
+// (aunque el platillo mismo ya no se venda en la sucursal: el pedido
+// ya existe) y exige que el precio no cambie, porque el cambio
+// aprobado es siempre de igual precio. Devuelve la línea nueva con
+// su etiqueta y sus selecciones ya actualizadas.
+function applySwapChoiceToLine(
+  entry: MenuEntry,
+  line: PricedLine,
+  chosenOption: string,
+): PricedLine {
+  const swap = line.swap;
+  if (!swap || !line.input) {
+    throw new Error("Esa línea no tiene un cambio en curso.");
+  }
+  const input: LineInput = {
+    ...line.input,
+    options: [...line.input.options],
+    product: 0,
+  };
+  if (swap.index === -1) input.variant = chosenOption;
+  else input.options[swap.index] = chosenOption;
+  const priced = priceLine(input, [entry]);
+  if (priced.cents !== line.cents) {
+    throw new Error(
+      "El precio de esa opción ya no es el mismo: ofrece el cambio de nuevo.",
+    );
+  }
+  const restoredInput: LineInput = { ...input, product: line.input.product };
+  return {
+    ...line,
+    label: priced.label,
+    cents: priced.cents,
+    input: restoredInput,
+    selections: selectionsForLine(entry, restoredInput),
+  };
+}
+
+// Cuánto se devuelve por UN artículo no disponible: su línea (precio
+// × cantidad) con el descuento del pedido repartido, más su parte
+// proporcional de los impuestos del pedido (TPS+TVQ se calcularon
+// sobre subtotal − descuento + envío). Nunca pasa de lo que falta
+// por devolver del total cobrado.
+function itemRefundCents(row: OrderRow, line: PricedLine): number {
+  const lineTotal = line.cents * line.count;
+  if (lineTotal <= 0 || row.subtotal <= 0) return 0;
+  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
+  const effectiveLine = Math.round(
+    (lineTotal * (row.subtotal - discount)) / row.subtotal,
+  );
+  const taxableBase = row.subtotal - discount + row.deliveryFee;
+  const taxShare =
+    taxableBase > 0
+      ? Math.round(((row.tps + row.tvq) * effectiveLine) / taxableBase)
+      : 0;
+  const alreadyRefunded = parseOrderLines(row).reduce(
+    (sum, other) =>
+      other.swap?.state === "refunded"
+        ? sum + (other.swap.refundCents ?? 0)
+        : sum,
+    0,
+  );
+  const cap = Math.max(0, row.total - alreadyRefunded);
+  return Math.min(effectiveLine + taxShare, cap);
+}
+
+// SMS del cambio por el canal de siempre (Twilio de Avisos SMS), en
+// el idioma del pedido y con el enlace privado de seguimiento: el
+// cliente responde desde ahí con un toque.
+async function notifySwapSms(
+  ctx: Ctx,
+  row: OrderRow,
+  kind: "cambio" | "cambio-recordatorio",
+): Promise<void> {
+  try {
+    const settings = await loadSmsSettings(ctx);
+    if (!settings.enabled) return;
+    const lang: Lang = isLang(row.lang) ? row.lang : "fr";
+    const link = appUrl() + "/?pedido=" + row.orderKey;
+    const dishName =
+      parseOrderLines(row).find((line) => line.swap?.state === "offered")
+        ?.label.split(" · ")[0] ?? "";
+    const body =
+      kind === "cambio"
+        ? translate(
+            lang,
+            "El Mariachi: nos falta un ingrediente de tu pedido #{id} ({dish}). Te ofrecemos un cambio sin costo: elige tu alternativa aquí: {link}",
+            { id: row.id, dish: dishName, link },
+          )
+        : translate(
+            lang,
+            "El Mariachi: seguimos esperando tu elección para el cambio de tu pedido #{id}. Elige tu alternativa aquí: {link}",
+            { id: row.id, link },
+          );
+    await attemptSms(ctx, {
+      settings,
+      orderId: row.id,
+      to: row.phone,
+      event: kind,
+      body,
+    });
+  } catch (error) {
+    console.error("[sms] aviso de cambio de artículo falló:", error);
+  }
+}
+
+// Candado en memoria contra el doble toque simultáneo del botón
+// «Reembolsar artículo»: la app corre en un solo proceso, así que un
+// conjunto de claves pedido:línea con reembolso en curso basta; el
+// estado guardado en la línea hace el resto (un segundo toque con la
+// línea ya «refunded» devuelve el mismo monto sin llamar a Stripe).
+const itemRefundsInFlight = new Set<string>();
+
+// Ejecuta el reembolso de UN artículo no disponible (lo usan el
+// botón «Reembolsar artículo» y la salida «reembolsar» de la regla
+// de los 10 minutos). Idempotente: si la línea ya está «refunded»,
+// devuelve su monto sin tocar Stripe. El estado se marca ANTES de
+// llamar a Stripe y se revierte si Stripe falla, para que un toque
+// repetido nunca duplique el reembolso. Sin pago en línea (pagar al
+// recoger) no hay Stripe: se marca reembolsado a mano con monto 0.
+async function executeItemRefund(
+  ctx: Ctx,
+  row: OrderRow,
+  lineIndex: number,
+): Promise<{ refundCents: number }> {
+  const lines = parseOrderLines(row);
+  const line = lines[lineIndex];
+  if (!line || !line.swap) {
+    throw new Error("Esa línea no tiene un cambio de artículo.");
+  }
+  if (line.swap.state === "refunded") {
+    return { refundCents: line.swap.refundCents ?? 0 };
+  }
+  if (line.swap.state !== "rejected" && line.swap.state !== "offered") {
+    throw new Error("Esa línea no está esperando un reembolso.");
+  }
+  const flightKey = row.id + ":" + lineIndex;
+  if (itemRefundsInFlight.has(flightKey)) {
+    throw new Error("Ese reembolso ya se está procesando.");
+  }
+  itemRefundsInFlight.add(flightKey);
+  try {
+    const refundCents = itemRefundCents(row, line);
+    const previousSwap = line.swap;
+    const paidOnline = row.paymentStatus === "pagado" && refundCents > 0;
+    line.swap = {
+      ...previousSwap,
+      state: "refunded",
+      resolution: paidOnline ? "reembolso" : "manual",
+      refundCents: paidOnline ? refundCents : 0,
+      decidedAt: Date.now(),
+    };
+    await saveOrderLines(ctx, row.id, lines);
+    if (paidOnline) {
+      try {
+        let paymentIntentId = row.stripePaymentIntentId ?? null;
+        if (!paymentIntentId && row.stripeSessionId) {
+          const checkout = await ctx.executePrivileged(
+            privileged.stripeGetCheckout,
+            { sessionId: row.stripeSessionId },
+          );
+          paymentIntentId = checkout.paymentIntentId;
+        }
+        if (!paymentIntentId) {
+          throw new Error(
+            "No se encontró el cobro de este pedido en Stripe.",
+          );
+        }
+        const refund = await ctx.executePrivileged(
+          privileged.stripeRefundPayment,
+          { paymentIntentId, amountCents: refundCents },
+        );
+        line.swap = { ...line.swap, refundId: refund.refundId };
+        await saveOrderLines(ctx, row.id, lines);
+      } catch (error) {
+        // Stripe no devolvió el dinero: se revierte el estado para
+        // que la cocina pueda intentarlo de nuevo.
+        line.swap = previousSwap;
+        await saveOrderLines(ctx, row.id, lines);
+        throw error;
+      }
+    }
+    ctx.invalidateQueries();
+    return { refundCents: paidOnline ? refundCents : 0 };
+  } finally {
+    itemRefundsInFlight.delete(flightKey);
+  }
+}
+
+// Evalúa los tiempos de los cambios en espera de un pedido: si ya
+// pasaron 5 minutos de una oferta sin respuesta y el recordatorio
+// aún no salió, manda el SMS recordatorio (una sola vez) y lo deja
+// marcado. Se llama en cada lectura del pedido (seguimiento del
+// cliente y comanda de cocina, que consultan cada pocos segundos).
+// El aviso de los 10 minutos no manda nada: lo calcula la comanda
+// desde offeredAt y le muestra las tres salidas a la cocina.
+async function evaluateSwapTimers(ctx: Ctx, row: OrderRow): Promise<void> {
+  const lines = parseOrderLines(row);
+  let changed = false;
+  let reminded = false;
+  const now = Date.now();
+  for (const line of lines) {
+    const swap = line.swap;
+    if (!swap || swap.state !== "offered" || swap.reminderSent) continue;
+    if (now - swap.offeredAt >= SWAP_REMINDER_MS) {
+      swap.reminderSent = true;
+      changed = true;
+      reminded = true;
+    }
+  }
+  if (!changed) return;
+  await saveOrderLines(ctx, row.id, lines);
+  if (reminded) await notifySwapSms(ctx, row, "cambio-recordatorio");
+}
+
 function toOrder(
   row: OrderRow,
   courierName: string | null = null,
@@ -224,6 +592,25 @@ function toOrder(
       label: String(line.label),
       count: Number(line.count),
       cents: Number(line.cents),
+      itemKey: line.itemKey ?? "",
+      selections: (line.selections ?? []).map((selection) => ({
+        index: selection.index,
+        group: selection.group,
+        option: selection.option,
+      })),
+      swap: line.swap
+        ? {
+            state: line.swap.state,
+            group: line.swap.group,
+            fromOption: line.swap.fromOption,
+            offeredOptions: line.swap.offeredOptions,
+            chosenOption: line.swap.chosenOption ?? null,
+            offeredAt: line.swap.offeredAt,
+            snoozedUntil: line.swap.snoozedUntil ?? null,
+            resolution: line.swap.resolution ?? null,
+            refundCents: line.swap.refundCents ?? null,
+          }
+        : null,
     })),
     subtotal: row.subtotal,
     discount: row.discount ?? 0,
@@ -854,6 +1241,10 @@ const salesReportSchema = z.object({
       tvq: z.number(),
       tip: z.number(),
       total: z.number(),
+      // Reembolsos parciales por artículo no disponible (centavos):
+      // dinero DEVUELTO al cliente tras la venta; el total de la
+      // fila sigue siendo el cobrado y esta columna lo aclara.
+      itemRefunds: z.number(),
     }),
   ),
 });
@@ -975,6 +1366,7 @@ async function buildSalesReport(
       tvq: row.tvq,
       tip: row.tip,
       total: row.total,
+      itemRefunds: orderItemRefundsCents(row),
     });
   }
 
@@ -2023,10 +2415,32 @@ function rowToEntry(row: MenuItemRow): MenuEntry {
   return entry;
 }
 
+// Un apagado sigue vigente salvo que sea «agotado por hoy» y su
+// medianoche de Toronto ya haya pasado (migración 0038): en ese caso
+// la fila queda como historia y el platillo/opción vuelve a venderse
+// solo, sin que nadie tenga que reactivarlo a mano.
+function soldOutStillActive(
+  row: { mode: string | null; expiresAt: Date | null },
+  nowMs: number,
+): boolean {
+  if (row.mode === "today" && row.expiresAt) {
+    return row.expiresAt.getTime() > nowMs;
+  }
+  return true;
+}
+
+// La próxima medianoche de Toronto (00:00 del día siguiente), como
+// instante en milisegundos: el vencimiento de un «agotado por hoy».
+function nextTorontoMidnightMs(now: Date): number {
+  return torontoDayStartUtc(
+    addDaysToReportDate(torontoDateString(now), 1),
+  ).getTime();
+}
+
 // Disponibilidad por sucursal: mapa clave del platillo → sucursales
 // donde NO se vende (filas de menu_item_availability con available =
 // 0). Sin fila, el platillo se vende en la sucursal si su interruptor
-// global está encendido.
+// global está encendido. Los «agotado por hoy» vencidos ya no cuentan.
 async function loadUnavailableBranches(
   ctx: Ctx,
 ): Promise<Map<string, string[]>> {
@@ -2035,9 +2449,11 @@ async function loadUnavailableBranches(
     .select()
     .from(schema.menuItemAvailability)
     .where(eq(schema.menuItemAvailability.available, 0));
+  const nowMs = Date.now();
   const map = new Map<string, string[]>();
   for (const row of rows) {
     if (!(BRANCHES as readonly string[]).includes(row.branch)) continue;
+    if (!soldOutStillActive(row, nowMs)) continue;
     const list = map.get(row.itemKey) ?? [];
     list.push(row.branch);
     map.set(row.itemKey, list);
@@ -2059,9 +2475,11 @@ async function loadUnavailableOptions(
     .select()
     .from(schema.menuItemOptionAvailability)
     .where(eq(schema.menuItemOptionAvailability.available, 0));
+  const nowMs = Date.now();
   const map = new Map<string, UnavailableOptionWithBranch[]>();
   for (const row of rows) {
     if (!(BRANCHES as readonly string[]).includes(row.branch)) continue;
+    if (!soldOutStillActive(row, nowMs)) continue;
     const list = map.get(row.itemKey) ?? [];
     list.push({
       branch: row.branch,
@@ -2993,9 +3411,30 @@ async function validateOrderRequest(
 
 // Cotiza las líneas del pedido contra el menú vigente de la
 // sucursal; cualquier error de preparación se devuelve tal cual.
+// Cada línea cotizada guarda su FOTO (platillo, entrada original y
+// opciones elegidas con su grupo): es lo que permite a la cocina
+// ofrecer un cambio de opción sobre el pedido ya creado y al
+// servidor re-cotizar la línea si el cliente acepta el cambio.
 function priceOrderLines(args: OrderRequest, menu: MenuEntry[]): PricedLine[] {
   try {
-    return args.items.map((item) => priceLine(item as LineInput, menu));
+    return args.items.map((item) => {
+      const input = item as LineInput;
+      const priced = priceLine(input, menu);
+      const entry = menu[input.product];
+      if (!entry) return priced;
+      return {
+        ...priced,
+        itemKey: entry.key,
+        input: {
+          product: input.product,
+          variant: input.variant,
+          options: [...input.options],
+          count: input.count,
+          ...(input.custom ? { custom: input.custom } : {}),
+        },
+        selections: selectionsForLine(entry, input),
+      };
+    });
   } catch (error) {
     throw new Error(
       error instanceof Error ? error.message : "Selección inválida",
@@ -7417,6 +7856,9 @@ export const Actions = {
         .limit(1);
       const row = rows[0];
       if (!row) return { order: null };
+      // Cambios de artículo en espera: si ya pasaron 5 minutos sin
+      // respuesta, este vistazo manda el SMS recordatorio (una vez).
+      await evaluateSwapTimers(ctx, row);
       // Si la creación de la entrega exprés falló al pagarse, este
       // vistazo la reintenta (autorreparación, con sus frenos).
       const healed = await healExpressDeliveryIfStuck(ctx, row);
@@ -7657,6 +8099,9 @@ export const Actions = {
           (entry): entry is { key: string; row: OrderRow } =>
             entry.row != null,
         );
+      for (const entry of found) {
+        await evaluateSwapTimers(ctx, entry.row);
+      }
       return {
         orders: await toOrdersPublic(
           ctx,
@@ -7700,6 +8145,9 @@ export const Actions = {
       // minuto y por pedido, así el sondeo no pelea con el socio.
       const healedActive: OrderRow[] = [];
       for (const row of active) {
+        // Cambios de artículo en espera: el recordatorio de los 5
+        // minutos también se evalúa al abrir/sondear la comanda.
+        await evaluateSwapTimers(ctx, row);
         healedActive.push(await healExpressDeliveryIfStuck(ctx, row));
       }
       // Cancelados de hoy (día de Montréal) en esta sucursal, del
@@ -8336,16 +8784,22 @@ export const Actions = {
         )
         .limit(1);
       const existingRow = existing[0];
+      // El portal apaga sin fecha, como siempre: limpia el modo y el
+      // vencimiento que la cocina hubiera puesto (migración 0038),
+      // para que un «agotado por hoy» de la cocina no resucite solo
+      // ni un apagado del portal caduque.
       if (existingRow) {
         await db
           .update(schema.menuItemAvailability)
-          .set({ available: args.available ? 1 : 0 })
+          .set({ available: args.available ? 1 : 0, mode: null, expiresAt: null })
           .where(eq(schema.menuItemAvailability.id, existingRow.id));
       } else {
         await db.insert(schema.menuItemAvailability).values({
           itemKey: row.itemKey,
           branch: args.branch,
           available: args.available ? 1 : 0,
+          mode: null,
+          expiresAt: null,
         });
       }
       ctx.invalidateQueries();
@@ -8422,7 +8876,7 @@ export const Actions = {
       if (existingRow) {
         await db
           .update(schema.menuItemOptionAvailability)
-          .set({ available: args.available ? 1 : 0 })
+          .set({ available: args.available ? 1 : 0, mode: null, expiresAt: null })
           .where(eq(schema.menuItemOptionAvailability.id, existingRow.id));
       } else {
         await db.insert(schema.menuItemOptionAvailability).values({
@@ -8431,10 +8885,588 @@ export const Actions = {
           groupName: args.group,
           optionValue: args.option,
           available: args.available ? 1 : 0,
+          mode: null,
+          expiresAt: null,
         });
       }
       ctx.invalidateQueries();
       return { item: await rowToPublicItem(ctx, row) };
+    },
+  }),
+
+  // ---------- Cocina: disponibilidad y cambios de artículo ----------
+  //
+  // La pestaña «Disponibilidad del menú» de la cocina edita LOS
+  // MISMOS datos que el portal (menu_item_availability y
+  // menu_item_option_availability), con dos modos de apagado:
+  // «agotado por hoy» (vence solo a la medianoche de Toronto) y
+  // «agotado hasta reactivarlo». Y desde la comanda, la cocina
+  // ofrece cambios de opción al cliente («Ofrecer cambio») sobre
+  // pedidos ya pagados, con la regla de tiempos de 5/10 minutos.
+
+  getKitchenAvailability: defineAction({
+    description:
+      "El menú completo con su estado de agotado EN UNA sucursal, para la pestaña «Disponibilidad del menú» de la cocina: cada platillo y cada opción de sus grupos de elección trae si está apagado en esa sucursal y con qué modo ('today' = se reactiva solo mañana, 'until' = hasta reactivarlo). Los apagados «por hoy» ya vencidos ya no cuentan como apagados.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      branch: z.enum(BRANCHES),
+    }),
+    response: z.object({
+      branch: z.string(),
+      items: z.array(
+        z.object({
+          id: z.number(),
+          key: z.string(),
+          name: z.string(),
+          category: z.string(),
+          kind: z.string(),
+          // Precio de cada presentación: la cocina lo usa para
+          // ofrecer solo cambios del mismo precio.
+          variants: z.record(z.string(), z.number()),
+          globalAvailable: z.boolean(),
+          off: z
+            .object({
+              mode: z.enum(["today", "until"]),
+              expiresAt: z.number().nullable(),
+            })
+            .nullable(),
+          options: z.array(
+            z.object({
+              group: z.string(),
+              option: z.string(),
+              off: z
+                .object({
+                  mode: z.enum(["today", "until"]),
+                  expiresAt: z.number().nullable(),
+                })
+                .nullable(),
+            }),
+          ),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const nowMs = Date.now();
+      const stateOf = (row: {
+        mode: string | null;
+        expiresAt: Date | null;
+      }) =>
+        row.mode === "today"
+          ? {
+              mode: "today" as const,
+              expiresAt: row.expiresAt ? row.expiresAt.getTime() : null,
+            }
+          : { mode: "until" as const, expiresAt: null };
+      const itemRows = await db
+        .select()
+        .from(schema.menuItemAvailability)
+        .where(
+          and(
+            eq(schema.menuItemAvailability.branch, args.branch),
+            eq(schema.menuItemAvailability.available, 0),
+          ),
+        );
+      const itemOff = new Map(
+        itemRows
+          .filter((row) => soldOutStillActive(row, nowMs))
+          .map((row) => [row.itemKey, stateOf(row)]),
+      );
+      const optionRows = await db
+        .select()
+        .from(schema.menuItemOptionAvailability)
+        .where(
+          and(
+            eq(schema.menuItemOptionAvailability.branch, args.branch),
+            eq(schema.menuItemOptionAvailability.available, 0),
+          ),
+        );
+      const optionOff = new Map(
+        optionRows
+          .filter((row) => soldOutStillActive(row, nowMs))
+          .map((row) => [
+            row.itemKey + "|" + row.groupName + "|" + row.optionValue,
+            stateOf(row),
+          ]),
+      );
+      const rows = await loadMenuRows(ctx);
+      return {
+        branch: args.branch,
+        items: rows.map((row) => {
+          const entry = rowToEntry(row);
+          const groups = optionGroupsFor(entry);
+          return {
+            id: row.id,
+            key: row.itemKey,
+            name: row.name,
+            category: row.category,
+            kind: row.kind,
+            variants: entry.variants,
+            globalAvailable: row.available === 1,
+            off: itemOff.get(row.itemKey) ?? null,
+            options: Object.entries(groups).flatMap(([group, options]) =>
+              options.map((option) => ({
+                group,
+                option,
+                off:
+                  optionOff.get(row.itemKey + "|" + group + "|" + option) ??
+                  null,
+              })),
+            ),
+          };
+        }),
+      };
+    },
+  }),
+
+  setKitchenSoldOut: defineAction({
+    description:
+      "La cocina marca un platillo completo o UNA de sus opciones como agotado SOLO en su sucursal, o lo reactiva: mode 'today' = agotado por hoy (se reactiva solo al empezar el día siguiente en Toronto), 'until' = agotado hasta reactivarlo, 'on' = disponible otra vez. Son los mismos datos que edita el portal; el menú del cliente se actualiza al momento y ningún pedido nuevo puede elegir lo agotado.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      branch: z.enum(BRANCHES),
+      target: z.enum(["item", "option"]),
+      itemKey: z.string().min(1).max(120),
+      group: z.string().trim().min(1).max(60).optional(),
+      option: z.string().trim().min(1).max(60).optional(),
+      mode: z.enum(["today", "until", "on"]),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      const rows = await loadMenuRows(ctx);
+      const row = rows.find((item) => item.itemKey === args.itemKey);
+      if (!row) throw new Error("Ese platillo ya no está en el menú.");
+      const db = ctx.db<typeof schema>();
+      const turningOff = args.mode !== "on";
+      const modeValue = turningOff ? args.mode : null;
+      const expiresAt =
+        args.mode === "today"
+          ? new Date(nextTorontoMidnightMs(new Date()))
+          : null;
+      if (args.target === "item") {
+        const existing = await db
+          .select()
+          .from(schema.menuItemAvailability)
+          .where(
+            and(
+              eq(schema.menuItemAvailability.itemKey, row.itemKey),
+              eq(schema.menuItemAvailability.branch, args.branch),
+            ),
+          )
+          .limit(1);
+        if (existing[0]) {
+          await db
+            .update(schema.menuItemAvailability)
+            .set({
+              available: turningOff ? 0 : 1,
+              mode: modeValue,
+              expiresAt,
+            })
+            .where(eq(schema.menuItemAvailability.id, existing[0].id));
+        } else {
+          await db.insert(schema.menuItemAvailability).values({
+            itemKey: row.itemKey,
+            branch: args.branch,
+            available: turningOff ? 0 : 1,
+            mode: modeValue,
+            expiresAt,
+          });
+        }
+      } else {
+        const group = args.group ?? "";
+        const option = args.option ?? "";
+        const entry = rowToEntry(row);
+        const validOptions = optionGroupsFor(entry)[group];
+        if (!validOptions || !validOptions.includes(option)) {
+          throw new Error("Esa opción no es parte de este platillo.");
+        }
+        // La misma guarda del portal: no se apaga la última opción
+        // disponible de un grupo en la sucursal.
+        if (turningOff) {
+          const unavailableOptions = await loadUnavailableOptions(ctx);
+          const offHere = (unavailableOptions.get(row.itemKey) ?? []).filter(
+            (unavailableOption) =>
+              unavailableOption.branch === args.branch &&
+              unavailableOption.group === group,
+          );
+          const remaining = validOptions.filter(
+            (candidate) =>
+              candidate !== option &&
+              !offHere.some(
+                (unavailableOption) => unavailableOption.option === candidate,
+              ),
+          );
+          if (remaining.length === 0) {
+            throw new Error(
+              "No puedes apagar la última opción de «" +
+                (group === VARIANT_OPTION_GROUP ? "Elige tu carne" : group) +
+                "» en esta sucursal: apaga el platillo completo si ya no se vende ahí.",
+            );
+          }
+        }
+        const existing = await db
+          .select()
+          .from(schema.menuItemOptionAvailability)
+          .where(
+            and(
+              eq(schema.menuItemOptionAvailability.itemKey, row.itemKey),
+              eq(schema.menuItemOptionAvailability.branch, args.branch),
+              eq(schema.menuItemOptionAvailability.groupName, group),
+              eq(schema.menuItemOptionAvailability.optionValue, option),
+            ),
+          )
+          .limit(1);
+        if (existing[0]) {
+          await db
+            .update(schema.menuItemOptionAvailability)
+            .set({
+              available: turningOff ? 0 : 1,
+              mode: modeValue,
+              expiresAt,
+            })
+            .where(eq(schema.menuItemOptionAvailability.id, existing[0].id));
+        } else {
+          await db.insert(schema.menuItemOptionAvailability).values({
+            itemKey: row.itemKey,
+            branch: args.branch,
+            groupName: group,
+            optionValue: option,
+            available: turningOff ? 0 : 1,
+            mode: modeValue,
+            expiresAt,
+          });
+        }
+      }
+      ctx.invalidateQueries();
+      return { ok: true as const };
+    },
+  }),
+
+  offerItemSwap: defineAction({
+    description:
+      "La cocina ofrece al cliente un cambio de opción en UNA línea de un pedido YA PAGADO: elige las alternativas del mismo grupo, disponibles en la sucursal y del mismo precio que la opción que se acabó (el servidor las valida una por una). Puede marcar la opción agotada en el mismo toque (soldOutMode). Al cliente le llega UN SMS con su enlace de seguimiento, donde responde con un toque; la línea queda «esperando respuesta» y el resto del pedido sigue su curso.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      orderId: z.number().int().positive(),
+      lineIndex: z.number().int().min(0).max(50),
+      selectionIndex: z.number().int().min(0).max(20),
+      offeredOptions: z.array(z.string().min(1).max(60)).min(1).max(8),
+      soldOutMode: z.enum(["today", "until"]).optional(),
+    }),
+    response: z.object({ order: orderSchema }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("No encontramos ese pedido.");
+      if (row.cancelledAt) {
+        throw new Error("Ese pedido está cancelado.");
+      }
+      if (row.paymentStatus !== "pagado") {
+        throw new Error(
+          "El cambio se ofrece solo en pedidos ya pagados en línea.",
+        );
+      }
+      const lines = parseOrderLines(row);
+      const line = lines[args.lineIndex];
+      if (!line || !line.input || !line.selections) {
+        throw new Error("Esa línea no guarda las opciones del cliente.");
+      }
+      if (line.swap && line.swap.state === "offered") {
+        throw new Error("Esa línea ya está esperando la respuesta del cliente.");
+      }
+      if (line.swap && line.swap.state === "rejected") {
+        throw new Error(
+          "El cliente ya pidió ayuda o reembolso en esa línea: reembolsa el artículo o habla con él.",
+        );
+      }
+      if (line.swap && line.swap.state === "refunded") {
+        throw new Error("Esa línea ya se reembolsó.");
+      }
+      const selection = line.selections[args.selectionIndex];
+      if (!selection) {
+        throw new Error("Esa opción no es parte de la línea.");
+      }
+      const entries = await branchEntriesAll(ctx, row.branch);
+      const entry = entries.find((candidate) => candidate.key === line.itemKey);
+      if (!entry) throw new Error("Ese platillo ya no está en el menú.");
+      const alternatives = swapAlternatives(
+        entry,
+        selection.group,
+        selection.option,
+      );
+      const offered = [...new Set(args.offeredOptions)];
+      if (
+        offered.length === 0 ||
+        offered.some((option) => !alternatives.includes(option))
+      ) {
+        throw new Error(
+          "Las alternativas deben ser del mismo grupo, estar disponibles en esta sucursal y costar lo mismo que la opción que se acabó.",
+        );
+      }
+      // Marcar agotada la opción que faltó, en el mismo toque, si la
+      // cocina lo pidió (solo si el modelo de disponibilidad la
+      // puede representar: un grupo de elección o la carne).
+      if (args.soldOutMode) {
+        const groups = optionGroupsFor(entry);
+        if ((groups[selection.group] ?? []).includes(selection.option)) {
+          const expiresAt =
+            args.soldOutMode === "today"
+              ? new Date(nextTorontoMidnightMs(new Date()))
+              : null;
+          const existing = await db
+            .select()
+            .from(schema.menuItemOptionAvailability)
+            .where(
+              and(
+                eq(schema.menuItemOptionAvailability.itemKey, line.itemKey ?? ""),
+                eq(schema.menuItemOptionAvailability.branch, row.branch),
+                eq(schema.menuItemOptionAvailability.groupName, selection.group),
+                eq(schema.menuItemOptionAvailability.optionValue, selection.option),
+              ),
+            )
+            .limit(1);
+          if (existing[0]) {
+            await db
+              .update(schema.menuItemOptionAvailability)
+              .set({ available: 0, mode: args.soldOutMode, expiresAt })
+              .where(eq(schema.menuItemOptionAvailability.id, existing[0].id));
+          } else {
+            await db.insert(schema.menuItemOptionAvailability).values({
+              itemKey: line.itemKey ?? "",
+              branch: row.branch,
+              groupName: selection.group,
+              optionValue: selection.option,
+              available: 0,
+              mode: args.soldOutMode,
+              expiresAt,
+            });
+          }
+        }
+      }
+      line.swap = {
+        state: "offered",
+        group: selection.group,
+        index: selection.index,
+        fromOption: selection.option,
+        offeredOptions: offered,
+        offeredAt: Date.now(),
+        reminderSent: false,
+      };
+      await saveOrderLines(ctx, row.id, lines);
+      ctx.invalidateQueries();
+      await notifySwapSms(ctx, row, "cambio");
+      const fresh = await findOrderByKey(ctx, row.orderKey);
+      return { order: await toOrderPublic(ctx, fresh ?? row) };
+    },
+  }),
+
+  answerItemSwap: defineAction({
+    description:
+      "El cliente responde a un cambio de artículo desde el seguimiento de su pedido (la clave del pedido es la autorización, con cuenta o como invitado): con choice elige una alternativa del mismo grupo y precio (las ofrecidas o cualquier otra del grupo que siga disponible e igual de precio) y la línea se actualiza al momento; con choice en null pide ayuda o reembolso. La cocina se entera con un aviso push.",
+    request: z.object({
+      key: z.string().min(8).max(80),
+      lineIndex: z.number().int().min(0).max(50),
+      choice: z.string().min(1).max(60).nullable(),
+    }),
+    response: z.object({ order: orderSchema }),
+    async handler(ctx, args) {
+      const row = await findOrderByKey(ctx, args.key);
+      if (!row) throw new Error("No encontramos ese pedido.");
+      const lines = parseOrderLines(row);
+      const line = lines[args.lineIndex];
+      if (!line || !line.swap || line.swap.state !== "offered") {
+        throw new Error("Ese cambio ya no está esperando respuesta.");
+      }
+      const swap = line.swap;
+      const lang: Lang = isLang(row.lang) ? row.lang : "fr";
+      if (args.choice) {
+        const entries = await branchEntriesAll(ctx, row.branch);
+        const entry = entries.find(
+          (candidate) => candidate.key === line.itemKey,
+        );
+        if (!entry) throw new Error("Ese platillo ya no está en el menú.");
+        const valid = swapAlternatives(entry, swap.group, swap.fromOption);
+        if (!valid.includes(args.choice)) {
+          throw new Error(
+            translate(
+              lang,
+              "Esa opción ya no está disponible. Elige otra de las ofrecidas.",
+            ),
+          );
+        }
+        const updated = applySwapChoiceToLine(entry, line, args.choice);
+        updated.swap = {
+          ...swap,
+          state: "accepted",
+          chosenOption: args.choice,
+          resolution: "aceptado",
+          decidedAt: Date.now(),
+        };
+        lines[args.lineIndex] = updated;
+        await saveOrderLines(ctx, row.id, lines);
+        ctx.invalidateQueries();
+        await notifyKitchenSwapPush(
+          ctx,
+          {
+            id: row.id,
+            branch: row.branch,
+            fulfillment: row.fulfillment,
+            total: row.total,
+          },
+          translate(
+            "es",
+            "El cliente aceptó el cambio: {dish} ahora va con {option}.",
+            {
+              dish: line.label.split(" · ")[0] ?? "",
+              option: args.choice,
+            },
+          ),
+        );
+      } else {
+        line.swap = {
+          ...swap,
+          state: "rejected",
+          resolution: "rechazado",
+          decidedAt: Date.now(),
+        };
+        await saveOrderLines(ctx, row.id, lines);
+        ctx.invalidateQueries();
+        await notifyKitchenSwapPush(
+          ctx,
+          {
+            id: row.id,
+            branch: row.branch,
+            fulfillment: row.fulfillment,
+            total: row.total,
+          },
+          "El cliente pidió ayuda o reembolso por un artículo no disponible.",
+        );
+      }
+      const fresh = await findOrderByKey(ctx, args.key);
+      return { order: await toOrderPublic(ctx, fresh ?? row) };
+    },
+  }),
+
+  refundOrderItem: defineAction({
+    description:
+      "La cocina reembolsa UN artículo no disponible de un pedido: devuelve su línea más su parte proporcional de impuestos al método de pago original (reembolso parcial de Stripe), o solo lo marca reembolsado a mano si el pedido no se pagó en línea. Es idempotente: tocarlo dos veces no devuelve dos veces, y el monto nunca pasa de lo cobrado que falta por devolver.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      orderId: z.number().int().positive(),
+      lineIndex: z.number().int().min(0).max(50),
+    }),
+    response: z.object({
+      order: orderSchema,
+      refundCents: z.number(),
+    }),
+    privileged: [
+      privileged.stripeGetCheckout,
+      privileged.stripeRefundPayment,
+    ],
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("No encontramos ese pedido.");
+      const result = await executeItemRefund(ctx, row, args.lineIndex);
+      const fresh = await findOrderByKey(ctx, row.orderKey);
+      return {
+        order: await toOrderPublic(ctx, fresh ?? row),
+        refundCents: result.refundCents,
+      };
+    },
+  }),
+
+  resolveSwapTimeout: defineAction({
+    description:
+      "La cocina decide qué hacer con un cambio sin respuesta a los 10 minutos de ofrecido (nada se decide solo): 'wait' sigue esperando (el aviso se pospone otros 10 minutos), 'prepare-first' prepara el artículo con la primera alternativa ofrecida y 'refund' reembolsa el artículo y el pedido se completa sin él.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      orderId: z.number().int().positive(),
+      lineIndex: z.number().int().min(0).max(50),
+      decision: z.enum(["wait", "prepare-first", "refund"]),
+    }),
+    response: z.object({ order: orderSchema }),
+    privileged: [
+      privileged.stripeGetCheckout,
+      privileged.stripeRefundPayment,
+    ],
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("No encontramos ese pedido.");
+      if (args.decision === "refund") {
+        await executeItemRefund(ctx, row, args.lineIndex);
+        const fresh = await findOrderByKey(ctx, row.orderKey);
+        return { order: await toOrderPublic(ctx, fresh ?? row) };
+      }
+      const lines = parseOrderLines(row);
+      const line = lines[args.lineIndex];
+      if (!line || !line.swap || line.swap.state !== "offered") {
+        throw new Error("Esa línea no está esperando respuesta del cliente.");
+      }
+      const swap = line.swap;
+      if (Date.now() - swap.offeredAt < SWAP_DECISION_MS) {
+        throw new Error(
+          "Todavía no pasan los 10 minutos de espera de este cambio.",
+        );
+      }
+      if (args.decision === "wait") {
+        line.swap = {
+          ...swap,
+          snoozedUntil: Date.now() + SWAP_DECISION_MS,
+        };
+        await saveOrderLines(ctx, row.id, lines);
+        ctx.invalidateQueries();
+      } else {
+        const first = swap.offeredOptions[0];
+        if (!first) {
+          throw new Error("Este cambio no tiene alternativas ofrecidas.");
+        }
+        const entries = await branchEntriesAll(ctx, row.branch);
+        const entry = entries.find(
+          (candidate) => candidate.key === line.itemKey,
+        );
+        if (!entry) throw new Error("Ese platillo ya no está en el menú.");
+        const valid = swapAlternatives(entry, swap.group, swap.fromOption);
+        if (!valid.includes(first)) {
+          throw new Error(
+            "La primera alternativa ya no está disponible: ofrece el cambio de nuevo.",
+          );
+        }
+        const updated = applySwapChoiceToLine(entry, line, first);
+        updated.swap = {
+          ...swap,
+          state: "prepared",
+          chosenOption: first,
+          resolution: "preparar-primera",
+          decidedAt: Date.now(),
+        };
+        lines[args.lineIndex] = updated;
+        await saveOrderLines(ctx, row.id, lines);
+        ctx.invalidateQueries();
+      }
+      const fresh = await findOrderByKey(ctx, row.orderKey);
+      return { order: await toOrderPublic(ctx, fresh ?? row) };
     },
   }),
 

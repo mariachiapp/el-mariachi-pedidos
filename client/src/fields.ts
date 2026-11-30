@@ -1322,6 +1322,124 @@ export const FIELDS = {
       "type": "checkbox"
     }
   },
+  "getKitchenAvailability": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    }
+  },
+  "setKitchenSoldOut": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "target": {
+      "name": "target",
+      "required": true
+    },
+    "itemKey": {
+      "name": "itemKey",
+      "required": true
+    },
+    "group": {
+      "name": "group"
+    },
+    "option": {
+      "name": "option"
+    },
+    "mode": {
+      "name": "mode",
+      "required": true
+    }
+  },
+  "offerItemSwap": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "orderId": {
+      "name": "orderId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "lineIndex": {
+      "name": "lineIndex",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "selectionIndex": {
+      "name": "selectionIndex",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "offeredOptions": {
+      "name": "offeredOptions"
+    },
+    "soldOutMode": {
+      "name": "soldOutMode"
+    }
+  },
+  "answerItemSwap": {
+    "key": {
+      "name": "key",
+      "required": true
+    },
+    "lineIndex": {
+      "name": "lineIndex",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "choice": {
+      "name": "choice"
+    }
+  },
+  "refundOrderItem": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "orderId": {
+      "name": "orderId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "lineIndex": {
+      "name": "lineIndex",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "resolveSwapTimeout": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "orderId": {
+      "name": "orderId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "lineIndex": {
+      "name": "lineIndex",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "decision": {
+      "name": "decision",
+      "required": true
+    }
+  },
   "listCouriers": {
     "staffToken": {
       "name": "staffToken"

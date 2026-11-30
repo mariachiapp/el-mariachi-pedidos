@@ -276,6 +276,15 @@ export const menuItemAvailability = sqliteTable(
     branch: text("branch").notNull(),
     // 1 = se vende en esta sucursal; 0 = no disponible solo aquí.
     available: integer("available").notNull().default(1),
+    // Modo del apagado cuando lo marca la COCINA (migración 0038):
+    // 'today' = agotado por hoy (se reactiva solo al empezar el día
+    // siguiente en Toronto; el instante va en expiresAt) o 'until' =
+    // agotado hasta reactivarlo. NULL en las filas del portal y en
+    // las anteriores a la función: se lee como 'until'.
+    mode: text("mode"),
+    // Con mode = 'today', la medianoche de Toronto que reactiva el
+    // platillo en esta sucursal. NULL en los demás casos.
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
   },
   (table) => [
     uniqueIndex("menu_item_availability_item_branch").on(
@@ -308,6 +317,11 @@ export const menuItemOptionAvailability = sqliteTable(
     optionValue: text("option_value").notNull(),
     // 1 = se puede elegir en esta sucursal; 0 = no disponible solo aquí.
     available: integer("available").notNull().default(1),
+    // Modo del apagado de la cocina (migración 0038), igual que en
+    // menu_item_availability: 'today' con su medianoche en
+    // expiresAt, o 'until'. NULL = 'until'.
+    mode: text("mode"),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
   },
   (table) => [
     uniqueIndex("menu_item_option_availability_item_branch_group_option").on(

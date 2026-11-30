@@ -125,6 +125,117 @@ export interface PricedLine {
   label: string;
   count: number;
   cents: number;
+  // Foto de la línea que el servidor guarda en el pedido (la llena
+  // priceOrderLines en actions.ts, no priceLine): la clave del
+  // platillo, la entrada original del cliente y las opciones
+  // elegidas ya mapeadas a su grupo. Con eso la cocina puede
+  // ofrecer un cambio de opción sobre un pedido ya pagado y el
+  // servidor puede re-cotizar la línea con la opción nueva.
+  itemKey?: string;
+  input?: LineInput;
+  selections?: LineSelection[];
+  // Cambio de artículo ofrecido por la cocina (migración 0038): el
+  // estado vive en el JSON de la línea, junto a la foto.
+  swap?: LineSwap;
+}
+
+// Una opción elegida de una línea, con su grupo. `index` es la
+// posición dentro de input.options; -1 = la presentación
+// (input.variant), cuyo grupo es VARIANT_OPTION_GROUP.
+export interface LineSelection {
+  index: number;
+  group: string;
+  option: string;
+}
+
+// (El grupo sintético de la presentación es VARIANT_OPTION_GROUP,
+// declarado arriba: la única «opción» con precio propio en el
+// catálogo, por eso el cambio la trata como un grupo más.)
+
+// Estado de un cambio de artículo ofrecido por la cocina.
+// - offered: esperando la respuesta del cliente.
+// - accepted: el cliente eligió una alternativa (chosenOption); la
+//   línea ya se re-etiquetó y re-cotizó con ella.
+// - rejected: el cliente pidió ayuda o reembolso.
+// - refunded: la cocina reembolsó el artículo (Stripe o a mano).
+// - prepared: sin respuesta a los 10 minutos, la cocina decidió
+//   preparar con la primera alternativa ofrecida.
+// resolution guarda el texto corto de cómo terminó («aceptado»,
+// «reembolso», «preparar-primera», «manual»…) para el historial.
+export interface LineSwap {
+  state: "offered" | "accepted" | "rejected" | "refunded" | "prepared";
+  group: string;
+  index: number;
+  fromOption: string;
+  offeredOptions: string[];
+  chosenOption?: string;
+  offeredAt: number;
+  reminderSent?: boolean;
+  // La cocina eligió «seguir esperando» tras el aviso de los 10
+  // minutos: no volver a mostrar el aviso hasta este instante.
+  snoozedUntil?: number;
+  resolution?: string;
+  refundCents?: number;
+  refundId?: string;
+  decidedAt?: number;
+}
+
+// Las opciones elegidas de una línea, mapeadas a su grupo, con la
+// misma lógica con la que priceLine las valida: la presentación
+// primero (grupo __variant__), luego las opciones posicionales
+// según el tipo de platillo.
+export function selectionsForLine(
+  entry: MenuEntry,
+  input: LineInput,
+): LineSelection[] {
+  const selections: LineSelection[] = [
+    { index: -1, group: VARIANT_OPTION_GROUP, option: input.variant },
+  ];
+  if (isMeatVariantKind(entry.kind)) return selections;
+  if (entry.kind === "tacos") {
+    // Los rellenos de los tacos comparten el único grupo «Relleno».
+    const group = Object.keys(entry.choices)[0] ?? "Relleno";
+    input.options.forEach((option, index) => {
+      selections.push({ index, group, option });
+    });
+    return selections;
+  }
+  if (entry.kind === "antojito" || entry.kind === "specialty") {
+    const groups = Object.keys(entry.choices);
+    input.options.forEach((option, index) => {
+      const group = groups[index];
+      if (group) selections.push({ index, group, option });
+    });
+    return selections;
+  }
+  if (entry.kind === "pozole" || entry.kind === "flautas") return selections;
+  const groupsMap = choiceGroups(entry, input.variant);
+  const groupNames = Object.keys(groupsMap);
+  input.options.forEach((option, index) => {
+    const rawGroup = groupNames[index] ?? "";
+    const group = /^Taco \d+$/.test(rawGroup) ? "Relleno" : rawGroup;
+    if (group) selections.push({ index, group, option });
+  });
+  return selections;
+}
+
+// Cuánto suma UNA opción al precio de la línea, en centavos. Solo
+// dos cosas tienen precio propio: la presentación (cada variante
+// trae su precio) y la opción pagada del grupo «Huevo» (+EXTRA). Las
+// demás opciones de grupo son gratis: por eso un cambio entre
+// opciones del mismo grupo casi siempre es de igual precio, y la
+// regla «mismo precio» de la cocina se comprueba con esta función.
+export function optionPriceDelta(
+  entry: MenuEntry,
+  group: string,
+  option: string,
+): number {
+  if (group === VARIANT_OPTION_GROUP) return entry.variants[option] ?? 0;
+  if (group === "Huevo") {
+    const options = entry.choices["Huevo"] ?? [];
+    return option === (options[1] ?? "") ? EXTRA_CENTS : 0;
+  }
+  return 0;
 }
 
 export const MEATS = ["Pastor", "Steak", "Chorizo", "Campechano", "Pollo", "Vegetariano"];

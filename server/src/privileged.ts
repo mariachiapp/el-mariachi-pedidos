@@ -248,11 +248,15 @@ export const privileged = definePrivilegedContracts({
     response: z.object({ expired: z.boolean() }),
     timeoutMs: 30000,
   },
-  // Reembolso COMPLETO de un cargo por su PaymentIntent (sin monto
-  // = se devuelve todo lo cobrado). Lo usa la cancelación de
-  // pedidos pagados dentro de la ventana de 5 minutos.
+  // Reembolso de un cargo por su PaymentIntent: sin monto = se
+  // devuelve todo lo cobrado (la cancelación de pedidos); con
+  // amountCents = reembolso parcial de ese importe (el reembolso de
+  // un artículo no disponible que ofrece la cocina).
   stripeRefundPayment: {
-    request: z.object({ paymentIntentId: z.string().min(1).max(120) }),
+    request: z.object({
+      paymentIntentId: z.string().min(1).max(120),
+      amountCents: z.number().int().positive().optional(),
+    }),
     response: z.object({
       refundId: z.string(),
       status: z.string(),
@@ -460,6 +464,9 @@ export const privileged = definePrivilegedContracts({
             tvq: z.number().int(),
             tip: z.number().int(),
             total: z.number().int(),
+            // Reembolsos parciales por artículo no disponible del
+            // pedido (centavos devueltos tras la venta).
+            itemRefunds: z.number().int().nonnegative().default(0),
           }),
         ),
       }),
@@ -677,6 +684,7 @@ const PDF_TEXT: Record<
     tvq: "TVQ (9.975%)",
     taxTotal: "Total de impuestos (TPS + TVQ)",
     tips: "Propinas (sin impuestos)",
+    itemRefunds: "Reembolso por artículo no disponible (devuelto)",
     periodTotal: "TOTAL DEL PERIODO",
     paidOnline: "Pagados en línea con tarjeta ({n} pedidos)",
     payAtPickup: "Por cobrar al recoger ({n} pedidos)",
@@ -733,6 +741,7 @@ const PDF_TEXT: Record<
     tvq: "TVQ (9,975 %)",
     taxTotal: "Total des taxes (TPS + TVQ)",
     tips: "Pourboires (sans taxes)",
+    itemRefunds: "Remboursement pour article non disponible (retourné)",
     periodTotal: "TOTAL DE LA PÉRIODE",
     paidOnline: "Payées en ligne par carte ({n} commandes)",
     payAtPickup: "À percevoir à la récupération ({n} commandes)",
@@ -789,6 +798,7 @@ const PDF_TEXT: Record<
     tvq: "QST (9.975%)",
     taxTotal: "Total taxes (GST + QST)",
     tips: "Tips (untaxed)",
+    itemRefunds: "Refund for unavailable item (returned)",
     periodTotal: "PERIOD TOTAL",
     paidOnline: "Paid online by card ({n} orders)",
     payAtPickup: "To collect at pickup ({n} orders)",
@@ -1365,20 +1375,27 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     return { expired: session.status === "expired" };
   },
 
-  // Reembolso completo de un cargo: sin monto, Stripe devuelve el
-  // total cobrado en ese PaymentIntent. Si el cargo ya se reembolsó
-  // o no existe, Stripe responde con error y el handler lo propaga:
-  // quien llama decide (la cancelación NO se completa sin reembolso).
+  // Reembolso de un cargo: sin monto, Stripe devuelve el total
+  // cobrado en ese PaymentIntent; con amountCents devuelve solo ese
+  // importe parcial. Si el cargo ya se reembolsó o no existe, Stripe
+  // responde con error y el handler lo propaga: quien llama decide
+  // (la cancelación NO se completa sin reembolso).
   async stripeRefundPayment(args) {
     const account = await resolveAccount();
     if (!account) {
       throw new Error("La cuenta de Stripe no está conectada.");
     }
+    const parameters: Record<string, unknown> = {
+      payment_intent: args.paymentIntentId,
+    };
+    if (args.amountCents && args.amountCents > 0) {
+      parameters.amount = Math.round(args.amountCents);
+    }
     const refund = await callStripeTool("stripe_api_write", {
       stripe_api_operation_id: "PostRefunds",
       stripe_context: account.context,
       livemode: account.livemode,
-      parameters: { payment_intent: args.paymentIntentId },
+      parameters,
     });
     if (typeof refund.id !== "string") {
       throw new Error("Stripe no devolvió el reembolso.");
@@ -1791,6 +1808,16 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     summaryRow(pt("tvq"), formatPdfMoney(totals.tvq));
     summaryRow(pt("taxTotal"), formatPdfMoney(totals.tps + totals.tvq));
     summaryRow(pt("tips"), formatPdfMoney(totals.tips));
+    // Reembolsos parciales por artículo no disponible: dinero que se
+    // devolvió DESPUÉS de la venta (no cambia el total cobrado; se
+    // anota para que el contador lo vea junto a los impuestos).
+    const itemRefundsTotal = report.orders.reduce(
+      (sum, order) => sum + (order.itemRefunds ?? 0),
+      0,
+    );
+    if (itemRefundsTotal > 0) {
+      summaryRow(pt("itemRefunds"), formatPdfMoney(-itemRefundsTotal));
+    }
     ensure(19);
     drawRule(y + 11);
     drawText(pt("periodTotal"), MARGIN, 10.5, bold, INK);
