@@ -249,11 +249,47 @@ async function serveStatic(pathname: string): Promise<Response | null> {
   const file = Bun.file(join(DIST_DIR, fileName));
   if (!(await file.exists())) return null;
   const ext = extname(fileName).toLowerCase();
+  // Caché según el archivo: los /assets/ llevan la huella en el
+  // nombre (un despliegue nuevo = nombre nuevo), así que el
+  // navegador puede guardarlos un año y no volver a pedirlos: la
+  // segunda visita abre casi sin descargar código. El HTML se
+  // revalida siempre, para que cada despliegue llegue al cliente en
+  // su siguiente visita; el resto de la raíz (iconos, manifiesto)
+  // se guarda un día.
+  const cacheControl = fileName.startsWith("assets/")
+    ? "public, max-age=31536000, immutable"
+    : fileName === "index.html"
+      ? "no-cache"
+      : "public, max-age=86400";
   return new Response(file, {
     headers: {
       "content-type": CONTENT_TYPES[ext] ?? "application/octet-stream",
+      "cache-control": cacheControl,
     },
   });
+}
+
+// Compresión gzip al vuelo para los archivos de texto (JS, CSS,
+// HTML, JSON, SVG): el paquete inicial baja a una fracción de su
+// tamaño en conexiones móviles lentas. Las imágenes ya van
+// comprimidas y no se tocan.
+const COMPRESSIBLE_TYPE =
+  /^(text\/|application\/(json|javascript|manifest\+json)|image\/svg\+xml)/;
+
+function withCompression(request: Request, response: Response): Response {
+  if (request.method === "HEAD") return response;
+  const type = response.headers.get("content-type") ?? "";
+  if (!COMPRESSIBLE_TYPE.test(type)) return response;
+  const accept = request.headers.get("accept-encoding") ?? "";
+  if (!/\bgzip\b/.test(accept) || !response.body) return response;
+  const headers = new Headers(response.headers);
+  headers.set("content-encoding", "gzip");
+  headers.set("vary", "Accept-Encoding");
+  headers.delete("content-length");
+  return new Response(
+    response.body.pipeThrough(new CompressionStream("gzip")),
+    { status: response.status, headers },
+  );
 }
 
 async function handleFiles(pathname: string): Promise<Response> {
@@ -295,14 +331,14 @@ const server = Bun.serve({
     if (request.method === "GET" || request.method === "HEAD") {
       if (url.pathname === "/favicon.ico") {
         const icon = await serveStatic("/icon.webp");
-        if (icon) return icon;
+        if (icon) return withCompression(request, icon);
       }
       const file = await serveStatic(url.pathname);
-      if (file) return file;
+      if (file) return withCompression(request, file);
       // SPA: cualquier otra ruta sirve la app (los retornos de Stripe
       // llegan como /?pago=completado, ?billetera=guardada, etc.).
       const index = await serveStatic("/");
-      if (index) return index;
+      if (index) return withCompression(request, index);
     }
     return new Response("not found", { status: 404 });
   },

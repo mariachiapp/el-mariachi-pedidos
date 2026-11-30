@@ -21,6 +21,10 @@ const result = await Bun.build({
   entrypoints: ["./client/index.html"],
   outdir: OUTDIR,
   minify: true,
+  // División en trozos: los import() dinámicos (mapa, vistas del
+  // personal) salen en archivos aparte que el navegador pide solo
+  // cuando se necesitan; el resto compartido va en trozos comunes.
+  splitting: true,
   define: { "process.env.NODE_ENV": JSON.stringify("production") },
   naming: {
     asset: "assets/[name]-[hash].[ext]",
