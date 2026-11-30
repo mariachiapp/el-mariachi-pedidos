@@ -110,6 +110,10 @@ const orderSchema = z.object({
   // sobre el subtotal con el descuento restado.
   discount: z.number(),
   couponCode: z.string().nullable(),
+  // Origen del descuento cuando no vino de un cupón: "welcome" = el
+  // 30% de bienvenida del primer pedido de un cliente registrado.
+  // Null con cupón o sin descuento: el recibo lo distingue del cupón.
+  discountSource: z.string().nullable(),
   tps: z.number(),
   tvq: z.number(),
   tip: z.number(),
@@ -219,6 +223,7 @@ function toOrder(
     subtotal: row.subtotal,
     discount: row.discount ?? 0,
     couponCode: row.couponCode ?? null,
+    discountSource: row.discountSource ?? null,
     tps: row.tps,
     tvq: row.tvq,
     tip: row.tip,
@@ -836,6 +841,9 @@ const salesReportSchema = z.object({
       cancelled: z.boolean(),
       subtotal: z.number(),
       discount: z.number(),
+      // "welcome" si el descuento fue el de bienvenida del primer
+      // pedido (para distinguirlo de los cupones en el Portal).
+      discountSource: z.string().nullable(),
       deliveryFee: z.number(),
       tps: z.number(),
       tvq: z.number(),
@@ -956,6 +964,7 @@ async function buildSalesReport(
       cancelled: row.cancelledAt != null,
       subtotal: row.subtotal,
       discount: row.discount ?? 0,
+      discountSource: row.discountSource ?? null,
       deliveryFee: row.deliveryFee,
       tps: row.tps,
       tvq: row.tvq,
@@ -3153,6 +3162,146 @@ async function resolveCouponDiscount(
   return { discount, couponCode: promo.code, promoCodeId: null };
 }
 
+// ---------- Descuento de bienvenida (primer pedido) ----------
+//
+// Regla del dueño: un cliente RECIÉN registrado tiene 30% de
+// descuento en su PRIMER pedido, automático y sin código. «Primer
+// pedido» se lee de los pedidos de la cuenta: sigue disponible
+// mientras la cuenta no tenga ningún pedido NO cancelado y SIN
+// cupón a su nombre (orders.customer_id = su cuenta,
+// cancelled_at IS NULL, coupon_code IS NULL). Así, sin banderas
+// que consumir:
+//  - si el primer pedido se cancela, el descuento vuelve a estar
+//    disponible en el siguiente intento (el cancelado no cuenta);
+//  - si el primer pedido lo ganó un cupón mayor, la bienvenida NO
+//    se consume: ese pedido trae coupon_code y no cuenta, y un
+//    pedido posterior aún recibe el 30%.
+// Los invitados no tienen cuenta y no reciben nada.
+//
+// Si el pedido también trae un cupón o un código impreso, aplica
+// SOLO el descuento mayor: si gana el cupón/código, se aplica y un
+// código impreso se reclama como siempre; si gana la bienvenida,
+// el código escrito NO se aplica y un código impreso NO se
+// reclama (queda sin usar).
+const WELCOME_DISCOUNT_PERCENT = 30;
+const DISCOUNT_SOURCE_WELCOME = "welcome";
+
+// Una fila de customers es CUENTA (no solo el perfil de un
+// dispositivo) cuando está verificada por correo o tiene
+// contraseña: la misma definición que usa la entrada por correo.
+function isAccountRow(row: CustomerRow): boolean {
+  return row.emailVerified === 1 || row.passwordHash != null;
+}
+
+// La cuenta dueña de la clave de perfil con la que se está
+// pidiendo; null para invitados (su fila es solo el perfil del
+// dispositivo) y cuando el pedido no trae clave de perfil.
+async function findOrderAccount(
+  ctx: Ctx,
+  profileKey: string | undefined,
+): Promise<CustomerRow | null> {
+  if (!profileKey) return null;
+  const row = await findCustomerByKey(ctx, profileKey);
+  return row && isAccountRow(row) ? row : null;
+}
+
+// ¿La cuenta sigue en su primer pedido? Cuenta los pedidos a su
+// nombre que SÍ consumen la bienvenida: los NO cancelados y SIN
+// cupón (un primer pedido ganado por un cupón mayor no la
+// consume, y uno cancelado tampoco). Con cero, el descuento de
+// bienvenida aplica. Los pedidos se ligan a la cuenta al crearse
+// (customerId), así que un primer pedido pagado al recoger
+// también cuenta.
+async function welcomeDiscountEligible(
+  ctx: Ctx,
+  customerId: number,
+): Promise<boolean> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select({ id: schema.orders.id })
+    .from(schema.orders)
+    .where(
+      and(
+        eq(schema.orders.customerId, customerId),
+        isNull(schema.orders.cancelledAt),
+        isNull(schema.orders.couponCode),
+      ),
+    )
+    .limit(1);
+  return rows.length === 0;
+}
+
+// El descuento final de un pedido nuevo: el cupón/código de
+// siempre y, si quien pide tiene cuenta en su primer pedido, el
+// 30% de bienvenida; gana el mayor. Devuelve también la cuenta
+// resuelta (para ligar el pedido a su historial) y el origen del
+// descuento ganador («welcome» o null cuando ganó el cupón o no
+// hubo descuento).
+async function resolveOrderDiscount(
+  ctx: Ctx,
+  args: OrderRequest,
+  lines: PricedLine[],
+  menu: MenuEntry[],
+): Promise<{
+  discount: number;
+  couponCode: string | null;
+  promoCodeId: number | null;
+  discountSource: string | null;
+  accountId: number | null;
+}> {
+  const account = await findOrderAccount(ctx, args.profileKey);
+  let coupon: {
+    discount: number;
+    couponCode: string | null;
+    promoCodeId: number | null;
+  } = { discount: 0, couponCode: null, promoCodeId: null };
+  let couponError: unknown = null;
+  try {
+    coupon = await resolveCouponDiscount(ctx, args, lines, menu);
+  } catch (error) {
+    couponError = error;
+  }
+  let welcome = 0;
+  if (account && (await welcomeDiscountEligible(ctx, account.id))) {
+    const lineKeys = args.items.map(
+      (item) => menu[item.product]?.key ?? null,
+    );
+    welcome = promoDiscountCents(
+      {
+        kind: PROMO_KIND_PERCENT,
+        percent: WELCOME_DISCOUNT_PERCENT,
+        itemKey: null,
+        itemKeys: [],
+        buyQty: 0,
+        getQty: 0,
+      },
+      lines,
+      lineKeys,
+    );
+  }
+  if (welcome > coupon.discount) {
+    // Gana la bienvenida: el código escrito no se aplica y un
+    // código impreso NO se reclama (el pedido nace sin couponCode,
+    // así que claimUniquePromoCode no lo toca y queda sin usar).
+    return {
+      discount: welcome,
+      couponCode: null,
+      promoCodeId: null,
+      discountSource: DISCOUNT_SOURCE_WELCOME,
+      accountId: account?.id ?? null,
+    };
+  }
+  // Gana el cupón (o no hay descuento): si el cupón traía un
+  // problema (no existe, venció, no descuenta en este pedido) y no
+  // hay bienvenida que lo cubra, el error se mantiene como hoy.
+  if (couponError) throw couponError;
+  return {
+    ...coupon,
+    discountSource: null,
+    accountId: account?.id ?? null,
+  };
+}
+
 async function insertOrder(
   ctx: Ctx,
   args: OrderRequest,
@@ -3173,6 +3322,9 @@ async function insertOrder(
     // Código del cupón de Marketing aplicado (null sin cupón); el
     // monto del descuento viaja en priced.totals.discount.
     couponCode?: string | null;
+    // Origen del descuento cuando no vino de un cupón: «welcome»
+    // si lo ganó el 30% de bienvenida del primer pedido.
+    discountSource?: string | null;
   },
 ): Promise<OrderRow> {
   const db = ctx.db<typeof schema>();
@@ -3187,6 +3339,7 @@ async function insertOrder(
       subtotal: priced.totals.subtotal,
       discount: priced.totals.discount,
       couponCode: payment.couponCode ?? null,
+      discountSource: payment.discountSource ?? null,
       tps: priced.totals.tps,
       tvq: priced.totals.tvq,
       tip: priced.totals.tip,
@@ -4249,10 +4402,14 @@ const accountViewSchema = z.object({
   marketingConsent: z.boolean(),
   profileKey: z.string(),
   registeredAt: z.string(),
+  // ¿Sigue en su primer pedido? Si sí, la app le anuncia su 30%
+  // de descuento de bienvenida y el carrito lo refleja en el total
+  // (el servidor lo aplica al crear el pedido, sin código).
+  welcomeEligible: z.boolean(),
 });
 type AccountView = z.infer<typeof accountViewSchema>;
 
-function toAccountView(row: CustomerRow): AccountView {
+function toAccountView(row: CustomerRow, welcomeEligible = false): AccountView {
   return {
     name: row.name,
     email: row.email ?? "",
@@ -4261,7 +4418,17 @@ function toAccountView(row: CustomerRow): AccountView {
     marketingConsent: row.marketingConsent === 1,
     profileKey: row.profileKey,
     registeredAt: row.createdAt.toISOString(),
+    welcomeEligible,
   };
+}
+
+// La vista de la cuenta con su elegibilidad de bienvenida leída de
+// sus pedidos (la misma regla que aplica el descuento al pedir).
+async function accountViewFor(
+  ctx: Ctx,
+  row: CustomerRow,
+): Promise<AccountView> {
+  return toAccountView(row, await welcomeDiscountEligible(ctx, row.id));
 }
 
 const staffUserViewSchema = z.object({
@@ -5940,7 +6107,7 @@ export const Actions = {
       if (existingRow) return { order: toOrder(existingRow) };
       const menu = await loadMenuEntries(ctx, args.branch);
       const lines = priceOrderLines(args, menu);
-      const coupon = await resolveCouponDiscount(ctx, args, lines, menu);
+      const coupon = await resolveOrderDiscount(ctx, args, lines, menu);
       const priced = priceOrderItems(
         args,
         menu,
@@ -5950,6 +6117,10 @@ export const Actions = {
       const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
         paymentStatus: "pendiente",
         couponCode: coupon.couponCode,
+        discountSource: coupon.discountSource,
+        // Con cuenta, el pedido queda ligado a su historial (y
+        // cuenta para su primer pedido); de invitado, como siempre.
+        customerId: coupon.accountId,
       });
       // Si el pedido trajo un código impreso de un solo uso, queda
       // reclamado desde su creación: este pedido ya está confirmado
@@ -6269,7 +6440,7 @@ export const Actions = {
       }
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
-      const coupon = await resolveCouponDiscount(ctx, args, pricedLines, menu);
+      const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
       const priced = priceOrderItems(
         args,
         menu,
@@ -6345,11 +6516,17 @@ export const Actions = {
           // pago sume lo mismo que la app (si Stripe no lo acepta,
           // reparte el descuento entre las líneas).
           discountCents: priced.totals.discount,
-          discountLabel: coupon.couponCode
-            ? translate(args.lang, "Cupón {code}", {
-                code: coupon.couponCode,
-              })
-            : translate(args.lang, "Descuento"),
+          discountLabel:
+            coupon.discountSource === DISCOUNT_SOURCE_WELCOME
+              ? translate(
+                  args.lang,
+                  "Descuento de bienvenida · Primer pedido −30%",
+                )
+              : coupon.couponCode
+                ? translate(args.lang, "Cupón {code}", {
+                    code: coupon.couponCode,
+                  })
+                : translate(args.lang, "Descuento"),
           lang: args.lang,
           successUrl: appUrl() + "/?pago=completado",
           cancelUrl: appUrl() + "/?pago=cancelado",
@@ -6362,6 +6539,7 @@ export const Actions = {
         stripeLivemode: session.livemode ? 1 : 0,
         customerId: walletCustomer?.id ?? null,
         couponCode: coupon.couponCode,
+        discountSource: coupon.discountSource,
       });
       return { order: toOrder(row), checkoutUrl: session.url, livemode: session.livemode };
     },
@@ -6707,7 +6885,7 @@ export const Actions = {
       }
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
-      const coupon = await resolveCouponDiscount(ctx, args, pricedLines, menu);
+      const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
       const priced = priceOrderItems(
         args,
         menu,
@@ -6761,6 +6939,7 @@ export const Actions = {
           stripeLivemode: charge.livemode ? 1 : 0,
           customerId: withCustomer.id,
           couponCode: coupon.couponCode,
+          discountSource: coupon.discountSource,
         },
       );
       if (paid) {
@@ -9089,7 +9268,7 @@ export const Actions = {
       return {
         ok: true,
         token,
-        account: toAccountView({ ...account, emailVerified: 1 }),
+        account: await accountViewFor(ctx, { ...account, emailVerified: 1 }),
       };
     },
   }),
@@ -9187,7 +9366,7 @@ export const Actions = {
         ok: true,
         needsVerification: false,
         token,
-        account: toAccountView(account),
+        account: await accountViewFor(ctx, account),
       };
     },
   }),
@@ -9203,7 +9382,7 @@ export const Actions = {
       args,
     ): Promise<{ account: AccountView | null }> {
       const account = await findCustomerBySession(ctx, args.token);
-      return { account: account ? toAccountView(account) : null };
+      return { account: account ? await accountViewFor(ctx, account) : null };
     },
   }),
 
@@ -9266,7 +9445,7 @@ export const Actions = {
         .where(eq(schema.customers.id, account.id));
       ctx.invalidateQueries();
       return {
-        account: toAccountView({
+        account: await accountViewFor(ctx, {
           ...account,
           name: args.name,
           phone: digits,
@@ -9413,7 +9592,7 @@ export const Actions = {
       return {
         ok: true,
         token,
-        account: toAccountView({ ...account, emailVerified: 1 }),
+        account: await accountViewFor(ctx, { ...account, emailVerified: 1 }),
       };
     },
   }),
@@ -9656,7 +9835,7 @@ export const Actions = {
       return {
         ok: true,
         token,
-        account: toAccountView(fresh),
+        account: await accountViewFor(ctx, fresh),
         isNewAccount,
       };
     },

@@ -1427,6 +1427,38 @@ export const STRINGS: Record<string, Pair> = {
   },
   "Subtotal": { fr: "Sous-total", en: "Subtotal" },
   "Descuento": { fr: "Réduction", en: "Discount" },
+  "Descuentos (cupones y bienvenida)": {
+    fr: "Remises (coupons et bienvenue)",
+    en: "Discounts (coupons and welcome)",
+  },
+  " · Descuento de bienvenida −{amount}": {
+    fr: " · Remise de bienvenue −{amount}",
+    en: " · Welcome discount −{amount}",
+  },
+  "Descuento de bienvenida · Primer pedido −30%": {
+    fr: "Remise de bienvenue · Première commande −30%",
+    en: "Welcome discount · First order −30%",
+  },
+  "Revisando tu sesión…": {
+    fr: "Vérification de ta session…",
+    en: "Checking your session…",
+  },
+  "No se pudo revisar tu sesión. Revisa tu conexión e inténtalo de nuevo.": {
+    fr: "Impossible de vérifier ta session. Vérifie ta connexion et réessaie.",
+    en: "We couldn't check your session. Check your connection and try again.",
+  },
+  "Tu primer pedido tiene 30% de descuento": {
+    fr: "Ta première commande a 30 % de rabais",
+    en: "Your first order is 30% off",
+  },
+  "Como acabas de registrarte, tu primer pedido lleva 30% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.": {
+    fr: "Tu viens de t'inscrire : ta première commande a 30 % de rabais sur le sous-total, automatique et sans code — il s'applique tout seul quand tu commandes.",
+    en: "You just signed up, so your first order gets 30% off the subtotal, automatically and with no code: it applies on its own when you order.",
+  },
+  "Tu descuento de bienvenida del 30% ya va aplicado en este primer pedido.": {
+    fr: "Ton rabais de bienvenue de 30 % est déjà appliqué à cette première commande.",
+    en: "Your 30% welcome discount is already applied to this first order.",
+  },
   "Envío": { fr: "Livraison", en: "Delivery" },
   "Propina ({percent}%)": {
     fr: "Pourboire ({percent} %)",
