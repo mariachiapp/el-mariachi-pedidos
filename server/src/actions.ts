@@ -115,6 +115,7 @@ const lineSwapSchema = z.object({
   snoozedUntil: z.number().nullable(),
   resolution: z.string().nullable(),
   refundCents: z.number().nullable(),
+  removedCents: z.number().nullable(),
 });
 
 const orderLineSchema = z.object({
@@ -156,6 +157,14 @@ const orderSchema = z.object({
   tvq: z.number(),
   tip: z.number(),
   total: z.number(),
+  // Retiros del cobro en tienda por artículos no disponibles en
+  // pedidos SIN pago en línea (suma de los removedCents de las
+  // líneas reembolsadas a mano) y lo que el cliente todavía debe
+  // pagar en persona: 0 si el pedido ya se pagó en línea (ahí los
+  // reembolsos de artículos vuelven por Stripe, no por aquí); si
+  // no, el total menos los retiros.
+  itemRemovals: z.number(),
+  amountDue: z.number(),
   stage: z.number(),
   acceptedAt: z.string().nullable(),
   readyAt: z.string().nullable(),
@@ -272,6 +281,23 @@ function orderItemRefundsCents(row: OrderRow): number {
     (sum, line) =>
       line.swap?.state === "refunded"
         ? sum + (line.swap.refundCents ?? 0)
+        : sum,
+    0,
+  );
+}
+
+// Total retirado del cobro en tienda por artículos no disponibles
+// en un pedido SIN pago en línea (centavos): la suma de los
+// removedCents guardados en las líneas reembolsadas a mano. Es el
+// espejo de orderItemRefundsCents para el camino manual: ahí el
+// dinero no vuelve por Stripe, simplemente se deja de cobrar, y
+// la comanda y el resumen del cliente muestran el por cobrar ya
+// corregido (total − retiros).
+function orderItemRemovalsCents(row: OrderRow): number {
+  return parseOrderLines(row).reduce(
+    (sum, line) =>
+      line.swap?.state === "refunded"
+        ? sum + (line.swap.removedCents ?? 0)
         : sum,
     0,
   );
@@ -414,7 +440,9 @@ function itemRefundCents(row: OrderRow, line: PricedLine): number {
   const alreadyRefunded = parseOrderLines(row).reduce(
     (sum, other) =>
       other.swap?.state === "refunded"
-        ? sum + (other.swap.refundCents ?? 0)
+        ? sum +
+          (other.swap.refundCents ?? 0) +
+          (other.swap.removedCents ?? 0)
         : sum,
     0,
   );
@@ -475,7 +503,10 @@ const itemRefundsInFlight = new Set<string>();
 // devuelve su monto sin tocar Stripe. El estado se marca ANTES de
 // llamar a Stripe y se revierte si Stripe falla, para que un toque
 // repetido nunca duplique el reembolso. Sin pago en línea (pagar al
-// recoger) no hay Stripe: se marca reembolsado a mano con monto 0.
+// recoger o al recibir) no hay Stripe: refundCents queda en 0 y el
+// monto calculado (línea + su parte de impuestos) se guarda como
+// removedCents, que se descuenta de lo que el cliente todavía debe
+// pagar en tienda (ver amountDue en toOrder).
 async function executeItemRefund(
   ctx: Ctx,
   row: OrderRow,
@@ -506,6 +537,7 @@ async function executeItemRefund(
       state: "refunded",
       resolution: paidOnline ? "reembolso" : "manual",
       refundCents: paidOnline ? refundCents : 0,
+      removedCents: paidOnline ? 0 : refundCents,
       decidedAt: Date.now(),
     };
     await saveOrderLines(ctx, row.id, lines);
@@ -583,6 +615,10 @@ function toOrder(
   } catch {
     lines = [];
   }
+  // Retiros del cobro en tienda (artículos no disponibles en un
+  // pedido sin pago en línea): el por cobrar del cliente baja en
+  // esta misma cantidad, calculada aquí en el servidor.
+  const itemRemovals = orderItemRemovalsCents(row);
   return {
     id: row.id,
     branch: row.branch,
@@ -609,6 +645,7 @@ function toOrder(
             snoozedUntil: line.swap.snoozedUntil ?? null,
             resolution: line.swap.resolution ?? null,
             refundCents: line.swap.refundCents ?? null,
+            removedCents: line.swap.removedCents ?? null,
           }
         : null,
     })),
@@ -620,6 +657,11 @@ function toOrder(
     tvq: row.tvq,
     tip: row.tip,
     total: row.total,
+    itemRemovals,
+    amountDue:
+      row.paymentStatus === "pagado"
+        ? 0
+        : Math.max(0, row.total - itemRemovals),
     stage: row.stage,
     acceptedAt: row.acceptedAt ? row.acceptedAt.toISOString() : null,
     readyAt: row.readyAt ? row.readyAt.toISOString() : null,
@@ -9146,7 +9188,7 @@ export const Actions = {
 
   offerItemSwap: defineAction({
     description:
-      "La cocina ofrece al cliente un cambio de opción en UNA línea de un pedido YA PAGADO: elige las alternativas del mismo grupo, disponibles en la sucursal y del mismo precio que la opción que se acabó (el servidor las valida una por una). Puede marcar la opción agotada en el mismo toque (soldOutMode). Al cliente le llega UN SMS con su enlace de seguimiento, donde responde con un toque; la línea queda «esperando respuesta» y el resto del pedido sigue su curso.",
+      "La cocina ofrece al cliente un cambio de opción en UNA línea de un pedido ACTIVO (pagado en línea o por pagar al recoger/entregar: la mayoría de recogidas se pagan en tienda y también necesitan el cambio): elige las alternativas del mismo grupo, disponibles en la sucursal y del mismo precio que la opción que se acabó (el servidor las valida una por una). Puede marcar la opción agotada en el mismo toque (soldOutMode). Al cliente le llega UN SMS con su enlace de seguimiento, donde responde con un toque; la línea queda «esperando respuesta» y el resto del pedido sigue su curso.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       orderId: z.number().int().positive(),
@@ -9169,9 +9211,16 @@ export const Actions = {
       if (row.cancelledAt) {
         throw new Error("Ese pedido está cancelado.");
       }
-      if (row.paymentStatus !== "pagado") {
+      // El cambio se ofrece en cualquier pedido activo, se haya
+      // pagado en línea o se pague al recoger/entregar; lo que no
+      // admite cambios es un pedido ya terminado.
+      const isFinal =
+        row.stage >= DELIVERY_FINAL_STAGE ||
+        row.deliveredAt != null ||
+        row.pickedUpAt != null;
+      if (isFinal) {
         throw new Error(
-          "El cambio se ofrece solo en pedidos ya pagados en línea.",
+          "Ese pedido ya terminó: no se puede ofrecer un cambio.",
         );
       }
       const lines = parseOrderLines(row);
