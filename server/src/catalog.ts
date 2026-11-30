@@ -129,8 +129,9 @@ export interface PricedLine {
   // priceOrderLines en actions.ts, no priceLine): la clave del
   // platillo, la entrada original del cliente y las opciones
   // elegidas ya mapeadas a su grupo. Con eso la cocina puede
-  // ofrecer un cambio de opción sobre un pedido ya pagado y el
-  // servidor puede re-cotizar la línea con la opción nueva.
+  // ofrecer un cambio de opción sobre un pedido activo (pagado en
+  // línea o por pagar en tienda) y el servidor puede re-cotizar la
+  // línea con la opción nueva.
   itemKey?: string;
   input?: LineInput;
   selections?: LineSelection[];
@@ -176,6 +177,11 @@ export interface LineSwap {
   snoozedUntil?: number;
   resolution?: string;
   refundCents?: number;
+  // Sin pago en línea no hay nada que devolver por Stripe: el
+  // artículo se retira del cobro en tienda y este es el monto
+  // (línea + su parte proporcional de impuestos) que se descuenta
+  // de lo que el cliente todavía debe pagar al recoger o recibir.
+  removedCents?: number;
   refundId?: string;
   decidedAt?: number;
 }
