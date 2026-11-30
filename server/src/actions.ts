@@ -66,7 +66,6 @@ hhmmToMinutes,
 isMeatVariantKind,
 menuKey,
 optionGroupsFor,
-optionPriceDelta,
 orderTotals,
 priceLine,
 promoDiscountCents,
@@ -75,6 +74,7 @@ tipCentsFor,
 validatePickupTimeFor,
 type DayHours,
 type LineInput,
+type LineSwap,
 type MenuEntry,
 type PricedLine,
 type UnavailableOption,
@@ -116,6 +116,13 @@ const lineSwapSchema = z.object({
   resolution: z.string().nullable(),
   refundCents: z.number().nullable(),
   removedCents: z.number().nullable(),
+  // Liquidación por diferencia de precio de un cambio aceptado:
+  // devuelta por Stripe (pagado, alternativa más barata),
+  // descontada de lo por cobrar (sin pagar, más barata) o absorbida
+  // por la casa (alternativa más cara). Null si no hubo diferencia.
+  diffRefundCents: z.number().nullable(),
+  diffRemovedCents: z.number().nullable(),
+  diffAbsorbedCents: z.number().nullable(),
 });
 
 const orderLineSchema = z.object({
@@ -286,19 +293,84 @@ function orderItemRefundsCents(row: OrderRow): number {
   );
 }
 
+// El dinero que UNA línea ya movió por sus cambios de artículo, en
+// tres bolsas: devuelto por Stripe (refunded), dejado de cobrar en
+// tienda (removed) y absorbido por la casa (absorbed). Incluye lo
+// plegado de cambios anteriores de la misma línea (settled*) más lo
+// del cambio vigente: reembolsos de artículo de las líneas
+// «refunded» y liquidaciones por diferencia de las aceptadas o
+// preparadas. Es la base de los topes (nunca devolver más de lo
+// cobrado) y de las cifras del reporte de ventas.
+function lineSwapMoney(line: PricedLine): {
+  refunded: number;
+  removed: number;
+  absorbed: number;
+} {
+  const swap = line.swap;
+  if (!swap) return { refunded: 0, removed: 0, absorbed: 0 };
+  let refunded = swap.settledRefundCents ?? 0;
+  let removed = swap.settledRemovedCents ?? 0;
+  let absorbed = swap.settledAbsorbedCents ?? 0;
+  if (swap.state === "refunded") {
+    refunded += swap.refundCents ?? 0;
+    removed += swap.removedCents ?? 0;
+  } else if (swap.state === "accepted" || swap.state === "prepared") {
+    refunded += swap.diffRefundCents ?? 0;
+    removed += swap.diffRemovedCents ?? 0;
+    absorbed += swap.diffAbsorbedCents ?? 0;
+  }
+  return { refunded, removed, absorbed };
+}
+
+// Total que el pedido ya devolvió o dejó de cobrar por cambios de
+// artículo (reembolsos de artículo + diferencias): el tope de
+// cualquier devolución nueva es total − esto.
+function orderMoneyReturnedCents(row: OrderRow): number {
+  return parseOrderLines(row).reduce((sum, line) => {
+    const money = lineSwapMoney(line);
+    return sum + money.refunded + money.removed;
+  }, 0);
+}
+
+// Total devuelto por DIFERENCIAS de precio de cambios aceptados
+// (centavos): dinero que volvió al cliente por Stripe tras la venta
+// porque eligió una alternativa más barata. Lo muestra el reporte
+// de ventas aparte de los reembolsos por artículo.
+function orderSwapDiffRefundsCents(row: OrderRow): number {
+  return parseOrderLines(row).reduce(
+    (sum, line) =>
+      sum +
+      (line.swap?.settledRefundCents ?? 0) +
+      (line.swap?.state === "accepted" || line.swap?.state === "prepared"
+        ? (line.swap?.diffRefundCents ?? 0)
+        : 0),
+    0,
+  );
+}
+
+// Total de diferencias ABSORBIDAS por la casa (centavos): el cliente
+// eligió una alternativa más cara y no pagó ni un centavo más; la
+// casa asume la diferencia (con su parte de impuestos). Solo es
+// registro para el reporte de ventas.
+function orderSwapAbsorbedCents(row: OrderRow): number {
+  return parseOrderLines(row).reduce(
+    (sum, line) => sum + lineSwapMoney(line).absorbed,
+    0,
+  );
+}
+
 // Total retirado del cobro en tienda por artículos no disponibles
-// en un pedido SIN pago en línea (centavos): la suma de los
-// removedCents guardados en las líneas reembolsadas a mano. Es el
+// en un pedido SIN pago en línea (centavos): los removedCents de las
+// líneas reembolsadas a mano MÁS las diferencias descontadas al
+// aceptar una alternativa más barata sin pagar (diffRemovedCents,
+// con lo plegado de cambios anteriores de la misma línea). Es el
 // espejo de orderItemRefundsCents para el camino manual: ahí el
 // dinero no vuelve por Stripe, simplemente se deja de cobrar, y
 // la comanda y el resumen del cliente muestran el por cobrar ya
 // corregido (total − retiros).
 function orderItemRemovalsCents(row: OrderRow): number {
   return parseOrderLines(row).reduce(
-    (sum, line) =>
-      line.swap?.state === "refunded"
-        ? sum + (line.swap.removedCents ?? 0)
-        : sum,
+    (sum, line) => sum + lineSwapMoney(line).removed,
     0,
   );
 }
@@ -307,12 +379,18 @@ function orderItemRemovalsCents(row: OrderRow): number {
 //
 // La cocina descubre a media preparación que una opción elegida se
 // acabó en su sucursal. En vez de sustituir en silencio, le ofrece
-// al cliente un cambio entre las alternativas del MISMO grupo y del
-// MISMO precio: el cliente responde desde el seguimiento de su
-// pedido (con cuenta o con su enlace privado) y la cocina se entera
-// con el timbre fuerte y un aviso push. Si el cliente no quiere
-// ninguna, la cocina puede reembolsar SOLO ese artículo (su línea y
-// su parte proporcional de impuestos) al método de pago original.
+// al cliente un cambio entre las alternativas del MISMO grupo
+// disponibles en la sucursal, de cualquier precio: el cliente
+// responde desde el seguimiento de su pedido (con cuenta o con su
+// enlace privado) y la cocina se entera con el timbre fuerte y un
+// aviso push. La diferencia de precio se liquida al aceptar: si la
+// alternativa es más barata, la diferencia (con su parte
+// proporcional de impuestos) vuelve al cliente — por Stripe si
+// pagó en línea, o se descuenta de lo por cobrar si paga en
+// tienda —; si es más cara, la casa la absorbe y el cliente nunca
+// paga más. Si el cliente no quiere ninguna, la cocina puede
+// reembolsar SOLO ese artículo (su línea y su parte proporcional
+// de impuestos) al método de pago original.
 //
 // Regla de tiempos aprobada (nada se decide solo): a los 5 minutos
 // sin respuesta sale UN SMS recordatorio; a los 10, la comanda le
@@ -366,28 +444,27 @@ function swapGroupOptions(entry: MenuEntry, group: string): string[] {
   return optionGroupsFor(entry)[group] ?? entry.choices[group] ?? [];
 }
 
-// Alternativas ofrecibles de un cambio: las demás opciones del MISMO
-// grupo, disponibles en la sucursal y con el MISMO precio que la
-// opción que se acabó (regla v1 aprobada: solo igual precio).
+// Alternativas ofrecibles de un cambio: las demás opciones del
+// MISMO grupo que sigan disponibles en la sucursal, de CUALQUIER
+// precio (regla aprobada: ya no solo igual precio — las carnes de
+// las quesabirrias cuestan distinto y eran inofrecibles). La
+// diferencia de precio se liquida cuando el cliente acepta.
 function swapAlternatives(
   entry: MenuEntry,
   group: string,
   fromOption: string,
 ): string[] {
-  const fromDelta = optionPriceDelta(entry, group, fromOption);
   return swapGroupOptions(entry, group).filter(
     (option) =>
-      option !== fromOption &&
-      !entryOptionUnavailable(entry, group, option) &&
-      optionPriceDelta(entry, group, option) === fromDelta,
+      option !== fromOption && !entryOptionUnavailable(entry, group, option),
   );
 }
 
 // Aplica la opción elegida a la línea: re-cotiza contra el platillo
 // (aunque el platillo mismo ya no se venda en la sucursal: el pedido
-// ya existe) y exige que el precio no cambie, porque el cambio
-// aprobado es siempre de igual precio. Devuelve la línea nueva con
-// su etiqueta y sus selecciones ya actualizadas.
+// ya existe). El precio PUEDE cambiar: la diferencia se liquida por
+// separado (settleSwapAcceptance). Devuelve la línea nueva con su
+// etiqueta y sus selecciones ya actualizadas.
 function applySwapChoiceToLine(
   entry: MenuEntry,
   line: PricedLine,
@@ -405,11 +482,6 @@ function applySwapChoiceToLine(
   if (swap.index === -1) input.variant = chosenOption;
   else input.options[swap.index] = chosenOption;
   const priced = priceLine(input, [entry]);
-  if (priced.cents !== line.cents) {
-    throw new Error(
-      "El precio de esa opción ya no es el mismo: ofrece el cambio de nuevo.",
-    );
-  }
   const restoredInput: LineInput = { ...input, product: line.input.product };
   return {
     ...line,
@@ -437,17 +509,36 @@ function itemRefundCents(row: OrderRow, line: PricedLine): number {
     taxableBase > 0
       ? Math.round(((row.tps + row.tvq) * effectiveLine) / taxableBase)
       : 0;
-  const alreadyRefunded = parseOrderLines(row).reduce(
-    (sum, other) =>
-      other.swap?.state === "refunded"
-        ? sum +
-          (other.swap.refundCents ?? 0) +
-          (other.swap.removedCents ?? 0)
-        : sum,
-    0,
-  );
-  const cap = Math.max(0, row.total - alreadyRefunded);
+  const cap = Math.max(0, row.total - orderMoneyReturnedCents(row));
   return Math.min(effectiveLine + taxShare, cap);
+}
+
+// La diferencia de precio de un cambio aceptado, CON SIGNO: la
+// línea vieja menos la nueva, cada una con el descuento del pedido
+// repartido, más la parte proporcional de impuestos de esa
+// diferencia (la misma fórmula proporcional de itemRefundCents).
+// Positivo = la alternativa salió más barata (ese monto vuelve al
+// cliente); negativo = salió más cara (la casa absorbe el valor
+// absoluto); 0 = mismo precio, no se mueve dinero.
+function swapDifferenceCents(
+  row: OrderRow,
+  oldLine: PricedLine,
+  newLine: PricedLine,
+): number {
+  if (row.subtotal <= 0) return 0;
+  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
+  const prorate = (lineTotal: number) =>
+    Math.round((lineTotal * (row.subtotal - discount)) / row.subtotal);
+  const diff =
+    prorate(oldLine.cents * oldLine.count) -
+    prorate(newLine.cents * newLine.count);
+  if (diff === 0) return 0;
+  const taxableBase = row.subtotal - discount + row.deliveryFee;
+  const taxShare =
+    taxableBase > 0
+      ? Math.round(((row.tps + row.tvq) * Math.abs(diff)) / taxableBase)
+      : 0;
+  return diff > 0 ? diff + taxShare : -(Math.abs(diff) + taxShare);
 }
 
 // SMS del cambio por el canal de siempre (Twilio de Avisos SMS), en
@@ -577,6 +668,115 @@ async function executeItemRefund(
   }
 }
 
+// Candado en memoria contra la doble respuesta simultánea del
+// cliente (o el reintento de la cocina a los 10 minutos) cuando la
+// liquidación de la diferencia pasa por Stripe: mismo patrón que
+// itemRefundsInFlight.
+const swapSettlementsInFlight = new Set<string>();
+
+// Aplica la alternativa elegida a una línea con cambio «ofrecido»
+// y liquida la diferencia de precio (la usan la respuesta del
+// cliente y la salida «preparar con la primera alternativa» de la
+// regla de los 10 minutos, con la misma liquidación):
+// - Alternativa más barata: la diferencia (con su parte
+//   proporcional de impuestos) vuelve al cliente — por Stripe si
+//   pagó en línea (diffRefundCents), o se descuenta de lo por
+//   cobrar si paga en tienda (diffRemovedCents) —, sin pasar nunca
+//   de lo que falta por devolver del total del pedido.
+// - Alternativa más cara: la casa absorbe la diferencia
+//   (diffAbsorbedCents, solo registro); el cliente nunca paga más.
+// - Mismo precio: no se mueve dinero.
+// Idempotencia con el patrón de executeItemRefund: el estado nuevo
+// se guarda ANTES de llamar a Stripe y se revierte si Stripe
+// falla; con el candado en memoria y el estado ya «aceptado» /
+// «preparado», una doble respuesta o un reintento jamás devuelven
+// la diferencia dos veces. Devuelve la línea ya actualizada.
+async function settleSwapAcceptance(
+  ctx: Ctx,
+  row: OrderRow,
+  lines: PricedLine[],
+  lineIndex: number,
+  entry: MenuEntry,
+  chosenOption: string,
+  resolution: "aceptado" | "preparar-primera",
+): Promise<PricedLine> {
+  const line = lines[lineIndex];
+  const swap = line?.swap;
+  if (!line || !swap || swap.state !== "offered") {
+    throw new Error("Ese cambio ya no está esperando respuesta.");
+  }
+  const flightKey = row.id + ":" + lineIndex;
+  if (swapSettlementsInFlight.has(flightKey)) {
+    throw new Error("Ese cambio ya se está procesando.");
+  }
+  swapSettlementsInFlight.add(flightKey);
+  try {
+    const updated = applySwapChoiceToLine(entry, line, chosenOption);
+    const signed = swapDifferenceCents(row, line, updated);
+    const paidOnline = row.paymentStatus === "pagado";
+    const newSwap: LineSwap = {
+      ...swap,
+      state: resolution === "aceptado" ? "accepted" : "prepared",
+      chosenOption,
+      resolution,
+      decidedAt: Date.now(),
+    };
+    let stripeAmount = 0;
+    if (signed > 0) {
+      const remaining = Math.max(0, row.total - orderMoneyReturnedCents(row));
+      const amount = Math.min(signed, remaining);
+      if (amount > 0) {
+        if (paidOnline) {
+          newSwap.diffRefundCents = amount;
+          stripeAmount = amount;
+        } else {
+          newSwap.diffRemovedCents = amount;
+        }
+      }
+    } else if (signed < 0) {
+      newSwap.diffAbsorbedCents = -signed;
+    }
+    updated.swap = newSwap;
+    lines[lineIndex] = updated;
+    await saveOrderLines(ctx, row.id, lines);
+    if (stripeAmount > 0) {
+      try {
+        let paymentIntentId = row.stripePaymentIntentId ?? null;
+        if (!paymentIntentId && row.stripeSessionId) {
+          const checkout = await ctx.executePrivileged(
+            privileged.stripeGetCheckout,
+            { sessionId: row.stripeSessionId },
+          );
+          paymentIntentId = checkout.paymentIntentId;
+        }
+        if (!paymentIntentId) {
+          throw new Error(
+            "No se encontró el cobro de este pedido en Stripe.",
+          );
+        }
+        const refund = await ctx.executePrivileged(
+          privileged.stripeRefundPayment,
+          { paymentIntentId, amountCents: stripeAmount },
+        );
+        updated.swap = { ...newSwap, diffRefundId: refund.refundId };
+        lines[lineIndex] = updated;
+        await saveOrderLines(ctx, row.id, lines);
+      } catch (error) {
+        // Stripe no devolvió la diferencia: la línea vuelve a su
+        // estado «ofrecido» para que el cliente pueda responder de
+        // nuevo o la cocina decida otra salida.
+        lines[lineIndex] = line;
+        await saveOrderLines(ctx, row.id, lines);
+        throw error;
+      }
+    }
+    ctx.invalidateQueries();
+    return updated;
+  } finally {
+    swapSettlementsInFlight.delete(flightKey);
+  }
+}
+
 // Evalúa los tiempos de los cambios en espera de un pedido: si ya
 // pasaron 5 minutos de una oferta sin respuesta y el recordatorio
 // aún no salió, manda el SMS recordatorio (una sola vez) y lo deja
@@ -646,6 +846,9 @@ function toOrder(
             resolution: line.swap.resolution ?? null,
             refundCents: line.swap.refundCents ?? null,
             removedCents: line.swap.removedCents ?? null,
+            diffRefundCents: line.swap.diffRefundCents ?? null,
+            diffRemovedCents: line.swap.diffRemovedCents ?? null,
+            diffAbsorbedCents: line.swap.diffAbsorbedCents ?? null,
           }
         : null,
     })),
@@ -1287,6 +1490,16 @@ const salesReportSchema = z.object({
       // dinero DEVUELTO al cliente tras la venta; el total de la
       // fila sigue siendo el cobrado y esta columna lo aclara.
       itemRefunds: z.number(),
+      // Devuelto por DIFERENCIAS de precio de cambios aceptados
+      // (centavos): el cliente eligió una alternativa más barata y
+      // la diferencia le volvió tras la venta. Aparte de
+      // itemRefunds, misma lógica de columna aclaratoria.
+      swapDiffRefunds: z.number(),
+      // Diferencias ABSORBIDAS por la casa (centavos): el cliente
+      // eligió una alternativa más cara y no pagó más; la casa
+      // asumió la diferencia. No es dinero devuelto: es costo
+      // asumido, y va en su propia cifra.
+      swapAbsorbed: z.number(),
     }),
   ),
 });
@@ -1409,6 +1622,8 @@ async function buildSalesReport(
       tip: row.tip,
       total: row.total,
       itemRefunds: orderItemRefundsCents(row),
+      swapDiffRefunds: orderSwapDiffRefundsCents(row),
+      swapAbsorbed: orderSwapAbsorbedCents(row),
     });
   }
 
@@ -9188,7 +9403,7 @@ export const Actions = {
 
   offerItemSwap: defineAction({
     description:
-      "La cocina ofrece al cliente un cambio de opción en UNA línea de un pedido ACTIVO (pagado en línea o por pagar al recoger/entregar: la mayoría de recogidas se pagan en tienda y también necesitan el cambio): elige las alternativas del mismo grupo, disponibles en la sucursal y del mismo precio que la opción que se acabó (el servidor las valida una por una). Puede marcar la opción agotada en el mismo toque (soldOutMode). Al cliente le llega UN SMS con su enlace de seguimiento, donde responde con un toque; la línea queda «esperando respuesta» y el resto del pedido sigue su curso.",
+      "La cocina ofrece al cliente un cambio de opción en UNA línea de un pedido ACTIVO (pagado en línea o por pagar al recoger/entregar: la mayoría de recogidas se pagan en tienda y también necesitan el cambio): elige las alternativas del mismo grupo y disponibles en la sucursal, de CUALQUIER precio (el servidor las valida una por una); la diferencia de precio se liquida cuando el cliente acepta. Puede marcar la opción agotada en el mismo toque (soldOutMode). Al cliente le llega UN SMS con su enlace de seguimiento, donde responde con un toque; la línea queda «esperando respuesta» y el resto del pedido sigue su curso.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       orderId: z.number().int().positive(),
@@ -9257,7 +9472,7 @@ export const Actions = {
         offered.some((option) => !alternatives.includes(option))
       ) {
         throw new Error(
-          "Las alternativas deben ser del mismo grupo, estar disponibles en esta sucursal y costar lo mismo que la opción que se acabó.",
+          "Las alternativas deben ser del mismo grupo y estar disponibles en esta sucursal.",
         );
       }
       // Marcar agotada la opción que faltó, en el mismo toque, si la
@@ -9300,6 +9515,13 @@ export const Actions = {
           }
         }
       }
+      // Si la línea ya traía un cambio aceptado o preparado con
+      // dinero liquidado, la foto nueva lo pliega en los acumulados
+      // settled*: los topes y el reporte no pierden lo ya devuelto,
+      // descontado o absorbido por esa línea.
+      const priorMoney = line.swap
+        ? lineSwapMoney(line)
+        : { refunded: 0, removed: 0, absorbed: 0 };
       line.swap = {
         state: "offered",
         group: selection.group,
@@ -9308,6 +9530,15 @@ export const Actions = {
         offeredOptions: offered,
         offeredAt: Date.now(),
         reminderSent: false,
+        ...(priorMoney.refunded > 0
+          ? { settledRefundCents: priorMoney.refunded }
+          : {}),
+        ...(priorMoney.removed > 0
+          ? { settledRemovedCents: priorMoney.removed }
+          : {}),
+        ...(priorMoney.absorbed > 0
+          ? { settledAbsorbedCents: priorMoney.absorbed }
+          : {}),
       };
       await saveOrderLines(ctx, row.id, lines);
       ctx.invalidateQueries();
@@ -9319,13 +9550,17 @@ export const Actions = {
 
   answerItemSwap: defineAction({
     description:
-      "El cliente responde a un cambio de artículo desde el seguimiento de su pedido (la clave del pedido es la autorización, con cuenta o como invitado): con choice elige una alternativa del mismo grupo y precio (las ofrecidas o cualquier otra del grupo que siga disponible e igual de precio) y la línea se actualiza al momento; con choice en null pide ayuda o reembolso. La cocina se entera con un aviso push.",
+      "El cliente responde a un cambio de artículo desde el seguimiento de su pedido (la clave del pedido es la autorización, con cuenta o como invitado): con choice elige una alternativa del mismo grupo que siga disponible en la sucursal (las ofrecidas o cualquier otra del grupo, de cualquier precio) y la línea se actualiza al momento, liquidando la diferencia de precio (más barata: se le devuelve por Stripe si pagó en línea o se descuenta de lo por cobrar si paga en tienda; más cara: la casa la absorbe y nunca paga más); con choice en null pide ayuda o reembolso. La cocina se entera con un aviso push.",
     request: z.object({
       key: z.string().min(8).max(80),
       lineIndex: z.number().int().min(0).max(50),
       choice: z.string().min(1).max(60).nullable(),
     }),
     response: z.object({ order: orderSchema }),
+    privileged: [
+      privileged.stripeGetCheckout,
+      privileged.stripeRefundPayment,
+    ],
     async handler(ctx, args) {
       const row = await findOrderByKey(ctx, args.key);
       if (!row) throw new Error("No encontramos ese pedido.");
@@ -9351,17 +9586,15 @@ export const Actions = {
             ),
           );
         }
-        const updated = applySwapChoiceToLine(entry, line, args.choice);
-        updated.swap = {
-          ...swap,
-          state: "accepted",
-          chosenOption: args.choice,
-          resolution: "aceptado",
-          decidedAt: Date.now(),
-        };
-        lines[args.lineIndex] = updated;
-        await saveOrderLines(ctx, row.id, lines);
-        ctx.invalidateQueries();
+        await settleSwapAcceptance(
+          ctx,
+          row,
+          lines,
+          args.lineIndex,
+          entry,
+          args.choice,
+          "aceptado",
+        );
         await notifyKitchenSwapPush(
           ctx,
           {
@@ -9502,17 +9735,17 @@ export const Actions = {
             "La primera alternativa ya no está disponible: ofrece el cambio de nuevo.",
           );
         }
-        const updated = applySwapChoiceToLine(entry, line, first);
-        updated.swap = {
-          ...swap,
-          state: "prepared",
-          chosenOption: first,
-          resolution: "preparar-primera",
-          decidedAt: Date.now(),
-        };
-        lines[args.lineIndex] = updated;
-        await saveOrderLines(ctx, row.id, lines);
-        ctx.invalidateQueries();
+        // Preparar con la primera alternativa liquida la diferencia
+        // de precio igual que si el cliente la hubiera aceptado.
+        await settleSwapAcceptance(
+          ctx,
+          row,
+          lines,
+          args.lineIndex,
+          entry,
+          first,
+          "preparar-primera",
+        );
       }
       const fresh = await findOrderByKey(ctx, row.orderKey);
       return { order: await toOrderPublic(ctx, fresh ?? row) };
