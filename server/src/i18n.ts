@@ -6881,3 +6881,38 @@ Object.assign(STRINGS, {
     en: "Cancelled · Charged (Express)",
   },
 });
+Object.assign(STRINGS, {
+  // Perfil del cliente: estado invitado, entrada y foto de perfil
+  "Invitado": {
+    fr: "Invité",
+    en: "Guest",
+  },
+  "Estás pidiendo como invitado": {
+    fr: "Tu commandes comme invité",
+    en: "You're ordering as a guest",
+  },
+  "Iniciar sesión / Crear cuenta": {
+    fr: "Se connecter / Créer un compte",
+    en: "Log in / Create account",
+  },
+  "Editar foto": {
+    fr: "Modifier la photo",
+    en: "Edit photo",
+  },
+  "Foto de perfil": {
+    fr: "Photo de profil",
+    en: "Profile photo",
+  },
+  "Subiendo foto…": {
+    fr: "Envoi de la photo…",
+    en: "Uploading photo…",
+  },
+  "Foto guardada.": {
+    fr: "Photo enregistrée.",
+    en: "Photo saved.",
+  },
+  "No se pudo guardar la foto. Inténtalo de nuevo.": {
+    fr: "Impossible d'enregistrer la photo. Réessaie.",
+    en: "Your photo couldn't be saved. Try again.",
+  },
+});
