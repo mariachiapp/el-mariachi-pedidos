@@ -223,6 +223,27 @@
   animation: skeleton-pulse 1.4s ease-in-out infinite;
 }
 
+/* Entrada del formulario de pago incrustado (Stripe Payment
+   Element): aparece con el mismo fundido corto de las vistas, sin
+   saltos del panel; su espacio ya viene reservado y mientras
+   Stripe.js llega se ve el esqueleto cálido con la forma del
+   formulario, nunca un fondo oscuro ni un «Cargando…» pelón. */
+@keyframes embedded-payment-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .embedded-payment-in {
+    animation: embedded-payment-in 240ms ease-out;
+  }
+}
+
 /* ---- Animación de la mascota en el seguimiento ----
    La mascota es una imagen 3D (client/src/assets/mascot-*.webp)
    sobre el blanco de la tarjeta; el movimiento lo ponen estas clases

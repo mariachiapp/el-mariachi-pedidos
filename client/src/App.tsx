@@ -33,6 +33,11 @@ import { MascotTracking } from "./mascot";
 import { ExpressAnnouncementTracker } from "./express-announce";
 import { PhoneInput, isValidPhoneValue } from "./phone-input";
 import {
+  EmbeddedPaymentSection,
+  type EmbeddedPayFn,
+  type EmbeddedPhase,
+} from "./embedded-payment";
+import {
 BRANCH_CITY_LINES,
 BRANCH_COORDS,
 BRANCHES,
@@ -2603,6 +2608,29 @@ type Handoff = "puerta" | "persona";
 // Modo de la entrega a domicilio: "basico" (repartidores propios) o
 // "expres" (socio externo; en la interfaz nunca se le nombra).
 type DeliveryMode = "basico" | "expres";
+// Los datos de un pedido que se paga con tarjeta nueva: los
+// comparten el pago con la página de Stripe, el incrustado y la
+// salida de respaldo de este último.
+type CardPaymentArgs = {
+  key: string;
+  branch: Branch;
+  name: string;
+  phone: string;
+  items: LineInput[];
+  pickupTime: string;
+  tipPercent: number;
+  fulfillment: Fulfillment;
+  deliveryMode?: DeliveryMode;
+  deliveryAddress?: string;
+  deliveryPostalCode?: string;
+  deliveryUnit?: string;
+  deliveryHandoff: Handoff;
+  deliveryAccessCode?: string;
+  deliveryNotes?: string;
+  couponCode?: string;
+  lang: Lang;
+  profileKey?: string;
+};
 type DeliveryQuote = {
   km: number;
   // Envío básico: la tarifa a $1.49/km, sin impuestos.
@@ -5057,6 +5085,15 @@ function CartPanel({
   branchNotice,
   message,
   busy,
+  embeddedPublishableKey,
+  embeddedPayRef,
+  embeddedPhase,
+  onEmbeddedPhase,
+  onEmbeddedPaid,
+  onEmbeddedUnavailable,
+  onEmbeddedFallback,
+  saveCard,
+  onSaveCardChange,
   payMethod,
   setPayMethod,
   walletCards,
@@ -5123,6 +5160,19 @@ function CartPanel({
   branchNotice: string | null;
   message: string;
   busy: boolean;
+  // Pago incrustado (Payment Element): clave publicable de Stripe
+  // cuando está disponible (null = pago con la página de Stripe de
+  // siempre), la función de pago que registra el formulario, su
+  // fase para el botón principal y el permiso de guardar tarjeta.
+  embeddedPublishableKey: string | null;
+  embeddedPayRef: React.MutableRefObject<EmbeddedPayFn | null>;
+  embeddedPhase: EmbeddedPhase;
+  onEmbeddedPhase: (phase: EmbeddedPhase) => void;
+  onEmbeddedPaid: () => void;
+  onEmbeddedUnavailable: () => void;
+  onEmbeddedFallback: () => void;
+  saveCard: boolean;
+  onSaveCardChange: (value: boolean) => void;
   payMethod: PayMethod;
   setPayMethod: (method: PayMethod) => void;
   // Billetera del cliente: sus tarjetas guardadas (para pagar sin
@@ -5400,6 +5450,14 @@ function CartPanel({
     return 0;
   };
   const totals = orderTotals(subtotal, tip, deliveryFee, discount);
+  // El pago incrustado manda cuando el cliente paga con tarjeta
+  // nueva («Otra tarjeta» o sin billetera) y la clave publicable
+  // está disponible: el botón principal confirma el cargo dentro
+  // del panel y su estado sigue la fase del formulario.
+  const embeddedActive =
+    payMethod === "tarjeta" &&
+    selectedCardId === null &&
+    !!embeddedPublishableKey;
   // Lo que el cliente paga de envío con impuestos incluidos, para
   // comparar los dos modos en el selector: el total con ese envío
   // menos el total sin envío (la diferencia es el envío más sus
@@ -6407,9 +6465,11 @@ function CartPanel({
                           ? t("Consultando Stripe…")
                           : !stripe.connected
                             ? t("Todavía no está activo: se habilita cuando el restaurante conecte su cuenta de Stripe.")
-                            : stripe.livemode
-                              ? t("Paga ahora en la página segura de Stripe y tu pedido entra a cocina ya pagado.")
-                              : t("Paga ahora en la página segura de Stripe. La cuenta está en modo de prueba: ningún cargo es real (tarjeta de prueba 4242 4242 4242 4242, cualquier fecha futura y CVC).")}
+                            : embeddedPublishableKey
+                              ? t("Paga ahora aquí mismo con tu tarjeta y tu pedido entra a cocina ya pagado.")
+                              : stripe.livemode
+                                ? t("Paga ahora en la página segura de Stripe y tu pedido entra a cocina ya pagado.")
+                                : t("Paga ahora en la página segura de Stripe. La cuenta está en modo de prueba: ningún cargo es real (tarjeta de prueba 4242 4242 4242 4242, cualquier fecha futura y CVC).")}
                       </span>
                     </span>
                   </label>
@@ -6453,16 +6513,49 @@ function CartPanel({
                         <span className="text-sm">
                           <b className="text-base">{t("Otra tarjeta")}</b>
                           <span className="block text-[var(--dim)]">
-                            {t("Paga ahora en la página segura de Stripe y tu pedido entra a cocina ya pagado.")}
+                            {embeddedPublishableKey
+                              ? t("Paga ahora aquí mismo con una tarjeta nueva y tu pedido entra a cocina ya pagado.")
+                              : t("Paga ahora en la página segura de Stripe y tu pedido entra a cocina ya pagado.")}
                           </span>
                         </span>
                       </label>
                     </div>
-                  ) : (
+                  ) : embeddedPublishableKey ? null : (
                     <p className="mt-2 text-xs text-[var(--dim)]">
                       {t("Tu tarjeta queda guardada en tu billetera para pagar más rápido la próxima vez.")}
                     </p>
                   )
+                ) : null}
+                {payMethod === "tarjeta" && stripe?.connected && selectedCardId === null && embeddedPublishableKey ? (
+                  <div className="mt-4">
+                    {accountToken ? (
+                      <label className="flex min-h-11 cursor-pointer items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={saveCard}
+                          onChange={(event) =>
+                            onSaveCardChange(event.target.checked)
+                          }
+                          className="h-5 w-5 shrink-0 accent-[#a31621]"
+                        />
+                        <span className="text-sm font-medium">
+                          {t("Guardar mi tarjeta para la próxima")}
+                        </span>
+                      </label>
+                    ) : null}
+                    <div className={accountToken ? "mt-2" : ""}>
+                      <EmbeddedPaymentSection
+                        publishableKey={embeddedPublishableKey}
+                        amountCents={totals.total}
+                        lang={lang}
+                        payRef={embeddedPayRef}
+                        onPaid={onEmbeddedPaid}
+                        onPhase={onEmbeddedPhase}
+                        onUnavailable={onEmbeddedUnavailable}
+                        onFallback={onEmbeddedFallback}
+                      />
+                    </div>
+                  </div>
                 ) : null}
               </fieldset>
 
@@ -6479,36 +6572,44 @@ function CartPanel({
           <div className="shrink-0 border-t border-[var(--border)] bg-[var(--surface)] px-5 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
             <button
               type="button"
-              disabled={busy}
+              disabled={
+                busy || (embeddedActive && embeddedPhase !== "ready")
+              }
               onClick={onSubmit}
               className="flex min-h-14 w-full items-center justify-between rounded-lg bg-[var(--accent)] px-4 text-base font-semibold text-white disabled:opacity-50"
             >
               <span>
-                {busy
-                  ? payingWithSavedCard
-                    ? t("Cobrando tu tarjeta…")
-                    : payMethod === "tarjeta"
-                      ? t("Creando el pago…")
-                      : t("Enviando…")
-                  : payMethod === "tarjeta" && selectedCard
-                    ? t("Pagar con {brand} •••• {last4}", {
-                        brand: cardBrandLabel(selectedCard.brand),
-                        last4: selectedCard.last4,
-                      })
-                    : payMethod === "tarjeta"
-                      ? t("Pagar con tarjeta")
-                      : t("Enviar pedido")}
+                {embeddedActive && embeddedPhase === "processing"
+                  ? t("Procesando el pago…")
+                  : embeddedActive && embeddedPhase === "verifying"
+                    ? t("Confirmando tu pago…")
+                    : busy
+                      ? payingWithSavedCard
+                        ? t("Cobrando tu tarjeta…")
+                        : payMethod === "tarjeta"
+                          ? t("Creando el pago…")
+                          : t("Enviando…")
+                      : payMethod === "tarjeta" && selectedCard
+                        ? t("Pagar con {brand} •••• {last4}", {
+                            brand: cardBrandLabel(selectedCard.brand),
+                            last4: selectedCard.last4,
+                          })
+                        : payMethod === "tarjeta"
+                          ? t("Pagar con tarjeta")
+                          : t("Enviar pedido")}
               </span>
               <span className="tabular-nums">{money(totals.total)}</span>
             </button>
             <p className="mt-2 text-center text-xs text-[var(--dim)]">
-              {payMethod === "tarjeta" && selectedCard
-                ? t("Al enviar, cobramos tu tarjeta guardada y tu pedido entra pagado, sin salir de la app. Si tu banco pide confirmación, te mostramos su enlace.")
-                : payMethod === "tarjeta"
-                  ? t("Al enviar, aparece el botón para ir a la página segura de Stripe y pagar. Al terminar, vuelve aquí: tu pedido se confirma solo.")
-                  : isDelivery
-                    ? t("Pagas al recibir tu pedido en tu dirección.")
-                    : t("Pagas al recoger en {branch}.", { branch })}
+              {embeddedActive
+                ? t("Paga aquí mismo: los datos de tu tarjeta viajan seguros a Stripe y tu pedido entra pagado, sin salir de la app.")
+                : payMethod === "tarjeta" && selectedCard
+                  ? t("Al enviar, cobramos tu tarjeta guardada y tu pedido entra pagado, sin salir de la app. Si tu banco pide confirmación, te mostramos su enlace.")
+                  : payMethod === "tarjeta"
+                    ? t("Al enviar, aparece el botón para ir a la página segura de Stripe y pagar. Al terminar, vuelve aquí: tu pedido se confirma solo.")
+                    : isDelivery
+                      ? t("Pagas al recibir tu pedido en tu dirección.")
+                      : t("Pagas al recoger en {branch}.", { branch })}
             </p>
           </div>
         ) : null}
@@ -19519,6 +19620,21 @@ export function App() {
   const [bankRedirect, setBankRedirect] = useState<{ url: string } | null>(
     null,
   );
+  // Pago incrustado con tarjeta (Payment Element): el formulario
+  // vive en el panel de pago y registra aquí su función de pago;
+  // la fase (cargando/listo/procesando/confirmando) la refleja el
+  // botón principal. Si Stripe.js no carga en este teléfono, la
+  // sección avisa y el pago vuelve a ser el de siempre (la página
+  // de Stripe) sin que el cliente pierda nada.
+  const embeddedPayRef = useRef<EmbeddedPayFn | null>(null);
+  const embeddedKeyRef = useRef<string | null>(null);
+  const lastCardArgsRef = useRef<CardPaymentArgs | null>(null);
+  const [embeddedPhase, setEmbeddedPhase] =
+    useState<EmbeddedPhase>("loading");
+  const [embeddedUnavailable, setEmbeddedUnavailable] = useState(false);
+  // Permiso del cliente con cuenta para guardar la tarjeta que use
+  // en el pago incrustado (la crea su billetera para la próxima).
+  const [saveCard, setSaveCard] = useState(false);
   const [trackingKey, setTrackingKey] = useState<string | null>(() =>
     typeof localStorage !== "undefined"
       ? localStorage.getItem("mariachi.tracking")
@@ -19594,6 +19710,13 @@ export function App() {
     queryFn: () => api.getStripeStatus({}),
     staleTime: 60000,
   });
+  // El pago incrustado está disponible cuando Stripe está conectado
+  // y el servidor ya tiene su clave publicable; si Stripe.js falló
+  // al cargar en este teléfono, se apaga y manda el pago de siempre.
+  const embeddedAvailable =
+    !!stripeStatus.data?.connected &&
+    !!stripeStatus.data?.publishableKey &&
+    !embeddedUnavailable;
 
   // Perfil y billetera del cliente de este dispositivo: sus datos
   // guardados llenan solos el nombre y el teléfono del pedido, y sus
@@ -20120,6 +20243,21 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["order-status"] });
     }
   }, [confirmSavedPayment.data, queryClient]);
+  // Lo mismo para un pago incrustado que quedó en proceso (el
+  // banco tardó en verificarlo o el cliente volvió de su página):
+  // se le pregunta a Stripe hasta que el cobro pasa o se cae.
+  const confirmEmbeddedPayment = useQuery({
+    queryKey: ["confirm-embedded-payment", trackingKey],
+    queryFn: () => api.confirmEmbeddedCardPayment({ key: trackingKey ?? "" }),
+    enabled: trackingKey != null && paymentPending,
+    refetchInterval: paymentPending ? 5000 : false,
+  });
+  useEffect(() => {
+    const status = confirmEmbeddedPayment.data?.order?.paymentStatus;
+    if (status && status !== "procesando") {
+      void queryClient.invalidateQueries({ queryKey: ["order-status"] });
+    }
+  }, [confirmEmbeddedPayment.data, queryClient]);
 
   // Sugerencias predictivas: se piden mientras el cliente escribe su
   // dirección (con una pausa breve tras la última tecla). Una respuesta
@@ -20729,6 +20867,102 @@ export function App() {
     },
   });
 
+  // Pago incrustado: crea el pedido y su intento de Stripe; el
+  // formulario del panel lo confirma sin salir de la app. El pedido
+  // queda en el historial y en seguimiento desde ya (en proceso de
+  // pago), pero el carrito solo se limpia cuando el cargo pasa.
+  const startEmbeddedCardPayment = useMutation({
+    mutationFn: (args: {
+      key: string;
+      branch: Branch;
+      name: string;
+      phone: string;
+      items: LineInput[];
+      pickupTime: string;
+      tipPercent: number;
+      fulfillment: Fulfillment;
+      deliveryMode?: DeliveryMode;
+      deliveryAddress?: string;
+      deliveryPostalCode?: string;
+      deliveryUnit?: string;
+      deliveryHandoff: Handoff;
+      deliveryAccessCode?: string;
+      deliveryNotes?: string;
+      couponCode?: string;
+      lang: Lang;
+      profileKey?: string;
+      saveCard: boolean;
+    }) => api.startEmbeddedCardPayment(args),
+    onSuccess: (data, variables) => {
+      embeddedKeyRef.current = variables.key;
+      rememberOrder(variables);
+      saveProfileSilently({
+        name: variables.name,
+        phone: variables.phone,
+        email: guestEmail,
+      });
+      setTrackingKey(variables.key);
+      localStorage.setItem("mariachi.tracking", variables.key);
+      if (data.checkoutUrl) {
+        // El pedido ya traía su página de Stripe (nació en otro
+        // intento): se ofrece el botón de siempre y se va al
+        // seguimiento, igual que en el pago con página.
+        setCheckoutLink({ url: data.checkoutUrl, livemode: data.livemode });
+        setCart([]);
+        setAppliedPromo(null);
+        setTipPercent(0);
+        resetQuote();
+        setRequestKey(null);
+        setCartMessage("");
+        setCartOpen(false);
+        setView("pedido");
+        void queryClient.invalidateQueries({ queryKey: ["order-status"] });
+      }
+    },
+    onError: (error, variables) => {
+      setCartMessage(
+        error instanceof Error
+          ? terr(error.message)
+          : variables.fulfillment === "entrega"
+            ? t("No se pudo abrir el pago con tarjeta. Vuelve a intentarlo: la entrega se paga solo en línea.")
+            : t("No se pudo abrir el pago con tarjeta. Reintenta o paga al recoger."),
+      );
+    },
+  });
+
+  // Confirmación del pago incrustado en el servidor: el cargo ya
+  // pasó en Stripe.js y aquí el servidor lo verifica contra Stripe
+  // antes de marcar el pedido pagado. Pase lo que pase con la
+  // respuesta, el cliente va a su seguimiento: si algo quedó en
+  // proceso, el seguimiento y el webhook lo terminan de confirmar.
+  const confirmEmbeddedCardPayment = useMutation({
+    mutationFn: (args: { key: string }) =>
+      api.confirmEmbeddedCardPayment(args),
+    onSuccess: () => {
+      setCart([]);
+      setAppliedPromo(null);
+      setTipPercent(0);
+      resetQuote();
+      setRequestKey(null);
+      setCartMessage("");
+      setCartOpen(false);
+      setView("pedido");
+      void queryClient.invalidateQueries({ queryKey: ["order-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["wallet"] });
+    },
+    onError: () => {
+      setCart([]);
+      setAppliedPromo(null);
+      setTipPercent(0);
+      resetQuote();
+      setRequestKey(null);
+      setCartMessage("");
+      setCartOpen(false);
+      setView("pedido");
+      void queryClient.invalidateQueries({ queryKey: ["order-status"] });
+    },
+  });
+
   const cartQuantity = cart.reduce((sum, line) => sum + line.count, 0);
   const cartSubtotal = useMemo(
     () =>
@@ -20786,7 +21020,7 @@ export function App() {
   };
 
   const submitOrder = () => {
-    if (createOrder.isPending || startCardPayment.isPending || payWithSavedCard.isPending || !cart.length) return;
+    if (createOrder.isPending || startCardPayment.isPending || payWithSavedCard.isPending || startEmbeddedCardPayment.isPending || confirmEmbeddedCardPayment.isPending || !cart.length) return;
     const isDelivery = fulfillment === "entrega";
     // Estado de la sucursal según el portal: en pausa o desactivada no
     // recibe pedidos; hoy cerrada tampoco; y fuera de horario solo
@@ -20917,6 +21151,22 @@ export function App() {
           ...args,
           profileKey,
           paymentMethodId: selectedCardId,
+        });
+      } else if (embeddedAvailable && embeddedPayRef.current) {
+        // Pago incrustado: el formulario del panel confirma el
+        // cargo sin salir de la app. Los datos del pedido viajan al
+        // creador del intento; si el formulario falla, quedan
+        // guardados para la salida de respaldo (la página de
+        // Stripe con el mismo pedido).
+        lastCardArgsRef.current = { ...args, profileKey };
+        const payEmbedded = embeddedPayRef.current;
+        void payEmbedded(async () => {
+          const data = await startEmbeddedCardPayment.mutateAsync({
+            ...args,
+            profileKey,
+            saveCard,
+          });
+          return { clientSecret: data.clientSecret };
         });
       } else {
         startCardPayment.mutate({ ...args, profileKey });
@@ -22995,7 +23245,26 @@ export function App() {
           slots={branchSlots}
           branchNotice={branchNotice}
           message={cartMessage}
-          busy={createOrder.isPending || startCardPayment.isPending || payWithSavedCard.isPending}
+          busy={createOrder.isPending || startCardPayment.isPending || payWithSavedCard.isPending || startEmbeddedCardPayment.isPending || confirmEmbeddedCardPayment.isPending}
+          embeddedPublishableKey={
+            embeddedAvailable
+              ? (stripeStatus.data?.publishableKey ?? null)
+              : null
+          }
+          embeddedPayRef={embeddedPayRef}
+          embeddedPhase={embeddedPhase}
+          onEmbeddedPhase={setEmbeddedPhase}
+          onEmbeddedPaid={() => {
+            const key = embeddedKeyRef.current;
+            if (key) confirmEmbeddedCardPayment.mutate({ key });
+          }}
+          onEmbeddedUnavailable={() => setEmbeddedUnavailable(true)}
+          onEmbeddedFallback={() => {
+            const cardArgs = lastCardArgsRef.current;
+            if (cardArgs) startCardPayment.mutate(cardArgs);
+          }}
+          saveCard={saveCard}
+          onSaveCardChange={setSaveCard}
           payMethod={payMethod}
           setPayMethod={setPayMethod}
           walletCards={walletCards}

@@ -760,6 +760,99 @@ export const FIELDS = {
       "required": true
     }
   },
+  "startEmbeddedCardPayment": {
+    "key": {
+      "name": "key",
+      "required": true
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "name": {
+      "name": "name",
+      "required": true
+    },
+    "phone": {
+      "name": "phone",
+      "required": true
+    },
+    "items": {
+      "product": {
+        "name": "product",
+        "required": true,
+        "type": "number",
+        "step": "any"
+      },
+      "variant": {
+        "name": "variant",
+        "required": true
+      },
+      "options": {
+        "name": "options"
+      },
+      "count": {
+        "name": "count",
+        "required": true,
+        "type": "number",
+        "step": "any"
+      },
+      "custom": {
+        "name": "custom"
+      }
+    },
+    "pickupTime": {
+      "name": "pickupTime"
+    },
+    "tipPercent": {
+      "name": "tipPercent",
+      "type": "number",
+      "step": "any"
+    },
+    "fulfillment": {
+      "name": "fulfillment"
+    },
+    "deliveryMode": {
+      "name": "deliveryMode"
+    },
+    "deliveryAddress": {
+      "name": "deliveryAddress"
+    },
+    "deliveryPostalCode": {
+      "name": "deliveryPostalCode"
+    },
+    "deliveryUnit": {
+      "name": "deliveryUnit"
+    },
+    "deliveryHandoff": {
+      "name": "deliveryHandoff"
+    },
+    "deliveryAccessCode": {
+      "name": "deliveryAccessCode"
+    },
+    "deliveryNotes": {
+      "name": "deliveryNotes"
+    },
+    "couponCode": {
+      "name": "couponCode"
+    },
+    "lang": {
+      "name": "lang"
+    },
+    "profileKey": {
+      "name": "profileKey"
+    },
+    "saveCard": {
+      "name": "saveCard",
+      "type": "checkbox"
+    }
+  },
+  "confirmEmbeddedCardPayment": {
+    "key": {
+      "name": "key",
+      "required": true
+    }
+  },
   "getWallet": {
     "profileKey": {
       "name": "profileKey",
