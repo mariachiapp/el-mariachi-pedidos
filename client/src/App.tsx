@@ -22,7 +22,12 @@ import {
 } from "@tanstack/react-query";
 import { SafeAreaTopScrim, fileToBase64 } from "./sdk-client";
 import { FIELDS } from "./fields";
-import { mapsDirectionsUrl, mountMap } from "./map";
+import {
+  fetchRouteGeometry,
+  mapsDirectionsUrl,
+  mountTrackingMap,
+  type TrackingMapHandle,
+} from "./map";
 import { api, type ApiRequest, type ApiResponse } from "./api";
 import { MascotTracking } from "./mascot";
 import { ExpressAnnouncementTracker } from "./express-announce";
@@ -6465,22 +6470,23 @@ function deliveryHeadline(
   return { title: L.t("Recibido"), detail: L.t("Recibimos tu pedido") };
 }
 
-// Mapa en vivo del seguimiento, DENTRO de la app: un mapa pequeño,
-// moderno y minimalista con hasta tres pines — el restaurante, tu
-// casa y tu repartidor — que se actualiza solo con cada ubicación
-// nueva que reporta el teléfono del repartidor (el seguimiento se
-// vuelve a consultar cada pocos segundos). Se usa el control de
-// mapas interactivo de la plataforma; donde ese control no puede
-// correr (p. ej. dentro de Muse, que bloquea sus workers), NO se
-// carga ninguna imagen de mapa externa: la tarjeta muestra el
-// estado, la dirección de destino, la distancia restante y la hora
-// de la última ubicación, y el seguimiento sigue en vivo en texto.
-// (Antes había una imagen estática del mismo mapa como respaldo;
-// se retiró porque esa imagen enviaba las coordenadas de la casa
-// del cliente y la ubicación en vivo del repartidor a un servidor
-// externo de imágenes sin que el cliente lo hubiera pedido.)
-// Sin coordenadas no se dibuja ningún mapa: solo el estado y la
-// dirección, nunca un mapa falso.
+// Mapa del seguimiento del cliente, DENTRO de la app: el
+// restaurante, la casa del cliente y la línea del recorrido que
+// hará el pedido. En entregas básicas ya recogidas se suma el
+// carrito del repartidor propio, que se mueve con el GPS de su
+// teléfono: el seguimiento se vuelve a consultar cada pocos
+// segundos y el mapa se actualiza por su manejador, sin remontarse
+// ni perder el zoom. En entregas exprés el socio NO comparte su GPS
+// con la app: el mapa muestra el recorrido y el botón de
+// seguimiento del socio (en la tarjeta exprés, abajo) lleva a su
+// recorrido en vivo — nunca se inventa una posición del carrito.
+// El mapa se crea solo cuando la tarjeta entra en pantalla, para
+// que el seguimiento abra ligero y fluido. Donde el control de
+// mapas no puede correr, NO se carga ninguna imagen de mapa
+// externa: la tarjeta muestra el estado, la dirección de destino,
+// la distancia restante y la hora de la última ubicación, y el
+// seguimiento sigue en vivo en texto. Sin coordenadas no se dibuja
+// ningún mapa: solo el estado y la dirección, nunca un mapa falso.
 function haversineKmClient(
   lat1: number,
   lng1: number,
@@ -6496,160 +6502,247 @@ function haversineKmClient(
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-function CourierMap({
-  order,
-}: {
-  order: Order;
-}) {
+function DeliveryTrackingMap({ order }: { order: Order }) {
   const L = useLang();
   const { t, lang } = L;
+  const cardRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  // "live" = control interactivo; "fallback" = el control no puede
-  // correr aquí y NO se carga ninguna imagen externa (solo el panel
-  // de estado); "none" = sin coordenadas, solo el panel de estado.
-  const [mode, setMode] = useState<"live" | "fallback" | "none">("live");
-  const courierLat = order.courierLat;
-  const courierLng = order.courierLng;
+  const handleRef = useRef<TrackingMapHandle | null>(null);
+  const [visible, setVisible] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [route, setRoute] = useState<[number, number][] | null>(null);
+  // Punto del repartidor que ancló la última ruta por calles: la
+  // geometría solo se vuelve a pedir cuando ya se movió de ahí.
+  const routeAnchorRef = useRef<{ lat: number; lng: number } | null>(null);
+
+  const isExpress = order.deliveryMode === "expres";
+  const branchCoords = BRANCH_COORDS[order.branch as Branch] ?? null;
   const destLat = order.deliveryDestLat;
   const destLng = order.deliveryDestLng;
-  const hasCourier = courierLat != null && courierLng != null;
   const hasDest = destLat != null && destLng != null;
-  const branchCoords = BRANCH_COORDS[order.branch as Branch] ?? null;
-  const enCamino = order.courierStatus === COURIER_STATUS.PICKED_UP;
+  const enCamino =
+    !isExpress && order.courierStatus === COURIER_STATUS.PICKED_UP;
+  const courierPoint =
+    enCamino && order.courierLat != null && order.courierLng != null
+      ? { lat: order.courierLat, lng: order.courierLng }
+      : null;
+  const hasCourier = courierPoint != null;
 
-  const points = useMemo(() => {
-    const list: { label: string; lat: number; lng: number }[] = [];
-    if (branchCoords) {
-      list.push({
-        label: "Restaurante",
-        lat: branchCoords.lat,
-        lng: branchCoords.lon,
-      });
-    }
-    if (hasDest) {
-      list.push({ label: "Tu casa", lat: destLat, lng: destLng });
-    }
-    if (hasCourier) {
-      list.push({ label: "Tu repartidor", lat: courierLat, lng: courierLng });
-    }
-    return list;
-  }, [branchCoords, hasDest, destLat, destLng, hasCourier, courierLat, courierLng]);
-  const pointsKey = points
-    .map((point) => point.lat.toFixed(5) + "," + point.lng.toFixed(5))
-    .join("|");
+  const straightRoute = useMemo<[number, number][] | null>(() => {
+    if (!branchCoords || !hasDest) return null;
+    const pts: [number, number][] = [[branchCoords.lon, branchCoords.lat]];
+    if (courierPoint) pts.push([courierPoint.lng, courierPoint.lat]);
+    pts.push([destLng, destLat]);
+    return pts;
+  }, [branchCoords, hasDest, destLat, destLng, courierPoint]);
 
+  // Geometría por calles (OSRM, el mismo servicio de la cotización):
+  // al abrir y al entrar en camino. Si no responde, queda la recta.
+  const branchLat = branchCoords?.lat;
+  const branchLon = branchCoords?.lon;
   useEffect(() => {
-    if (points.length === 0) {
-      setMode("none");
+    if (branchLat == null || branchLon == null || !hasDest) return;
+    let cancelled = false;
+    const points = [
+      { lat: branchLat, lng: branchLon },
+      ...(courierPoint ? [courierPoint] : []),
+      { lat: destLat, lng: destLng },
+    ];
+    void fetchRouteGeometry(points).then((coords) => {
+      if (cancelled || !coords) return;
+      routeAnchorRef.current = courierPoint;
+      setRoute(coords);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Solo al cambiar de sucursal/destino o al entrar en camino: el
+    // goteo de ubicaciones lo atiende el efecto de abajo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchLat, branchLon, destLat, destLng, enCamino]);
+
+  // En camino: si el repartidor ya se movió ≥75 m del ancla, la ruta
+  // por calles se vuelve a trazar pasando por su posición nueva.
+  useEffect(() => {
+    if (!courierPoint || branchLat == null || branchLon == null || !hasDest) {
       return;
     }
+    const anchor = routeAnchorRef.current;
+    if (!anchor) return;
+    if (
+      haversineKmClient(anchor.lat, anchor.lng, courierPoint.lat, courierPoint.lng) <
+      0.075
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void fetchRouteGeometry([
+      { lat: branchLat, lng: branchLon },
+      courierPoint,
+      { lat: destLat, lng: destLng },
+    ]).then((coords) => {
+      if (cancelled || !coords) return;
+      routeAnchorRef.current = courierPoint;
+      setRoute(coords);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [courierPoint, branchLat, branchLon, hasDest, destLat, destLng]);
+
+  // El mapa nace cuando la tarjeta se acerca a la pantalla.
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || visible) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setVisible(true);
+      },
+      { rootMargin: "240px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  // Montaje único del mapa, ya visible: con la ruta por calles si ya
+  // llegó; si no, con la recta (se mejora sola cuando llega).
+  useEffect(() => {
+    if (!visible || failed || handleRef.current) return;
+    if (!branchCoords || !hasDest) return;
     const el = containerRef.current;
     if (!el) return;
-    let handle: unknown = null;
-    try {
-      handle = mountMap(
-        el,
-        {
-          places: points.map((point) => ({
-            label: t(point.label),
-            lat: point.lat,
-            lng: point.lng,
-            address:
-              point.label === "Tu casa"
-                ? (order.deliveryAddress ?? undefined)
-                : undefined,
-          })),
-          baseStyle: "light",
+    const handle = mountTrackingMap(
+      el,
+      {
+        restaurant: {
+          label: t("Restaurante"),
+          lat: branchCoords.lat,
+          lng: branchCoords.lon,
         },
-        () => setMode("fallback"),
-      );
-    } catch {
-      setMode("fallback");
-      return;
-    }
+        home: {
+          label: t("Tu casa"),
+          lat: destLat,
+          lng: destLng,
+          address: order.deliveryAddress ?? undefined,
+        },
+        route:
+          route ??
+          straightRoute ?? [
+            [branchCoords.lon, branchCoords.lat],
+            [destLng, destLat],
+          ],
+        courier: courierPoint
+          ? { label: t("Tu repartidor"), ...courierPoint }
+          : null,
+        baseStyle: "light",
+      },
+      () => setFailed(true),
+    );
     if (handle === null) {
-      setMode("fallback");
+      setFailed(true);
       return;
     }
-    setMode("live");
-    return () => {
-      el.innerHTML = "";
-    };
-    // El mapa se vuelve a montar cuando llega una ubicación nueva.
+    handleRef.current = handle;
+    // El mapa se monta una sola vez por pedido; las novedades
+    // llegan por los efectos de ruta y de carrito.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pointsKey]);
+  }, [visible, failed, branchCoords, hasDest, destLat, destLng]);
+
+  // La ruta mejora (OSRM) y el carrito se mueve sin remontar el mapa.
+  useEffect(() => {
+    if (route) handleRef.current?.setRoute(route);
+  }, [route]);
+  useEffect(() => {
+    handleRef.current?.setCourier(courierPoint);
+  }, [courierPoint]);
+  useEffect(() => {
+    return () => {
+      handleRef.current?.destroy();
+      handleRef.current = null;
+    };
+  }, []);
 
   const remainingKm =
-    hasCourier && hasDest
-      ? haversineKmClient(courierLat, courierLng, destLat, destLng)
+    courierPoint && hasDest
+      ? haversineKmClient(courierPoint.lat, courierPoint.lng, destLat, destLng)
+      : null;
+  const remainingLabel =
+    remainingKm != null
+      ? remainingKm < 1
+        ? Math.max(50, Math.round((remainingKm * 1000) / 50) * 50) + " m"
+        : remainingKm.toFixed(1) + " km"
       : null;
 
   const statusLine = enCamino
     ? hasCourier
       ? t("Tu repartidor va en camino con tu pedido")
       : t("Tu repartidor va en camino; su ubicación aparece en cuanto el teléfono la comparta")
-    : order.courierStatus === COURIER_STATUS.ARRIVED
+    : !isExpress && order.courierStatus === COURIER_STATUS.ARRIVED
       ? t("Tu repartidor ya está en el restaurante recogiendo tu pedido")
-      : t("Tu repartidor va al restaurante por tu pedido");
+      : !isExpress && order.courierStatus === COURIER_STATUS.ASSIGNED
+        ? t("Tu repartidor va al restaurante por tu pedido")
+        : t("Este es el recorrido que hará tu pedido");
 
-  const showLive = mode === "live" && points.length > 0;
-
-  const remainingLabel =
-    remainingKm != null
-      ? remainingKm < 1
-        ? Math.max(50, Math.round(remainingKm * 1000 / 50) * 50) + " m"
-        : remainingKm.toFixed(1) + " km"
-      : null;
+  const showMap = !failed && branchCoords != null && hasDest;
 
   return (
-    <div className="mt-4 overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)] shadow-[0_2px_16px_rgba(0,0,0,0.06)]">
-      {showLive ? (
-        <div className="relative">
+    <div
+      ref={cardRef}
+      className="mt-4 overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)] shadow-[0_2px_16px_rgba(0,0,0,0.06)]"
+    >
+      <div className="flex items-center justify-between gap-3 px-4 pt-3.5">
+        <p className="font-bold leading-snug">{t("Mapa de tu entrega")}</p>
+        {enCamino ? (
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-black/85 px-3 py-1.5 text-xs font-bold text-white">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-[#06c167]" />
+            {t("En vivo")}
+          </span>
+        ) : null}
+      </div>
+      {showMap ? (
+        <div className="relative mt-3">
           <div
             ref={containerRef}
             className="h-60 w-full"
             role="img"
-            aria-label={t("Mapa en vivo de tu entrega: restaurante, tu casa{c}{u}", {
-              c: hasCourier ? t(" y tu repartidor") : "",
-              u: order.courierLocationAt
-                ? t(", ubicación del repartidor reportada a las {time}", {
-                    time: clockTime(order.courierLocationAt, lang),
+            aria-label={
+              enCamino
+                ? t("Mapa en vivo de tu entrega: restaurante, tu casa{c}{u}", {
+                    c: hasCourier ? t(" y tu repartidor") : "",
+                    u: order.courierLocationAt
+                      ? t(", ubicación del repartidor reportada a las {time}", {
+                          time: clockTime(order.courierLocationAt, lang),
+                        })
+                      : "",
                   })
-                : "",
-            })}
+                : t("Mapa del recorrido de tu entrega: restaurante y tu casa")
+            }
           />
-          <span className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-black/85 px-3 py-1.5 text-xs font-bold text-white">
-            <span
-              className={
-                "h-2 w-2 rounded-full " +
-                (enCamino ? "animate-pulse bg-[#06c167]" : "bg-white")
-              }
-            />
-            {enCamino ? t("En vivo") : t("Tu entrega")}
-          </span>
           {remainingLabel != null ? (
             <span className="absolute bottom-3 left-3 rounded-full bg-white/95 px-3 py-1.5 text-xs font-bold shadow">
               {t("A {label} de tu casa", { label: remainingLabel })}
             </span>
           ) : null}
         </div>
-      ) : (
-        <div ref={containerRef} className="hidden" aria-hidden="true" />
-      )}
+      ) : null}
       <div className="px-4 py-3.5">
         <p className="font-bold leading-snug">{statusLine}</p>
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-[var(--dim)]">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#8a8a8a]" />
+            <span className="h-2.5 w-2.5 rounded-full bg-[#a31621]" />
             {t("Restaurante")}
           </span>
           {hasDest ? (
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-black" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[#111111]" />
               {t("Tu casa")}
             </span>
           ) : null}
-          {hasCourier ? (
+          {enCamino ? (
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-full bg-[#06c167]" />
               {t("Tu repartidor")}
@@ -6670,19 +6763,19 @@ function CourierMap({
             })}
           </p>
         ) : null}
-        {remainingLabel != null && !showLive ? (
+        {remainingLabel != null && !showMap ? (
           <p className="mt-2 text-sm font-semibold">
             {t("Tu repartidor está a {label} de tu casa", {
               label: remainingLabel,
             })}
           </p>
         ) : null}
-        {mode === "none" ? (
+        {!hasDest || !branchCoords ? (
           <p className="mt-0.5 text-sm text-[var(--dim)]">
             {t("El mapa aparece en cuanto se confirma la dirección de entrega; el estado de tu pedido se sigue actualizando aquí.")}
           </p>
         ) : null}
-        {mode === "fallback" ? (
+        {failed ? (
           <p className="mt-0.5 text-sm text-[var(--dim)]">
             {t("En este dispositivo el mapa en vivo no se puede mostrar; el estado de tu entrega, la distancia y la última ubicación se siguen actualizando aquí.")}
           </p>
@@ -21679,11 +21772,8 @@ export function App() {
                     </dd>
                   </div>
                 </dl>
-                {trackedIsDelivery &&
-                (trackedOrder.courierStatus === COURIER_STATUS.ASSIGNED ||
-                  trackedOrder.courierStatus === COURIER_STATUS.ARRIVED ||
-                  trackedOrder.courierStatus === COURIER_STATUS.PICKED_UP) ? (
-                  <CourierMap order={trackedOrder} />
+                {trackedIsDelivery ? (
+                  <DeliveryTrackingMap order={trackedOrder} />
                 ) : null}
                 {trackedIsDelivery &&
                 trackedOrder.deliveryMode === "expres" ? (
