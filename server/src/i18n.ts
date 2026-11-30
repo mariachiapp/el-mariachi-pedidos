@@ -3620,6 +3620,18 @@ Object.assign(STRINGS, {
   },
   "En vivo": { fr: "En direct", en: "Live" },
   "Tu entrega": { fr: "Ta livraison", en: "Your delivery" },
+  "Mapa de tu entrega": {
+    fr: "Carte de ta livraison",
+    en: "Your delivery map",
+  },
+  "Mapa del recorrido de tu entrega: restaurante y tu casa": {
+    fr: "Carte du trajet de ta livraison : restaurant et chez toi",
+    en: "Map of your delivery route: restaurant and your home",
+  },
+  "Este es el recorrido que hará tu pedido": {
+    fr: "Voici le trajet que suivra ta commande",
+    en: "This is the route your order will take",
+  },
   "A {label} de tu casa": {
     fr: "À {label} de chez toi",
     en: "{label} from your home",
