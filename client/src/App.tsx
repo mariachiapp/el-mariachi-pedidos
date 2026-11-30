@@ -8773,6 +8773,12 @@ function KitchenDisplay({
 
 const COURIER_STORAGE_KEY = "mariachi.courierId";
 
+// Estado del compartir ubicación del repartidor: lo produce la
+// vigilancia a nivel app (CourierLocationSharer) y la vista
+// Repartidor solo lo muestra en su aviso. (El repartidor elegido
+// se lee con loadSavedCourierId, definido más arriba.)
+type CourierSharingState = "off" | "on" | "denied";
+
 // Enlace «Ir a la dirección en Google Maps» del repartidor: abre la
 // ruta en coche hasta el domicilio EXACTO del pedido, sin que tenga
 // que buscar la dirección a mano. El destino es el pin que el
@@ -9280,20 +9286,221 @@ function CourierDeliveryCard({
   );
 }
 
-function CourierDisplay() {
+// ---------- Ubicación en vivo del repartidor (nivel app) ----------
+//
+// La vigilancia de la posición vive AQUÍ, montada una sola vez en
+// la raíz de la app, y NO dentro de la vista Repartidor: antes el
+// watchPosition se creaba en CourierDisplay y, al cambiar de
+// pestaña dentro de la app (p. ej. el repartidor abre Pedidos para
+// verse como cliente), la vista se desmontaba, la limpieza del
+// efecto apagaba la vigilancia y la ubicación quedaba congelada
+// en el servidor aunque el repartidor siguiera en camino. Ahora,
+// mientras la sesión del repartidor de este teléfono (token +
+// nombre elegido, ambos en localStorage) tenga una entrega «en
+// camino», la posición se sigue reportando igual sin importar
+// qué pestaña se esté viendo, con la misma cadencia de siempre
+// (como mucho cada 15 segundos, con la acción de siempre).
+// Límite honesto de la web: con el teléfono bloqueado o el
+// navegador cerrado, iOS pausa los reportes; al volver a la app,
+// visibilitychange rearranca la vigilancia y manda la posición
+// actual de inmediato.
+function CourierLocationSharer({
+  onStatusChange,
+}: {
+  onStatusChange: (status: CourierSharingState) => void;
+}) {
+  // La sesión puede aparecer o cambiar con la app abierta (el
+  // repartidor inicia sesión o elige su nombre): se relee de
+  // localStorage cada pocos segundos y al volver a primer plano.
+  const [session, setSession] = useState(() => ({
+    token: loadStaffToken("repartidor") ?? undefined,
+    courierId: loadSavedCourierId(),
+  }));
+  useEffect(() => {
+    const sync = () => {
+      const next = {
+        token: loadStaffToken("repartidor") ?? undefined,
+        courierId: loadSavedCourierId(),
+      };
+      setSession((current) =>
+        current.token === next.token && current.courierId === next.courierId
+          ? current
+          : next,
+      );
+    };
+    const timer = setInterval(sync, 3000);
+    window.addEventListener("storage", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("storage", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+
+  // La misma consulta que pinta la vista Repartidor (misma clave:
+  // React Query la comparte, un solo sondeo para las dos).
+  const mineQuery = useQuery({
+    queryKey: ["courier-deliveries", session.courierId],
+    queryFn: () =>
+      api.listCourierDeliveries({
+        staffToken: session.token,
+        courierId: session.courierId ?? 0,
+      }),
+    enabled: session.courierId != null,
+    refetchInterval: 5000,
+    refetchIntervalInBackground: true,
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const mine =
+    session.courierId != null ? (mineQuery.data?.orders ?? []) : [];
+  const enCamino = mine.filter(
+    (order) => order.courierStatus === COURIER_STATUS.PICKED_UP,
+  );
+  const enCaminoIds = enCamino.map((order) => order.id).join(",");
+  const enCaminoRef = useRef<Order[]>([]);
+  enCaminoRef.current = enCamino;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+
+  const statusRef = useRef<CourierSharingState>("off");
+  const reportStatus = (status: CourierSharingState) => {
+    if (statusRef.current === status) return;
+    statusRef.current = status;
+    onStatusChange(status);
+  };
+
+  // Vigilancia de la posición mientras alguna entrega va en
+  // camino; al entregar la última, se apaga sola. Si el permiso se
+  // niega o el teléfono no tiene ubicación, la entrega sigue
+  // igual y la vista Repartidor lo dice.
+  useEffect(() => {
+    if (!enCaminoIds) {
+      reportStatus("off");
+      return;
+    }
+    if (!("geolocation" in navigator)) {
+      reportStatus("denied");
+      return;
+    }
+    let lastSentAt = 0;
+    let watchId: number | null = null;
+    const post = (lat: number, lng: number) => {
+      const current = sessionRef.current;
+      if (current.courierId == null) return;
+      for (const order of enCaminoRef.current) {
+        void api
+          .updateCourierLocation({
+            staffToken: current.token,
+            orderId: order.id,
+            courierId: current.courierId,
+            lat,
+            lng,
+          })
+          .catch(() => {
+            // Un reporte fallido no molesta: el siguiente llega en segundos.
+          });
+      }
+    };
+    const onPosition = (position: GeolocationPosition) => {
+      reportStatus("on");
+      const nowMs = Date.now();
+      if (nowMs - lastSentAt < 15000) return;
+      lastSentAt = nowMs;
+      post(position.coords.latitude, position.coords.longitude);
+    };
+    const start = () => {
+      if (watchId != null) return;
+      watchId = navigator.geolocation.watchPosition(
+        onPosition,
+        () => reportStatus("denied"),
+        { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 },
+      );
+    };
+    const stop = () => {
+      if (watchId == null) return;
+      navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+    };
+    // iOS pausa la geolocalización con la página oculta: al
+    // volver a mostrarla se rearranca la vigilancia y se manda la
+    // posición actual sin esperar al siguiente ciclo de 15 s.
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      stop();
+      start();
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          reportStatus("on");
+          lastSentAt = Date.now();
+          post(position.coords.latitude, position.coords.longitude);
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 },
+      );
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
+    };
+  }, [enCaminoIds]);
+
+  // Pantalla encendida mientras va en camino (Screen Wake Lock,
+  // el mismo patrón del tablero de cocina): el teléfono del
+  // repartidor no se duerme a mitad de ruta. El sistema suelta el
+  // bloqueo al ocultar la página; al volver se pide otra vez. Sin
+  // soporte del navegador, la entrega sigue igual.
+  useEffect(() => {
+    if (!enCaminoIds) return;
+    let sentinel: WakeLockSentinelLike | null = null;
+    let disposed = false;
+    const request = async () => {
+      try {
+        const wakeLock = (
+          navigator as Navigator & {
+            wakeLock?: {
+              request: (
+                type: "screen",
+              ) => Promise<WakeLockSentinelLike>;
+            };
+          }
+        ).wakeLock;
+        if (!wakeLock) return;
+        sentinel = await wakeLock.request("screen");
+        if (disposed) {
+          void sentinel.release().catch(() => {});
+          return;
+        }
+      } catch {
+        // Sin bloqueo disponible: la entrega sigue igual.
+      }
+    };
+    void request();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void request();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (sentinel) void sentinel.release().catch(() => {});
+    };
+  }, [enCaminoIds]);
+
+  return null;
+}
+
+function CourierDisplay({ sharing }: { sharing: CourierSharingState }) {
   const staffToken = loadStaffToken("repartidor") ?? undefined;
   const { t, lang, terr } = useLang();
   const queryClient = useQueryClient();
   const [failure, setFailure] = useState("");
-  const [courierId, setCourierId] = useState<number | null>(() => {
-    try {
-      const saved = localStorage.getItem(COURIER_STORAGE_KEY);
-      const parsed = saved ? Number(saved) : NaN;
-      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-    } catch {
-      return null;
-    }
-  });
+  const [courierId, setCourierId] = useState<number | null>(() =>
+    loadSavedCourierId(),
+  );
 
   const couriersQuery = useQuery({
     queryKey: ["couriers"],
@@ -9682,60 +9889,10 @@ function CourierDisplay() {
     },
   });
 
-  // Ubicación en vivo: mientras alguna entrega va en camino, el
-  // teléfono vigila la posición y la reporta como mucho cada 15
-  // segundos por entrega; al entregar, la vigilancia se apaga sola.
-  // Si el permiso se niega o el teléfono no tiene ubicación, la
-  // entrega sigue igual y la vista lo dice.
-  const [sharing, setSharing] = useState<"off" | "on" | "denied">("off");
-  const enCaminoIds = enCamino.map((order) => order.id).join(",");
-  const enCaminoRef = useRef<Order[]>([]);
-  enCaminoRef.current = enCamino;
-  const locationMutation = useMutation({
-    mutationFn: (args: { orderId: number; lat: number; lng: number }) =>
-      api.updateCourierLocation({
-        staffToken,
-        orderId: args.orderId,
-        courierId: courierId ?? 0,
-        lat: args.lat,
-        lng: args.lng,
-      }),
-    // Un reporte fallido no molesta: el siguiente llega en segundos.
-    onError: () => {},
-  });
-  const locationMutateRef = useRef(locationMutation.mutate);
-  locationMutateRef.current = locationMutation.mutate;
-
-  useEffect(() => {
-    if (!enCaminoIds) {
-      setSharing("off");
-      return;
-    }
-    if (!("geolocation" in navigator)) {
-      setSharing("denied");
-      return;
-    }
-    let lastSentAt = 0;
-    const watchId = navigator.geolocation.watchPosition(
-      (position) => {
-        setSharing("on");
-        const nowMs = Date.now();
-        if (nowMs - lastSentAt < 15000) return;
-        lastSentAt = nowMs;
-        for (const order of enCaminoRef.current) {
-          locationMutateRef.current({
-            orderId: order.id,
-            lat: position.coords.latitude,
-            lng: position.coords.longitude,
-          });
-        }
-      },
-      () => setSharing("denied"),
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 },
-    );
-    return () => navigator.geolocation.clearWatch(watchId);
-  }, [enCaminoIds]);
-
+  // La ubicación en vivo ya no se vigila aquí: la reporta
+  // CourierLocationSharer a nivel app (montado siempre), para que
+  // siga llegando aunque el repartidor cambie de pestaña. Esta
+  // vista solo muestra el estado que llega por la prop `sharing`.
   const sharingNote =
     enCamino.length === 0
       ? null
@@ -18833,6 +18990,11 @@ export function App() {
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, []);
   const [view, setView] = useState<View>("menu");
+  // Estado del compartir ubicación del repartidor: lo alimenta la
+  // vigilancia a nivel app (CourierLocationSharer, montada abajo
+  // sin importar la pestaña) y lo muestra la vista Repartidor.
+  const [courierSharing, setCourierSharing] =
+    useState<CourierSharingState>("off");
   // Al volver de guardar una tarjeta en Stripe (la página de retorno
   // trae ?billetera=…), la app abre en el Perfil y refresca la
   // billetera para que el cliente vea su tarjeta ya guardada.
@@ -22359,7 +22521,7 @@ export function App() {
 
         {view === "repartidor" ? (
           <StaffGate area="repartidor" title={t("Repartidor")}>
-            <CourierDisplay />
+            <CourierDisplay sharing={courierSharing} />
           </StaffGate>
         ) : null}
 
@@ -22388,6 +22550,10 @@ export function App() {
           />
         ) : null}
       </div>
+
+      {/* Vigilancia de ubicación del repartidor: vive en la raíz
+          para seguir reportando aunque se cambie de pestaña. */}
+      <CourierLocationSharer onStatusChange={setCourierSharing} />
 
       {cartQuantity > 0 && !cartOpen && !draft ? (
         <div
