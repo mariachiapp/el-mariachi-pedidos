@@ -260,6 +260,13 @@
       "when": 1795940000000,
       "tag": "0037_add_push_subscriptions_table",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1795950000000,
+      "tag": "0038_add_sold_out_modes_and_item_swaps",
+      "breakpoints": true
     }
   ]
 }
