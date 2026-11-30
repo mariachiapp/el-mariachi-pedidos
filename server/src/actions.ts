@@ -314,6 +314,51 @@ async function toOrderPublic(
   return order ?? toOrder(row);
 }
 
+// Coordenadas del destino para el mapa del seguimiento del cliente:
+// el pedido guarda la dirección, pero el pin solo se geocodifica
+// cuando un repartidor propio toma la entrega — demasiado tarde para
+// el mapa que el cliente mira desde que pide (y nunca, en exprés).
+// Aquí se geocodifica la primera vez que el seguimiento lo necesita,
+// con el mismo Nominatim de la cotización (la operación privilegiada
+// que ya usan la toma y la asignación de entregas), y queda guardado
+// en el pedido. Mejor esfuerzo: si la dirección no se encuentra, el
+// seguimiento muestra la dirección sin mapa, como hasta ahora. Los
+// intentos fallidos se espacian en memoria para no martillar el
+// geocodificador en cada sondeo del seguimiento.
+const destGeocodeAttempts = new Map<number, number>();
+const DEST_GEOCODE_RETRY_MS = 5 * 60 * 1000;
+
+async function ensureDeliveryDestCoords(
+  ctx: Ctx,
+  row: OrderRow,
+): Promise<OrderRow> {
+  if (
+    row.fulfillment !== FULFILLMENT_DELIVERY ||
+    row.cancelledAt != null ||
+    row.deliveryDestLat != null ||
+    !row.deliveryAddress
+  ) {
+    return row;
+  }
+  const lastAttempt = destGeocodeAttempts.get(row.id) ?? 0;
+  if (Date.now() - lastAttempt < DEST_GEOCODE_RETRY_MS) return row;
+  destGeocodeAttempts.set(row.id, Date.now());
+  try {
+    const point = await ctx.executePrivileged(privileged.geocodeAddress, {
+      address: row.deliveryAddress + ", Canada",
+    });
+    if (point.lat == null || point.lng == null) return row;
+    const db = ctx.db<typeof schema>();
+    await db
+      .update(schema.orders)
+      .set({ deliveryDestLat: point.lat, deliveryDestLng: point.lng })
+      .where(eq(schema.orders.id, row.id));
+    return { ...row, deliveryDestLat: point.lat, deliveryDestLng: point.lng };
+  } catch {
+    return row;
+  }
+}
+
 // ---------- Repartidores (portal del repartidor) ----------
 
 const driverSchema = z.object({
@@ -6805,6 +6850,7 @@ export const Actions = {
       "Devuelve el estado actual de un pedido a partir de su clave de seguimiento (la que guarda el teléfono del cliente). En entregas a domicilio incluye el seguimiento del repartidor: su nombre (nunca su teléfono), en qué paso va la entrega, su última ubicación y cuándo se reportó mientras va en camino, las coordenadas del domicilio de destino y la hora de entrega cuando ya se entregó.",
     request: z.object({ key: z.string().min(8).max(80) }),
     response: z.object({ order: orderSchema.nullable() }),
+    privileged: [privileged.geocodeAddress],
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const rows = await db
@@ -6820,7 +6866,26 @@ export const Actions = {
       // En entregas exprés, el estado del socio se refleja aquí:
       // si ya entregó, el pedido pasa a su etapa final.
       const synced = await syncExpressDeliveryStatus(ctx, healed);
-      return { order: await toOrderPublic(ctx, synced) };
+      // El mapa del seguimiento necesita el pin del destino: si el
+      // pedido aún no lo tiene, se geocodifica y se guarda ahora.
+      const withDest = await ensureDeliveryDestCoords(ctx, synced);
+      const order = await toOrderPublic(ctx, withDest);
+      // La ubicación del repartidor propio SOLO viaja al cliente
+      // mientras va en camino con su pedido. En cualquier otro paso
+      // — y siempre en las entregas exprés, donde el socio no
+      // comparte su GPS con la app — el DTO público no lleva
+      // coordenadas del repartidor.
+      if (order.courierStatus !== COURIER_STATUS.PICKED_UP) {
+        return {
+          order: {
+            ...order,
+            courierLat: null,
+            courierLng: null,
+            courierLocationAt: null,
+          },
+        };
+      }
+      return { order };
     },
   }),
 
