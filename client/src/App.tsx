@@ -21534,7 +21534,7 @@ export function App() {
                 className="mx-auto mt-2 h-16 w-auto max-w-[88%] object-contain sm:h-20"
               />
               <p className="mt-1.5 text-xs font-bold uppercase tracking-[0.24em] text-[#a31621]">
-                Pozolería · Montréal
+                Livraison • Delivery
               </p>
             </div>
             {menuNotice ? (
