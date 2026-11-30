@@ -6916,3 +6916,43 @@ Object.assign(STRINGS, {
     en: "Your photo couldn't be saved. Try again.",
   },
 });
+Object.assign(STRINGS, {
+  // Pago incrustado con tarjeta (Payment Element de Stripe): el
+  // cliente paga dentro de la app, sin abrir la página de Stripe.
+  "Paga ahora aquí mismo con tu tarjeta y tu pedido entra a cocina ya pagado.": {
+    fr: "Paie ici même avec ta carte et ta commande entre en cuisine déjà payée.",
+    en: "Pay right here with your card and your order goes to the kitchen already paid.",
+  },
+  "Paga ahora aquí mismo con una tarjeta nueva y tu pedido entra a cocina ya pagado.": {
+    fr: "Paie ici même avec une nouvelle carte et ta commande entre en cuisine déjà payée.",
+    en: "Pay right here with a new card and your order goes to the kitchen already paid.",
+  },
+  "Guardar mi tarjeta para la próxima": {
+    fr: "Enregistrer ma carte pour la prochaine fois",
+    en: "Save my card for next time",
+  },
+  "Procesando el pago…": {
+    fr: "Traitement du paiement…",
+    en: "Processing payment…",
+  },
+  "Confirmando tu pago…": {
+    fr: "Confirmation de ton paiement…",
+    en: "Confirming your payment…",
+  },
+  "Paga aquí mismo: los datos de tu tarjeta viajan seguros a Stripe y tu pedido entra pagado, sin salir de la app.": {
+    fr: "Paie ici même : les données de ta carte voyagent en sécurité vers Stripe et ta commande entre payée, sans quitter l'app.",
+    en: "Pay right here: your card details travel securely to Stripe and your order goes in paid, without leaving the app.",
+  },
+  "No se pudo completar el pago. Revisa los datos de tu tarjeta o inténtalo de nuevo.": {
+    fr: "Le paiement n'a pas pu se terminer. Vérifie les données de ta carte ou réessaie.",
+    en: "The payment couldn't be completed. Check your card details or try again.",
+  },
+  "No se cargó el formulario de pago.": {
+    fr: "Le formulaire de paiement ne s'est pas chargé.",
+    en: "The payment form didn't load.",
+  },
+  "Pagar en la página segura de Stripe": {
+    fr: "Payer sur la page sécurisée de Stripe",
+    en: "Pay on Stripe's secure page",
+  },
+});
