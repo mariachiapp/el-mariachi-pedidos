@@ -246,6 +246,13 @@
       "when": 1795920000000,
       "tag": "0035_add_discount_source_to_orders",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1795930000000,
+      "tag": "0036_add_photo_key_to_customers",
+      "breakpoints": true
     }
   ]
 }
