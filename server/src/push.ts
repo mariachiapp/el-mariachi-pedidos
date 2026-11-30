@@ -153,6 +153,41 @@ export async function notifyKitchenNewOrderPush(
   }
 }
 
+// Aviso a la cocina de la sucursal del pedido: el cliente respondió
+// a un cambio de artículo ofrecido (aceptó una alternativa o pidió
+// ayuda/reembolso). Suena aunque la tablet esté bloqueada, igual que
+// el aviso de pedido nuevo; la comanda muestra el detalle al abrir.
+export async function notifyKitchenSwapPush(
+  ctx: Ctx,
+  order: PushOrderInfo,
+  body: string,
+): Promise<void> {
+  try {
+    if (!pushConfigured()) return;
+    const db = ctx.db<typeof schema>();
+    const rows = await db
+      .select()
+      .from(schema.pushSubscriptions)
+      .where(
+        and(
+          eq(schema.pushSubscriptions.role, "cocina"),
+          or(
+            eq(schema.pushSubscriptions.branch, order.branch),
+            isNull(schema.pushSubscriptions.branch),
+          ),
+        ),
+      );
+    await sendPushToRows(ctx, rows, {
+      title: `Pedido #${order.id}: respuesta del cliente`,
+      body,
+      tag: `cambio-${order.id}`,
+      url: "/?vista=cocina",
+    });
+  } catch (error) {
+    console.error("[push] aviso de cambio de artículo falló:", error);
+  }
+}
+
 // Aviso a los repartidores: una entrega quedó lista para recoger.
 // Sin repartidor concreto van a todos los aparatos de repartidor
 // (la entrega queda en «Entregas disponibles»); con repartidor

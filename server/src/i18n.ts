@@ -1475,6 +1475,204 @@ export const STRINGS: Record<string, Pair> = {
     },
 };
 Object.assign(STRINGS, {
+  // Cocina: disponibilidad del menú y cambios de artículo
+  "Agotado por hoy": { fr: "Épuisé pour aujourd'hui", en: "Sold out for today" },
+  "Agotado hasta reactivarlo": {
+    fr: "Épuisé jusqu'à réactivation",
+    en: "Sold out until reactivated",
+  },
+  "{name} está disponible otra vez en esta sucursal.": {
+    fr: "{name} est de nouveau disponible dans cette succursale.",
+    en: "{name} is available again at this branch.",
+  },
+  "{name}: agotado por hoy en esta sucursal.": {
+    fr: "{name} : épuisé pour aujourd'hui dans cette succursale.",
+    en: "{name}: sold out for today at this branch.",
+  },
+  "{name}: agotado en esta sucursal hasta reactivarlo.": {
+    fr: "{name} : épuisé dans cette succursale jusqu'à réactivation.",
+    en: "{name}: sold out at this branch until reactivated.",
+  },
+  "Buscar platillo, bebida u opción…": {
+    fr: "Rechercher un plat, une boisson ou une option…",
+    en: "Search a dish, drink or option…",
+  },
+  "Buscar en el menú": { fr: "Rechercher dans le menu", en: "Search the menu" },
+  "Lo que marques agotado aquí deja de venderse en ESTA sucursal al momento. «Por hoy» se reactiva solo mañana.": {
+    fr: "Ce que vous marquez épuisé ici cesse de se vendre dans CETTE succursale immédiatement. « Pour aujourd'hui » se réactive tout seul demain.",
+    en: "Anything you mark sold out here stops selling at THIS branch right away. “For today” reactivates on its own tomorrow.",
+  },
+  "Nada en el menú coincide con tu búsqueda.": {
+    fr: "Rien dans le menu ne correspond à votre recherche.",
+    en: "Nothing on the menu matches your search.",
+  },
+  "Apagado en general (Portal)": {
+    fr: "Désactivé partout (Portail)",
+    en: "Turned off everywhere (Portal)",
+  },
+  "Ocultar opciones": { fr: "Masquer les options", en: "Hide options" },
+  "Opciones ({n})": { fr: "Options ({n})", en: "Options ({n})" },
+  "Reactivar": { fr: "Réactiver", en: "Reactivate" },
+  "Secciones de la cocina": {
+    fr: "Sections de la cuisine",
+    en: "Kitchen sections",
+  },
+  "Disponibilidad del menú": {
+    fr: "Disponibilité du menu",
+    en: "Menu availability",
+  },
+  "El cliente aceptó el cambio del pedido número {n}": {
+    fr: "Le client a accepté le changement de la commande numéro {n}",
+    en: "The customer accepted the swap on order number {n}",
+  },
+  "El cliente pidió ayuda o reembolso en el pedido número {n}": {
+    fr: "Le client a demandé de l'aide ou un remboursement pour la commande numéro {n}",
+    en: "The customer asked for help or a refund on order number {n}",
+  },
+  "Esperando respuesta del cliente": {
+    fr: "En attente de la réponse du client",
+    en: "Waiting for the customer's answer",
+  },
+  "Cambio confirmado por el cliente · {dish} con {option}": {
+    fr: "Changement confirmé par le client · {dish} avec {option}",
+    en: "Swap confirmed by the customer · {dish} with {option}",
+  },
+  "Sin respuesta: se prepara con {option} (primera alternativa ofrecida)": {
+    fr: "Sans réponse : on prépare avec {option} (première alternative offerte)",
+    en: "No answer: preparing with {option} (first alternative offered)",
+  },
+  "El cliente pidió ayuda/reembolso": {
+    fr: "Le client a demandé de l'aide/un remboursement",
+    en: "The customer asked for help/a refund",
+  },
+  "Reembolsar artículo": { fr: "Rembourser l'article", en: "Refund item" },
+  "Reembolso por artículo no disponible": {
+    fr: "Remboursement pour article non disponible",
+    en: "Refund for unavailable item",
+  },
+  "marcado a mano (sin pago en línea)": {
+    fr: "marqué à la main (sans paiement en ligne)",
+    en: "marked manually (no online payment)",
+  },
+  "El cliente no respondió en 10 minutos. ¿Qué hacemos con este artículo?": {
+    fr: "Le client n'a pas répondu depuis 10 minutes. Que fait-on avec cet article ?",
+    en: "The customer hasn't answered in 10 minutes. What should we do with this item?",
+  },
+  "Seguir esperando": { fr: "Continuer d'attendre", en: "Keep waiting" },
+  "Preparar con la primera alternativa ofrecida": {
+    fr: "Préparer avec la première alternative offerte",
+    en: "Prepare with the first alternative offered",
+  },
+  "Reembolsar el artículo y completar sin él": {
+    fr: "Rembourser l'article et terminer sans lui",
+    en: "Refund the item and complete without it",
+  },
+  "Ofrecer cambio": { fr: "Offrir un changement", en: "Offer a swap" },
+  "¿Qué se acabó en este artículo?": {
+    fr: "Qu'est-ce qui est épuisé dans cet article ?",
+    en: "What ran out in this item?",
+  },
+  "Alternativas del mismo precio para ofrecer": {
+    fr: "Alternatives au même prix à offrir",
+    en: "Same-price alternatives to offer",
+  },
+  "No hay otra opción del mismo grupo y precio disponible en esta sucursal.": {
+    fr: "Aucune autre option du même groupe et du même prix n'est disponible dans cette succursale.",
+    en: "No other option in the same group at the same price is available at this branch.",
+  },
+  "Marcar «{option}» como agotado": {
+    fr: "Marquer « {option} » comme épuisé",
+    en: "Mark “{option}” as sold out",
+  },
+  "Enviar oferta al cliente": {
+    fr: "Envoyer l'offre au client",
+    en: "Send the offer to the customer",
+  },
+  "Al cliente le llega un SMS con su enlace de seguimiento para responder. El resto del pedido sigue su curso.": {
+    fr: "Le client reçoit un SMS avec son lien de suivi pour répondre. Le reste de la commande suit son cours.",
+    en: "The customer gets an SMS with their tracking link to answer. The rest of the order carries on as usual.",
+  },
+  // Cliente: tarjeta de cambio y notas del recibo
+  "Cambio confirmado: ahora va con {option}": {
+    fr: "Changement confirmé : maintenant avec {option}",
+    en: "Swap confirmed: now with {option}",
+  },
+  "La cocina lo prepara con {option} (la primera alternativa ofrecida)": {
+    fr: "La cuisine le prépare avec {option} (la première alternative offerte)",
+    en: "The kitchen is preparing it with {option} (the first alternative offered)",
+  },
+  "Pediste ayuda o reembolso por este artículo": {
+    fr: "Vous avez demandé de l'aide ou un remboursement pour cet article",
+    en: "You asked for help or a refund for this item",
+  },
+  "La cocina te ofreció un cambio: respóndelo en la tarjeta de arriba": {
+    fr: "La cuisine vous a offert un changement : répondez dans la carte ci-dessus",
+    en: "The kitchen offered you a swap: answer in the card above",
+  },
+  "No se pudo guardar tu respuesta. Inténtalo de nuevo.": {
+    fr: "Votre réponse n'a pas pu être enregistrée. Réessayez.",
+    en: "Your answer couldn't be saved. Please try again.",
+  },
+  "Un cambio en tu pedido": {
+    fr: "Un changement dans votre commande",
+    en: "A change to your order",
+  },
+  "Se nos acabó un ingrediente": {
+    fr: "Un ingrédient est épuisé",
+    en: "We ran out of an ingredient",
+  },
+  "Tu {dish} lleva {from}, y se nos acabó en esta sucursal. Sin costo extra, ¿con qué lo preparamos?": {
+    fr: "Votre {dish} vient avec {from}, et il est épuisé dans cette succursale. Sans frais supplémentaires, avec quoi le préparons-nous ?",
+    en: "Your {dish} comes with {from}, and we ran out at this branch. At no extra cost, what should we make it with?",
+  },
+  "Con {option}": { fr: "Avec {option}", en: "With {option}" },
+  "Ver otras opciones": { fr: "Voir d'autres options", en: "See other options" },
+  "Ninguna me sirve — pedir ayuda o reembolso": {
+    fr: "Aucune ne me convient — demander de l'aide ou un remboursement",
+    en: "None of these work — ask for help or a refund",
+  },
+  // Cliente: carrito, elegir otra opción antes de pagar
+  "Algo de tu carrito se acaba de agotar en esta sucursal. Elige otra opción para continuar.": {
+    fr: "Un article de votre panier vient de s'épuiser dans cette succursale. Choisissez une autre option pour continuer.",
+    en: "Something in your cart just sold out at this branch. Choose another option to continue.",
+  },
+  "Algo se agotó en esta sucursal": {
+    fr: "Un article est épuisé dans cette succursale",
+    en: "Something sold out at this branch",
+  },
+  "«{dish}» se agotó en esta sucursal.": {
+    fr: "« {dish} » est épuisé dans cette succursale.",
+    en: "“{dish}” sold out at this branch.",
+  },
+  "Quitar del carrito": { fr: "Retirer du panier", en: "Remove from cart" },
+  "De tu «{dish}» se acabó «{option}». Elige otra opción:": {
+    fr: "Dans votre « {dish} », « {option} » est épuisé. Choisissez une autre option :",
+    en: "In your “{dish}”, “{option}” sold out. Choose another option:",
+  },
+  "No queda otra opción para este artículo.": {
+    fr: "Il ne reste aucune autre option pour cet article.",
+    en: "No other option is left for this item.",
+  },
+  // Portal: reporte de ventas
+  " · Reembolso por artículo no disponible −{amount}": {
+    fr: " · Remboursement pour article non disponible −{amount}",
+    en: " · Refund for unavailable item −{amount}",
+  },
+  // SMS del cambio de artículo
+  "El Mariachi: nos falta un ingrediente de tu pedido #{id} ({dish}). Te ofrecemos un cambio sin costo: elige tu alternativa aquí: {link}": {
+    fr: "El Mariachi : il nous manque un ingrédient de votre commande #{id} ({dish}). Nous vous offrons un changement sans frais : choisissez votre alternative ici : {link}",
+    en: "El Mariachi: we're missing an ingredient for your order #{id} ({dish}). We offer you a free swap: choose your alternative here: {link}",
+  },
+  "El Mariachi: seguimos esperando tu elección para el cambio de tu pedido #{id}. Elige tu alternativa aquí: {link}": {
+    fr: "El Mariachi : nous attendons toujours votre choix pour le changement de votre commande #{id}. Choisissez votre alternative ici : {link}",
+    en: "El Mariachi: we're still waiting for your choice for the swap on your order #{id}. Choose your alternative here: {link}",
+  },
+  "Esa opción ya no está disponible. Elige otra de las ofrecidas.": {
+    fr: "Cette option n'est plus disponible. Choisissez-en une autre parmi celles offertes.",
+    en: "That option is no longer available. Choose another one from those offered.",
+  },
+});
+Object.assign(STRINGS, {
   // Cuentas de clientes, base de datos y accesos del personal
   "Hola {name}, tu código de El Mariachi es {code}. Vence en 15 minutos. Si no pediste este código, ignora este mensaje.":
     {
