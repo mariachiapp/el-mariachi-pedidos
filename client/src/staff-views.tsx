@@ -1,0 +1,11287 @@
+// Vistas del personal — Cocina, Portal y Repartidor.
+//
+// Este módulo se carga PEREZOSAMENTE (import() desde App): no forma
+// parte del paquete inicial del cliente, que así abre la tienda con
+// mucho menos código. La app lo precarga en reposo y al tocar la
+// navegación del personal, así la primera entrada a cada vista
+// sigue siendo instantánea. Los ayudantes compartidos con la tienda
+// (formatos, esqueletos, audio de cocina…) se importan de ./App, que
+// ya está cargado cuando este trozo se ejecuta.
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { fileToBase64 } from "./sdk-client";
+import { FIELDS } from "./fields";
+import { mapsDirectionsUrl } from "./map-lite";
+import { api, type ApiRequest, type ApiResponse } from "./api";
+import { ExpressAnnouncementTracker } from "./express-announce";
+import {
+  BRANCHES,
+  CATEGORIES,
+  COURIER_STATUS,
+  HANDOFF_DOOR,
+  PICKUP_ASAP,
+  PROMO_KIND_BOGO,
+  PROMO_KIND_PERCENT,
+  branchStatusAt,
+  discountedCents,
+  isOrderDelivered,
+  isOrderPickedUp,
+  ticketLine,
+  type Branch,
+  type DayHours,
+} from "../../server/src/catalog";
+import {
+  useLang,
+} from "./i18n";
+import {
+  DAY_NAMES_I18N,
+  HANDOFF_LABELS_I18N,
+  complaintIssueLabel,
+  complaintWishLabel,
+  feedbackIssueLabel,
+  localeFor,
+  translateTicketPart,
+} from "../../server/src/i18n";
+import logoImg from "./assets/logo-wordmark.jpg";
+import {
+  BRANCH_STATE_LABELS,
+  BranchStatusBadge,
+  COURIER_STORAGE_KEY,
+  FeedbackStars,
+  KITCHEN_COLUMNS,
+  KitchenSkeleton,
+  ReceiptBreakdown,
+  STAFF_CACHE,
+  STAFF_GC_TIME,
+  SkeletonBar,
+  SkeletonRows,
+  StaffViewSkeleton,
+  WhatsAppGlyph,
+  clockTime,
+  elapsedLabel,
+  isOptionOffAt,
+  kitchenAudioReady,
+  kitchenWhatsAppNotice,
+  loadSavedCourierId,
+  loadStaffToken,
+  minutesSince,
+  money,
+  optionGroupsForItem,
+  playCourierChime,
+  playKitchenChime,
+  productPhoto,
+  saveStaffToken,
+  speakKitchenAnnouncement,
+  unlockKitchenAudio,
+  useLockPageScroll,
+  whatsappLink,
+  type AdminPromotionData,
+  type BranchSettingsData,
+  type ComplaintEntryData,
+  type CourierData,
+  type FeedbackEntryData,
+  type HeroSlideData,
+  type MenuItemData,
+  type Order,
+  type SiteContentData,
+  type StaffArea,
+  type WakeLockSentinelLike,
+} from "./App";
+
+function KitchenTicket({
+  order,
+  now,
+  busy,
+  couriers,
+  onAccept,
+  onReady,
+  onPickedUp,
+  onPrint,
+  onAssign,
+}: {
+  order: Order;
+  now: number;
+  busy: boolean;
+  couriers: CourierData[];
+  onAccept: (order: Order) => void;
+  onReady: (order: Order) => void;
+  onPickedUp: (order: Order) => void;
+  onPrint: (order: Order) => void;
+  onAssign: (order: Order, courierId: number) => void;
+}) {
+  const L = useLang();
+  const { t, lang } = L;
+  const isDelivery = order.fulfillment === "entrega";
+  // Repartidor elegido en el selector de la tarjeta; null = el que
+  // ya trae el pedido (o el primer repartidor activo).
+  const [assignCourierId, setAssignCourierId] = useState<number | null>(null);
+  // Si el pedido cambia de repartidor desde otra pantalla, el
+  // selector vuelve a seguir al pedido.
+  useEffect(() => {
+    setAssignCourierId(null);
+  }, [order.courierId]);
+  // Tarjeta comprimida: los pedidos ya listos (columna «Listos»,
+  // incluidas las entregas ya entregadas) y los recogidos se ven
+  // resumidos — número, cliente, artículos, total y estado — para
+  // que el tablero se vea limpio y quepan muchos de un vistazo; al
+  // tocar «Ver detalles» se despliega la comanda completa con todos
+  // los botones, como siempre. Los pedidos por preparar y en
+  // preparación se ven completos desde el principio: son los que la
+  // cocina está trabajando. El botón «Marcar recogido» queda visible
+  // también en la vista comprimida: es el toque que más se usa con
+  // un pedido listo de recogida.
+  const compactable = order.stage >= 2;
+  const [expanded, setExpanded] = useState(false);
+  const showDetails = !compactable || expanded;
+  const itemCount = order.lines.reduce((sum, line) => sum + line.count, 0);
+  // ¿La franja de botones lleva algo? En la vista comprimida solo
+  // queda «Marcar recogido» (recogida lista); sin ese botón y sin
+  // detalles no se pinta la franja vacía.
+  const hasActions =
+    showDetails || order.stage < 2 || (!isDelivery && order.stage === 2);
+  const scheduledPickup = !isDelivery && order.pickupTime !== PICKUP_ASAP;
+  const scheduledDelivery = isDelivery && order.pickupTime !== PICKUP_ASAP;
+  const waitingMinutes = minutesSince(order.createdAt, now);
+  // Urgencia visual mientras el pedido no está listo: ámbar a los 10
+  // minutos de espera y rojo a los 20, como en las tablets de pedidos.
+  const urgency =
+    order.stage >= 2
+      ? "none"
+      : waitingMinutes >= 20
+        ? "red"
+        : waitingMinutes >= 10
+          ? "amber"
+          : "none";
+  // Resaltado temporal del pedido recién llegado: mientras lleva
+  // menos de dos minutos en la columna «Nuevos», su tarjeta pulsa
+  // con el anillo .kitchen-fresh de theme.css, además del timbre y
+  // del aviso a pantalla completa de siempre. Es solo visual: no
+  // cambia el orden, el sondeo ni las etapas.
+  const isFresh =
+    order.stage === 0 &&
+    now - new Date(order.createdAt).getTime() < 120_000;
+  const paymentLabel =
+    order.paymentStatus === "pagado"
+      ? t("Pagado en línea")
+      : order.paymentStatus === "procesando"
+        ? t("Pago en línea en proceso")
+        : isDelivery
+          ? t("Pago al recibir")
+          : t("Paga al recoger");
+  // Aviso por WhatsApp al cliente: el enlace se arma con el teléfono
+  // que el cliente dejó al pedir y el mensaje según el momento del
+  // pedido; al tocarlo se abre WhatsApp y el personal solo envía.
+  const waNotice = kitchenWhatsAppNotice(order, L);
+  const waCustomerUrl = whatsappLink(order.phone, waNotice.message);
+  // Contacto con el repartidor cuando el pedido YA está listo y él
+  // todavía no lo recoge (asignado o ya en el restaurante, pero sin
+  // recoger): cocina puede llamarle o escribirle por WhatsApp para
+  // saber cómo va, sin salir del tablero. Su teléfono sale de la
+  // lista de repartidores que el tablero ya consulta (la misma que
+  // usa el selector de asignación); el pedido por sí solo nunca lo
+  // trae, porque el seguimiento del cliente no debe verlo.
+  const assignedCourier =
+    order.courierId != null
+      ? (couriers.find((courier) => courier.id === order.courierId) ?? null)
+      : null;
+  const courierContactable =
+    isDelivery &&
+    order.stage >= 2 &&
+    assignedCourier != null &&
+    (order.courierStatus === COURIER_STATUS.ASSIGNED ||
+      order.courierStatus === COURIER_STATUS.ARRIVED);
+  const waCourierUrl =
+    courierContactable && assignedCourier
+      ? whatsappLink(
+          assignedCourier.phone,
+          t(
+            "Hola {name}, te escribo de la cocina de Pozolería El Mariachi ({branch}): el pedido #{id} ya está listo y te está esperando en la sucursal para entregarlo en {address}. ¿Ya vienes en camino?",
+            {
+              name:
+                assignedCourier.name.trim().split(/\s+/)[0] ??
+                assignedCourier.name,
+              branch: order.branch,
+              id: order.id,
+              address: order.deliveryAddress ?? "",
+            },
+          ),
+        )
+      : null;
+  // Línea de estado del pedido (listo, recogido, entregado, en
+  // camino… o la hora en que se aceptó): se ve siempre, también en
+  // la tarjeta comprimida, porque dice de un vistazo cómo va.
+  const statusLine =
+    order.stage >= 2 ? (
+      <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+        {isDelivery
+          ? isOrderDelivered(order)
+            ? t("Entregado")
+            : order.courierStatus === COURIER_STATUS.PICKED_UP
+              ? t("En camino con el repartidor")
+              : order.courierId != null
+                ? t("Listo · repartidor asignado")
+                : t("Listo · esperando repartidor")
+          : isOrderPickedUp(order)
+            ? t("Recogido")
+            : t("Listo para recoger")}
+        {!isDelivery && isOrderPickedUp(order)
+          ? order.pickedUpAt
+            ? " · " +
+              elapsedLabel(order.pickedUpAt, now, L) +
+              " (" +
+              clockTime(order.pickedUpAt, lang) +
+              ")"
+            : ""
+          : order.readyAt
+            ? " · " +
+              elapsedLabel(order.readyAt, now, L) +
+              " (" +
+              clockTime(order.readyAt, lang) +
+              ")"
+            : ""}
+      </p>
+    ) : order.acceptedAt ? (
+      <p className="mt-2 text-xs font-medium text-[var(--dim)]">
+        {t("Aceptado a las {time}", {
+          time: clockTime(order.acceptedAt, lang),
+        })}
+      </p>
+    ) : null;
+  return (
+    <article
+      className={
+        "rounded-2xl border-2 bg-[var(--surface)] " +
+        (showDetails ? "p-4 " : "p-3 ") +
+        (urgency === "red"
+          ? "border-[#d92d20]"
+          : urgency === "amber"
+            ? "border-[#e8a33d]"
+            : "border-[var(--border)]") +
+        (isFresh ? " kitchen-fresh" : "")
+      }
+    >
+      <div className="flex items-start justify-between gap-3">
+        <p
+          className={
+            "font-extrabold leading-none tracking-tight " +
+            (showDetails ? "text-4xl" : "text-2xl")
+          }
+        >
+          #{order.id}
+        </p>
+        <span className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          <span
+            className={
+              "rounded-full px-3 py-1.5 text-sm font-bold " +
+              (isDelivery
+                ? "bg-[var(--accent)] text-white"
+                : "bg-black text-white")
+            }
+          >
+            {isDelivery ? t("Entrega a domicilio") : t("Para recoger")}
+          </span>
+          {isDelivery && order.deliveryMode === "expres" ? (
+            <span className="rounded-full bg-[#8a5a00] px-3 py-1.5 text-sm font-bold text-white">
+              {t("Exprés")}
+            </span>
+          ) : null}
+          {compactable ? (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-label={t(
+                expanded
+                  ? "Ocultar la información del pedido #{id}"
+                  : "Ver toda la información del pedido #{id}",
+                { id: order.id },
+              )}
+              onClick={() => setExpanded((value) => !value)}
+              className="flex min-h-12 items-center gap-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-bold"
+            >
+              {expanded ? t("Ocultar detalles") : t("Ver detalles")}
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className={
+                  "h-4 w-4 transition-transform " +
+                  (expanded ? "rotate-180" : "")
+                }
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+          ) : null}
+        </span>
+      </div>
+      <h3
+        className={
+          "mt-2 font-bold leading-tight " +
+          (showDetails ? "text-xl" : "text-lg")
+        }
+      >
+        {order.name}
+      </h3>
+      {compactable && !expanded ? (
+        <>
+          <p className="mt-1 text-sm font-medium text-[var(--dim)]">
+            {itemCount === 1
+              ? t("1 artículo")
+              : t("{n} artículos", { n: itemCount })}
+            {" · "}
+            {t("Total")}{" "}
+            <b className="text-[var(--text)]">{money(order.total)}</b>
+            {" · "}
+            {paymentLabel}
+          </p>
+          {statusLine}
+        </>
+      ) : null}
+      {showDetails ? (
+        <>
+      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+        <span className="text-sm font-medium text-[var(--dim)]">
+          {order.phone}
+        </span>
+        {/* Chip de espera: ancho mínimo fijo y números tabulares
+            para que la tarjeta no se mueva cuando el tiempo avanza. */}
+        <span className="inline-flex min-w-28 items-center justify-center rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold tabular-nums">
+          {t("llegó {elapsed}", {
+            elapsed: elapsedLabel(order.createdAt, now, L),
+          })}
+        </span>
+      </div>
+      {isDelivery ? (
+        <>
+        <p className="mt-2">
+          <span
+            className={
+              "inline-block rounded-full px-3 py-1 text-sm font-bold " +
+              (scheduledDelivery
+                ? "bg-black text-white"
+                : "bg-[var(--space-surface-alt)]")
+            }
+          >
+            {scheduledDelivery
+              ? t("Entrega a las {time}", { time: order.pickupTime ?? "" })
+              : t("Lo antes posible")}
+          </span>
+        </p>
+        <div className="mt-2 text-sm">
+          <p>
+            <span className="font-semibold">{t("Dirección")}:</span>{" "}
+            {order.deliveryAddress ?? ""}
+            {order.deliveryUnit ? (
+              <span className="block">
+                <span className="font-semibold">{t("Depto:")}</span>{" "}
+                {order.deliveryUnit}
+              </span>
+            ) : null}
+            {order.deliveryKm != null ? (
+              <span className="block text-xs font-medium text-[var(--dim)]">
+                {t("{km} km desde la sucursal · envío {fee}", {
+                  km: order.deliveryKm.toFixed(1),
+                  fee: money(order.deliveryFee),
+                })}
+              </span>
+            ) : null}
+          </p>
+          <p className="mt-1.5 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2">
+            <span className="font-semibold">
+              {order.deliveryHandoff
+                ? (HANDOFF_LABELS_I18N[lang][order.deliveryHandoff] ??
+                  order.deliveryHandoff)
+                : HANDOFF_LABELS_I18N[lang][HANDOFF_DOOR]}
+            </span>
+            {order.deliveryAccessCode ? (
+              <span className="block">
+                {t("Clave de acceso")}: <b>{order.deliveryAccessCode}</b>
+              </span>
+            ) : null}
+            {order.deliveryNotes ? (
+              <span className="block">
+                {t("Notas")}: {order.deliveryNotes}
+              </span>
+            ) : null}
+          </p>
+        </div>
+        </>
+      ) : (
+        <p className="mt-2">
+          <span
+            className={
+              "inline-block rounded-full px-3 py-1 text-sm font-bold " +
+              (scheduledPickup
+                ? "bg-black text-white"
+                : "bg-[var(--space-surface-alt)]")
+            }
+          >
+            {scheduledPickup
+              ? t("Recoger a las {time}", { time: order.pickupTime ?? "" })
+              : t("Lo antes posible")}
+          </span>
+        </p>
+      )}
+      <div className="mt-3 space-y-3">
+        {order.lines.map((line, index) => {
+          const { dish, details } = ticketLine(line);
+          return (
+            <section key={index} className="border-t border-dashed border-[var(--border)] pt-2">
+              <h4 className="text-base font-bold">
+                <span className="mr-2">{line.count} ×</span>
+                {translateTicketPart(lang, "dish", dish)}
+              </h4>
+              <dl className="mt-1 space-y-0.5 pl-4 text-sm">
+                {details.map(([field, value]) => (
+                  <div key={field} className="flex gap-2">
+                    <dt className="shrink-0 font-semibold text-[var(--dim)]">
+                      {translateTicketPart(lang, "field", field)}:
+                    </dt>
+                    <dd>{translateTicketPart(lang, "value", value)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          );
+        })}
+      </div>
+      <div className="mt-3 border-t border-[var(--border)] pt-3 text-sm">
+        <div className="flex items-start justify-between gap-2">
+          <span>
+            {t("Total")} <b className="text-base">{money(order.total)}</b>
+          </span>
+          <span className="text-right font-semibold">{paymentLabel}</span>
+        </div>
+        <p className="mt-1 text-xs font-medium text-[var(--dim)]">
+          {t("Subtotal {amount}", { amount: money(order.subtotal) })}
+          {order.discount > 0
+            ? order.discountSource === "welcome"
+              ? t(" · Descuento de bienvenida −{amount}", {
+                  amount: money(order.discount),
+                })
+              : t(" · Descuento {code}−{amount}", {
+                  code: order.couponCode ? order.couponCode + " " : "",
+                  amount: money(order.discount),
+                })
+            : ""}
+          {order.deliveryFee > 0
+            ? t(" · Envío {amount}", { amount: money(order.deliveryFee) })
+            : ""}
+          {t(" · TPS {tps} · TVQ {tvq}", {
+            tps: money(order.tps),
+            tvq: money(order.tvq),
+          })}
+          {order.tip > 0
+            ? t(" · Propina {amount}", { amount: money(order.tip) })
+            : ""}
+        </p>
+      </div>
+      {isDelivery ? (
+        <p
+          className={
+            "mt-3 inline-block rounded-full px-3 py-1.5 text-sm font-bold " +
+            (isOrderDelivered(order)
+              ? "bg-[#e8f7ee] text-[#0d6e35]"
+              : order.courierId != null
+                ? "bg-black text-white"
+                : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+          }
+        >
+          {isOrderDelivered(order)
+            ? order.courierName
+              ? t("Entregado por {name}", { name: order.courierName })
+              : t("Entregado")
+            : order.deliveryMode === "expres"
+              ? t("Entrega exprés (repartidor externo)")
+              : order.courierStatus === COURIER_STATUS.PICKED_UP
+              ? t("Repartidor: {name} · En camino", {
+                  name: order.courierName ?? "",
+                })
+              : order.courierStatus === COURIER_STATUS.ARRIVED
+                ? t("Repartidor: {name} · Ya está en el restaurante", {
+                    name: order.courierName ?? "",
+                  })
+                : order.courierStatus === COURIER_STATUS.ASSIGNED
+                  ? t("Repartidor: {name} · Asignado", {
+                      name: order.courierName ?? "",
+                    })
+                  : t("Sin repartidor asignado")}
+        </p>
+      ) : null}
+      {isDelivery && order.deliveryPhotoUrl ? (
+        <figure className="mt-3">
+          <img
+            src={order.deliveryPhotoUrl}
+            alt={t("Foto de confirmación de la entrega del pedido #{id}", {
+              id: order.id,
+            })}
+            className="max-h-44 w-full rounded-xl border border-[var(--border)] object-cover"
+          />
+          <figcaption className="mt-1 text-xs font-medium text-[var(--dim)]">
+            {t("Foto de confirmación de la entrega")}
+            {order.deliveryPhotoAt
+              ? " · " + clockTime(order.deliveryPhotoAt, lang)
+              : ""}
+          </figcaption>
+        </figure>
+      ) : null}
+      {isDelivery && order.deliveryMode === "expres" ? (
+        <p className="mt-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm font-medium text-[var(--dim)]">
+          {t("Entrega exprés: la recoge un repartidor externo en cuanto el pedido esté listo. No se asigna repartidor propio.")}
+        </p>
+      ) : null}
+      {isDelivery &&
+      order.deliveryMode === "expres" &&
+      order.paymentStatus === "pagado" &&
+      !order.expressDeliveryCreated &&
+      !order.cancelledAt &&
+      !isOrderDelivered(order) &&
+      Date.now() - new Date(order.createdAt).getTime() <
+        6 * 60 * 60 * 1000 ? (
+        <p
+          role="alert"
+          className="mt-2 rounded-lg bg-[#fdf3e3] px-3 py-2 text-sm font-semibold text-[#8a5a00]"
+        >
+          {t("⚠ Entrega exprés sin repartidor: la app está reintentando")}
+        </p>
+      ) : null}
+      {isDelivery &&
+      order.deliveryMode !== "expres" &&
+      !isOrderDelivered(order) &&
+      order.courierStatus !== COURIER_STATUS.PICKED_UP &&
+      order.courierStatus !== COURIER_STATUS.DELIVERED ? (
+        order.paymentStatus !== "pagado" ? (
+          <p className="mt-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm font-medium text-[var(--dim)]">
+            {t("El repartidor se asigna desde aquí en cuanto el pago con tarjeta quede confirmado: la entrega a domicilio solo sale pagada.")}
+          </p>
+        ) : couriers.length === 0 ? (
+          <p className="mt-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm font-medium text-[var(--dim)]">
+            {t("Para asignar un repartidor desde cocina, primero agrégalo en Portal → Repartidores.")}
+          </p>
+        ) : couriers.every((courier) => !courier.active) ? (
+          <p className="mt-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm font-medium text-[var(--dim)]">
+            {t("Todos los repartidores están desactivados: activa uno en Portal → Repartidores para poder asignar la entrega.")}
+          </p>
+        ) : (
+          <div className="mt-3">
+            <label
+              htmlFor={"kitchen-courier-" + order.id}
+              className="text-sm font-bold"
+            >
+              {order.courierId != null
+                ? t("Cambiar repartidor")
+                : t("Asignar repartidor")}
+            </label>
+            <div className="mt-1.5 flex gap-2">
+              <select
+                id={"kitchen-courier-" + order.id}
+                aria-label={t("Repartidor para el pedido #{id}", { id: order.id })}
+                {...FIELDS.assignDelivery.courierId}
+                value={String(
+                  assignCourierId ??
+                    order.courierId ??
+                    couriers.find((courier) => courier.active)?.id ??
+                    "",
+                )}
+                onChange={(event) =>
+                  setAssignCourierId(Number(event.target.value))
+                }
+                className="min-h-12 min-w-0 flex-1 cursor-pointer rounded-xl bg-[var(--space-surface-alt)] px-3 py-2 font-semibold outline-none focus:ring-2 focus:ring-black"
+              >
+                {couriers.map((courier) => (
+                  <option
+                    key={courier.id}
+                    value={courier.id}
+                    disabled={!courier.active}
+                  >
+                    {courier.name}
+                    {courier.active ? "" : t(" (desactivado)")}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={
+                  busy ||
+                  (assignCourierId ??
+                    order.courierId ??
+                    couriers.find((courier) => courier.active)?.id) ===
+                    order.courierId
+                }
+                onClick={() => {
+                  const courierId =
+                    assignCourierId ??
+                    order.courierId ??
+                    couriers.find((courier) => courier.active)?.id;
+                  if (courierId != null) onAssign(order, courierId);
+                }}
+                className="min-h-12 shrink-0 rounded-xl bg-black px-4 font-bold text-white disabled:opacity-40"
+              >
+                {order.courierId != null ? t("Cambiar") : t("Asignar")}
+              </button>
+            </div>
+            <p className="mt-1.5 text-xs font-medium text-[var(--dim)]">
+              {order.courierId != null
+                ? t("La entrega pasa al repartidor elegido y su avance anterior se reinicia.")
+                : t("El repartidor elegido la ve en su pestaña «Repartidor» y la lleva paso a paso hasta entregarla.")}
+            </p>
+          </div>
+        )
+      ) : null}
+      {statusLine}
+        </>
+      ) : null}
+      {hasActions ? (
+      <div className="mt-3 space-y-2">
+        {order.stage === 0 ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onAccept(order)}
+            className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
+          >
+            {t("Aceptar pedido")}
+          </button>
+        ) : null}
+        {order.stage === 1 ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onReady(order)}
+            className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
+          >
+            {t("Marcar como listo")}
+          </button>
+        ) : null}
+        {!isDelivery && order.stage === 2 ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onPickedUp(order)}
+            className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
+          >
+            {t("Marcar recogido")}
+          </button>
+        ) : null}
+        {showDetails ? (
+          <>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onPrint(order)}
+          className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-[var(--text)] px-4 font-bold disabled:opacity-50"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M6 9V3h12v6" />
+            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+            <path d="M6 14h12v7H6z" />
+          </svg>
+          {t("Imprimir comanda")}
+          {order.printedAt ? (
+            <span className="text-sm font-semibold text-[var(--dim)]">
+              {t("· impresa {time}", {
+                time: clockTime(order.printedAt, lang),
+              })}
+            </span>
+          ) : null}
+        </button>
+        {waCustomerUrl ? (
+          <a
+            href={waCustomerUrl}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={t(
+              "Avisar por WhatsApp a {name} (pedido #{id}): {hint}. Se abre WhatsApp con el mensaje ya escrito.",
+              {
+                name: order.name,
+                id: order.id,
+                hint: waNotice.hint.toLowerCase(),
+              },
+            )}
+            className="pressable flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#25d366] px-4 font-bold text-[#06351d]"
+          >
+            <WhatsAppGlyph className="h-5 w-5 shrink-0" />
+            <span>
+              {t("Avisar por WhatsApp")}
+              <span className="block text-xs font-semibold">
+                {waNotice.hint}
+              </span>
+            </span>
+          </a>
+        ) : null}
+        {courierContactable && assignedCourier ? (
+          <div className="rounded-xl border-2 border-[#e8a33d] bg-[#fdf3e3] p-3">
+            <p className="font-bold">{t("¿El repartidor no llega?")}</p>
+            <p className="mt-0.5 text-sm font-medium">
+              {t("El pedido ya está listo: llámalo o escríbele por WhatsApp para saber cómo va.")}
+            </p>
+            <div className="mt-2 space-y-2">
+              <a
+                href={"tel:" + assignedCourier.phone.replace(/[^0-9+]/g, "")}
+                aria-label={t(
+                  "Llamar al repartidor {name} al {phone} por el pedido #{id}",
+                  {
+                    name: assignedCourier.name,
+                    phone: assignedCourier.phone,
+                    id: order.id,
+                  },
+                )}
+                className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-black px-4 font-bold text-white"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z" />
+                </svg>
+                <span>
+                  {t("Llamar a {name}", { name: assignedCourier.name })}
+                  <span className="block text-xs font-semibold opacity-80">
+                    {assignedCourier.phone}
+                  </span>
+                </span>
+              </a>
+              {waCourierUrl ? (
+                <a
+                  href={waCourierUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={t(
+                    "Escribir por WhatsApp al repartidor {name} por el pedido #{id}: se abre WhatsApp con el mensaje ya escrito.",
+                    { name: assignedCourier.name, id: order.id },
+                  )}
+                  className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-[#128c4a] bg-white px-4 font-bold text-[#0d6e35]"
+                >
+                  <WhatsAppGlyph className="h-5 w-5 shrink-0" />
+                  {t("WhatsApp al repartidor")}
+                </a>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+          </>
+        ) : null}
+      </div>
+      ) : null}
+    </article>
+  );
+}
+
+// La comanda en papel: solo el ticket, en blanco y negro y con letra
+// grande, con el nombre del cliente destacado para identificarla. Se
+// muestra en una ventana propia; el botón «Imprimir» usa la impresión
+// del dispositivo y las reglas @media print de theme.css dejan en la
+// hoja únicamente este ticket.
+function PrintTicketModal({
+  order,
+  onClose,
+}: {
+  order: Order;
+  onClose: () => void;
+}) {
+  const { t, lang } = useLang();
+  const isDelivery = order.fulfillment === "entrega";
+  const scheduled = order.pickupTime !== PICKUP_ASAP;
+  useLockPageScroll(true);
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="comanda-title"
+    >
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-t-2xl bg-[var(--surface)] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:rounded-2xl">
+        <div
+          id="comanda-print"
+          className="rounded-lg bg-white p-5 font-mono text-black ring-1 ring-black/10"
+        >
+          <p className="text-center text-sm font-bold uppercase tracking-widest">
+            El Mariachi
+          </p>
+          <h2 id="comanda-title" className="mt-1 text-center text-lg font-bold">
+            {t("Comanda de cocina")}
+          </h2>
+          <p className="mt-3 text-center text-5xl font-extrabold">
+            #{order.id}
+          </p>
+          <p className="mt-1 text-center text-sm">
+            {new Date(order.createdAt).toLocaleString(localeFor(lang), {
+              weekday: "short",
+              day: "numeric",
+              month: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+            {" · "}
+            {order.branch}
+          </p>
+          <div className="mt-4 border-t-2 border-dashed border-black pt-3">
+            <p className="text-sm uppercase">{t("Cliente")}</p>
+            <p className="text-2xl font-extrabold leading-tight">
+              {order.name}
+            </p>
+            <p className="text-base">{order.phone}</p>
+            <p className="mt-2 text-base font-bold">
+              {isDelivery ? t("ENTREGA A DOMICILIO") : t("PARA RECOGER")}
+              {scheduled
+                ? t(" · a las {time}", { time: order.pickupTime ?? "" })
+                : t(" · lo antes posible")}
+            </p>
+            {isDelivery ? (
+              <div className="mt-1 text-base">
+                <p>{order.deliveryAddress ?? ""}</p>
+                {order.deliveryUnit ? (
+                  <p>
+                    {t("Depto:")} {order.deliveryUnit}
+                  </p>
+                ) : null}
+                <p>
+                  {order.deliveryHandoff
+                    ? (HANDOFF_LABELS_I18N[lang][order.deliveryHandoff] ??
+                      order.deliveryHandoff)
+                    : HANDOFF_LABELS_I18N[lang][HANDOFF_DOOR]}
+                </p>
+                {order.deliveryAccessCode ? (
+                  <p>
+                    {t("Clave de acceso")}: {order.deliveryAccessCode}
+                  </p>
+                ) : null}
+                {order.deliveryNotes ? (
+                  <p>
+                    {t("Notas")}: {order.deliveryNotes}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+          <div className="mt-4 space-y-3 border-t-2 border-dashed border-black pt-3">
+            {order.lines.map((line, index) => {
+              const { dish, details } = ticketLine(line);
+              return (
+                <div key={index}>
+                  <p className="text-lg font-bold">
+                    {line.count} × {translateTicketPart(lang, "dish", dish)}
+                  </p>
+                  {details.map(([field, value]) => (
+                    <p key={field} className="pl-4 text-base">
+                      {translateTicketPart(lang, "field", field)}:{" "}
+                      {translateTicketPart(lang, "value", value)}
+                    </p>
+                  ))}
+                  <p className="pl-4 text-base">
+                    {t("{count} × {price} c/u = {total}", {
+                      count: line.count,
+                      price: money(line.cents),
+                      total: money(line.cents * line.count),
+                    })}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-4 border-t-2 border-dashed border-black pt-3">
+            <ReceiptBreakdown
+              print
+              subtotal={order.subtotal}
+              discount={order.discount}
+              couponCode={order.couponCode}
+              discountSource={order.discountSource}
+              deliveryFee={order.deliveryFee}
+              deliveryKm={order.deliveryKm}
+              showDelivery={order.deliveryFee > 0}
+              tps={order.tps}
+              tvq={order.tvq}
+              tip={order.tip}
+              total={order.total}
+            />
+            <p className="mt-2 text-base">
+              {order.paymentStatus === "pagado"
+                ? t("Pagado en línea")
+                : order.paymentStatus === "procesando"
+                  ? t("Pago en línea en proceso")
+                  : isDelivery
+                    ? t("Pagar al recibir")
+                    : t("Pagar al recoger")}
+            </p>
+          </div>
+        </div>
+        <div className="mt-4 flex gap-2">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="min-h-12 flex-1 rounded-xl bg-black px-4 font-bold text-white"
+          >
+            {t("Imprimir")}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-12 flex-1 rounded-xl border-2 border-[var(--border)] px-4 font-bold"
+          >
+            {t("Cerrar")}
+          </button>
+        </div>
+        <p className="mt-2 text-center text-xs text-[var(--dim)]">
+          {t("Si la impresora no abre desde la app, abre esta página en el navegador de la tablet y vuelve a tocar «Imprimir».")}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// Cuántas horas hacia atrás se muestran los pedidos ya listos: el
+// tablero es del turno actual, no el historial completo.
+const KITCHEN_READY_WINDOW_MS = 12 * 60 * 60 * 1000;
+
+// ---- Carga fluida de las vistas del personal ----
+//
+// Las consultas del candado (StaffGate) y de las tres vistas del
+// personal (Cocina, Portal y Repartidor) conservan su caché media
+// hora y se consideran frescas por 45 segundos: al volver a una
+// pestaña, la vista se pinta AL INSTANTE con lo ya cargado y se
+// actualiza por detrás, sin pantalla de carga. Y en la primera
+// carga de verdad (sin nada en caché) ya no sale el texto pelón
+// «Cargando…»: sale un esqueleto suave con la forma de la vista,
+// sobre superficies claras de la marca. Solo cambia la
+// presentación de la carga: ningún permiso, dato ni flujo cambia.
+
+function StaffGate({
+  area,
+  title,
+  children,
+}: {
+  area: StaffArea;
+  title: string;
+  children: ReactNode;
+}) {
+  const { t, terr } = useLang();
+  const [token, setToken] = useState<string | null>(() =>
+    loadStaffToken(area),
+  );
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const accessQuery = useQuery({
+    queryKey: ["staff-access"],
+    queryFn: () => api.getStaffAccess({}),
+    ...STAFF_CACHE,
+  });
+  const sessionQuery = useQuery({
+    queryKey: ["staff-session", area, token],
+    queryFn: () => api.getStaffSession({ token: token ?? "" }),
+    enabled: token != null,
+    ...STAFF_CACHE,
+  });
+  const required = accessQuery.data
+    ? area === "cocina"
+      ? accessQuery.data.cocinaRequired
+      : area === "repartidor"
+        ? accessQuery.data.repartidorRequired
+        : accessQuery.data.portalRequired
+    : false;
+  const session = sessionQuery.data?.session ?? null;
+  const roleOk =
+    session != null && (session.role === "admin" || session.role === area);
+
+  const login = useMutation({
+    mutationFn: () => api.staffLogin({ username, password }),
+    onSuccess: (data) => {
+      saveStaffToken(area, data.token);
+      setToken(data.token);
+      setPassword("");
+      setError("");
+    },
+    onError: (err) => {
+      setError(
+        err instanceof Error
+          ? terr(err.message)
+          : t("Usuario o contraseña incorrectos."),
+      );
+    },
+  });
+  const logout = useMutation({
+    mutationFn: () => api.staffLogout({ token: token ?? "" }),
+    onSettled: () => {
+      saveStaffToken(area, null);
+      setToken(null);
+    },
+  });
+
+  if (accessQuery.isPending || (required && token && sessionQuery.isPending)) {
+    // Mientras el candado resuelve (primera vez, sin caché), la
+    // vista muestra su esqueleto con el título ya pintado: nunca el
+    // texto pelón «Cargando…» ni un destello del formulario de
+    // acceso para quien trae una sesión válida guardada. El
+    // candado no cambia: ningún dato se pinta antes de validar.
+    return <StaffViewSkeleton area={area} title={title} />;
+  }
+  if (!required) return <>{children}</>;
+  if (!session || !roleOk) {
+    return (
+      <main className="mx-auto mt-8 w-full max-w-sm px-1">
+        <h2 className="text-2xl font-bold">{title}</h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          {t("Acceso del personal")}
+        </p>
+        <p className="mt-3 text-sm">
+          {t("Esta área pide usuario y contraseña.")}
+        </p>
+        {error ? (
+          <p
+            role="alert"
+            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          >
+            {error}
+          </p>
+        ) : null}
+        {session && !roleOk ? (
+          <div className="mt-4">
+            <p className="rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
+              {t("Esta cuenta no tiene acceso a esta área.")}
+            </p>
+            <button
+              type="button"
+              onClick={() => logout.mutate()}
+              className="mt-3 min-h-12 w-full rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold"
+            >
+              {t("Cerrar sesión")}
+            </button>
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <div>
+              <label htmlFor={"staff-user-" + area} className="text-sm font-semibold">
+                {t("Usuario")}
+              </label>
+              <input
+                id={"staff-user-" + area}
+                {...FIELDS.staffLogin.username}
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                autoComplete="username"
+                autoCapitalize="none"
+                className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+              />
+            </div>
+            <div>
+              <label htmlFor={"staff-pass-" + area} className="text-sm font-semibold">
+                {t("Contraseña")}
+              </label>
+              <input
+                id={"staff-pass-" + area}
+                {...FIELDS.staffLogin.password}
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                autoComplete="current-password"
+                className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={login.isPending || !username || !password}
+              onClick={() => login.mutate()}
+              className="min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+            >
+              {login.isPending ? t("Enviando…") : t("Entrar")}
+            </button>
+          </div>
+        )}
+      </main>
+    );
+  }
+  const roleLabel =
+    session.role === "admin"
+      ? t("Administrador (tú)")
+      : session.role === "cocina"
+        ? t("Cocina (tablet)")
+        : t("Repartidores");
+  return (
+    <>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm">
+        <span className="font-semibold">
+          {t("Sesión: {username} ({role})", {
+            username: session.username,
+            role: roleLabel,
+          })}
+        </span>
+        <button
+          type="button"
+          onClick={() => logout.mutate()}
+          className="min-h-9 rounded-full bg-white px-3 font-semibold"
+        >
+          {t("Cerrar sesión")}
+        </button>
+      </div>
+      {children}
+    </>
+  );
+}
+
+
+function KitchenDisplay({
+  branch,
+  branchNotice,
+}: {
+  branch: Branch;
+  branchNotice: string | null;
+}) {
+  const staffToken = loadStaffToken("cocina") ?? undefined;
+  const { t, terr, lang } = useLang();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  const [printTarget, setPrintTarget] = useState<Order | null>(null);
+  const [soundOn, setSoundOn] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("mariachi.kitchenSound") !== "off";
+    } catch {
+      return true;
+    }
+  });
+  const [audioReady, setAudioReady] = useState<boolean>(() =>
+    kitchenAudioReady(),
+  );
+  // ¿La pantalla está mantenida encendida por el bloqueo de vigilia
+  // (Wake Lock)? Sin él, la tablet se duerme a los pocos minutos, la
+  // página queda suspendida y ningún aviso puede sonar ni verse: una
+  // página web no puede encender una pantalla ya apagada, solo evitar
+  // que se apague mientras el tablero está abierto.
+  const [wakeLockOn, setWakeLockOn] = useState(false);
+  // Pedidos nuevos que el personal todavía no atiende: suena el timbre
+  // y se muestra el aviso a pantalla completa hasta que tocan la
+  // pantalla, como en la tablet de Uber Eats.
+  const [alertOrders, setAlertOrders] = useState<Order[]>([]);
+  // Panel «Disponibilidad de platillos» del tablero: normalmente va
+  // cerrado para no estorbar entre pedidos; el personal lo abre
+  // cuando algo se acaba en esta sucursal. `notice` muestra el
+  // resultado de cada cambio de disponibilidad (lo pone el propio
+  // panel al guardar).
+  const [availabilityOpen, setAvailabilityOpen] = useState(false);
+  const [notice, setNotice] = useState("");
+  // Avisos hablados de entregas exprés: el rastreador anota el
+  // estado exprés de cada pedido entre un refresco del tablero y
+  // el siguiente, y solo avisa en los CAMBIOS (ya viene el
+  // repartidor / el socio canceló y se busca otro). El aviso suena,
+  // se dice en voz alta y queda unos segundos en una banda
+  // visible (`expressBanner`).
+  const expressTrackerRef = useRef<ExpressAnnouncementTracker | null>(null);
+  const [expressBanner, setExpressBanner] = useState<{
+    text: string;
+    warn: boolean;
+  } | null>(null);
+  const expressBannerTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  // Identificadores ya vistos: la primera carga del tablero no cuenta
+  // como «pedidos nuevos» (son los que ya estaban esperando), SALVO
+  // los que llegaron hace pocos minutos: si la tablet estaba dormida
+  // o en otra vista cuando entró el pedido, al abrir el tablero ese
+  // pedido sigue siendo nuevo para la cocina y debe avisar igual.
+  const seenIdsRef = useRef<Set<number> | null>(null);
+
+  const kitchen = useQuery({
+    queryKey: ["kitchen", branch],
+    queryFn: () => api.listKitchenOrders({ staffToken, branch, limit: 100 }),
+    refetchInterval: 4000,
+    // El sondeo sigue aunque la ventana pierda el foco un momento:
+    // la detección de pedidos nuevos no espera a que vuelvan a tocar.
+    refetchIntervalInBackground: true,
+    // Caché larga y datos anteriores al cambiar de sucursal: al
+    // volver a la pestaña el tablero pinta al instante y el sondeo
+    // lo actualiza por detrás, sin pantalla de carga.
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  // Los repartidores del restaurante, para asignar las entregas
+  // desde la propia tarjeta de cocina.
+  const couriersQuery = useQuery({
+    queryKey: ["couriers"],
+    queryFn: () => api.listCouriers({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  const couriers = useMemo(
+    () => couriersQuery.data?.couriers ?? [],
+    [couriersQuery.data],
+  );
+  // El menú vigente, para el panel de disponibilidad de ESTA
+  // sucursal: si algo se acaba aquí, el personal lo apaga desde el
+  // propio tablero sin esperar al encargado del portal. Es la misma
+  // consulta «menu» que usa el resto de la app (caché compartida).
+  const menuQuery = useQuery({
+    queryKey: ["menu"],
+    queryFn: () => api.getMenu({}),
+    staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const menuItems = useMemo(
+    () => menuQuery.data?.items ?? [],
+    [menuQuery.data],
+  );
+  // Cuántos platillos están marcados no disponibles SOLO en esta
+  // sucursal: la insignia del botón del panel, para que el personal
+  // vea de un vistazo si hay algo apagado aquí.
+  const offHereCount = useMemo(
+    () =>
+      menuItems.filter((item) =>
+        item.unavailableBranches.includes(branch),
+      ).length,
+    [menuItems, branch],
+  );
+  const orders = useMemo(
+    () => kitchen.data?.orders ?? [],
+    [kitchen.data],
+  );
+
+  // El reloj del tablero: los tiempos de espera se actualizan solos.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 20000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Detección de pedidos nuevos al refrescar el tablero.
+  useEffect(() => {
+    if (!kitchen.data) return;
+    if (seenIdsRef.current === null) {
+      seenIdsRef.current = new Set(orders.map((order) => order.id));
+      // Primera carga: avisan solo los pedidos sin aceptar que
+      // llegaron hace menos de 15 minutos (p. ej. mientras la tablet
+      // dormía o el tablero estaba cerrado). Los más viejos ya están
+      // a la vista en la columna «Nuevos», sin aviso a pantalla
+      // completa.
+      const cutoff = Date.now() - 15 * 60 * 1000;
+      const recent = orders.filter(
+        (order) =>
+          order.stage === 0 &&
+          new Date(order.createdAt).getTime() >= cutoff,
+      );
+      if (recent.length > 0) setAlertOrders(recent);
+      return;
+    }
+    const seen = seenIdsRef.current;
+    const fresh = orders.filter(
+      (order) => order.stage === 0 && !seen.has(order.id),
+    );
+    for (const order of orders) seen.add(order.id);
+    if (fresh.length > 0) {
+      setAlertOrders((previous) => [
+        ...previous,
+        ...fresh.filter(
+          (order) => !previous.some((alert) => alert.id === order.id),
+        ),
+      ]);
+    }
+  }, [kitchen.data, orders]);
+
+  // Avisos de entregas exprés al refrescar el tablero: cuando el
+  // estado de una entrega cambia (ya viene el repartidor, o el
+  // socio canceló y la app busca otro), suena el timbre del
+  // repartidor, la cocina lo DICE en voz alta en el idioma de la
+  // app y la banda visible lo muestra unos segundos. El
+  // interruptor de sonido del tablero manda también sobre estos
+  // avisos: silenciado el tablero, no suenan ni se dicen (la banda
+  // sí se ve). La primera carga no anuncia nada: el rastreador
+  // solo anota el estado en que ya estaban los pedidos.
+  useEffect(() => {
+    if (!kitchen.data) return;
+    if (!expressTrackerRef.current) {
+      expressTrackerRef.current = new ExpressAnnouncementTracker();
+    }
+    const tracker = expressTrackerRef.current;
+    for (const order of orders) {
+      if (order.deliveryMode !== "expres") continue;
+      const kind = tracker.observe(order.id, order.expressStatus);
+      if (!kind) continue;
+      const text =
+        kind === "courier_coming"
+          ? t("Ya viene el repartidor del pedido número {n}", {
+              n: order.id,
+            })
+          : kind === "another_courier_coming"
+            ? t("Ya viene otro repartidor del pedido número {n}", {
+                n: order.id,
+              })
+            : t(
+                "El repartidor canceló el pedido número {n}, buscando otro repartidor",
+                { n: order.id },
+              );
+      setExpressBanner({ text, warn: kind === "courier_canceled" });
+      if (expressBannerTimerRef.current) {
+        clearTimeout(expressBannerTimerRef.current);
+      }
+      expressBannerTimerRef.current = setTimeout(
+        () => setExpressBanner(null),
+        12000,
+      );
+      if (soundOn) {
+        const audio = unlockKitchenAudio();
+        if (audio) playCourierChime(audio);
+        speakKitchenAnnouncement(text, lang);
+      }
+    }
+  }, [kitchen.data, orders, soundOn, t, lang]);
+
+  useEffect(() => {
+    return () => {
+      if (expressBannerTimerRef.current) {
+        clearTimeout(expressBannerTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Si un pedido del aviso ya se aceptó (desde otra pantalla), sale
+  // del aviso solo.
+  useEffect(() => {
+    setAlertOrders((previous) =>
+      previous.filter((alert) =>
+        orders.some(
+          (order) => order.id === alert.id && order.stage === 0,
+        ),
+      ),
+    );
+  }, [orders]);
+
+  const unlockAudio = () => {
+    // El contexto es compartido por toda la app (ver
+    // unlockKitchenAudio): cualquier toque en cualquier pantalla ya
+    // lo desbloqueó; aquí solo se sincroniza el indicador.
+    if (unlockKitchenAudio()) setAudioReady(kitchenAudioReady());
+  };
+
+  // El estado del sonido se sincroniza solo: el contexto compartido
+  // puede desbloquearse con un toque fuera del tablero (la app lo
+  // reanuda con cualquier toque) y el sistema puede suspenderlo al
+  // bloquear la tablet; este pulso refleja el estado real y, si hay
+  // un aviso sin atender, reintenta reanudarlo.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (alertOrders.length > 0) unlockKitchenAudio();
+      setAudioReady(kitchenAudioReady());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [alertOrders.length]);
+
+  // Pantalla siempre encendida mientras el tablero está abierto
+  // (Screen Wake Lock): la tablet de cocina no se duerme, el sondeo
+  // no se suspende y el aviso de pedido nuevo se ve y se oye en
+  // cuanto entra. El sistema suelta el bloqueo al ocultar la página;
+  // al volver a mostrarla se pide otra vez. Sin soporte del
+  // navegador, el tablero funciona igual, sin esta garantía.
+  useEffect(() => {
+    let sentinel: WakeLockSentinelLike | null = null;
+    let disposed = false;
+    const request = async () => {
+      try {
+        const wakeLock = (
+          navigator as Navigator & {
+            wakeLock?: {
+              request: (
+                type: "screen",
+              ) => Promise<WakeLockSentinelLike>;
+            };
+          }
+        ).wakeLock;
+        if (!wakeLock) return;
+        sentinel = await wakeLock.request("screen");
+        if (disposed) {
+          void sentinel.release().catch(() => {});
+          return;
+        }
+        setWakeLockOn(true);
+        sentinel.addEventListener("release", () => setWakeLockOn(false));
+      } catch {
+        setWakeLockOn(false);
+      }
+    };
+    void request();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void request();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (sentinel) void sentinel.release().catch(() => {});
+    };
+  }, []);
+
+  // El timbre se repite mientras haya un aviso sin atender.
+  const alertActive = alertOrders.length > 0;
+  useEffect(() => {
+    if (!alertActive || !soundOn) return;
+    const audio = unlockKitchenAudio();
+    if (!audio) return;
+    playKitchenChime(audio);
+    try {
+      navigator.vibrate?.([220, 110, 220]);
+    } catch {
+      // Sin vibración disponible: el timbre y el aviso visual siguen.
+    }
+    const timer = setInterval(() => {
+      const current = unlockKitchenAudio();
+      if (current) playKitchenChime(current);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [alertActive, soundOn, audioReady]);
+
+  const toggleSound = () => {
+    unlockAudio();
+    setSoundOn((previous) => {
+      const next = !previous;
+      try {
+        localStorage.setItem("mariachi.kitchenSound", next ? "on" : "off");
+      } catch {
+        // Sin almacenamiento: el interruptor vale por esta sesión.
+      }
+      return next;
+    });
+  };
+
+  const accept = useMutation({
+    mutationFn: (order: Order) => api.acceptOrder({ staffToken, id: order.id }),
+    onSuccess: (_data, order) => {
+      setError("");
+      setAlertOrders((previous) =>
+        previous.filter((alert) => alert.id !== order.id),
+      );
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+    },
+    onError: (mutationError) => {
+      setError(
+        mutationError instanceof Error
+          ? mutationError.message
+          : t("No se guardó el cambio. Vuelve a intentarlo."),
+      );
+    },
+  });
+
+  const markReady = useMutation({
+    mutationFn: (order: Order) => api.markOrderReady({ staffToken, id: order.id }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+    },
+    onError: (mutationError) => {
+      setError(
+        mutationError instanceof Error
+          ? mutationError.message
+          : t("No se guardó el cambio. Vuelve a intentarlo."),
+      );
+    },
+  });
+
+  const markPickedUp = useMutation({
+    mutationFn: (order: Order) => api.markOrderPickedUp({ staffToken, id: order.id }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+    },
+    onError: (mutationError) => {
+      setError(
+        mutationError instanceof Error
+          ? mutationError.message
+          : t("No se guardó el cambio. Vuelve a intentarlo."),
+      );
+    },
+  });
+
+  const assign = useMutation({
+    mutationFn: (input: { order: Order; courierId: number }) =>
+      api.assignDelivery({
+        staffToken,
+        orderId: input.order.id,
+        courierId: input.courierId,
+      }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["available-deliveries"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["courier-deliveries"],
+      });
+    },
+    onError: (mutationError) => {
+      setError(
+        mutationError instanceof Error
+          ? mutationError.message
+          : t("No se pudo asignar el repartidor. Vuelve a intentarlo."),
+      );
+    },
+  });
+
+  const markPrinted = useMutation({
+    mutationFn: (order: Order) => api.markOrderPrinted({ staffToken, id: order.id }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+    },
+    // Registrar la impresión es secundario: si falla, la comanda ya
+    // está abierta y no se molesta al personal con un aviso.
+    onError: () => {},
+  });
+
+  const openPrint = (order: Order) => {
+    setPrintTarget(order);
+    markPrinted.mutate(order);
+  };
+
+  const actionBusy =
+    accept.isPending ||
+    markReady.isPending ||
+    markPickedUp.isPending ||
+    assign.isPending;
+  const alertHeadline = alertOrders[alertOrders.length - 1];
+
+  return (
+    <main className="mt-5" onPointerDown={unlockAudio}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-3xl font-extrabold tracking-tight">{t("Cocina")}</h2>
+          <p className="mt-0.5 text-sm font-medium text-[var(--dim)]">
+            {branch}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={toggleSound}
+          aria-pressed={soundOn}
+          className={
+            "flex min-h-11 items-center gap-2 rounded-full px-4 font-bold " +
+            (soundOn
+              ? "bg-black text-white"
+              : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+          }
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M11 5L6.5 9H3v6h3.5L11 19z" />
+            {soundOn ? (
+              <path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" />
+            ) : (
+              <path d="M15 9l6 6M21 9l-6 6" />
+            )}
+          </svg>
+          {soundOn ? t("Sonido activado") : t("Sonido silenciado")}
+        </button>
+      </div>
+      {soundOn && !audioReady ? (
+        <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm font-semibold">
+          {t("Toca la pantalla una vez para activar el sonido: cuando entre un pedido nuevo, la cocina suena hasta que lo atiendan.")}
+        </p>
+      ) : null}
+      {wakeLockOn ? (
+        <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-[var(--dim)]">
+          <span
+            className="h-2 w-2 shrink-0 rounded-full bg-[#06c167]"
+            aria-hidden="true"
+          />
+          {t("Pantalla siempre encendida mientras Cocina está abierta")}
+        </p>
+      ) : null}
+      {branchNotice ? (
+        <p className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
+          {t("{notice} Los pedidos nuevos quedan rechazados hasta que la sucursal vuelva a estar abierta en el portal.", {
+            notice: terr(branchNotice),
+          })}
+        </p>
+      ) : null}
+      {error ? (
+        <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]" role="alert">
+          {terr(error)}
+        </p>
+      ) : null}
+      {notice ? (
+        <p
+          aria-live="polite"
+          className="mt-3 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]"
+        >
+          {notice}
+        </p>
+      ) : null}
+      {expressBanner ? (
+        <p
+          role="alert"
+          aria-live="assertive"
+          className={
+            "mt-3 rounded-lg px-4 py-3 text-base font-bold " +
+            (expressBanner.warn
+              ? "bg-[#fdf3e3] text-[#8a5a00]"
+              : "bg-[#e8f7ee] text-[#0d6e35]")
+          }
+        >
+          {expressBanner.text}
+        </p>
+      ) : null}
+      <div className="mt-4 rounded-2xl border border-[var(--border)]">
+        <button
+          type="button"
+          aria-expanded={availabilityOpen}
+          onClick={() => setAvailabilityOpen((open) => !open)}
+          className="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left"
+        >
+          <span className="text-lg font-extrabold">
+            {t("Disponibilidad de platillos")}
+          </span>
+          <span className="flex shrink-0 items-center gap-2">
+            {offHereCount > 0 ? (
+              <span className="rounded-full bg-[#fdecea] px-2.5 py-0.5 text-sm font-bold text-[#b02a12]">
+                {offHereCount === 1
+                  ? t("1 platillo no disponible aquí")
+                  : t("{n} platillos no disponibles aquí", {
+                      n: offHereCount,
+                    })}
+              </span>
+            ) : null}
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className={
+                "h-5 w-5 transition-transform " +
+                (availabilityOpen ? "rotate-180" : "")
+              }
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </span>
+        </button>
+        {availabilityOpen ? (
+          <div className="border-t border-[var(--border)] px-4 pb-5">
+            <AdminBranchAvailability
+              branch={branch}
+              items={menuItems}
+              loading={menuQuery.isPending}
+              error={menuQuery.isError}
+              onRetry={() => void menuQuery.refetch()}
+              onNotice={setNotice}
+            />
+          </div>
+        ) : null}
+      </div>
+      {kitchen.isPending ? (
+        <KitchenSkeleton />
+      ) : kitchen.isError ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("Sin conexión con cocina.")}{" "}
+          <button type="button" className="font-bold underline" onClick={() => void kitchen.refetch()}>
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-2 lg:gap-4 xl:grid-cols-4">
+          {KITCHEN_COLUMNS.map((column) => {
+            // Dentro de cada columna: primero los «lo antes posible» y
+            // luego los programados por su hora (de recogida o de
+            // entrega, según el pedido).
+            const columnOrders = orders
+              // La columna «Listos» también muestra las entregas ya
+              // entregadas por el repartidor (etapa final 3): para la
+              // cocina, las dos son pedidos terminados de preparar.
+              // Los de recogida ya recogidos (también etapa 3) salen
+              // de «Listos» y viven en su propia columna «Recogidos».
+              .filter((order) =>
+                column.stage === 3
+                  ? isOrderPickedUp(order)
+                  : column.stage === 2
+                    ? order.stage >= 2 && !isOrderPickedUp(order)
+                    : order.stage === column.stage,
+              )
+              .filter(
+                (order) =>
+                  column.stage !== 2 && column.stage !== 3
+                    ? true
+                    : now -
+                        new Date(
+                          (column.stage === 3
+                            ? (order.pickedUpAt ?? order.readyAt)
+                            : order.readyAt) ?? order.createdAt,
+                        ).getTime() <
+                      KITCHEN_READY_WINDOW_MS,
+              )
+              .sort((a, b) => {
+                const rank = (order: Order) =>
+                  order.pickupTime === PICKUP_ASAP ? "" : order.pickupTime;
+                return rank(a).localeCompare(rank(b)) || a.id - b.id;
+              });
+            if (column.stage === 2 || column.stage === 3)
+              columnOrders.reverse();
+            const hiddenReady =
+              column.stage === 2
+                ? orders.filter(
+                    (order) =>
+                      order.stage >= 2 &&
+                      !isOrderPickedUp(order) &&
+                      now -
+                        new Date(order.readyAt ?? order.createdAt).getTime() >=
+                        KITCHEN_READY_WINDOW_MS,
+                  ).length
+                : 0;
+            const hiddenPickedUp =
+              column.stage === 3
+                ? orders.filter(
+                    (order) =>
+                      isOrderPickedUp(order) &&
+                      now -
+                        new Date(
+                          order.pickedUpAt ??
+                            order.readyAt ??
+                            order.createdAt,
+                        ).getTime() >=
+                        KITCHEN_READY_WINDOW_MS,
+                  ).length
+                : 0;
+            return (
+              <section key={column.stage} aria-label={t(column.title)}>
+                <h3
+                  className={
+                    "flex items-center gap-2 text-xl font-extrabold " +
+                    (column.stage === 0 && columnOrders.length > 0
+                      ? "text-[#d92d20]"
+                      : "")
+                  }
+                >
+                  {t(column.title)}
+                  <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold tabular-nums text-[var(--text)]">
+                    {columnOrders.length}
+                  </span>
+                </h3>
+                <div className="mt-3 space-y-3">
+                  {columnOrders.length ? (
+                    columnOrders.map((order) => (
+                      <KitchenTicket
+                        key={order.id}
+                        order={order}
+                        now={now}
+                        busy={actionBusy}
+                        couriers={couriers}
+                        onAccept={(o) => accept.mutate(o)}
+                        onReady={(o) => markReady.mutate(o)}
+                        onPickedUp={(o) => markPickedUp.mutate(o)}
+                        onPrint={openPrint}
+                        onAssign={(o, courierId) =>
+                          assign.mutate({ order: o, courierId })
+                        }
+                      />
+                    ))
+                  ) : (
+                    <p className="text-sm text-[var(--dim)]">{t("Sin pedidos")}</p>
+                  )}
+                  {hiddenReady > 0 ? (
+                    <p className="text-xs text-[var(--dim)]">
+                      {hiddenReady === 1
+                        ? t("{n} pedido listo de hace más de 12 horas no se muestra.", {
+                            n: hiddenReady,
+                          })
+                        : t("{n} pedidos listos de hace más de 12 horas no se muestran.", {
+                            n: hiddenReady,
+                          })}
+                    </p>
+                  ) : null}
+                  {hiddenPickedUp > 0 ? (
+                    <p className="text-xs text-[var(--dim)]">
+                      {hiddenPickedUp === 1
+                        ? t("{n} pedido recogido de hace más de 12 horas no se muestra.", {
+                            n: hiddenPickedUp,
+                          })
+                        : t("{n} pedidos recogidos de hace más de 12 horas no se muestran.", {
+                            n: hiddenPickedUp,
+                          })}
+                    </p>
+                  ) : null}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
+
+      {kitchen.data && kitchen.data.cancelled.length > 0 ? (
+        <section className="mt-8" aria-label={t("Cancelados")}>
+          <h3 className="flex items-center gap-2 text-xl font-extrabold">
+            {t("Cancelados")}
+            <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold tabular-nums text-[var(--text)]">
+              {kitchen.data.cancelled.length}
+            </span>
+          </h3>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {t("Pedidos que los clientes cancelaron hoy: no hay que prepararlos.")}
+          </p>
+          <ul className="mt-3 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)]">
+            {kitchen.data.cancelled.map((order) => (
+              <li
+                key={order.id}
+                className="flex flex-wrap items-center gap-2 px-4 py-3"
+              >
+                <span className="font-extrabold">#{order.id}</span>
+                <span className="text-sm text-[var(--dim)]">
+                  {order.branch}
+                  {" · "}
+                  {t("Cancelado a las {time}", {
+                    time: clockTime(
+                      order.cancelledAt ?? order.createdAt,
+                      lang,
+                    ),
+                  })}
+                </span>
+                <span className="ml-auto rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold">
+                  {order.cancellationRefund === "full"
+                    ? t("Reembolsado")
+                    : order.cancellationRefund === "none"
+                      ? t("Cobrado (Exprés)")
+                      : t("Sin pago")}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {alertActive && alertHeadline ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#b02a12] p-5"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label={t("Pedido nuevo")}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              unlockAudio();
+              setAlertOrders([]);
+            }}
+            className="w-full max-w-lg rounded-3xl bg-white p-6 text-center shadow-2xl motion-safe:animate-pulse"
+          >
+            <p className="text-lg font-bold uppercase tracking-widest text-[#b02a12]">
+              {alertOrders.length > 1
+                ? t("¡{n} pedidos nuevos!", { n: alertOrders.length })
+                : t("¡Pedido nuevo!")}
+            </p>
+            <p className="mt-3 text-6xl font-extrabold">#{alertHeadline.id}</p>
+            <p className="mt-2 text-2xl font-bold">{alertHeadline.name}</p>
+            <p className="mt-1 font-medium text-[var(--dim)]">
+              {alertHeadline.fulfillment === "entrega"
+                ? alertHeadline.pickupTime !== PICKUP_ASAP
+                  ? t("Entrega a domicilio a las {time}", {
+                      time: alertHeadline.pickupTime ?? "",
+                    })
+                  : t("Entrega a domicilio")
+                : alertHeadline.pickupTime !== PICKUP_ASAP
+                  ? t("Para recoger a las {time}", {
+                      time: alertHeadline.pickupTime ?? "",
+                    })
+                  : t("Para recoger · lo antes posible")}
+              {" · "}
+              {money(alertHeadline.total)}
+            </p>
+            <p className="mt-5 rounded-xl bg-[var(--accent)] px-4 py-3.5 text-lg font-bold text-white">
+              {t("Toca para ver el pedido")}
+            </p>
+          </button>
+        </div>
+      ) : null}
+
+      {printTarget ? (
+        <PrintTicketModal
+          order={printTarget}
+          onClose={() => setPrintTarget(null)}
+        />
+      ) : null}
+    </main>
+  );
+}
+
+// ---------- Portal del repartidor ----------
+//
+// La vista «Repartidor» de la app: el repartidor elige su nombre de
+// la lista que el dueño creó en el Portal (sin cuentas: la elección
+// se guarda en este teléfono), ve las entregas listas y pagadas que
+// nadie ha tomado, toma la suya y la lleva paso a paso: «Llegué al
+// restaurante» → «Recogí el pedido» → «Entregado». Mientras va en
+// camino, su teléfono comparte su ubicación (con su permiso) para
+// que el cliente lo vea en el mapa; sin permiso, la entrega sigue
+// igual y la vista lo dice.
+
+
+export type CourierSharingState = "off" | "on" | "denied";
+
+// Enlace «Ir a la dirección en Google Maps» del repartidor: abre la
+// ruta en coche hasta el domicilio EXACTO del pedido, sin que tenga
+// que buscar la dirección a mano. El destino es el pin que el
+// servidor geocodificó de la dirección del cliente
+// (deliveryDestLat/Lng) cuando ya existe; si todavía no hay pin, va
+// la dirección tal como la escribió el cliente. Se construye con el
+// constructor oficial de enlaces de mapas de la plataforma; si ese
+// script no cargó, se arma el mismo enlace oficial a mano. Sin
+// destino (ni pin ni dirección) no hay enlace.
+function courierDirectionsUrl(order: Order): string | null {
+  const destLat = order.deliveryDestLat;
+  const destLng = order.deliveryDestLng;
+  const address = (order.deliveryAddress ?? "").trim();
+  const hasPin = destLat != null && destLng != null;
+  if (!hasPin && !address) return null;
+  const url = hasPin
+    ? mapsDirectionsUrl({ lat: destLat, lng: destLng }, { travelmode: "driving" })
+    : mapsDirectionsUrl({ address }, { travelmode: "driving" });
+  if (url) return url;
+  if (hasPin) {
+    return `https://www.google.com/maps/dir/?api=1&destination=${destLat},${destLng}&travelmode=driving`;
+  }
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(address)}&travelmode=driving`;
+}
+
+function CourierDeliveryCard({
+  order,
+  mode,
+  busy,
+  photoBusy,
+  sharingNote,
+  arrivedBusy,
+  arrivedNotice,
+  onClaim,
+  onStep,
+  onPhoto,
+  onArrivedNotice,
+}: {
+  order: Order;
+  mode: "disponible" | "mia";
+  busy: boolean;
+  photoBusy?: boolean;
+  sharingNote?: string | null;
+  arrivedBusy?: boolean;
+  arrivedNotice?: string | null;
+  onClaim?: (order: Order) => void;
+  onStep?: (order: Order, step: number) => void;
+  onPhoto?: (order: Order, file: File) => void;
+  onArrivedNotice?: (order: Order) => void;
+}) {
+  const L = useLang();
+  const { t, lang } = L;
+  const status = order.courierStatus;
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const hasPhoto = order.deliveryPhotoUrl != null;
+  // Ruta a Google Maps al domicilio del cliente: solo en las
+  // entregas del propio repartidor que aún no se entregan (desde que
+  // la acepta; es el botón clave cuando ya recogió el pedido).
+  const mapsUrl =
+    mode === "mia" && status !== COURIER_STATUS.DELIVERED
+      ? courierDirectionsUrl(order)
+      : null;
+  // Tarjeta comprimida, como en cocina: las entregas disponibles
+  // (listas, esperando repartidor) y las ya entregadas se ven
+  // resumidas — número, cliente, dirección, artículos, total y
+  // estado — para que la lista se vea limpia y quepan muchas de un
+  // vistazo; al tocar «Ver detalles» se despliega la tarjeta
+  // completa con la dirección detallada, las notas, la comanda y la
+  // foto, como siempre. El botón «Aceptar entrega» queda visible
+  // también en la vista comprimida: es el toque que más se usa con
+  // una entrega disponible. Las entregas en curso (asignada, en el
+  // restaurante, en camino) se ven completas desde el principio:
+  // son las que el repartidor está trabajando y sus botones de paso
+  // y la ruta deben estar a la vista sin desplegar nada.
+  const compactable =
+    mode === "disponible" || status === COURIER_STATUS.DELIVERED;
+  const [expanded, setExpanded] = useState(false);
+  const showDetails = !compactable || expanded;
+  const itemCount = order.lines.reduce((sum, line) => sum + line.count, 0);
+  // Línea de estado de la vista comprimida: a qué hora se entregó
+  // (entregadas) o para qué hora es la entrega (disponibles).
+  const compactStatus =
+    status === COURIER_STATUS.DELIVERED
+      ? order.deliveredAt
+        ? t("Entregada a las {time}", {
+            time: clockTime(order.deliveredAt, lang),
+          })
+        : t("Entregada")
+      : order.pickupTime !== PICKUP_ASAP
+        ? t("Entrega a las {time}", { time: order.pickupTime ?? "" })
+        : t("Lo antes posible");
+  // Destino de la etapa ACTUAL de la entrega propia: si el
+  // repartidor va al restaurante (asignada o ya llegó), la dirección
+  // que manda es la sucursal; si ya recogió el pedido, manda el
+  // domicilio del cliente. Esa dirección se pinta resaltada y en
+  // letra grande para leerla de un vistazo desde el celular.
+  const goingToRestaurant =
+    mode === "mia" &&
+    (status === COURIER_STATUS.ASSIGNED ||
+      status === COURIER_STATUS.ARRIVED);
+  const goingToCustomer =
+    mode === "mia" && status === COURIER_STATUS.PICKED_UP;
+  return (
+    <article
+      className={
+        "rounded-2xl border-2 border-[var(--border)] bg-[var(--surface)] " +
+        (showDetails ? "p-4" : "p-3")
+      }
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <p
+          className={
+            "font-extrabold leading-none " +
+            (showDetails ? "text-3xl" : "text-2xl")
+          }
+        >
+          #{order.id}
+        </p>
+        <span className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          <span className="rounded-full bg-[var(--accent)] px-3 py-1.5 text-sm font-bold text-white">
+            {t("Entrega a domicilio")}
+          </span>
+          {compactable ? (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-label={t(
+                expanded
+                  ? "Ocultar la información del pedido #{id}"
+                  : "Ver toda la información del pedido #{id}",
+                { id: order.id },
+              )}
+              onClick={() => setExpanded((value) => !value)}
+              className="flex min-h-12 items-center gap-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-bold"
+            >
+              {expanded ? t("Ocultar detalles") : t("Ver detalles")}
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className={
+                  "h-4 w-4 transition-transform " +
+                  (expanded ? "rotate-180" : "")
+                }
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+          ) : null}
+        </span>
+      </div>
+      {mode === "mia" ? (
+        // Progreso de la entrega de un vistazo: cuatro tramos
+        // (asignada, en el restaurante, en camino, entregada) que se
+        // van llenando con el estado que ya trae el pedido.
+        <div aria-hidden="true" className="mt-3 flex gap-1.5">
+          {[
+            COURIER_STATUS.ASSIGNED,
+            COURIER_STATUS.ARRIVED,
+            COURIER_STATUS.PICKED_UP,
+            COURIER_STATUS.DELIVERED,
+          ].map((step) => (
+            <span
+              key={step}
+              className={
+                "h-1.5 flex-1 rounded-full " +
+                (status >= step
+                  ? "bg-[var(--accent)]"
+                  : "bg-[var(--border)]")
+              }
+            />
+          ))}
+        </div>
+      ) : null}
+      {compactable && !expanded ? (
+        <>
+          <h3 className="mt-2 text-lg font-bold leading-tight">
+            {order.name}
+          </h3>
+          <p className="mt-1 text-sm font-medium text-[var(--dim)]">
+            {order.deliveryAddress ?? ""}
+          </p>
+          <p className="mt-1 text-sm font-medium text-[var(--dim)]">
+            {itemCount === 1
+              ? t("1 artículo")
+              : t("{n} artículos", { n: itemCount })}
+            {" · "}
+            {t("Total")}{" "}
+            <b className="text-[var(--text)]">{money(order.total)}</b>
+          </p>
+          <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
+            {mode === "disponible" ? (
+              <>
+                {t("Recoger en")}{" "}
+                <b className="text-[var(--text)]">{order.branch}</b>
+                {order.readyAt
+                  ? t(" · listo {elapsed}", {
+                      elapsed: elapsedLabel(order.readyAt, Date.now(), L),
+                    })
+                  : ""}
+                {" · "}
+                {compactStatus}
+              </>
+            ) : (
+              compactStatus
+            )}
+          </p>
+        </>
+      ) : null}
+      {showDetails ? (
+        <>
+      <p
+        className={
+          goingToRestaurant
+            ? "mt-3 rounded-xl bg-[var(--space-surface-alt)] px-3 py-2.5 text-base font-semibold"
+            : "mt-2 text-sm font-medium text-[var(--dim)]"
+        }
+      >
+        {t("Recoger en")}{" "}
+        <b className={goingToRestaurant ? "" : "text-[var(--text)]"}>
+          {order.branch}
+        </b>
+        {order.readyAt
+          ? t(" · listo {elapsed}", {
+              elapsed: elapsedLabel(order.readyAt, Date.now(), L),
+            })
+          : ""}
+      </p>
+      <p className="mt-2">
+        <span
+          className={
+            "inline-block rounded-full px-3 py-1 text-sm font-bold " +
+            (order.pickupTime !== PICKUP_ASAP
+              ? "bg-black text-white"
+              : "bg-[var(--space-surface-alt)]")
+          }
+        >
+          {order.pickupTime !== PICKUP_ASAP
+            ? t("Entrega a las {time}", { time: order.pickupTime ?? "" })
+            : t("Lo antes posible")}
+        </span>
+      </p>
+      <div className="mt-3 text-sm">
+        <p>
+          <span className="font-semibold">{t("Cliente")}:</span> {order.name} ·{" "}
+          {order.phone}
+        </p>
+        <p
+          className={
+            goingToCustomer
+              ? "mt-2 rounded-xl bg-[var(--space-surface-alt)] px-3 py-2.5 text-base leading-snug"
+              : "mt-1"
+          }
+        >
+          <span className="font-semibold">{t("Dirección")}:</span>{" "}
+          {goingToCustomer ? (
+            <b>{order.deliveryAddress ?? ""}</b>
+          ) : (
+            (order.deliveryAddress ?? "")
+          )}
+          {order.deliveryUnit ? (
+            <span className="block">
+              <span className="font-semibold">{t("Depto:")}</span>{" "}
+              {order.deliveryUnit}
+            </span>
+          ) : null}
+          {order.deliveryKm != null ? (
+            <span className="block text-xs font-medium text-[var(--dim)]">
+              {t("{km} km desde la sucursal · envío {fee}", {
+                km: order.deliveryKm.toFixed(1),
+                fee: money(order.deliveryFee),
+              })}
+            </span>
+          ) : null}
+        </p>
+        <p className="mt-1.5 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2">
+          <span className="font-semibold">
+            {order.deliveryHandoff
+              ? (HANDOFF_LABELS_I18N[lang][order.deliveryHandoff] ??
+                order.deliveryHandoff)
+              : HANDOFF_LABELS_I18N[lang][HANDOFF_DOOR]}
+          </span>
+          {order.deliveryAccessCode ? (
+            <span className="block">
+              {t("Clave de acceso")}: <b>{order.deliveryAccessCode}</b>
+            </span>
+          ) : null}
+          {order.deliveryNotes ? (
+            <span className="block">
+              {t("Notas")}: {order.deliveryNotes}
+            </span>
+          ) : null}
+        </p>
+      </div>
+      {mapsUrl ? (
+        <a
+          href={mapsUrl}
+          target="_blank"
+          rel="noreferrer"
+          aria-label={t("Abrir en Google Maps la ruta a la dirección del pedido #{id}", {
+            id: order.id,
+          })}
+          className={
+            "pressable mt-3 flex w-full items-center justify-center gap-2 rounded-xl px-4 font-bold " +
+            (status === COURIER_STATUS.PICKED_UP
+              ? "min-h-14 bg-[var(--accent)] text-lg text-white"
+              : "min-h-12 border-2 border-black")
+          }
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            aria-hidden="true"
+            className="h-5 w-5 shrink-0"
+          >
+            <polygon points="3 11 22 2 13 21 11 13 3 11" />
+          </svg>
+          {t("Ir a la dirección en Google Maps")}
+        </a>
+      ) : null}
+      <div className="mt-3 space-y-1.5 border-t border-dashed border-[var(--border)] pt-3 text-sm">
+        {order.lines.map((line, index) => (
+          <p key={index} className="flex justify-between gap-3">
+            <span>
+              {line.count} × {translateTicketPart(lang, "dish", ticketLine(line).dish)}
+            </span>
+            <span className="shrink-0 font-medium">
+              {money(line.cents * line.count)}
+            </span>
+          </p>
+        ))}
+        <p className="flex justify-between gap-3 border-t border-[var(--border)] pt-1.5 font-bold">
+          <span>{t("Total (ya pagado en línea)")}</span>
+          <span>{money(order.total)}</span>
+        </p>
+      </div>
+        </>
+      ) : null}
+      {mode === "disponible" ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onClaim?.(order)}
+          className="mt-3 min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
+        >
+          {t("Aceptar entrega")}
+        </button>
+      ) : status === COURIER_STATUS.DELIVERED ? (
+        showDetails ? (
+          <div className="mt-3">
+            <p className="rounded-xl bg-[#e8f7ee] px-4 py-3 text-center font-bold text-[#0d6e35]">
+              {order.deliveredAt
+                ? t("Entregada a las {time}", {
+                    time: clockTime(order.deliveredAt, lang),
+                  })
+                : t("Entregada")}
+            </p>
+            {order.deliveryPhotoUrl ? (
+              <img
+                src={order.deliveryPhotoUrl}
+                alt={t("Foto de confirmación de la entrega del pedido #{id}", {
+                  id: order.id,
+                })}
+                className="mt-2 w-full rounded-xl border border-[var(--border)] object-cover"
+              />
+            ) : null}
+          </div>
+        ) : null
+      ) : (
+        <div className="mt-3 space-y-2">
+          {status === COURIER_STATUS.ASSIGNED ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onStep?.(order, 1)}
+              className="min-h-14 w-full rounded-xl bg-black px-4 text-lg font-bold text-white disabled:opacity-50"
+            >
+              {t("Llegué al restaurante")}
+            </button>
+          ) : null}
+          {status === COURIER_STATUS.ARRIVED ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onStep?.(order, 2)}
+              className="min-h-14 w-full rounded-xl bg-black px-4 text-lg font-bold text-white disabled:opacity-50"
+            >
+              {t("Recogí el pedido")}
+            </button>
+          ) : null}
+          {status === COURIER_STATUS.PICKED_UP ? (
+            <>
+              <div>
+                <button
+                  type="button"
+                  disabled={busy || arrivedBusy}
+                  onClick={() => onArrivedNotice?.(order)}
+                  aria-label={t("Avisar por SMS que ya llegué al domicilio del pedido #{id}", {
+                    id: order.id,
+                  })}
+                  className="min-h-12 w-full rounded-xl border-2 border-black px-4 font-bold disabled:opacity-50"
+                >
+                  {arrivedBusy
+                    ? t("Enviando el aviso…")
+                    : t("Ya llegué: avisar al cliente por SMS")}
+                </button>
+                {arrivedNotice ? (
+                  <p
+                    role="status"
+                    className="mt-1.5 text-center text-xs font-semibold text-[var(--dim)]"
+                  >
+                    {arrivedNotice}
+                  </p>
+                ) : null}
+              </div>
+              <div className="rounded-xl bg-[var(--space-surface-alt)] px-3 py-3">
+                <p className="text-sm font-bold">
+                  {t("Foto de confirmación de la entrega")}
+                </p>
+                {hasPhoto ? (
+                  <div className="mt-2 flex items-center gap-3">
+                    <img
+                      src={order.deliveryPhotoUrl ?? ""}
+                      alt={t("Foto de confirmación de la entrega del pedido #{id}", {
+                        id: order.id,
+                      })}
+                      className="h-16 w-16 shrink-0 rounded-lg object-cover"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#0d6e35]">
+                        {t("Foto lista")}
+                        {order.deliveryPhotoAt
+                          ? " · " + clockTime(order.deliveryPhotoAt, lang)
+                          : ""}
+                      </p>
+                      <p className="text-xs text-[var(--dim)]">
+                        {t("Ya puedes marcar «Entregado».")}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="mt-1 text-sm text-[var(--dim)]">
+                    {t("Al llegar al domicilio, toma la foto del pedido entregado: es la confirmación de la entrega y sin ella no se puede cerrar.")}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={busy || photoBusy}
+                  onClick={() => photoInputRef.current?.click()}
+                  aria-label={t("{action} de confirmación de la entrega del pedido #{id}", {
+                    action: hasPhoto ? t("Cambiar la foto") : t("Tomar la foto"),
+                    id: order.id,
+                  })}
+                  className="mt-2.5 min-h-12 w-full rounded-xl bg-black px-4 font-bold text-white disabled:opacity-50"
+                >
+                  {photoBusy
+                    ? t("Subiendo la foto…")
+                    : hasPhoto
+                      ? t("Cambiar foto")
+                      : t("Tomar foto de confirmación")}
+                </button>
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  capture="environment"
+                  aria-label={t("Elegir la foto de confirmación de la entrega del pedido #{id}", {
+                    id: order.id,
+                  })}
+                  className="hidden"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file) onPhoto?.(order, file);
+                  }}
+                />
+              </div>
+              <button
+                type="button"
+                disabled={busy || photoBusy || !hasPhoto}
+                onClick={() => onStep?.(order, 3)}
+                className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
+              >
+                {t("Entregado")}
+              </button>
+              {!hasPhoto ? (
+                <p className="text-center text-xs font-medium text-[var(--dim)]">
+                  {t("Primero toma la foto de confirmación para poder marcar «Entregado».")}
+                </p>
+              ) : null}
+              {sharingNote ? (
+                <p className="text-center text-xs font-medium text-[var(--dim)]">
+                  {sharingNote}
+                </p>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      )}
+    </article>
+  );
+}
+
+// ---------- Ubicación en vivo del repartidor (nivel app) ----------
+//
+// La vigilancia de la posición vive AQUÍ, montada una sola vez en
+// la raíz de la app, y NO dentro de la vista Repartidor: antes el
+// watchPosition se creaba en CourierDisplay y, al cambiar de
+// pestaña dentro de la app (p. ej. el repartidor abre Pedidos para
+// verse como cliente), la vista se desmontaba, la limpieza del
+// efecto apagaba la vigilancia y la ubicación quedaba congelada
+// en el servidor aunque el repartidor siguiera en camino. Ahora,
+// mientras la sesión del repartidor de este teléfono (token +
+// nombre elegido, ambos en localStorage) tenga una entrega «en
+// camino», la posición se sigue reportando igual sin importar
+// qué pestaña se esté viendo, con la misma cadencia de siempre
+// (como mucho cada 15 segundos, con la acción de siempre).
+// Límite honesto de la web: con el teléfono bloqueado o el
+// navegador cerrado, iOS pausa los reportes; al volver a la app,
+// visibilitychange rearranca la vigilancia y manda la posición
+// actual de inmediato.
+
+function CourierDisplay({ sharing }: { sharing: CourierSharingState }) {
+  const staffToken = loadStaffToken("repartidor") ?? undefined;
+  const { t, lang, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [failure, setFailure] = useState("");
+  const [courierId, setCourierId] = useState<number | null>(() =>
+    loadSavedCourierId(),
+  );
+
+  const couriersQuery = useQuery({
+    queryKey: ["couriers"],
+    queryFn: () => api.listCouriers({ staffToken }),
+    refetchInterval: 30000,
+    ...STAFF_CACHE,
+  });
+  const couriers = useMemo(
+    () => couriersQuery.data?.couriers ?? [],
+    [couriersQuery.data],
+  );
+  const me = couriers.find((courier) => courier.id === courierId) ?? null;
+
+  const chooseCourier = (courier: CourierData) => {
+    setCourierId(courier.id);
+    setFailure("");
+    try {
+      localStorage.setItem(COURIER_STORAGE_KEY, String(courier.id));
+    } catch {
+      // Sin almacenamiento: la elección vale por esta sesión.
+    }
+  };
+  const changeCourier = () => {
+    setCourierId(null);
+    try {
+      localStorage.removeItem(COURIER_STORAGE_KEY);
+    } catch {
+      // Sin almacenamiento no hay nada que borrar.
+    }
+  };
+
+  const availableQuery = useQuery({
+    queryKey: ["available-deliveries"],
+    queryFn: () => api.listAvailableDeliveries({ staffToken }),
+    enabled: me != null,
+    // Sondeo corto y también en segundo plano: la alarma de entrega
+    // nueva debe sonar en cuanto la cocina marca el pedido listo,
+    // sin esperar a que el repartidor vuelva a tocar la pantalla.
+    refetchInterval: 5000,
+    refetchIntervalInBackground: true,
+    // Caché larga: al volver a la pestaña las listas pintan al
+    // instante con lo ya cargado y el sondeo las actualiza.
+    ...STAFF_CACHE,
+  });
+  const mineQuery = useQuery({
+    queryKey: ["courier-deliveries", courierId],
+    queryFn: () => api.listCourierDeliveries({ staffToken, courierId: courierId ?? 0 }),
+    enabled: me != null,
+    refetchInterval: 5000,
+    refetchIntervalInBackground: true,
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const available = availableQuery.data?.orders ?? [];
+  const mine = mineQuery.data?.orders ?? [];
+  const inProgress = mine.filter(
+    (order) => order.courierStatus !== COURIER_STATUS.DELIVERED,
+  );
+  const deliveredToday = mine.filter(
+    (order) => order.courierStatus === COURIER_STATUS.DELIVERED,
+  );
+  const enCamino = mine.filter(
+    (order) => order.courierStatus === COURIER_STATUS.PICKED_UP,
+  );
+
+  // ---------- Alarma de entrega nueva del repartidor (verde) ----------
+  //
+  // La misma idea que la alarma roja de cocina, pero en verde y con
+  // su propio timbre ascendente: suena, vibra y muestra el aviso a
+  // pantalla completa cuando aparece una entrega lista que nadie ha
+  // tomado («disponible») o cuando la cocina asigna una entrega
+  // directamente a ESTE repartidor («asignada»), para que la acepte
+  // y se dirija al restaurante a recoger el pedido.
+  const [courierSoundOn, setCourierSoundOn] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("mariachi.courierSound") !== "off";
+    } catch {
+      return true;
+    }
+  });
+  const [courierAudioReady, setCourierAudioReady] = useState<boolean>(() =>
+    kitchenAudioReady(),
+  );
+  // Pantalla mantenida encendida (Wake Lock) mientras el repartidor
+  // tiene su vista abierta: si el teléfono se duerme, la página se
+  // suspende y la alarma no puede sonar ni verse.
+  const [courierWakeLockOn, setCourierWakeLockOn] = useState(false);
+  const [deliveryAlerts, setDeliveryAlerts] = useState<
+    { order: Order; kind: "disponible" | "asignada" }[]
+  >([]);
+  // Entregas ya vistas por este repartidor: la primera carga no
+  // cuenta como «nueva», SALVO las que llegaron hace menos de 15
+  // minutos (p. ej. mientras el teléfono dormía o la vista estaba
+  // cerrada), igual que en el tablero de cocina.
+  const seenAvailableRef = useRef<Set<number> | null>(null);
+  const seenAssignedRef = useRef<Set<number> | null>(null);
+  const meId = me?.id ?? null;
+
+  // Al cambiar de repartidor en este teléfono, la alarma empieza de
+  // cero: lo «nuevo» es lo nuevo para quien acaba de elegirse.
+  useEffect(() => {
+    seenAvailableRef.current = null;
+    seenAssignedRef.current = null;
+    setDeliveryAlerts([]);
+  }, [courierId]);
+
+  // Detección de entregas disponibles nuevas al refrescar la lista.
+  useEffect(() => {
+    if (!availableQuery.data) return;
+    const pushAlerts = (
+      fresh: Order[],
+      kind: "disponible" | "asignada",
+    ) => {
+      setDeliveryAlerts((previous) => [
+        ...previous,
+        ...fresh
+          .filter(
+            (order) => !previous.some((alert) => alert.order.id === order.id),
+          )
+          .map((order) => ({ order, kind })),
+      ]);
+    };
+    if (seenAvailableRef.current === null) {
+      seenAvailableRef.current = new Set(available.map((order) => order.id));
+      const cutoff = Date.now() - 15 * 60 * 1000;
+      const recent = available.filter(
+        (order) =>
+          new Date(order.readyAt ?? order.createdAt).getTime() >= cutoff,
+      );
+      if (recent.length > 0) pushAlerts(recent, "disponible");
+      return;
+    }
+    const seen = seenAvailableRef.current;
+    const fresh = available.filter((order) => !seen.has(order.id));
+    for (const order of available) seen.add(order.id);
+    if (fresh.length > 0) pushAlerts(fresh, "disponible");
+  }, [availableQuery.data, available]);
+
+  // Detección de entregas que la cocina asigna a este repartidor.
+  useEffect(() => {
+    if (!mineQuery.data) return;
+    const assigned = inProgress.filter(
+      (order) => order.courierStatus === COURIER_STATUS.ASSIGNED,
+    );
+    const pushAlerts = (fresh: Order[]) => {
+      setDeliveryAlerts((previous) => [
+        ...previous,
+        ...fresh
+          .filter(
+            (order) => !previous.some((alert) => alert.order.id === order.id),
+          )
+          .map((order) => ({ order, kind: "asignada" as const })),
+      ]);
+    };
+    if (seenAssignedRef.current === null) {
+      seenAssignedRef.current = new Set(assigned.map((order) => order.id));
+      const cutoff = Date.now() - 15 * 60 * 1000;
+      const recent = assigned.filter(
+        (order) =>
+          new Date(order.courierAssignedAt ?? order.createdAt).getTime() >=
+          cutoff,
+      );
+      if (recent.length > 0) pushAlerts(recent);
+      return;
+    }
+    const seen = seenAssignedRef.current;
+    const fresh = assigned.filter((order) => !seen.has(order.id));
+    for (const order of assigned) seen.add(order.id);
+    if (fresh.length > 0) pushAlerts(fresh);
+  }, [mineQuery.data, inProgress]);
+
+  // Si una entrega del aviso ya no está (otro repartidor la tomó, o
+  // este ya avanzó al siguiente paso), sale del aviso sola.
+  useEffect(() => {
+    setDeliveryAlerts((previous) => {
+      const next = previous.filter((alert) =>
+        alert.kind === "disponible"
+          ? available.some((order) => order.id === alert.order.id)
+          : inProgress.some(
+              (order) =>
+                order.id === alert.order.id &&
+                order.courierStatus === COURIER_STATUS.ASSIGNED,
+            ),
+      );
+      return next.length === previous.length ? previous : next;
+    });
+  }, [available, inProgress]);
+
+  const unlockCourierAudio = () => {
+    // El contexto de audio es el compartido de toda la app: cualquier
+    // toque en cualquier pantalla ya lo desbloqueó; aquí solo se
+    // sincroniza el indicador.
+    if (unlockKitchenAudio()) setCourierAudioReady(kitchenAudioReady());
+  };
+
+  // El estado del sonido se sincroniza solo, como en cocina.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (deliveryAlerts.length > 0) unlockKitchenAudio();
+      setCourierAudioReady(kitchenAudioReady());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [deliveryAlerts.length]);
+
+  // Pantalla siempre encendida mientras la vista del repartidor está
+  // abierta con su nombre elegido (Screen Wake Lock).
+  useEffect(() => {
+    if (meId == null) {
+      setCourierWakeLockOn(false);
+      return;
+    }
+    let sentinel: WakeLockSentinelLike | null = null;
+    let disposed = false;
+    const request = async () => {
+      try {
+        const wakeLock = (
+          navigator as Navigator & {
+            wakeLock?: {
+              request: (
+                type: "screen",
+              ) => Promise<WakeLockSentinelLike>;
+            };
+          }
+        ).wakeLock;
+        if (!wakeLock) return;
+        sentinel = await wakeLock.request("screen");
+        if (disposed) {
+          void sentinel.release().catch(() => {});
+          return;
+        }
+        setCourierWakeLockOn(true);
+        sentinel.addEventListener("release", () =>
+          setCourierWakeLockOn(false),
+        );
+      } catch {
+        setCourierWakeLockOn(false);
+      }
+    };
+    void request();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void request();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (sentinel) void sentinel.release().catch(() => {});
+    };
+  }, [meId]);
+
+  // El timbre del repartidor se repite mientras haya un aviso sin
+  // atender, con vibración si el teléfono la permite.
+  const courierAlertActive = deliveryAlerts.length > 0;
+  useEffect(() => {
+    if (!courierAlertActive || !courierSoundOn) return;
+    const audio = unlockKitchenAudio();
+    if (!audio) return;
+    playCourierChime(audio);
+    try {
+      navigator.vibrate?.([200, 100, 200, 100, 200]);
+    } catch {
+      // Sin vibración disponible: el timbre y el aviso verde siguen.
+    }
+    const timer = setInterval(() => {
+      const current = unlockKitchenAudio();
+      if (current) playCourierChime(current);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [courierAlertActive, courierSoundOn, courierAudioReady]);
+
+  const toggleCourierSound = () => {
+    unlockCourierAudio();
+    setCourierSoundOn((previous) => {
+      const next = !previous;
+      try {
+        localStorage.setItem("mariachi.courierSound", next ? "on" : "off");
+      } catch {
+        // Sin almacenamiento: el interruptor vale por esta sesión.
+      }
+      return next;
+    });
+  };
+
+  const showError = (error: unknown) =>
+    setFailure(
+      error instanceof Error
+        ? error.message
+        : t("No se guardó el cambio. Vuelve a intentarlo."),
+    );
+
+  const claim = useMutation({
+    mutationFn: (order: Order) =>
+      api.claimDelivery({ staffToken, orderId: order.id, courierId: courierId ?? 0 }),
+    onSuccess: (_data, order) => {
+      setFailure("");
+      // La entrega que el propio repartidor acaba de aceptar no es
+      // una «asignación nueva»: no debe dispararle la alarma verde
+      // como si la cocina se la hubiera asignado.
+      seenAssignedRef.current?.add(order.id);
+      setDeliveryAlerts((previous) =>
+        previous.filter((alert) => alert.order.id !== order.id),
+      );
+      void queryClient.invalidateQueries({ queryKey: ["available-deliveries"] });
+      void queryClient.invalidateQueries({ queryKey: ["courier-deliveries"] });
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+    },
+    onError: showError,
+  });
+
+  // Aceptar directamente desde el aviso verde a pantalla completa:
+  // el aviso de esa entrega se apaga y la toma queda en curso.
+  const acceptFromAlert = (order: Order) => {
+    setDeliveryAlerts((previous) =>
+      previous.filter((alert) => alert.order.id !== order.id),
+    );
+    claim.mutate(order);
+  };
+
+  const uploadDeliveryPhoto = useMutation({
+    mutationFn: async (args: { order: Order; file: File }) => {
+      const { dataBase64, mimeType } = await fileToBase64(args.file);
+      return api.submitDeliveryPhoto({
+        staffToken,
+        orderId: args.order.id,
+        courierId: courierId ?? 0,
+        image: { dataBase64, mimeType },
+      });
+    },
+    onSuccess: () => {
+      setFailure("");
+      void queryClient.invalidateQueries({ queryKey: ["courier-deliveries"] });
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+      void queryClient.invalidateQueries({ queryKey: ["order-status"] });
+    },
+    onError: showError,
+  });
+
+  const advance = useMutation({
+    mutationFn: (args: { order: Order; step: number }) =>
+      api.setDeliveryStatus({
+        staffToken,
+        orderId: args.order.id,
+        courierId: courierId ?? 0,
+        step: args.step,
+      }),
+    onSuccess: () => {
+      setFailure("");
+      void queryClient.invalidateQueries({ queryKey: ["courier-deliveries"] });
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+      void queryClient.invalidateQueries({ queryKey: ["order-status"] });
+    },
+    onError: showError,
+  });
+
+  // Aviso «ya llegué» por SMS: el repartidor lo toca al llegar al
+  // domicilio y el servidor manda solo el mensaje de texto al
+  // cliente (si Twilio está conectado y el aviso encendido). El
+  // resultado se muestra en la misma tarjeta: si el SMS no salió, la
+  // acción devuelve el motivo y el repartidor sabe que debe llamar.
+  const [arrivedNotices, setArrivedNotices] = useState<
+    Record<number, string>
+  >({});
+  const arrivedNoticeMutation = useMutation({
+    mutationFn: (order: Order) =>
+      api.courierArrivedNotice({
+        staffToken,
+        orderId: order.id,
+        courierId: courierId ?? 0,
+        lang,
+      }),
+    onSuccess: (data, order) => {
+      setArrivedNotices((current) => ({
+        ...current,
+        [order.id]: data.detail,
+      }));
+      void queryClient.invalidateQueries({ queryKey: ["sms-settings"] });
+    },
+    onError: (error, order) => {
+      setArrivedNotices((current) => ({
+        ...current,
+        [order.id]:
+          error instanceof Error
+            ? terr(error.message)
+            : t("No se pudo mandar el aviso. Llama al cliente."),
+      }));
+    },
+  });
+
+  // La ubicación en vivo ya no se vigila aquí: la reporta
+  // CourierLocationSharer a nivel app (montado siempre), para que
+  // siga llegando aunque el repartidor cambie de pestaña. Esta
+  // vista solo muestra el estado que llega por la prop `sharing`.
+  const sharingNote =
+    enCamino.length === 0
+      ? null
+      : sharing === "on"
+        ? t("Compartiendo tu ubicación: el cliente ve dónde va su pedido.")
+        : sharing === "denied"
+          ? t("Tu ubicación no se está compartiendo: el cliente no verá el mapa. Revisa el permiso de ubicación de tu teléfono; la entrega sigue normal.")
+          : t("Activando la ubicación…");
+
+  const busy = claim.isPending || advance.isPending;
+  const courierAlertHeadline = deliveryAlerts[deliveryAlerts.length - 1];
+
+  return (
+    <main className="mt-5" onPointerDown={unlockCourierAudio}>
+      <h2 className="text-3xl font-extrabold tracking-tight">{t("Repartidor")}</h2>
+      {couriersQuery.isPending ? (
+        <SkeletonRows className="mt-4" count={4} />
+      ) : couriersQuery.isError ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("No se pudo cargar la lista de repartidores.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void couriersQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : couriers.length === 0 ? (
+        <p className="mt-4 rounded-xl bg-[var(--space-surface-alt)] px-4 py-4 text-sm font-medium">
+          {t("Todavía no hay repartidores registrados. El dueño los agrega en Portal → Repartidores con su nombre y teléfono; en cuanto haya uno, aquí podrá elegir su nombre y empezar a entregar.")}
+        </p>
+      ) : !me ? (
+        <section className="mt-4" aria-label={t("Elegir repartidor")}>
+          <h3 className="text-lg font-bold">{t("¿Quién eres?")}</h3>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {t("Elige tu nombre para ver las entregas. Tu elección se guarda en este teléfono.")}
+          </p>
+          <div className="mt-3 space-y-2">
+            {couriers.map((courier) => (
+              <button
+                key={courier.id}
+                type="button"
+                disabled={!courier.active}
+                onClick={() => chooseCourier(courier)}
+                aria-label={
+                  t("Soy {name}", { name: courier.name }) +
+                  (courier.active ? "" : t(" (desactivado)"))
+                }
+                className="flex min-h-14 w-full items-center justify-between gap-3 rounded-xl border-2 border-[var(--border)] px-4 text-left font-bold disabled:opacity-50"
+              >
+                <span>{courier.name}</span>
+                <span className="text-sm font-medium text-[var(--dim)]">
+                  {courier.active ? courier.phone : t("Desactivado")}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : (
+        <div>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-lg">
+              {t("Hola, {name}", { name: me.name })}
+            </p>
+            <button
+              type="button"
+              onClick={changeCourier}
+              className="min-h-10 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-bold"
+            >
+              {t("Cambiar")}
+            </button>
+          </div>
+          <div className="mt-3">
+            <button
+              type="button"
+              onClick={toggleCourierSound}
+              aria-pressed={courierSoundOn}
+              className={
+                "flex min-h-11 items-center gap-2 rounded-full px-4 font-bold " +
+                (courierSoundOn
+                  ? "bg-[var(--accent)] text-white"
+                  : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+              }
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M11 5L6.5 9H3v6h3.5L11 19z" />
+                {courierSoundOn ? (
+                  <path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" />
+                ) : (
+                  <path d="M15 9l6 6M21 9l-6 6" />
+                )}
+              </svg>
+              {courierSoundOn ? t("Sonido activado") : t("Sonido silenciado")}
+            </button>
+            {courierSoundOn && !courierAudioReady ? (
+              <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm font-semibold">
+                {t("Toca la pantalla una vez para activar el sonido: cuando haya una entrega nueva, tu teléfono suena hasta que la aceptes.")}
+              </p>
+            ) : null}
+            {courierWakeLockOn ? (
+              <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-[var(--dim)]">
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full bg-[#06c167]"
+                  aria-hidden="true"
+                />
+                {t("Pantalla siempre encendida mientras Repartidor está abierta")}
+              </p>
+            ) : null}
+          </div>
+          {!me.active ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            >
+              {t("Estás desactivado: no puedes tomar entregas nuevas. El dueño puede activarte en Portal → Repartidores.")}
+            </p>
+          ) : null}
+          {failure ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            >
+              {terr(failure)}
+            </p>
+          ) : null}
+          {sharingNote && enCamino.length > 0 ? (
+            <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm font-semibold">
+              {sharingNote}
+            </p>
+          ) : null}
+
+          <section className="mt-6" aria-label={t("Entregas disponibles")}>
+            <h3 className="text-xl font-extrabold">
+              {t("Entregas disponibles")}{" "}
+              <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold">
+                {available.length}
+              </span>
+            </h3>
+            <div className="mt-3 space-y-3">
+              {availableQuery.isPending ? (
+                <SkeletonBar className="h-28 w-full rounded-2xl" />
+              ) : available.length > 0 ? (
+                available.map((order) => (
+                  <CourierDeliveryCard
+                    key={order.id}
+                    order={order}
+                    mode="disponible"
+                    busy={busy || !me.active}
+                    onClaim={(target) => claim.mutate(target)}
+                  />
+                ))
+              ) : (
+                <p className="text-sm text-[var(--dim)]">
+                  {t("No hay entregas listas esperando repartidor ahora. Esta lista se actualiza sola cada pocos segundos.")}
+                </p>
+              )}
+            </div>
+          </section>
+
+          <section className="mt-8" aria-label={t("Mis entregas")}>
+            <h3 className="text-xl font-extrabold">
+              {t("Mis entregas")}{" "}
+              <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold">
+                {inProgress.length}
+              </span>
+            </h3>
+            <div className="mt-3 space-y-3">
+              {mineQuery.isPending ? (
+                <SkeletonBar className="h-28 w-full rounded-2xl" />
+              ) : inProgress.length > 0 ? (
+                inProgress.map((order) => (
+                  <CourierDeliveryCard
+                    key={order.id}
+                    order={order}
+                    mode="mia"
+                    busy={busy}
+                    photoBusy={uploadDeliveryPhoto.isPending}
+                    sharingNote={sharingNote}
+                    arrivedBusy={
+                      arrivedNoticeMutation.isPending &&
+                      arrivedNoticeMutation.variables?.id === order.id
+                    }
+                    arrivedNotice={arrivedNotices[order.id] ?? null}
+                    onStep={(target, step) => advance.mutate({ order: target, step })}
+                    onPhoto={(target, file) =>
+                      uploadDeliveryPhoto.mutate({ order: target, file })
+                    }
+                    onArrivedNotice={(target) =>
+                      arrivedNoticeMutation.mutate(target)
+                    }
+                  />
+                ))
+              ) : (
+                <p className="text-sm text-[var(--dim)]">
+                  {t("No tienes entregas en curso. Toma una de «Entregas disponibles» cuando haya.")}
+                </p>
+              )}
+            </div>
+          </section>
+
+          {deliveredToday.length > 0 ? (
+            <section className="mt-8" aria-label={t("Entregadas hoy")}>
+              <h3 className="text-xl font-extrabold">{t("Entregadas hoy")}</h3>
+              <div className="mt-3 space-y-3">
+                {deliveredToday.map((order) => (
+                  <CourierDeliveryCard
+                    key={order.id}
+                    order={order}
+                    mode="mia"
+                    busy={busy}
+                  />
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {courierAlertActive && courierAlertHeadline ? (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-[#067647] p-5"
+              role="alertdialog"
+              aria-modal="true"
+              aria-label={t("Entrega nueva")}
+            >
+              <div className="w-full max-w-lg rounded-3xl bg-white p-6 text-center shadow-2xl motion-safe:animate-pulse">
+                <p className="text-lg font-bold uppercase tracking-widest text-[#067647]">
+                  {courierAlertHeadline.kind === "asignada"
+                    ? t("¡Entrega asignada!")
+                    : deliveryAlerts.length > 1
+                      ? t("¡{n} entregas nuevas!", {
+                          n: deliveryAlerts.length,
+                        })
+                      : t("¡Entrega nueva!")}
+                </p>
+                <p className="mt-3 text-6xl font-extrabold">
+                  #{courierAlertHeadline.order.id}
+                </p>
+                <p className="mt-2 text-xl font-bold">
+                  {t("Recoger en")} {courierAlertHeadline.order.branch}
+                </p>
+                <p className="mt-1 font-medium text-[var(--dim)]">
+                  {courierAlertHeadline.order.deliveryAddress ?? ""}
+                  {" · "}
+                  {courierAlertHeadline.order.pickupTime !== PICKUP_ASAP
+                    ? t("Entrega a las {time}", {
+                        time: courierAlertHeadline.order.pickupTime ?? "",
+                      })
+                    : t("Lo antes posible")}
+                  {" · "}
+                  {money(courierAlertHeadline.order.total)}
+                </p>
+                <p className="mt-2 text-sm font-medium text-[var(--dim)]">
+                  {courierAlertHeadline.kind === "asignada"
+                    ? t("La cocina te asignó esta entrega: ve al restaurante por el pedido.")
+                    : t("Hay una entrega lista esperando repartidor.")}
+                </p>
+                {courierAlertHeadline.kind === "disponible" ? (
+                  <button
+                    type="button"
+                    disabled={busy || !me.active}
+                    onClick={() => acceptFromAlert(courierAlertHeadline.order)}
+                    className="mt-5 min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
+                  >
+                    {t("Aceptar entrega")}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setDeliveryAlerts([])}
+                    className="mt-5 min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white"
+                  >
+                    {t("Voy por el pedido")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDeliveryAlerts([])}
+                  className="mt-2 min-h-11 w-full rounded-xl bg-[var(--space-surface-alt)] px-4 font-bold"
+                >
+                  {t("Ver después")}
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </main>
+  );
+}
+
+
+// Orden en que se muestra la semana en el portal: lunes primero. El
+// arreglo de horarios guarda el índice 0 = domingo … 6 = sábado.
+const PORTAL_DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+
+function AdminBranchCard({
+  settings,
+  onNotice,
+}: {
+  settings: BranchSettingsData;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, lang, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [active, setActive] = useState(settings.active);
+  const [paused, setPaused] = useState(settings.paused);
+  const [whatsappPhone, setWhatsappPhone] = useState(settings.whatsappPhone);
+  const [hours, setHours] = useState<DayHours[]>(() =>
+    settings.hours.map((day) => ({ ...day })),
+  );
+  const [error, setError] = useState("");
+
+  // Si el servidor trae otra configuración (otro dispositivo guardó),
+  // el formulario se sincroniza con lo guardado. La comparación es por
+  // valores, no por identidad: una recarga con los mismos datos no
+  // borra los cambios que el dueño está escribiendo.
+  const savedJsonRef = useRef(JSON.stringify(settings));
+  useEffect(() => {
+    const json = JSON.stringify(settings);
+    if (json === savedJsonRef.current) return;
+    savedJsonRef.current = json;
+    setActive(settings.active);
+    setPaused(settings.paused);
+    setWhatsappPhone(settings.whatsappPhone);
+    setHours(settings.hours.map((day) => ({ ...day })));
+  }, [settings]);
+
+  const status = branchStatusAt({ active, paused, hours });
+  // «Abierto 24 horas» de la sucursal: está encendido cuando los 7
+  // días están en modo 24 horas. El interruptor lo aplica a toda la
+  // semana de una vez, sin tener que marcar día por día.
+  const all24 = hours.length === 7 && hours.every((day) => day.allDay);
+  const dirty =
+    active !== settings.active ||
+    paused !== settings.paused ||
+    whatsappPhone.replace(/[^0-9]/g, "") !== settings.whatsappPhone ||
+    JSON.stringify(hours) !== JSON.stringify(settings.hours);
+
+  const save = useMutation({
+    mutationFn: (args: {
+      branch: Branch;
+      active: boolean;
+      paused: boolean;
+      whatsappPhone: string;
+      hours: DayHours[];
+    }) => api.updateBranchSettings({ ...args, staffToken }),
+    onSuccess: (_data, variables) => {
+      // Lo recién guardado es la nueva base: la recarga que sigue no
+      // debe tratarse como un cambio externo.
+      savedJsonRef.current = JSON.stringify({
+        branch: variables.branch,
+        active: variables.active,
+        paused: variables.paused,
+        whatsappPhone: variables.whatsappPhone.replace(/[^0-9]/g, ""),
+        hours: variables.hours,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["branch-settings"] });
+      setError("");
+      onNotice(
+        t("«{branch}» quedó guardada: {detail}", {
+          branch: settings.branch,
+          detail: !active
+            ? t("la sucursal está desactivada y no recibe pedidos.")
+            : paused
+              ? t("la sucursal quedó marcada como cerrada por el momento.")
+              : t("la sucursal quedó activa con su horario actualizado."),
+        }),
+      );
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error
+          ? terr(err.message)
+          : t("No se guardó la sucursal. Inténtalo de nuevo."),
+      ),
+  });
+
+  const setDay = (index: number, patch: Partial<DayHours>) => {
+    setHours((current) =>
+      current.map((day, i) => (i === index ? { ...day, ...patch } : day)),
+    );
+  };
+
+  const submit = () => {
+    const waDigits = whatsappPhone.replace(/[^0-9]/g, "");
+    if (waDigits.length > 0 && (waDigits.length < 10 || waDigits.length > 15)) {
+      setError(
+        t("Revisa el WhatsApp para avisos: debe tener entre 10 y 15 dígitos, con código de país (ej. 514 555 1234), o ir vacío."),
+      );
+      return;
+    }
+    for (const dayIndex of PORTAL_DAY_ORDER) {
+      const day = hours[dayIndex];
+      if (!day || day.closed || day.allDay) continue;
+      if (!/^\d{2}:\d{2}$/.test(day.open) || !/^\d{2}:\d{2}$/.test(day.close)) {
+        setError(
+          t("Revisa el horario de {day}: elige la hora de apertura y la de cierre.", {
+            day: DAY_NAMES_I18N[lang][dayIndex] ?? "",
+          }),
+        );
+        return;
+      }
+      if (day.open >= day.close) {
+        setError(
+          t("Revisa el horario de {day}: la hora de cierre debe ser después de la de apertura.", {
+            day: DAY_NAMES_I18N[lang][dayIndex] ?? "",
+          }),
+        );
+        return;
+      }
+    }
+    setError("");
+    save.mutate({
+      branch: settings.branch as Branch,
+      active,
+      paused,
+      whatsappPhone,
+      hours,
+    });
+  };
+
+  return (
+    <section
+      aria-label={t("Sucursal {branch}", { branch: settings.branch })}
+      className="mt-5 rounded-xl border border-[var(--border)] p-4"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="font-bold leading-snug">{settings.branch}</h3>
+          <p className="text-sm text-[var(--dim)]">Montréal</p>
+        </div>
+        <BranchStatusBadge state={status.state} />
+      </div>
+
+      <div className="mt-3 divide-y divide-[var(--border)]">
+        <label className="flex min-h-12 cursor-pointer items-center justify-between gap-3 py-2">
+          <span className="text-sm">
+            <b className="text-base">{t("Sucursal activa")}</b>
+            <span className="block text-[var(--dim)]">
+              {t("Si la apagas, esta sucursal deja de recibir pedidos de todo tipo hasta que la vuelvas a activar.")}
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={active}
+            onChange={(event) => setActive(event.target.checked)}
+            aria-label={t("Sucursal activa: {branch}", { branch: settings.branch })}
+            className="h-6 w-6 shrink-0 accent-black"
+          />
+        </label>
+        <label
+          className={
+            "flex min-h-12 items-center justify-between gap-3 py-2 " +
+            (active ? "cursor-pointer" : "cursor-not-allowed opacity-50")
+          }
+        >
+          <span className="text-sm">
+            <b className="text-base">{t("Cerrada por el momento")}</b>
+            <span className="block text-[var(--dim)]">
+              {t("Pausa temporal, como en Uber Eats: no entran pedidos nuevos pero el horario se queda como está, y reabres con el mismo interruptor.")}
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={paused}
+            disabled={!active}
+            onChange={(event) => setPaused(event.target.checked)}
+            aria-label={t("Cerrada por el momento: {branch}", { branch: settings.branch })}
+            className="h-6 w-6 shrink-0 accent-black"
+          />
+        </label>
+        <label
+          className={
+            "flex min-h-12 items-center justify-between gap-3 py-2 " +
+            (active ? "cursor-pointer" : "cursor-not-allowed opacity-50")
+          }
+        >
+          <span className="text-sm">
+            <b className="text-base">{t("Abierto 24 horas")}</b>
+            <span className="block text-[var(--dim)]">
+              {t("La sucursal recibe pedidos a cualquier hora, todos los días, sin tener que poner el horario día por día. Al apagarlo, cada día vuelve a su hora de apertura y cierre de abajo.")}
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={all24}
+            disabled={!active}
+            onChange={(event) => {
+              const on = event.target.checked;
+              setHours((current) =>
+                current.map((day) => ({
+                  ...day,
+                  allDay: on,
+                  closed: on ? false : day.closed,
+                })),
+              );
+            }}
+            aria-label={t("Abierto 24 horas: {branch}", { branch: settings.branch })}
+            className="h-6 w-6 shrink-0 accent-black"
+          />
+        </label>
+        <div className="py-3">
+          <label
+            htmlFor={"whatsapp-" + settings.branch}
+            className="flex items-center gap-2 text-base font-bold"
+          >
+            <span className="text-[#128c4a]">
+              <WhatsAppGlyph className="h-5 w-5" />
+            </span>
+            {t("WhatsApp para avisos")}
+          </label>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            {t("El número de WhatsApp de esta sucursal. Con él, el cliente ve en su seguimiento el botón «Avisar al restaurante por WhatsApp» y te llega su pedido con el resumen ya escrito, por si no lo viste en cocina. Al personal no le hace falta: en Cocina cada pedido ya trae su propio botón para avisarle al cliente por WhatsApp cuando está listo. Si lo dejas vacío, el botón del cliente no aparece en esta sucursal.")}
+          </p>
+          <input
+            id={"whatsapp-" + settings.branch}
+            {...FIELDS.updateBranchSettings.whatsappPhone}
+            type="tel"
+            autoComplete="tel"
+            inputMode="tel"
+            value={whatsappPhone}
+            onChange={(event) => setWhatsappPhone(event.target.value)}
+            placeholder="Ej. 514 555 1234"
+            aria-describedby={"whatsapp-hint-" + settings.branch}
+            className="mt-2 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 font-semibold outline-none focus:ring-2 focus:ring-black"
+          />
+          <p
+            id={"whatsapp-hint-" + settings.branch}
+            className="mt-1 text-xs text-[var(--dim)]"
+          >
+            {t("Con código de país si no es de Canadá o EE. UU. (ej. 52 para México). Se guarda en solo dígitos.")}
+          </p>
+          {whatsappLink(
+            whatsappPhone,
+            t("Hola, esta es una prueba del aviso por WhatsApp de Pozolería El Mariachi ({branch}).", {
+              branch: settings.branch,
+            }),
+          ) ? (
+            <a
+              href={
+                whatsappLink(
+                  whatsappPhone,
+                  t("Hola, esta es una prueba del aviso por WhatsApp de Pozolería El Mariachi ({branch}).", {
+                    branch: settings.branch,
+                  }),
+                ) ?? "#"
+              }
+              target="_blank"
+              rel="noreferrer"
+              className="mt-2 inline-flex min-h-10 items-center gap-2 rounded-full border-2 border-[#128c4a] px-4 text-sm font-bold text-[#0d6e35]"
+            >
+              <WhatsAppGlyph className="h-4 w-4" />
+              {t("Probar este WhatsApp")}
+            </a>
+          ) : null}
+        </div>
+      </div>
+
+      <fieldset className="mt-2">
+        <legend className="text-base font-bold">{t("Horario de la semana")}</legend>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          {t("Fuera de este horario no entran pedidos «lo antes posible» ni entregas; el cliente solo puede programar su recogida dentro del horario.")}
+        </p>
+        <div className="mt-2 divide-y divide-[var(--border)]">
+          {PORTAL_DAY_ORDER.map((dayIndex) => {
+            const day = hours[dayIndex] ?? {
+              open: "11:00",
+              close: "22:00",
+              closed: false,
+              allDay: false,
+            };
+            const dayName = DAY_NAMES_I18N[lang][dayIndex] ?? "";
+            return (
+              <div
+                key={dayIndex}
+                className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5"
+              >
+                <span className="w-24 shrink-0 text-sm font-semibold">
+                  {dayName}
+                </span>
+                {day.allDay ? (
+                  <span className="text-sm font-semibold text-[#0d6e35]">
+                    {t("Abierto 24 horas")}
+                  </span>
+                ) : (
+                  <>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={day.closed}
+                        onChange={(event) =>
+                          setDay(dayIndex, { closed: event.target.checked })
+                        }
+                        aria-label={t("Cerrado el {day}", { day: dayName })}
+                        className="h-5 w-5 shrink-0 accent-black"
+                      />
+                      {t("Cerrado")}
+                    </label>
+                    {!day.closed ? (
+                  <span className="flex items-center gap-1.5">
+                    <label
+                      className="sr-only"
+                      htmlFor={"open-" + settings.branch + "-" + dayIndex}
+                    >
+                      {t("Apertura del {day}", { day: dayName })}
+                    </label>
+                    <input
+                      id={"open-" + settings.branch + "-" + dayIndex}
+                      {...FIELDS.updateBranchSettings.hours.open}
+                      type="time"
+                      value={day.open}
+                      onChange={(event) =>
+                        setDay(dayIndex, { open: event.target.value })
+                      }
+                      className="min-h-10 rounded-lg bg-[var(--space-surface-alt)] px-2 py-1 outline-none focus:ring-2 focus:ring-black"
+                    />
+                    <span aria-hidden="true" className="text-[var(--dim)]">
+                      –
+                    </span>
+                    <label
+                      className="sr-only"
+                      htmlFor={"close-" + settings.branch + "-" + dayIndex}
+                    >
+                      {t("Cierre del {day}", { day: dayName })}
+                    </label>
+                    <input
+                      id={"close-" + settings.branch + "-" + dayIndex}
+                      {...FIELDS.updateBranchSettings.hours.close}
+                      type="time"
+                      value={day.close}
+                      onChange={(event) =>
+                        setDay(dayIndex, { close: event.target.value })
+                      }
+                      className="min-h-10 rounded-lg bg-[var(--space-surface-alt)] px-2 py-1 outline-none focus:ring-2 focus:ring-black"
+                    />
+                      </span>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </fieldset>
+
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+
+      <button
+        type="button"
+        onClick={submit}
+        disabled={!dirty || save.isPending}
+        className="mt-4 min-h-11 w-full rounded-full bg-black px-4 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        {save.isPending ? t("Guardando…") : t("Guardar sucursal")}
+      </button>
+    </section>
+  );
+}
+
+// Disponibilidad de los platillos SOLO en esta sucursal: la lista que
+// el dueño revisa cuando en un restaurante se acaba algo y en los
+// demás no. Cada interruptor se guarda al momento y no toca a las
+// otras sucursales. Los platillos apagados en general (desde «Menú»)
+// se muestran como ocultos en todas y aquí no se pueden encender.
+function AdminBranchAvailability({
+  branch,
+  items,
+  loading,
+  error,
+  onRetry,
+  onNotice,
+}: {
+  branch: string;
+  items: MenuItemData[];
+  loading: boolean;
+  error: boolean;
+  onRetry: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [failure, setFailure] = useState("");
+  const groups = useMemo(() => {
+    const map = new Map<string, MenuItemData[]>();
+    for (const item of items) {
+      const list = map.get(item.category) ?? [];
+      list.push(item);
+      map.set(item.category, list);
+    }
+    return [...map.entries()];
+  }, [items]);
+
+  const toggle = useMutation({
+    mutationFn: (args: { id: number; available: boolean }) =>
+      api.setMenuItemBranchAvailability({
+        staffToken,
+        id: args.id,
+        branch: branch as Branch,
+        available: args.available,
+      }),
+    onSuccess: (data, args) => {
+      setFailure("");
+      void queryClient.invalidateQueries({ queryKey: ["menu"] });
+      onNotice(
+        args.available
+          ? t("«{name}» ya se vende otra vez en {branch}.", {
+              name: tx(data.item.name),
+              branch: branchShortName(branch),
+            })
+          : t("«{name}» quedó no disponible solo en {branch}: en las demás sucursales se sigue vendiendo.", {
+              name: tx(data.item.name),
+              branch: branchShortName(branch),
+            }),
+      );
+    },
+    onError: (err) =>
+      setFailure(
+        err instanceof Error
+          ? err.message
+          : t("No se guardó el cambio. Inténtalo de nuevo."),
+      ),
+  });
+
+  const toggleOption = useMutation({
+    mutationFn: (args: {
+      id: number;
+      group: string;
+      option: string;
+      available: boolean;
+    }) =>
+      api.setMenuItemOptionAvailability({
+        staffToken,
+        id: args.id,
+        branch: branch as Branch,
+        group: args.group,
+        option: args.option,
+        available: args.available,
+      }),
+    onSuccess: (data, args) => {
+      setFailure("");
+      void queryClient.invalidateQueries({ queryKey: ["menu"] });
+      onNotice(
+        args.available
+          ? t("La opción «{option}» de «{name}» ya se puede elegir otra vez en {branch}.", {
+              option: tx(args.option),
+              name: tx(data.item.name),
+              branch: branchShortName(branch),
+            })
+          : t("La opción «{option}» de «{name}» quedó no disponible solo en {branch}: el platillo se sigue vendiendo ahí con las demás opciones.", {
+              option: tx(args.option),
+              name: tx(data.item.name),
+              branch: branchShortName(branch),
+            }),
+      );
+    },
+    onError: (err) =>
+      setFailure(
+        err instanceof Error
+          ? err.message
+          : t("No se guardó el cambio. Inténtalo de nuevo."),
+      ),
+  });
+
+  return (
+    <section aria-label={t("Platillos en esta sucursal")} className="mt-8">
+      <h3 className="text-lg font-bold">{t("Platillos en esta sucursal")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Si algo se acaba solo aquí, apágalo en esta lista: desaparece del menú de esta sucursal y en las demás se sigue vendiendo. Y si lo que se acabó es solo una carne, apágala bajo su platillo: el platillo se sigue vendiendo aquí con las demás carnes. Todo se guarda al momento.")}
+      </p>
+      {failure ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(failure)}
+        </p>
+      ) : null}
+      {loading ? (
+        <SkeletonRows className="mt-4" count={4} />
+      ) : error ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("No se pudieron cargar los platillos.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={onRetry}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        groups.map(([categoryName, list]) => (
+          <div key={categoryName} className="mt-5">
+            <h4 className="text-base font-bold">{tx(categoryName)}</h4>
+            <div className="mt-2 space-y-2">
+              {list.map((item) => {
+                const offHere = item.unavailableBranches.includes(branch);
+                const optionGroups = optionGroupsForItem(item);
+                const sellsHere = item.available && !offHere;
+                return (
+                  <div key={item.id}>
+                    <AdminSwitchRow
+                      label={tx(item.name)}
+                      sub={
+                        !item.available
+                          ? t("Oculto en todas las sucursales (se enciende en «Menú»)")
+                          : offHere
+                            ? t("No disponible en esta sucursal")
+                            : t("Se vende en esta sucursal")
+                      }
+                      checked={sellsHere}
+                      disabled={!item.available || toggle.isPending}
+                      onToggle={() =>
+                        toggle.mutate({ id: item.id, available: offHere })
+                      }
+                    />
+                    {sellsHere && optionGroups.length > 0 ? (
+                      <div className="ml-3 mt-1.5 space-y-1.5 border-l-2 border-[var(--border)] pl-3">
+                        {optionGroups.map((groupDef) => (
+                          <div key={groupDef.group}>
+                            <p className="pt-1 text-xs font-bold text-[var(--dim)]">
+                              {tx(item.name)} · {tx(groupDef.label)}
+                            </p>
+                            <div className="mt-1 space-y-1.5">
+                              {groupDef.options.map((option) => {
+                                const optionOff = isOptionOffAt(
+                                  item,
+                                  branch,
+                                  groupDef.group,
+                                  option,
+                                );
+                                return (
+                                  <AdminSwitchRow
+                                    key={groupDef.group + ":" + option}
+                                    label={tx(option)}
+                                    sub={
+                                      optionOff
+                                        ? t("No disponible en esta sucursal")
+                                        : t("Se puede elegir en esta sucursal")
+                                    }
+                                    checked={!optionOff}
+                                    disabled={toggleOption.isPending}
+                                    onToggle={() =>
+                                      toggleOption.mutate({
+                                        id: item.id,
+                                        group: groupDef.group,
+                                        option,
+                                        available: optionOff,
+                                      })
+                                    }
+                                  />
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))
+      )}
+    </section>
+  );
+}
+
+// Repartidores propios del restaurante: el dueño los da de alta aquí
+// (nombre y teléfono) y los activa o desactiva. La lista nace vacía:
+// no hay ningún repartidor hasta que el dueño agrega el primero. En
+// la vista «Repartidor» de la app, cada quien elige su nombre de esta
+// misma lista para tomar entregas.
+function AdminCouriers({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [error, setError] = useState("");
+  const couriersQuery = useQuery({
+    queryKey: ["couriers"],
+    queryFn: () => api.listCouriers({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  const couriers = couriersQuery.data?.couriers ?? [];
+
+  const invalidate = () =>
+    void queryClient.invalidateQueries({ queryKey: ["couriers"] });
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? err.message : fallback);
+
+  const add = useMutation({
+    mutationFn: (args: { name: string; phone: string }) =>
+      api.addCourier({ ...args, staffToken }),
+    onSuccess: (data) => {
+      invalidate();
+      setName("");
+      setPhone("");
+      setError("");
+      onNotice(
+        t("«{name}» ya es repartidor: puede elegir su nombre en la pestaña «Repartidor» y tomar entregas.", {
+          name: data.courier.name,
+        }),
+      );
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo agregar al repartidor. Inténtalo de nuevo.")),
+  });
+
+  const toggle = useMutation({
+    mutationFn: (courier: CourierData) =>
+      api.setCourierActive({ staffToken, id: courier.id, active: !courier.active }),
+    onSuccess: (data) => {
+      invalidate();
+      setError("");
+      onNotice(
+        data.courier.active
+          ? t("«{name}» quedó activo: ya puede tomar entregas.", {
+              name: data.courier.name,
+            })
+          : t("«{name}» quedó desactivado: ya no puede tomar entregas nuevas.", {
+              name: data.courier.name,
+            }),
+      );
+    },
+    onError: (err) =>
+      showError(err, t("No se guardó el cambio. Inténtalo de nuevo.")),
+  });
+
+  const submit = () => {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      setError(t("Escribe el nombre del repartidor."));
+      return;
+    }
+    const digits = phone.replace(/[^0-9]/g, "");
+    if (!/^\d{10,11}$/.test(digits)) {
+      setError(t("Escribe un teléfono de 10 u 11 dígitos."));
+      return;
+    }
+    setError("");
+    add.mutate({ name: cleanName, phone: phone.trim() });
+  };
+
+  return (
+    <section aria-label={t("Repartidores")} className="mt-5">
+      <h3 className="text-lg font-bold">{t("Repartidores")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Son tus repartidores: cada uno abre la pestaña «Repartidor» en su teléfono, elige su nombre de esta lista y toma las entregas listas. Desactiva a quien ya no reparta para que no pueda tomar entregas nuevas.")}
+      </p>
+
+      <form
+        className="mt-4 rounded-xl border border-[var(--border)] p-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <h4 className="font-bold">{t("Agregar repartidor")}</h4>
+        <div className="mt-3 space-y-3">
+          <div>
+            <label htmlFor="courier-name" className="text-sm font-semibold">
+              {t("Nombre")}
+            </label>
+            <input
+              id="courier-name"
+              {...FIELDS.addCourier.name}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder={t("Ej. Juan Pérez")}
+              autoComplete="name"
+              className="mt-1 min-h-11 w-full rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 outline-none focus:ring-2 focus:ring-black"
+            />
+          </div>
+          <div>
+            <label htmlFor="courier-phone" className="text-sm font-semibold">
+              {t("Teléfono")}
+            </label>
+            <input
+              id="courier-phone"
+              {...FIELDS.addCourier.phone}
+              type="tel"
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+              placeholder="Ej. 514 555 1234"
+              autoComplete="tel"
+              className="mt-1 min-h-11 w-full rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 outline-none focus:ring-2 focus:ring-black"
+            />
+          </div>
+        </div>
+        {error ? (
+          <p
+            role="alert"
+            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          >
+            {terr(error)}
+          </p>
+        ) : null}
+        <button
+          type="submit"
+          disabled={add.isPending}
+          className="mt-4 min-h-11 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+        >
+          {add.isPending ? t("Agregando…") : t("Agregar repartidor")}
+        </button>
+      </form>
+
+      <div className="mt-5">
+        {couriersQuery.isPending ? (
+          <SkeletonRows count={3} />
+        ) : couriersQuery.isError ? (
+          <p className="text-[var(--dim)]">
+            {t("No se pudieron cargar los repartidores.")}{" "}
+            <button
+              type="button"
+              className="font-bold underline"
+              onClick={() => void couriersQuery.refetch()}
+            >
+              {t("Reintentar")}
+            </button>
+          </p>
+        ) : couriers.length === 0 ? (
+          <p className="rounded-xl bg-[var(--space-surface-alt)] px-4 py-4 text-sm font-medium">
+            {t("Todavía no hay repartidores. Agrega el primero con el formulario de arriba: en cuanto exista, podrá elegir su nombre en la pestaña «Repartidor» y tomar entregas.")}
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {couriers.map((courier) => (
+              <AdminSwitchRow
+                key={courier.id}
+                label={courier.name}
+                sub={
+                  courier.active
+                    ? t("{phone} · Activo: puede tomar entregas", {
+                        phone: courier.phone,
+                      })
+                    : t("{phone} · Desactivado: no puede tomar entregas", {
+                        phone: courier.phone,
+                      })
+                }
+                checked={courier.active}
+                disabled={toggle.isPending}
+                onToggle={() => toggle.mutate(courier)}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+// ---------- Reportes de ventas (portal, para la contadora) ----------
+
+
+type ReportPeriodUi = "dia" | "semana" | "mes";
+type SalesReportData = ApiResponse<typeof api, "getSalesReport">["report"];
+
+// Fecha de hoy «YYYY-MM-DD» en hora de Montréal.
+function torontoTodayString(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Toronto",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const get = (type: string) =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  return get("year") + "-" + get("month") + "-" + get("day");
+}
+
+// Mueve la fecha ancla según el periodo: ±1 día, ±7 días o ±1 mes
+// (con el día ajustado al último día del mes destino si hace falta).
+function shiftReportAnchor(
+  anchor: string,
+  period: ReportPeriodUi,
+  direction: 1 | -1,
+): string {
+  const [y = 0, m = 0, d = 0] = anchor.split("-").map(Number);
+  if (!y || !m || !d) return anchor;
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (period === "dia") {
+    date.setUTCDate(date.getUTCDate() + direction);
+  } else if (period === "semana") {
+    date.setUTCDate(date.getUTCDate() + direction * 7);
+  } else {
+    const day = date.getUTCDate();
+    date.setUTCDate(1);
+    date.setUTCMonth(date.getUTCMonth() + direction);
+    const lastDay = new Date(
+      Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0),
+    ).getUTCDate();
+    date.setUTCDate(Math.min(day, lastDay));
+  }
+  return (
+    date.getUTCFullYear() +
+    "-" +
+    String(date.getUTCMonth() + 1).padStart(2, "0") +
+    "-" +
+    String(date.getUTCDate()).padStart(2, "0")
+  );
+}
+
+const REPORT_PERIOD_OPTIONS: { value: ReportPeriodUi; label: string }[] = [
+  { value: "dia", label: "Día" },
+  { value: "semana", label: "Semana" },
+  { value: "mes", label: "Mes" },
+];
+
+const REPORT_PERIOD_STEP_LABEL: Record<ReportPeriodUi, string> = {
+  dia: "día",
+  semana: "semana",
+  mes: "mes",
+};
+
+// Reportes de ventas para la contadora: el dueño elige el periodo
+// (día, semana de lunes a domingo o mes, en hora de Montréal) y una
+// fecha dentro de él, ve el resumen con el desglose de TPS y TVQ, el
+// detalle por sucursal, por día y por pedido, y descarga el mismo
+// reporte en PDF. Todo sale de los pedidos guardados; los pagos en
+// línea que nunca se confirmaron no cuentan como ventas.
+// Portal → Inicio: «Predicción de hoy». Lo que la cocina puede
+// esperar hoy según el historial propio del restaurante: pedidos
+// esperados por hora (el promedio de los días de muestra), la hora
+// pico y los platillos a preparar. La tarjeta siempre dice con
+// cuántos pedidos se calculó: con poco historial es una guía
+// aproximada, no una promesa.
+function AdminDemandForecast({ branches }: { branches: string[] }) {
+  const { t, tx } = useLang();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const [branch, setBranch] = useState<string>("");
+  const forecastQuery = useQuery({
+    queryKey: ["demand-forecast", branch],
+    queryFn: () =>
+      api.getDemandForecast({
+        staffToken,
+        ...(branch ? { branch } : {}),
+      }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const forecast = forecastQuery.data?.forecast ?? null;
+  const maxExpected = forecast
+    ? Math.max(0, ...forecast.hourly.map((entry) => entry.expected))
+    : 0;
+  const hourLabel = (hour: number) => String(hour).padStart(2, "0") + ":00";
+  const selectClass =
+    "mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black";
+  return (
+    <div className="mt-8 rounded-2xl border border-[var(--border)] px-4 py-4">
+      <h3 className="font-bold">{t("Predicción de hoy")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Qué esperar hoy en la cocina: pedidos por hora y platillos a preparar, según tu propio historial.")}
+      </p>
+      <div className="mt-3">
+        <label htmlFor="forecast-branch" className="text-sm font-semibold">
+          {t("Sucursal")}
+        </label>
+        <select
+          id="forecast-branch"
+          value={branch}
+          onChange={(event) => setBranch(event.target.value)}
+          className={selectClass}
+        >
+          <option value="">{t("Todas las sucursales")}</option>
+          {branches.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {forecastQuery.isPending ? (
+        <div aria-hidden="true" className="mt-4 space-y-3">
+          <SkeletonBar className="h-6 w-48" />
+          <SkeletonBar className="h-24 w-full rounded-2xl" />
+        </div>
+      ) : forecastQuery.isError || !forecast ? (
+        <p className="mt-4 text-sm text-[var(--dim)]">
+          {t("No se pudo cargar la predicción.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void forecastQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : forecast.sampleOrders === 0 ? (
+        <p className="mt-4 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm">
+          {t("Todavía no hay historial suficiente: la predicción se activa sola cuando entren pedidos.")}
+        </p>
+      ) : (
+        <>
+          <p className="mt-4 text-lg font-bold">
+            {t("Pedidos esperados hoy: ~{n}", {
+              n: Math.round(forecast.totalExpected),
+            })}
+          </p>
+          {forecast.peakHour != null ? (
+            <p className="mt-0.5 text-sm font-semibold text-[#a31621]">
+              {t("Hora pico esperada: {time}", {
+                time: hourLabel(forecast.peakHour),
+              })}
+            </p>
+          ) : null}
+
+          <div
+            className="mt-4 flex items-end gap-1"
+            role="img"
+            aria-label={t("Pedidos esperados hoy: ~{n}", {
+              n: Math.round(forecast.totalExpected),
+            })}
+          >
+            {forecast.hourly.map((entry) => {
+              const isPeak = entry.hour === forecast.peakHour;
+              const heightPct =
+                maxExpected > 0
+                  ? Math.max(entry.expected > 0 ? 8 : 0, (entry.expected / maxExpected) * 100)
+                  : 0;
+              return (
+                <div
+                  key={entry.hour}
+                  className="flex min-w-0 flex-1 flex-col items-center gap-1"
+                  title={hourLabel(entry.hour) + ": ~" + entry.expected}
+                >
+                  <span
+                    className={
+                      "text-[10px] font-semibold " +
+                      (isPeak ? "text-[#a31621]" : "text-[var(--dim)]")
+                    }
+                  >
+                    {entry.expected > 0 ? entry.expected : ""}
+                  </span>
+                  <div className="flex h-24 w-full items-end">
+                    <div
+                      className={
+                        "w-full rounded-t " +
+                        (isPeak ? "bg-[#a31621]" : "bg-[#c9c9c9]")
+                      }
+                      style={{ height: heightPct + "%" }}
+                    />
+                  </div>
+                  <span className="text-[10px] text-[var(--dim)]">
+                    {entry.hour}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {forecast.topDishes.length > 0 ? (
+            <div className="mt-5">
+              <h4 className="text-sm font-bold">{t("Platillos a preparar")}</h4>
+              <ul className="mt-2 divide-y divide-[var(--border)]">
+                {forecast.topDishes.map((dish) => (
+                  <li
+                    key={dish.key}
+                    className="flex items-center justify-between gap-3 py-2"
+                  >
+                    <span className="min-w-0 font-semibold">{tx(dish.name)}</span>
+                    <span className="shrink-0 text-sm text-[var(--dim)]">
+                      {t("~{qty} porciones", { qty: dish.expectedQty })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          <p className="mt-4 text-xs text-[var(--dim)]">
+            {t("Basado en {count} pedidos de las últimas 8 semanas. Con pocos pedidos es una guía aproximada; mejora sola con cada pedido real.", {
+              count: forecast.sampleOrders,
+            })}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+
+function AdminReports() {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, lang, terr } = useLang();
+  const [period, setPeriod] = useState<ReportPeriodUi>("dia");
+  const [anchor, setAnchor] = useState<string>(() => torontoTodayString());
+  const [pdfError, setPdfError] = useState("");
+  // El PDF generado vive como archivo real en memoria (nombre .pdf
+  // y tipo application/pdf): el teléfono lo guarda con su nombre y
+  // la app de Archivos lo abre, cosa que el enlace del almacén de
+  // archivos no lograba (se sirve aislado y con una ruta sin nombre).
+  const [pdfReady, setPdfReady] = useState<{
+    fileName: string;
+    objectUrl: string;
+  } | null>(null);
+  const pdfFileRef = useRef<File | null>(null);
+  const pdfUrlRef = useRef<string | null>(null);
+
+  const clearPdf = () => {
+    if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
+    pdfUrlRef.current = null;
+    pdfFileRef.current = null;
+    setPdfReady(null);
+  };
+
+  const savePdfFile = (fileName: string) => {
+    const url = pdfUrlRef.current;
+    if (!url) return;
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
+  // Guardar el PDF desde el menú de compartir del teléfono («Guardar
+  // en Archivos», WhatsApp, correo…) cuando el navegador lo permite;
+  // si no, descarga normal del archivo.
+  const sharePdf = async () => {
+    const file = pdfFileRef.current;
+    if (!file) return;
+    type FileShare = { files: File[]; title: string };
+    const nav = navigator as {
+      canShare?: (data: FileShare) => boolean;
+      share?: (data: FileShare) => Promise<void>;
+    };
+    const data: FileShare = { files: [file], title: file.name };
+    if (nav.share && nav.canShare?.(data)) {
+      try {
+        await nav.share(data);
+      } catch (err) {
+        // Cerrar el menú de compartir no es un error; cualquier otra
+        // falla cae a la descarga normal del archivo.
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        savePdfFile(file.name);
+      }
+      return;
+    }
+    savePdfFile(file.name);
+  };
+
+  const reportQuery = useQuery({
+    queryKey: ["sales-report", period, anchor, lang],
+    queryFn: () => api.getSalesReport({ staffToken, period, anchor, lang }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const report: SalesReportData | null = reportQuery.data?.report ?? null;
+
+  const download = useMutation({
+    mutationFn: () => api.downloadSalesReportPdf({ staffToken, period, anchor, lang }),
+    onSuccess: (data) => {
+      setPdfError("");
+      // base64 → archivo PDF real en memoria, con su nombre y tipo.
+      let file: File | null = null;
+      try {
+        const binary = atob(data.pdfBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        file = new File([bytes], data.fileName, {
+          type: "application/pdf",
+        });
+      } catch {
+        file = null;
+      }
+      if (!file) {
+        setPdfError(t("No se pudo preparar el PDF. Inténtalo de nuevo."));
+        return;
+      }
+      clearPdf();
+      const objectUrl = URL.createObjectURL(file);
+      pdfUrlRef.current = objectUrl;
+      pdfFileRef.current = file;
+      setPdfReady({ fileName: data.fileName, objectUrl });
+      // Descarga inmediata del archivo; el panel de abajo deja
+      // guardarlo o compartirlo por si el navegador la bloquea.
+      savePdfFile(data.fileName);
+    },
+    onError: (err) =>
+      setPdfError(
+        err instanceof Error
+          ? err.message
+          : t("No se pudo generar el PDF. Inténtalo de nuevo."),
+      ),
+  });
+
+  const changePeriod = (next: ReportPeriodUi) => {
+    setPeriod(next);
+    clearPdf();
+    setPdfError("");
+  };
+  const changeAnchor = (next: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(next)) return;
+    setAnchor(next);
+    clearPdf();
+    setPdfError("");
+  };
+
+  const stepLabel = t(REPORT_PERIOD_STEP_LABEL[period]);
+  const visibleOrders = report ? report.orders.slice(0, 200) : [];
+
+  return (
+    <section aria-label={t("Reportes de ventas")} className="mt-5">
+      <h3 className="text-lg font-bold">{t("Reportes de ventas")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Las ventas de tus restaurantes con el desglose de impuestos, listas para tu contadora. Elige el periodo y la fecha, revisa el resumen y descarga el PDF.")}
+      </p>
+
+      <div
+        role="group"
+        aria-label={t("Periodo del reporte")}
+        className="mt-4 grid grid-cols-3 gap-1 rounded-full bg-[var(--space-surface-alt)] p-1"
+      >
+        {REPORT_PERIOD_OPTIONS.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            onClick={() => changePeriod(option.value)}
+            aria-pressed={period === option.value}
+            className={
+              "min-h-10 rounded-full text-sm font-semibold " +
+              (period === option.value
+                ? "bg-black text-white"
+                : "text-[var(--text)]")
+            }
+          >
+            {t(option.label)}
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-3 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() =>
+            changeAnchor(shiftReportAnchor(anchor, period, -1))
+          }
+          aria-label={t("Anterior {step}", { step: stepLabel })}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-xl font-bold"
+        >
+          ‹
+        </button>
+        <label htmlFor="report-anchor" className="sr-only">
+          {t("Fecha del reporte")}
+        </label>
+        <input
+          id="report-anchor"
+          {...FIELDS.getSalesReport.anchor}
+          type="date"
+          value={anchor}
+          onChange={(event) => changeAnchor(event.target.value)}
+          className="min-h-11 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 outline-none focus:ring-2 focus:ring-black"
+        />
+        <button
+          type="button"
+          onClick={() => changeAnchor(torontoTodayString())}
+          className="min-h-11 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-semibold"
+        >
+          {t("Hoy")}
+        </button>
+        <button
+          type="button"
+          onClick={() => changeAnchor(shiftReportAnchor(anchor, period, 1))}
+          aria-label={t("Siguiente {step}", { step: stepLabel })}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-xl font-bold"
+        >
+          ›
+        </button>
+      </div>
+
+      {reportQuery.isPending ? (
+        <div aria-hidden="true" className="mt-5 space-y-3">
+          <SkeletonBar className="h-24 w-full rounded-2xl" />
+          <SkeletonBar className="h-40 w-full rounded-2xl" />
+        </div>
+      ) : reportQuery.isError ? (
+        <p className="mt-5 text-[var(--dim)]">
+          {t("No se pudo cargar el reporte.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void reportQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : report ? (
+        <div className="mt-5">
+          <p className="text-base font-bold leading-snug">{report.label}</p>
+          <p className="text-sm text-[var(--dim)]">
+            {report.startDate === report.endDate
+              ? report.startDate
+              : t("Del {start} al {end}", {
+                  start: report.startDate,
+                  end: report.endDate,
+                })}
+            {t(" · Hora de Montréal")}
+          </p>
+
+          <button
+            type="button"
+            onClick={() => download.mutate()}
+            disabled={download.isPending}
+            className="mt-4 min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+          >
+            {download.isPending
+              ? t("Generando el PDF…")
+              : t("Descargar PDF para la contadora")}
+          </button>
+          {pdfError ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            >
+              {terr(pdfError)}
+            </p>
+          ) : null}
+          {pdfReady ? (
+            <div className="mt-3 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]">
+              <p>{t("PDF listo: {name}", { name: pdfReady.fileName })}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void sharePdf()}
+                  className="min-h-10 rounded-full bg-[#0d6e35] px-4 font-semibold text-white"
+                >
+                  {t("Guardar o compartir el PDF")}
+                </button>
+                <a
+                  href={pdfReady.objectUrl}
+                  download={pdfReady.fileName}
+                  className="flex min-h-10 items-center rounded-full bg-white px-4 font-semibold text-[#0d6e35] underline"
+                >
+                  {t("Descargar el archivo")}
+                </a>
+              </div>
+              <p className="mt-2 font-medium">
+                {t("Con «Guardar o compartir» lo guardas en tus Archivos o se lo mandas a tu contadora.")}
+              </p>
+            </div>
+          ) : null}
+
+          {report.totals.orderCount === 0 ? (
+            <p className="mt-4 rounded-xl bg-[var(--space-surface-alt)] px-4 py-4 text-sm font-medium">
+              {t("No hay pedidos en este periodo. El PDF se puede descargar igual: saldrá con los totales en cero.")}
+            </p>
+          ) : (
+            <>
+              <dl className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {[
+                  {
+                    label: t("Pedidos"),
+                    value: String(report.totals.orderCount),
+                  },
+                  { label: t("Ventas (subtotal)"), value: money(report.totals.subtotal) },
+                  ...(report.totals.discounts > 0
+                    ? [
+                        {
+                          label: t("Descuentos (cupones y bienvenida)"),
+                          value: "−" + money(report.totals.discounts),
+                        },
+                      ]
+                    : []),
+                  { label: t("Envíos"), value: money(report.totals.deliveryFees) },
+                  { label: t("TPS (5%)"), value: money(report.totals.tps) },
+                  { label: t("TVQ (9.975%)"), value: money(report.totals.tvq) },
+                  { label: t("Propinas"), value: money(report.totals.tips) },
+                ].map((stat) => (
+                  <div
+                    key={stat.label}
+                    className="rounded-xl border border-[var(--border)] px-3 py-2.5"
+                  >
+                    <dt className="text-xs font-medium text-[var(--dim)]">
+                      {stat.label}
+                    </dt>
+                    <dd className="mt-0.5 text-lg font-bold tabular-nums leading-tight">
+                      {stat.value}
+                    </dd>
+                  </div>
+                ))}
+                <div className="col-span-2 rounded-xl bg-black px-3 py-2.5 text-white sm:col-span-3">
+                  <dt className="text-xs font-medium text-white/70">
+                    {t("Total del periodo")}
+                  </dt>
+                  <dd className="mt-0.5 text-xl font-bold tabular-nums leading-tight">
+                    {money(report.totals.total)}
+                  </dd>
+                </div>
+              </dl>
+              <p className="mt-3 text-sm text-[var(--dim)]">
+                {t("{a} pagados en línea ({ta}) · {b} por cobrar al recoger ({tb})", {
+                  a: report.paidOnlineCount,
+                  ta: money(report.paidOnlineTotal),
+                  b: report.payAtPickupCount,
+                  tb: money(report.payAtPickupTotal),
+                })}
+                <br />
+                {t("{a} para recoger · {b} a domicilio", {
+                  a: report.pickupCount,
+                  b: report.deliveryCount,
+                })}
+              </p>
+            </>
+          )}
+
+          <p className="mt-3 text-xs text-[var(--dim)]">
+            {t("Incluye los pedidos pagados en línea y los de pagar al recoger. Los pagos en línea que nunca se confirmaron no cuentan como ventas. El TPS y la TVQ son los de cada pedido, ya redondeados al cobrar.")}
+          </p>
+
+          {report.totals.orderCount > 0 ? (
+            <>
+              <h4 className="mt-6 font-bold">{t("Por sucursal")}</h4>
+              <ul className="mt-2 divide-y divide-[var(--border)] border-y border-[var(--border)]">
+                {report.branches.map((branchRow) => (
+                  <li
+                    key={branchRow.branch}
+                    className="flex items-center gap-3 py-2.5"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-semibold leading-snug">
+                        {branchShortName(branchRow.branch)}
+                      </span>
+                      <span className="block text-xs text-[var(--dim)]">
+                        {t("{n} pedidos · TPS {tps} · TVQ {tvq}", {
+                          n: branchRow.orderCount,
+                          tps: money(branchRow.tps),
+                          tvq: money(branchRow.tvq),
+                        })}
+                      </span>
+                    </span>
+                    <span className="font-bold">{money(branchRow.total)}</span>
+                  </li>
+                ))}
+              </ul>
+
+              {period !== "dia" ? (
+                <>
+                  <h4 className="mt-6 font-bold">{t("Por día")}</h4>
+                  <ul className="mt-2 divide-y divide-[var(--border)] border-y border-[var(--border)]">
+                    {report.days.map((dayRow) => (
+                      <li
+                        key={dayRow.date}
+                        className="flex items-center gap-3 py-2.5"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span
+                            className={
+                              "block font-semibold capitalize leading-snug " +
+                              (dayRow.orderCount === 0
+                                ? "text-[var(--dim)]"
+                                : "")
+                            }
+                          >
+                            {dayRow.label}
+                          </span>
+                          <span className="block text-xs text-[var(--dim)]">
+                            {t("{n} pedidos · TPS {tps} · TVQ {tvq}", {
+                              n: dayRow.orderCount,
+                              tps: money(dayRow.tps),
+                              tvq: money(dayRow.tvq),
+                            })}
+                          </span>
+                        </span>
+                        <span className="font-bold">
+                          {money(dayRow.total)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : null}
+
+              <h4 className="mt-6 font-bold">
+                {t("Pedidos del periodo ({n})", { n: report.orders.length })}
+              </h4>
+              <ul className="mt-2 divide-y divide-[var(--border)] border-y border-[var(--border)]">
+                {visibleOrders.map((order) => (
+                  <li key={order.id} className="py-2.5">
+                    <div className="flex items-baseline gap-2">
+                      <span className="font-bold">#{order.id}</span>
+                      <span className="min-w-0 flex-1 truncate text-sm text-[var(--dim)]">
+                        {order.date} · {order.time} ·{" "}
+                        {branchShortName(order.branch)} ·{" "}
+                        {order.fulfillment === "entrega"
+                          ? t("A domicilio")
+                          : t("Para recoger")}{" "}
+                        ·{" "}
+                        {order.cancelled
+                          ? t("Cancelado · Cobrado (Exprés)")
+                          : order.paymentStatus === "pagado"
+                            ? t("Pagado en línea")
+                            : t("Pagar al recoger")}
+                      </span>
+                      <span className="font-bold">{money(order.total)}</span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-[var(--dim)]">
+                      {t("Subtotal {amount}", { amount: money(order.subtotal) })}
+                      {order.discount > 0
+                        ? order.discountSource === "welcome"
+                          ? t(" · Descuento de bienvenida −{amount}", {
+                              amount: money(order.discount),
+                            })
+                          : t(" · Descuento −{amount}", {
+                              amount: money(order.discount),
+                            })
+                        : ""}
+                      {order.deliveryFee > 0
+                        ? t(" · Envío {amount}", {
+                            amount: money(order.deliveryFee),
+                          })
+                        : ""}
+                      {t(" · TPS {tps} · TVQ {tvq}", {
+                        tps: money(order.tps),
+                        tvq: money(order.tvq),
+                      })}
+                      {order.tip > 0
+                        ? t(" · Propina {amount}", { amount: money(order.tip) })
+                        : ""}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+              {report.orders.length > visibleOrders.length ? (
+                <p className="mt-2 text-sm text-[var(--dim)]">
+                  {t("…y {n} pedidos más: todos vienen en el PDF.", {
+                    n: report.orders.length - visibleOrders.length,
+                  })}
+                </p>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+// ---------- Opiniones de los clientes (portal) ----------
+
+// Lo que los clientes calificaron y reportaron al recibir su pedido:
+// promedio de estrellas, cuántos reportaron un problema y la lista de
+// opiniones con los datos del pedido y el teléfono del cliente, para
+// poder atender cada reporte. El interruptor «Atendida» marca que el
+// restaurante ya revisó ese reporte.
+function AdminFeedback() {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, lang, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const feedbackQuery = useQuery({
+    queryKey: ["order-feedback"],
+    queryFn: () => api.listOrderFeedback({ staffToken, limit: 100 }),
+    refetchInterval: 30000,
+    ...STAFF_CACHE,
+  });
+  const summary = feedbackQuery.data?.summary ?? null;
+  const entries = feedbackQuery.data?.entries ?? [];
+
+  const toggleHandled = useMutation({
+    mutationFn: (entry: FeedbackEntryData) =>
+      api.setFeedbackHandled({ staffToken, id: entry.id, handled: !entry.handled }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["order-feedback"] });
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("No se guardó el cambio. Inténtalo de nuevo."),
+      ),
+  });
+
+  return (
+    <section aria-label={t("Opiniones de los clientes")} className="mt-5">
+      <h3 className="text-lg font-bold">{t("Opiniones de los clientes")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Cuando un cliente recibe su pedido, puede calificarlo y reportar si algo salió mal desde su seguimiento. Aquí ves esas opiniones para atender cada reporte y cuidar la confianza de tus clientes.")}
+      </p>
+
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+
+      {feedbackQuery.isPending ? (
+        <SkeletonRows className="mt-4" count={4} />
+      ) : feedbackQuery.isError ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("No se pudieron cargar las opiniones.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void feedbackQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : entries.length === 0 || !summary ? (
+        <p className="mt-4 rounded-xl bg-[var(--space-surface-alt)] px-4 py-4 text-sm font-medium">
+          {t("Todavía no hay opiniones. Cuando un cliente reciba su pedido y lo califique desde «Pedidos», su opinión aparecerá aquí.")}
+        </p>
+      ) : (
+        <>
+          <div className="mt-4 grid grid-cols-3 gap-2">
+            <div className="rounded-xl bg-[var(--space-surface-alt)] px-3 py-3">
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Promedio")}
+              </p>
+              <p className="mt-0.5 flex items-center gap-1.5 text-lg font-bold">
+                {summary.average.toFixed(1)}
+                <FeedbackStars value={Math.round(summary.average)} className="h-4 w-4" />
+              </p>
+            </div>
+            <div className="rounded-xl bg-[var(--space-surface-alt)] px-3 py-3">
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Opiniones")}
+              </p>
+              <p className="mt-0.5 text-lg font-bold">{summary.count}</p>
+            </div>
+            <div className="rounded-xl bg-[var(--space-surface-alt)] px-3 py-3">
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Con problema")}
+              </p>
+              <p className="mt-0.5 text-lg font-bold">
+                {summary.withIssues}
+                {summary.pending > 0
+                  ? t(" · {n} sin atender", { n: summary.pending })
+                  : ""}
+              </p>
+            </div>
+          </div>
+
+          <ul className="mt-4 space-y-3">
+            {entries.map((entry) => (
+              <li
+                key={entry.id}
+                className="rounded-xl border border-[var(--border)] p-4"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <FeedbackStars value={entry.rating} />
+                    <p className="mt-1 font-bold leading-snug">
+                      {t("Pedido #{id}", { id: entry.orderId })} ·{" "}
+                      {branchShortName(entry.branch)}
+                    </p>
+                    <p className="text-sm text-[var(--dim)]">
+                      {entry.customerName} ·{" "}
+                      {entry.fulfillment === "entrega"
+                        ? t("Entrega a domicilio")
+                        : t("Para recoger")}{" "}
+                      ·{" "}
+                      {new Date(entry.createdAt).toLocaleString(localeFor(lang), {
+                        day: "numeric",
+                        month: "short",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </p>
+                  </div>
+                  {entry.issues.length > 0 ? (
+                    entry.handled ? (
+                      <span className="shrink-0 rounded-full bg-[#e8f7ee] px-2.5 py-1 text-xs font-bold text-[#0d6e35]">
+                        {t("Atendida")}
+                      </span>
+                    ) : (
+                      <span className="shrink-0 rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#b02a12]">
+                        {t("Sin atender")}
+                      </span>
+                    )
+                  ) : (
+                    <span className="shrink-0 rounded-full bg-[#e8f7ee] px-2.5 py-1 text-xs font-bold text-[#0d6e35]">
+                      {t("Todo bien")}
+                    </span>
+                  )}
+                </div>
+                {entry.issues.length > 0 ? (
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {entry.issues.map((code) => (
+                      <span
+                        key={code}
+                        className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-semibold text-[#b02a12]"
+                      >
+                        {feedbackIssueLabel(lang, code)}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                {entry.comment ? (
+                  <p className="mt-3 text-sm">«{entry.comment}»</p>
+                ) : null}
+                <p className="mt-3 text-sm text-[var(--dim)]">
+                  {t("Teléfono del cliente:")}{" "}
+                  <a
+                    href={"tel:" + entry.phone.replace(/[^0-9+]/g, "")}
+                    className="font-semibold text-[var(--text)] underline"
+                  >
+                    {entry.phone}
+                  </a>{" "}
+                  {t("· Total del pedido {total}", {
+                    total: money(entry.orderTotal),
+                  })}
+                </p>
+                <div className="mt-3">
+                  <AdminSwitchRow
+                    label={t("Atendida")}
+                    sub={
+                      entry.handled
+                        ? t("Ya revisaste esta opinión")
+                        : t("Marca cuando ya hayas revisado este reporte")
+                    }
+                    checked={entry.handled}
+                    disabled={toggleHandled.isPending}
+                    onToggle={() => toggleHandled.mutate(entry)}
+                  />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+// ---------- Quejas de los clientes (portal) ----------
+
+// Las quejas que los clientes envían desde la tarjeta «¿Problemas
+// con tu pedido?» de su pedido, sin salir de la app: qué pasó, qué
+// piden para resolverlo (reembolso, crédito o que les envíen lo que
+// faltó) y los detalles que escribieron, con los datos del pedido y
+// el teléfono del cliente para poder contactarlo. El interruptor
+// «Atendida» marca que el restaurante ya resolvió esa queja.
+function AdminComplaints() {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, lang, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const complaintsQuery = useQuery({
+    queryKey: ["order-complaints"],
+    queryFn: () => api.listOrderComplaints({ staffToken, limit: 100 }),
+    refetchInterval: 30000,
+    ...STAFF_CACHE,
+  });
+  const summary = complaintsQuery.data?.summary ?? null;
+  const entries = complaintsQuery.data?.entries ?? [];
+
+  const toggleHandled = useMutation({
+    mutationFn: (entry: ComplaintEntryData) =>
+      api.setComplaintHandled({ staffToken, id: entry.id, handled: !entry.handled }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["order-complaints"] });
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("No se guardó el cambio. Inténtalo de nuevo."),
+      ),
+  });
+
+  return (
+    <section aria-label={t("Quejas de los clientes")} className="mt-5">
+      <h3 className="text-lg font-bold">{t("Quejas de los clientes")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Cuando un cliente reporta un problema con su pedido desde «Pedidos» — la comida no llegó bien, le faltó algo o el repartidor no entregó lo indicado — su queja llega aquí con lo que pide (reembolso, crédito o que le envíen lo que faltó), para que puedas atenderla.")}
+      </p>
+
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+
+      {complaintsQuery.isPending ? (
+        <SkeletonRows className="mt-4" count={4} />
+      ) : complaintsQuery.isError ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("No se pudieron cargar las quejas.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void complaintsQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : entries.length === 0 || !summary ? (
+        <p className="mt-4 rounded-xl bg-[var(--space-surface-alt)] px-4 py-4 text-sm font-medium">
+          {t("Todavía no hay quejas. Cuando un cliente reporte un problema con su pedido desde «Pedidos», su queja aparecerá aquí.")}
+        </p>
+      ) : (
+        <>
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            <div className="rounded-xl bg-[var(--space-surface-alt)] px-3 py-3">
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Quejas")}
+              </p>
+              <p className="mt-0.5 text-lg font-bold">{summary.count}</p>
+            </div>
+            <div className="rounded-xl bg-[var(--space-surface-alt)] px-3 py-3">
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Sin atender")}
+              </p>
+              <p className="mt-0.5 text-lg font-bold">{summary.pending}</p>
+            </div>
+          </div>
+
+          <ul className="mt-4 space-y-3">
+            {entries.map((entry) => (
+              <li
+                key={entry.id}
+                className="rounded-xl border border-[var(--border)] p-4"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-bold leading-snug">
+                      {entry.issue
+                        ? complaintIssueLabel(lang, entry.issue)
+                        : t("Sin detallar qué pasó")}
+                    </p>
+                    <p className="mt-1 text-sm text-[var(--dim)]">
+                      {t("Pedido #{id}", { id: entry.orderId })} ·{" "}
+                      {branchShortName(entry.branch)} · {entry.customerName} ·{" "}
+                      {entry.fulfillment === "entrega"
+                        ? t("Entrega a domicilio")
+                        : t("Para recoger")}{" "}
+                      ·{" "}
+                      {new Date(entry.createdAt).toLocaleString(localeFor(lang), {
+                        day: "numeric",
+                        month: "short",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </p>
+                  </div>
+                  {entry.handled ? (
+                    <span className="shrink-0 rounded-full bg-[#e8f7ee] px-2.5 py-1 text-xs font-bold text-[#0d6e35]">
+                      {t("Atendida")}
+                    </span>
+                  ) : (
+                    <span className="shrink-0 rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#b02a12]">
+                      {t("Sin atender")}
+                    </span>
+                  )}
+                </div>
+                {entry.wish ? (
+                  <p className="mt-3">
+                    <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-semibold">
+                      {t("Pide: {wish}", {
+                        wish: complaintWishLabel(lang, entry.wish),
+                      })}
+                    </span>
+                  </p>
+                ) : null}
+                {entry.details ? (
+                  <p className="mt-3 text-sm">«{entry.details}»</p>
+                ) : null}
+                <p className="mt-3 text-sm text-[var(--dim)]">
+                  {t("Teléfono del cliente:")}{" "}
+                  <a
+                    href={"tel:" + entry.phone.replace(/[^0-9+]/g, "")}
+                    className="font-semibold text-[var(--text)] underline"
+                  >
+                    {entry.phone}
+                  </a>{" "}
+                  {t("· Total del pedido {total}", {
+                    total: money(entry.orderTotal),
+                  })}
+                </p>
+                <div className="mt-3">
+                  <AdminSwitchRow
+                    label={t("Atendida")}
+                    sub={
+                      entry.handled
+                        ? t("Ya atendiste esta queja")
+                        : t("Marca cuando ya hayas atendido esta queja")
+                    }
+                    checked={entry.handled}
+                    disabled={toggleHandled.isPending}
+                    onToggle={() => toggleHandled.mutate(entry)}
+                  />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+// ---------- Marketing del portal ----------
+//
+// La sección «Marketing» manda en la cara de la app, como en las apps
+// grandes de delivery: el logotipo del encabezado de Inicio, el
+// banner grande de portada (foto, título, subtítulo y el platillo de
+// su botón «Pedir ahora»), los platillos de «Los favoritos» y el
+// banner de oferta del final de Inicio. Los descuentos viven en su
+// propia sección «Promociones» del menú lateral, como en Uber Eats
+// Manager, que separa Promociones de Marketing. Todo se
+// guarda en el servidor y la vista del cliente se actualiza sola al
+// invalidar la consulta ["site-content"] (y ["promotions"]).
+
+
+function AdminMarketing({
+  items,
+  loading,
+  onNotice,
+}: {
+  items: MenuItemData[];
+  loading: boolean;
+  onNotice: (message: string) => void;
+}) {
+  const { t, lang } = useLang();
+  const contentQuery = useQuery({
+    queryKey: ["site-content", lang],
+    queryFn: () => api.getSiteContent({ lang }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const content = contentQuery.data?.content ?? null;
+  return (
+    <div className="mt-4 space-y-10">
+      <p className="text-sm text-[var(--dim)]">
+        {t("Aquí controlas la cara de tu app: tu logotipo en grande, la portada con la promoción del momento, los favoritos y el banner de oferta. Lo que guardes aquí se ve en Inicio al momento. Los descuentos y el 2×1 se crean en la sección «Promociones».")}
+      </p>
+      {contentQuery.isPending ? (
+        <div aria-hidden="true" className="space-y-3">
+          <SkeletonBar className="h-40 w-full rounded-2xl" />
+          <SkeletonBar className="h-24 w-full rounded-2xl" />
+        </div>
+      ) : contentQuery.isError || !content ? (
+        <p className="text-[var(--dim)]">
+          {t("No se pudo cargar el contenido de Marketing.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void contentQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <>
+          <MarketingBrandCard content={content} onNotice={onNotice} />
+          <MarketingSlidesSection items={items} onNotice={onNotice} />
+          <MarketingCoverForm
+            key={JSON.stringify([
+              content.heroTitle,
+              content.heroSubtitle,
+              content.heroItemKey,
+              content.popularKeys,
+              content.offer,
+            ])}
+            content={content}
+            items={items}
+            itemsLoading={loading}
+            onNotice={onNotice}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+// Logotipo de la empresa y foto de la portada: se suben como las
+// fotos del menú y reemplazan a los incluidos en la app.
+function MarketingBrandCard({
+  content,
+  onNotice,
+}: {
+  content: SiteContentData;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const logoRef = useRef<HTMLInputElement>(null);
+  const invalidate = () =>
+    void queryClient.invalidateQueries({ queryKey: ["site-content"] });
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? err.message : fallback);
+
+  const uploadLogo = useMutation({
+    mutationFn: async (file: File) => {
+      const { dataBase64, mimeType } = await fileToBase64(file);
+      return api.setLogoImage({ staffToken, image: { dataBase64, mimeType } });
+    },
+    onSuccess: () => {
+      invalidate();
+      setError("");
+      onNotice(t("Logotipo actualizado: ya es el que se ve en grande en Inicio."));
+    },
+    onError: (err) => showError(err, t("No se pudo subir el logotipo.")),
+  });
+  const removeLogo = useMutation({
+    mutationFn: () => api.removeLogoImage({ staffToken }),
+    onSuccess: () => {
+      invalidate();
+      setError("");
+      onNotice(t("Logotipo quitado: Inicio vuelve al logotipo incluido en la app."));
+    },
+    onError: (err) => showError(err, t("No se pudo quitar el logotipo.")),
+  });
+  const busy = uploadLogo.isPending || removeLogo.isPending;
+
+  return (
+    <section aria-label={t("Logotipo")} className="space-y-8">
+      <div>
+        <h3 className="text-lg font-bold">{t("Tu logotipo")}</h3>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          {t("Es el que se ve en grande en el encabezado de Inicio, como el de las cadenas internacionales. El de ahora es el que entregaste para la app; si subes otro, el nuevo lo reemplaza.")}
+        </p>
+        <div className="mt-3 rounded-2xl border border-[var(--border)] bg-white px-4 py-5">
+          <img
+            src={content.logoUrl ?? logoImg}
+            alt={t("Logotipo actual de El Mariachi")}
+            className="mx-auto h-16 w-auto max-w-full object-contain"
+          />
+        </div>
+        <input
+          ref={logoRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="hidden"
+          aria-label={t("Elegir la imagen del logotipo")}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) uploadLogo.mutate(file);
+          }}
+        />
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => logoRef.current?.click()}
+            className="min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+          >
+            {uploadLogo.isPending
+              ? t("Subiendo…")
+              : content.logoUrl
+                ? t("Cambiar logotipo")
+                : t("Subir otro logotipo")}
+          </button>
+          {content.logoUrl ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => removeLogo.mutate()}
+              className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2 disabled:opacity-40"
+            >
+              {t("Volver al logotipo de la app")}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {error ? (
+        <p
+          role="alert"
+          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+// Portadas del carrusel de Inicio: lista, orden, activas/ocultas,
+// foto, título, subtítulo y platillo de cada una.
+function MarketingSlidesSection({
+  items,
+  onNotice,
+}: {
+  items: MenuItemData[];
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const slidesQuery = useQuery({
+    queryKey: ["hero-slides-admin"],
+    queryFn: () => api.listAdminHeroSlides({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  const slides = slidesQuery.data?.slides ?? [];
+  const [editingId, setEditingId] = useState<number | "new" | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({
+      queryKey: ["hero-slides-admin"],
+    });
+    void queryClient.invalidateQueries({ queryKey: ["hero-slides"] });
+  };
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? err.message : fallback);
+
+  const reorder = useMutation({
+    mutationFn: (ids: number[]) =>
+      api.reorderHeroSlides({ staffToken, ids }),
+    onSuccess: () => {
+      invalidate();
+      setError("");
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo reordenar las portadas.")),
+  });
+  const setActive = useMutation({
+    mutationFn: ({ id, active }: { id: number; active: boolean }) =>
+      api.setHeroSlideActive({ staffToken, id, active }),
+    onSuccess: () => {
+      invalidate();
+      setError("");
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo cambiar la portada.")),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteHeroSlide({ staffToken, id }),
+    onSuccess: () => {
+      invalidate();
+      setError("");
+      setConfirmDeleteId(null);
+      onNotice(t("Portada eliminada."));
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo eliminar la portada.")),
+  });
+
+  const move = (index: number, direction: -1 | 1) => {
+    const next = [...slides];
+    const target = index + direction;
+    if (target < 0 || target >= next.length) return;
+    const tmp = next[index]!;
+    next[index] = next[target]!;
+    next[target] = tmp;
+    reorder.mutate(next.map((slide) => slide.id));
+  };
+
+  const busy = reorder.isPending || setActive.isPending || remove.isPending;
+
+  return (
+    <section aria-label={t("Portadas")}>
+      <h3 className="text-lg font-bold">{t("Portadas")}</h3>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">
+        {t("Las portadas que ve el cliente al abrir Inicio: arrastra o usa las flechas para cambiar de portada. La primera es la que se ve al abrir la app.")}
+      </p>
+      {slidesQuery.isPending ? (
+        <SkeletonRows className="mt-3" count={3} />
+      ) : slidesQuery.isError ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("No se pudieron cargar las portadas.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void slidesQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <>
+          <ul className="mt-3 space-y-3">
+            {slides.map((slide, index) => {
+              const itemName = slide.itemKey
+                ? (items.find((item) => item.key === slide.itemKey)?.name ??
+                  slide.itemKey)
+                : null;
+              return (
+                <li
+                  key={slide.id}
+                  className="rounded-2xl border border-[var(--border)] p-3"
+                >
+                  <div className="flex items-center gap-3">
+                    {slide.imageUrl ? (
+                      <img
+                        src={slide.imageUrl}
+                        alt=""
+                        className="h-14 w-20 shrink-0 rounded-lg object-cover"
+                      />
+                    ) : (
+                      <div
+                        aria-hidden="true"
+                        className="h-14 w-20 shrink-0 rounded-lg bg-gradient-to-br from-[#a31621] via-[#8c1d18] to-[#5c1210]"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold leading-snug">
+                        {index + 1}. {slide.title}
+                      </p>
+                      <p className="truncate text-xs text-[var(--dim)]">
+                        {slide.subtitle}
+                      </p>
+                      <p className="text-xs text-[var(--dim)]">
+                        {slide.active ? t("Activa") : t("Oculta")}
+                        {itemName ? " · " + tx(itemName) : ""}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-col gap-1">
+                      <button
+                        type="button"
+                        disabled={busy || index === 0}
+                        aria-label={t("Mover arriba")}
+                        onClick={() => move(index, -1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-base font-bold disabled:opacity-40"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || index === slides.length - 1}
+                        aria-label={t("Mover abajo")}
+                        onClick={() => move(index, 1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-base font-bold disabled:opacity-40"
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        setEditingId(editingId === slide.id ? null : slide.id)
+                      }
+                      className="min-h-10 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+                    >
+                      {editingId === slide.id
+                        ? t("Cancelar")
+                        : t("Editar portada")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        setActive.mutate({
+                          id: slide.id,
+                          active: !slide.active,
+                        })
+                      }
+                      className="min-h-10 rounded-full px-4 text-sm font-semibold underline underline-offset-2 disabled:opacity-40"
+                    >
+                      {slide.active ? t("Ocultar") : t("Mostrar")}
+                    </button>
+                    {confirmDeleteId === slide.id ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => remove.mutate(slide.id)}
+                        className="min-h-10 rounded-full bg-[#b02a12] px-4 text-sm font-semibold text-white disabled:opacity-40"
+                      >
+                        {t("¿Eliminar esta portada?")}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmDeleteId(slide.id)}
+                        className="min-h-10 rounded-full px-4 text-sm font-semibold underline underline-offset-2 disabled:opacity-40"
+                      >
+                        {t("Eliminar portada")}
+                      </button>
+                    )}
+                  </div>
+                  {editingId === slide.id ? (
+                    <MarketingSlideForm
+                      slide={slide}
+                      items={items}
+                      onDone={() => {
+                        setEditingId(null);
+                        invalidate();
+                      }}
+                      onNotice={onNotice}
+                    />
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+          {editingId === "new" ? (
+            <div className="mt-3 rounded-2xl border border-[var(--border)] p-3">
+              <MarketingSlideForm
+                slide={null}
+                items={items}
+                onDone={() => {
+                  setEditingId(null);
+                  invalidate();
+                }}
+                onNotice={onNotice}
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setEditingId("new")}
+              className="mt-3 min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+            >
+              {t("Agregar portada")}
+            </button>
+          )}
+        </>
+      )}
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+// Formulario para crear o editar una portada: foto, título,
+// subtítulo y platillo del botón.
+function MarketingSlideForm({
+  slide,
+  items,
+  onDone,
+  onNotice,
+}: {
+  slide: HeroSlideData | null;
+  items: MenuItemData[];
+  onDone: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const [title, setTitle] = useState(slide?.title ?? "");
+  const [subtitle, setSubtitle] = useState(slide?.subtitle ?? "");
+  const [itemKey, setItemKey] = useState(slide?.itemKey ?? "");
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const photoRef = useRef<HTMLInputElement>(null);
+  const fields = slide ? FIELDS.updateHeroSlide : FIELDS.createHeroSlide;
+  const titleId = slide ? "hero-slide-title-" + slide.id : "hero-slide-title-new";
+  const subtitleId = slide
+    ? "hero-slide-subtitle-" + slide.id
+    : "hero-slide-subtitle-new";
+  const itemId = slide ? "hero-slide-item-" + slide.id : "hero-slide-item-new";
+
+  useEffect(() => {
+    return () => {
+      if (photoPreview) URL.revokeObjectURL(photoPreview);
+    };
+  }, [photoPreview]);
+
+  const queryClient = useQueryClient();
+  const invalidateSlides = () => {
+    void queryClient.invalidateQueries({
+      queryKey: ["hero-slides-admin"],
+    });
+    void queryClient.invalidateQueries({ queryKey: ["hero-slides"] });
+  };
+
+  const save = useMutation({
+    mutationFn: async () => {
+      // Primero los textos; la foto se sube aparte, con su propia
+      // acción, sobre la portada ya guardada.
+      let saved: HeroSlideData;
+      if (slide) {
+        saved = (
+          await api.updateHeroSlide({
+            staffToken,
+            id: slide.id,
+            title: title.trim(),
+            subtitle: subtitle.trim(),
+            itemKey: itemKey || null,
+            active: slide.active,
+          })
+        ).slide;
+      } else {
+        saved = (
+          await api.createHeroSlide({
+            staffToken,
+            title: title.trim(),
+            subtitle: subtitle.trim(),
+            itemKey: itemKey || null,
+          })
+        ).slide;
+      }
+      if (photoFile) {
+        const image = await fileToBase64(photoFile);
+        saved = (
+          await api.setHeroSlideImage({ staffToken, id: saved.id, image })
+        ).slide;
+      }
+      return saved;
+    },
+    onSuccess: () => {
+      setError("");
+      onNotice(t("Portada guardada."));
+      onDone();
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo guardar la portada."),
+      ),
+  });
+
+  const removePhoto = useMutation({
+    mutationFn: () =>
+      api.removeHeroSlideImage({ staffToken, id: slide!.id }),
+    onSuccess: () => {
+      setError("");
+      setPhotoFile(null);
+      if (photoPreview) URL.revokeObjectURL(photoPreview);
+      setPhotoPreview(null);
+      invalidateSlides();
+      onNotice(t("Foto quitada: la portada se muestra sobre el rojo de la marca."));
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo quitar la foto."),
+      ),
+  });
+
+  const submit = () => {
+    if (!title.trim()) {
+      setError(t("Escribe el título de la portada."));
+      return;
+    }
+    setError("");
+    save.mutate();
+  };
+
+  const onPhotoChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (photoPreview) URL.revokeObjectURL(photoPreview);
+    setPhotoFile(file);
+    setPhotoPreview(URL.createObjectURL(file));
+  };
+
+  const inputClass =
+    "mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black";
+
+  return (
+    <div className="mt-3 space-y-4 border-t border-[var(--border)] pt-3">
+      <div>
+        <p className="text-sm font-semibold">{t("Foto")}</p>
+        {photoPreview || slide?.imageUrl ? (
+          <img
+            src={photoPreview ?? slide?.imageUrl ?? undefined}
+            alt=""
+            className="mt-1.5 h-28 w-full rounded-xl object-cover"
+          />
+        ) : (
+          <p className="mt-1.5 text-sm text-[var(--dim)]">
+            {t("Sin foto: la portada se muestra sobre el rojo de la marca.")}
+          </p>
+        )}
+        <input
+          ref={photoRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="hidden"
+          aria-label={t("Elegir la foto de la portada")}
+          onChange={onPhotoChange}
+        />
+        <button
+          type="button"
+          disabled={save.isPending}
+          onClick={() => photoRef.current?.click()}
+          className="mt-2 min-h-10 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+        >
+          {save.isPending
+            ? t("Subiendo…")
+            : photoFile || slide?.imageUrl
+              ? t("Cambiar la foto")
+              : t("Subir foto")}
+        </button>
+        {slide?.imageUrl && !photoFile ? (
+          <button
+            type="button"
+            disabled={save.isPending || removePhoto.isPending}
+            onClick={() => removePhoto.mutate()}
+            className="mt-2 min-h-10 rounded-full px-4 text-sm font-semibold underline underline-offset-2 disabled:opacity-40"
+          >
+            {removePhoto.isPending ? t("Quitando…") : t("Quitar la foto")}
+          </button>
+        ) : null}
+      </div>
+      <div>
+        <label htmlFor={titleId} className="text-sm font-semibold">
+          {t("Título de la portada")}
+        </label>
+        <input
+          id={titleId}
+          aria-label={t("Título de la portada")}
+          {...fields.title}
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+          placeholder={t("Ej. Gran Combo El Mariachi")}
+          className={inputClass}
+        />
+      </div>
+      <div>
+        <label htmlFor={subtitleId} className="text-sm font-semibold">
+          {t("Subtítulo de la portada")}
+        </label>
+        <input
+          id={subtitleId}
+          aria-label={t("Subtítulo de la portada")}
+          {...fields.subtitle}
+          value={subtitle}
+          onChange={(event) => setSubtitle(event.target.value)}
+          placeholder={t("Ej. Hechas al momento, con consomé para mojar.")}
+          className={inputClass}
+        />
+      </div>
+      <div>
+        <label htmlFor={itemId} className="text-sm font-semibold">
+          {t("El botón de esta portada abre")}
+        </label>
+        <select
+          id={itemId}
+          aria-label={t("El botón de esta portada abre")}
+          value={itemKey}
+          onChange={(event) => setItemKey(event.target.value)}
+          className={inputClass + " cursor-pointer"}
+        >
+          <option value="">{t("Sin platillo: el botón solo baja al menú")}</option>
+          {items.map((item) => (
+            <option key={item.key} value={item.key}>
+              {tx(item.name)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={save.isPending}
+          onClick={submit}
+          className="min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+        >
+          {save.isPending ? t("Guardando…") : t("Guardar portada")}
+        </button>
+        <button
+          type="button"
+          onClick={onDone}
+          className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2"
+        >
+          {t("Cancelar")}
+        </button>
+      </div>
+      {error ? (
+        <p
+          role="alert"
+          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+// Textos de favoritos y banner de oferta: un solo formulario que se
+// guarda con updateSiteContent (la portada única se reenvía tal como
+// está; las portadas las manda la sección «Portadas»).
+function MarketingCoverForm({
+  content,
+  items,
+  itemsLoading,
+  onNotice,
+}: {
+  content: SiteContentData;
+  items: MenuItemData[];
+  itemsLoading: boolean;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [popularKeys, setPopularKeys] = useState<string[]>(content.popularKeys);
+  const [offerBadge, setOfferBadge] = useState(content.offer?.badge ?? "");
+  const [offerTitle, setOfferTitle] = useState(content.offer?.title ?? "");
+  const [offerText, setOfferText] = useState(content.offer?.text ?? "");
+  const [offerItemKey, setOfferItemKey] = useState(content.offer?.itemKey ?? "");
+  const [error, setError] = useState("");
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.updateSiteContent({
+        staffToken,
+        // La portada única quedó en desuso (ahora manda el carrusel
+        // de «Portadas»): se reenvía tal como está.
+        heroTitle: content.heroTitle,
+        heroSubtitle: content.heroSubtitle,
+        heroItemKey: content.heroItemKey,
+        popularKeys,
+        offerBadge: offerBadge.trim(),
+        offerTitle: offerTitle.trim(),
+        offerText: offerText.trim(),
+        offerItemKey: offerItemKey || null,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["site-content"] });
+      setError("");
+      onNotice(
+        t("Guardado: Inicio ya muestra tus favoritos y tu banner de oferta."),
+      );
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se guardó la portada."),
+      ),
+  });
+
+  const submit = () => {
+    setError("");
+    save.mutate();
+  };
+
+  const togglePick = (key: string) => {
+    setPopularKeys((current) => {
+      if (current.includes(key)) return current.filter((k) => k !== key);
+      if (current.length >= 6) return current;
+      return [...current, key];
+    });
+  };
+
+  const inputClass =
+    "mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black";
+
+  return (
+    <section aria-label={t("Favoritos y banner de oferta")}>
+      <h3 className="text-lg font-bold">{t("Los favoritos de Inicio")}</h3>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">
+        {t("Elige hasta 6 platillos para la fila de tarjetas grandes de Inicio, en el orden en que los tocas. Si no eliges ninguno, Inicio muestra los de siempre: tacos, quesabirrias, pozole y huarache.")}
+      </p>
+      {itemsLoading ? (
+        <SkeletonRows className="mt-3" count={4} />
+      ) : (
+        <ul className="mt-3 divide-y divide-[var(--border)] border-y border-[var(--border)]">
+          {items.map((item) => {
+            const position = popularKeys.indexOf(item.key);
+            const selected = position >= 0;
+            return (
+              <li key={item.key}>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={selected}
+                  aria-label={t("Destacar «{name}» en Los favoritos de Inicio", {
+                    name: tx(item.name),
+                  })}
+                  onClick={() => togglePick(item.key)}
+                  className="flex min-h-12 w-full items-center gap-3 py-2.5 text-left"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={
+                      "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-extrabold " +
+                      (selected
+                        ? "bg-[#a31621] text-white"
+                        : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+                    }
+                  >
+                    {selected ? position + 1 : ""}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold leading-snug">
+                      {tx(item.name)}
+                    </span>
+                    <span className="block text-xs text-[var(--dim)]">
+                      {tx(item.category)}
+                      {item.available ? "" : t(" · oculto en el menú")}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={
+                      "relative h-7 w-12 shrink-0 rounded-full transition-colors " +
+                      (selected ? "bg-[var(--accent)]" : "bg-[#c9c9c9]")
+                    }
+                  >
+                    <span
+                      className={
+                        "absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all " +
+                        (selected ? "left-[1.375rem]" : "left-0.5")
+                      }
+                    />
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <h3 className="mt-8 text-lg font-bold">{t("Banner de oferta")}</h3>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">
+        {t("El banner que cierra Inicio, bajo el menú. Con el título vacío no se muestra; úsalo para la oferta fuerte del momento.")}
+      </p>
+      <div className="mt-3 space-y-4">
+        <div>
+          <label htmlFor="marketing-offer-badge" className="text-sm font-semibold">
+            {t("Insignia (el círculo de la oferta)")}
+          </label>
+          <input
+            id="marketing-offer-badge"
+            aria-label={t("Insignia del banner de oferta")}
+            {...FIELDS.updateSiteContent.offerBadge}
+            value={offerBadge}
+            onChange={(event) => setOfferBadge(event.target.value)}
+            placeholder={t("Ej. 2×1 o −25%")}
+            className={inputClass}
+          />
+        </div>
+        <div>
+          <label htmlFor="marketing-offer-title" className="text-sm font-semibold">
+            {t("Título de la oferta")}
+          </label>
+          <input
+            id="marketing-offer-title"
+            aria-label={t("Título del banner de oferta")}
+            {...FIELDS.updateSiteContent.offerTitle}
+            value={offerTitle}
+            onChange={(event) => setOfferTitle(event.target.value)}
+            placeholder={t("Ej. Martes de tacos: 2×1 en la orden de 6")}
+            className={inputClass}
+          />
+        </div>
+        <div>
+          <label htmlFor="marketing-offer-text" className="text-sm font-semibold">
+            {t("Texto de la oferta")}
+          </label>
+          <input
+            id="marketing-offer-text"
+            aria-label={t("Texto del banner de oferta")}
+            {...FIELDS.updateSiteContent.offerText}
+            value={offerText}
+            onChange={(event) => setOfferText(event.target.value)}
+            placeholder={t("Ej. Solo en St-Michel, para recoger. Menciona el cupón MARTES2X1.")}
+            className={inputClass}
+          />
+        </div>
+        <div>
+          <label htmlFor="marketing-offer-item" className="text-sm font-semibold">
+            {t("El botón de la oferta abre")}
+          </label>
+          <select
+            id="marketing-offer-item"
+            aria-label={t("Platillo que abre el botón del banner de oferta")}
+            value={offerItemKey}
+            onChange={(event) => setOfferItemKey(event.target.value)}
+            className={inputClass + " cursor-pointer"}
+          >
+            <option value="">{t("Sin botón (solo el anuncio)")}</option>
+            {items.map((item) => (
+              <option key={item.key} value={item.key}>
+                {tx(item.name)}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {error ? (
+        <p
+          role="alert"
+          className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      <button
+        type="button"
+        disabled={save.isPending}
+        onClick={submit}
+        className="mt-5 min-h-12 w-full rounded-lg bg-black px-4 font-semibold text-white disabled:opacity-50 sm:w-auto sm:px-8"
+      >
+        {save.isPending ? t("Guardando…") : t("Guardar la portada")}
+      </button>
+    </section>
+  );
+}
+
+// ---------- Promociones del portal ----------
+//
+// Sección propia del menú lateral, como en Uber Eats Manager, que
+// separa «Promociones» de «Marketing»: aquí viven las campañas de
+// descuento. Cada promoción es un cupón que el cliente toca en
+// Inicio o escribe en el carrito:
+//   · Porcentaje: en todo el pedido o SOLO en los platillos que el
+//     dueño elija. En los platillos elegidos (o en todos, si aplica
+//     a todo el pedido) el precio se ve rebajado en el menú, en
+//     «Los favoritos» y en el constructor, con el precio normal
+//     tachado — el descuento nace en el platillo, no solo en el
+//     total del carrito.
+//   · Compra X y llévate Y gratis en un platillo (el 2×1 clásico).
+// El formulario va por pasos (1 tipo, 2 descuento y platillos,
+// 3 código y vigencia) y trae una vista previa de cómo lo ve el
+// cliente, con el precio del platillo ya rebajado. El servidor
+// valida el código en cada pedido y calcula el descuento.
+
+function AdminPromotions({
+  items,
+  onNotice,
+}: {
+  items: MenuItemData[];
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, lang, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const promotionsQuery = useQuery({
+    queryKey: ["promotions", lang],
+    queryFn: () => api.listPromotions({ staffToken, lang }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const promotions = promotionsQuery.data?.promotions ?? [];
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [code, setCode] = useState("");
+  const [kind, setKind] = useState<
+    typeof PROMO_KIND_PERCENT | typeof PROMO_KIND_BOGO
+  >(PROMO_KIND_PERCENT);
+  const [percent, setPercent] = useState("25");
+  // Alcance de un porcentaje: "all" = todo el pedido; "items" =
+  // solo los platillos marcados en `pickedKeys`.
+  const [scope, setScope] = useState<"all" | "items">("all");
+  const [pickedKeys, setPickedKeys] = useState<string[]>([]);
+  const [itemKey, setItemKey] = useState("");
+  const [buyQty, setBuyQty] = useState("1");
+  const [getQty, setGetQty] = useState("1");
+  const [minSubtotal, setMinSubtotal] = useState("");
+  const [startsAt, setStartsAt] = useState("");
+  const [endsAt, setEndsAt] = useState("");
+  const [active, setActive] = useState(true);
+  const [error, setError] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["promotions"] });
+    void queryClient.invalidateQueries({ queryKey: ["site-content"] });
+  };
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? err.message : fallback);
+  const resetForm = () => {
+    setEditingId(null);
+    setCode("");
+    setKind(PROMO_KIND_PERCENT);
+    setPercent("25");
+    setScope("all");
+    setPickedKeys([]);
+    setItemKey("");
+    setBuyQty("1");
+    setGetQty("1");
+    setMinSubtotal("");
+    setStartsAt("");
+    setEndsAt("");
+    setActive(true);
+    setError("");
+  };
+  const dateToInput = (iso: string | null): string =>
+    iso ? new Date(iso).toLocaleDateString("en-CA") : "";
+  const startEdit = (promo: AdminPromotionData) => {
+    setEditingId(promo.id);
+    setCode(promo.code);
+    setKind(
+      promo.kind === PROMO_KIND_BOGO ? PROMO_KIND_BOGO : PROMO_KIND_PERCENT,
+    );
+    setPercent(String(promo.percent > 0 ? promo.percent : 25));
+    setScope(promo.itemKeys.length > 0 ? "items" : "all");
+    setPickedKeys(promo.itemKeys);
+    setItemKey(promo.itemKey ?? "");
+    setBuyQty(String(promo.buyQty));
+    setGetQty(String(promo.getQty));
+    setMinSubtotal(
+      promo.minSubtotal > 0 ? (promo.minSubtotal / 100).toFixed(2) : "",
+    );
+    setStartsAt(dateToInput(promo.startsAt));
+    setEndsAt(dateToInput(promo.endsAt));
+    setActive(promo.active);
+    setConfirmDeleteId(null);
+    setError("");
+  };
+
+  const create = useMutation({
+    mutationFn: (args: ApiRequest<typeof api, "createPromotion">) =>
+      api.createPromotion({ ...args, staffToken }),
+    onSuccess: () => {
+      invalidate();
+      resetForm();
+      onNotice(t("Promoción creada y activa: el precio rebajado ya se ve en los platillos y los clientes pueden usar el código."));
+    },
+    onError: (err) => showError(err, t("No se pudo crear la promoción.")),
+  });
+  const update = useMutation({
+    mutationFn: (args: ApiRequest<typeof api, "updatePromotion">) =>
+      api.updatePromotion({ ...args, staffToken }),
+    onSuccess: () => {
+      invalidate();
+      resetForm();
+      onNotice(t("Promoción guardada: el cambio ya aplica en los pedidos nuevos."));
+    },
+    onError: (err) => showError(err, t("No se pudo guardar la promoción.")),
+  });
+  const toggleActive = useMutation({
+    mutationFn: (promo: AdminPromotionData) =>
+      api.updatePromotion({
+        staffToken,
+        id: promo.id,
+        code: promo.code,
+        kind:
+          promo.kind === PROMO_KIND_BOGO
+            ? PROMO_KIND_BOGO
+            : PROMO_KIND_PERCENT,
+        percent: promo.percent,
+        itemKey: promo.itemKey,
+        itemKeys: promo.itemKeys,
+        buyQty: promo.buyQty,
+        getQty: promo.getQty,
+        minSubtotal: promo.minSubtotal,
+        startsAt: promo.startsAt,
+        endsAt: promo.endsAt,
+        active: !promo.active,
+      }),
+    onSuccess: (_data, promo) => {
+      invalidate();
+      setError("");
+      onNotice(
+        promo.active
+          ? t("La promoción «{code}» quedó apagada: ya no aplica en pedidos nuevos.", {
+              code: promo.code,
+            })
+          : t("La promoción «{code}» quedó activa otra vez.", {
+              code: promo.code,
+            }),
+      );
+    },
+    onError: (err) => showError(err, t("No se pudo cambiar la promoción.")),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deletePromotion({ staffToken, id }),
+    onSuccess: () => {
+      invalidate();
+      setConfirmDeleteId(null);
+      if (editingId != null) resetForm();
+      onNotice(t("Promoción eliminada: ya no aplica en pedidos nuevos."));
+    },
+    onError: (err) => showError(err, t("No se pudo eliminar la promoción.")),
+  });
+
+  const submit = () => {
+    if (code.trim().length < 3) {
+      setError(t("Escribe el código de la promoción (mínimo 3 caracteres, sin espacios)."));
+      return;
+    }
+    if (kind === PROMO_KIND_PERCENT) {
+      const value = Number.parseInt(percent, 10);
+      if (!Number.isFinite(value) || value < 1 || value > 90) {
+        setError(t("Escribe el porcentaje de descuento (1 a 90%)."));
+        return;
+      }
+      if (scope === "items" && pickedKeys.length === 0) {
+        setError(t("Marca al menos un platillo para el descuento, o elige «En todo el pedido»."));
+        return;
+      }
+    }
+    if (kind === PROMO_KIND_BOGO && !itemKey) {
+      setError(t("Elige el platillo del 2×1."));
+      return;
+    }
+    let minCents = 0;
+    if (minSubtotal.trim()) {
+      const parsed = parsePriceToCents(minSubtotal);
+      if (parsed == null) {
+        setError(t("Revisa el subtotal mínimo: escribe un monto como 30.00 o déjalo vacío."));
+        return;
+      }
+      minCents = parsed;
+    }
+    const buyValue = Number.parseInt(buyQty, 10);
+    const getValue = Number.parseInt(getQty, 10);
+    const args = {
+      code: code.trim().toUpperCase(),
+      kind,
+      percent: Number.parseInt(percent, 10) || 0,
+      itemKey: kind === PROMO_KIND_BOGO ? itemKey || null : null,
+      itemKeys:
+        kind === PROMO_KIND_PERCENT && scope === "items" ? pickedKeys : [],
+      buyQty: Number.isFinite(buyValue) ? buyValue : 1,
+      getQty: Number.isFinite(getValue) ? getValue : 1,
+      minSubtotal: minCents,
+      startsAt: startsAt ? new Date(startsAt + "T00:00:00").toISOString() : null,
+      endsAt: endsAt ? new Date(endsAt + "T23:59:59").toISOString() : null,
+    };
+    setError("");
+    if (editingId != null) {
+      update.mutate({ ...args, id: editingId, active });
+    } else {
+      create.mutate(args);
+    }
+  };
+
+  const busy = create.isPending || update.isPending;
+  const inputClass =
+    "mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black";
+  const vigenciaLabel = (promo: AdminPromotionData): string => {
+    const format = (iso: string) =>
+      new Date(iso).toLocaleDateString(localeFor(lang), {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+    if (promo.startsAt && promo.endsAt) {
+      return t("Del {start} al {end}", {
+        start: format(promo.startsAt),
+        end: format(promo.endsAt),
+      });
+    }
+    if (promo.startsAt)
+      return t("Desde el {date}", { date: format(promo.startsAt) });
+    if (promo.endsAt)
+      return t("Hasta el {date}", { date: format(promo.endsAt) });
+    return t("Sin fecha límite");
+  };
+  // Estado de una promoción tal como está ahora mismo, para la
+  // insignia de su tarjeta: apagada, programada, vencida o activa.
+  const promoStatus = (
+    promo: AdminPromotionData,
+  ): { label: string; className: string } => {
+    if (!promo.active) {
+      return {
+        label: "Apagada",
+        className: "bg-[var(--space-surface-alt)] text-[var(--dim)]",
+      };
+    }
+    const now = Date.now();
+    if (promo.startsAt && new Date(promo.startsAt).getTime() > now) {
+      return {
+        label: "Programada",
+        className: "bg-[#fdf3e3] text-[#8a5a00]",
+      };
+    }
+    if (promo.endsAt && new Date(promo.endsAt).getTime() < now) {
+      return { label: "Vencida", className: "bg-[#fdecea] text-[#b02a12]" };
+    }
+    return { label: "Activa ahora", className: "bg-[#e8f7ee] text-[#0d6e35]" };
+  };
+  const activeNowCount = promotions.filter(
+    (promo) => promoStatus(promo).label === "Activa ahora",
+  ).length;
+
+  // Platillos agrupados por categoría para el selector del paso 2.
+  const itemsByCategory: { category: string; dishes: MenuItemData[] }[] = [];
+  for (const item of items) {
+    const group = itemsByCategory.find(
+      (entry) => entry.category === item.category,
+    );
+    if (group) group.dishes.push(item);
+    else itemsByCategory.push({ category: item.category, dishes: [item] });
+  }
+  const togglePicked = (key: string, checked: boolean) => {
+    setPickedKeys((current) =>
+      checked
+        ? [...new Set([...current, key])]
+        : current.filter((picked) => picked !== key),
+    );
+  };
+  const pickedNames = pickedKeys
+    .map((key) => items.find((item) => item.key === key)?.name ?? null)
+    .filter((name): name is string => name != null)
+    .map((name) => tx(name));
+
+  // Vista previa: el primer platillo elegido (o el primero del
+  // menú) con su precio ya rebajado, tal como lo verá el cliente.
+  const percentValue = Number.parseInt(percent, 10);
+  const previewItem =
+    (scope === "items"
+      ? items.find((item) => pickedKeys.includes(item.key))
+      : undefined) ?? items[0];
+  const previewPrices = previewItem
+    ? previewItem.variants.map((variant) => variant.cents)
+    : [];
+  const previewPrice =
+    previewPrices.length > 0 ? Math.min(...previewPrices) : 0;
+  const previewText =
+    kind === PROMO_KIND_PERCENT
+      ? scope === "items"
+        ? pickedNames.length > 0
+          ? t("{p}% de descuento en {names}", {
+              p: Number.isFinite(percentValue) && percentValue > 0
+                ? percentValue
+                : 0,
+              names:
+                pickedNames.slice(0, 3).join(", ") +
+                (pickedNames.length > 3
+                  ? t(" y {n} más", { n: pickedNames.length - 3 })
+                  : ""),
+            })
+          : t("{p}% de descuento en los platillos que elijas", {
+              p: Number.isFinite(percentValue) && percentValue > 0
+                ? percentValue
+                : 0,
+            })
+        : t("{p}% de descuento en todo el pedido", {
+            p: Number.isFinite(percentValue) && percentValue > 0
+              ? percentValue
+              : 0,
+          })
+      : t("Compra {buy} y llévate {get} gratis{suffix}", {
+          buy: buyQty || "1",
+          get: getQty || "1",
+          suffix: itemKey
+            ? t(" en «{name}»", {
+                name: tx(
+                  items.find((item) => item.key === itemKey)?.name ?? "",
+                ),
+              })
+            : "",
+        });
+
+  const stepTitle = (number: number, title: string, sub: string) => (
+    <div className="flex items-start gap-3">
+      <span
+        aria-hidden="true"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black text-sm font-extrabold text-white"
+      >
+        {number}
+      </span>
+      <span>
+        <span className="block font-bold leading-tight">{title}</span>
+        <span className="block text-sm text-[var(--dim)]">{sub}</span>
+      </span>
+    </div>
+  );
+
+  return (
+    <>
+    <section aria-label={t("Promociones")} className="mt-4">
+      <p className="text-sm text-[var(--dim)]">
+        {t("Las campañas de descuento de tu restaurante. Cuando una promoción de porcentaje está activa, el precio rebajado se ve en el platillo mismo — en el menú, en «Los favoritos» y en el carrito — y el cliente aplica el código tocando la promoción en Inicio o escribiéndolo en su carrito.")}
+      </p>
+
+      {promotionsQuery.isPending ? (
+        <SkeletonRows className="mt-3" count={4} />
+      ) : promotionsQuery.isError ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("No se pudieron cargar las promociones.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void promotionsQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <>
+          <dl className="mt-4 grid grid-cols-3 gap-2">
+            <div className="rounded-2xl border border-[var(--border)] px-3 py-3 text-center">
+              <dt className="text-xs font-semibold text-[var(--dim)]">
+                {t("Promociones")}
+              </dt>
+              <dd className="mt-0.5 text-2xl font-extrabold tabular-nums">
+                {promotions.length}
+              </dd>
+            </div>
+            <div className="rounded-2xl border border-[var(--border)] px-3 py-3 text-center">
+              <dt className="text-xs font-semibold text-[var(--dim)]">
+                {t("Activas ahora")}
+              </dt>
+              <dd className="mt-0.5 text-2xl font-extrabold tabular-nums text-[#0d6e35]">
+                {activeNowCount}
+              </dd>
+            </div>
+            <div className="rounded-2xl border border-[var(--border)] px-3 py-3 text-center">
+              <dt className="text-xs font-semibold text-[var(--dim)]">
+                {t("Apagadas o vencidas")}
+              </dt>
+              <dd className="mt-0.5 text-2xl font-extrabold tabular-nums">
+                {promotions.length - activeNowCount}
+              </dd>
+            </div>
+          </dl>
+
+          {promotions.length === 0 ? (
+            <p className="mt-3 rounded-xl bg-[var(--space-surface-alt)] px-4 py-3 text-sm">
+              {t("Todavía no hay promociones. Crea la primera aquí abajo: por ejemplo un 25% en los tacos y las quesabirrias, o un 2×1 en quesabirrias.")}
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-3">
+              {promotions.map((promo) => {
+                const status = promoStatus(promo);
+                return (
+                  <li
+                    key={promo.id}
+                    className="rounded-2xl border border-[var(--border)] p-4"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-full bg-[#a31621] px-2.5 py-0.5 text-xs font-extrabold text-white">
+                            {promo.kind === PROMO_KIND_PERCENT
+                              ? promo.percent + "% OFF"
+                              : promo.buyQty + promo.getQty + "×" + promo.buyQty}
+                          </span>
+                          <span className="text-base font-extrabold tracking-wide">
+                            {promo.code}
+                          </span>
+                          <span
+                            className={
+                              "rounded-full px-2.5 py-0.5 text-xs font-bold " +
+                              status.className
+                            }
+                          >
+                            {t(status.label)}
+                          </span>
+                        </p>
+                        <p className="mt-1 text-sm text-[var(--dim)]">
+                          {promo.description}
+                        </p>
+                        <p className="mt-0.5 text-xs text-[var(--dim)]">
+                          {vigenciaLabel(promo)}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-3">
+                      <AdminSwitchRow
+                        label={promo.active ? t("Promoción activa") : t("Promoción apagada")}
+                        sub={
+                          promo.active
+                            ? t("Los clientes la pueden usar ahora.")
+                            : t("Nadie la puede usar mientras esté apagada.")
+                        }
+                        checked={promo.active}
+                        disabled={toggleActive.isPending}
+                        onToggle={() => toggleActive.mutate(promo)}
+                      />
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => startEdit(promo)}
+                        className="min-h-10 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-semibold"
+                      >
+                        {t("Editar")}
+                      </button>
+                      {confirmDeleteId === promo.id ? (
+                        <>
+                          <span className="flex items-center text-sm font-semibold text-[#b02a12]">
+                            {t("¿Eliminar esta promoción?")}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={remove.isPending}
+                            onClick={() => remove.mutate(promo.id)}
+                            className="min-h-10 rounded-full bg-[#b02a12] px-4 text-sm font-semibold text-white disabled:opacity-40"
+                          >
+                            {t("Sí, eliminar")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="min-h-10 rounded-full px-3 text-sm font-semibold underline underline-offset-2"
+                          >
+                            {t("No")}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(promo.id)}
+                          className="min-h-10 rounded-full px-3 text-sm font-semibold text-[#b02a12] underline underline-offset-2"
+                        >
+                          {t("Eliminar")}
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </>
+      )}
+
+      <div className="mt-6 rounded-2xl border border-[var(--border)] p-4">
+        <h4 className="text-lg font-bold">
+          {editingId != null ? t("Editar la promoción") : t("Crear una promoción")}
+        </h4>
+        <div className="mt-4 space-y-7">
+          <fieldset>
+            {stepTitle(1, t("Tipo de promoción"), t("Elige cómo descuenta."))}
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                aria-pressed={kind === PROMO_KIND_PERCENT}
+                onClick={() => setKind(PROMO_KIND_PERCENT)}
+                className={
+                  "min-h-12 rounded-lg px-3 py-2 text-left " +
+                  (kind === PROMO_KIND_PERCENT
+                    ? "bg-black text-white"
+                    : "bg-[var(--space-surface-alt)]")
+                }
+              >
+                <span className="block text-sm font-bold">{t("Porcentaje de descuento")}</span>
+                <span
+                  className={
+                    "block text-xs " +
+                    (kind === PROMO_KIND_PERCENT
+                      ? "text-white/70"
+                      : "text-[var(--dim)]")
+                  }
+                >
+                  {t("Un % que baja el precio de los platillos que elijas (o de todo el pedido).")}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={kind === PROMO_KIND_BOGO}
+                onClick={() => setKind(PROMO_KIND_BOGO)}
+                className={
+                  "min-h-12 rounded-lg px-3 py-2 text-left " +
+                  (kind === PROMO_KIND_BOGO
+                    ? "bg-black text-white"
+                    : "bg-[var(--space-surface-alt)]")
+                }
+              >
+                <span className="block text-sm font-bold">
+                  {t("Compra X y llévate Y gratis")}
+                </span>
+                <span
+                  className={
+                    "block text-xs " +
+                    (kind === PROMO_KIND_BOGO
+                      ? "text-white/70"
+                      : "text-[var(--dim)]")
+                  }
+                >
+                  {t("El clásico 2×1: compra 1 y llévate 1 gratis en un platillo.")}
+                </span>
+              </button>
+            </div>
+          </fieldset>
+
+          <div>
+            {stepTitle(
+              2,
+              kind === PROMO_KIND_PERCENT
+                ? t("El descuento y sus platillos")
+                : t("El platillo de la promoción"),
+              kind === PROMO_KIND_PERCENT
+                ? t("El precio de esos platillos baja en el menú en cuanto la promoción esté activa.")
+                : t("Las piezas gratis se calculan por cada grupo completo en el pedido."),
+            )}
+            {kind === PROMO_KIND_PERCENT ? (
+              <div className="mt-3 space-y-4">
+                <div>
+                  <span className="text-sm font-semibold" id="promo-percent-label">
+                    {t("Porcentaje de descuento")}
+                  </span>
+                  <div
+                    className="mt-2 flex flex-wrap gap-2"
+                    role="group"
+                    aria-labelledby="promo-percent-label"
+                  >
+                    {[10, 15, 20, 25, 30, 40, 50].map((value) => (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={percent === String(value)}
+                        onClick={() => setPercent(String(value))}
+                        className={
+                          "min-h-11 rounded-full px-4 font-bold " +
+                          (percent === String(value)
+                            ? "bg-black text-white"
+                            : "bg-[var(--space-surface-alt)]")
+                        }
+                      >
+                        {value}%
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-2 flex items-center gap-2">
+                    <input
+                      id="promo-percent"
+                      aria-label={t("Porcentaje de descuento")}
+                      {...FIELDS.createPromotion.percent}
+                      type="number"
+                      inputMode="numeric"
+                      value={percent}
+                      onChange={(event) => setPercent(event.target.value)}
+                      className="min-h-12 w-28 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+                    />
+                    <span className="font-bold">{t("% de descuento")}</span>
+                  </div>
+                </div>
+                <fieldset>
+                  <legend className="text-sm font-semibold">
+                    {t("¿En qué aplica el descuento?")}
+                  </legend>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      aria-pressed={scope === "items"}
+                      onClick={() => setScope("items")}
+                      className={
+                        "min-h-12 rounded-lg px-3 py-2 text-left " +
+                        (scope === "items"
+                          ? "bg-black text-white"
+                          : "bg-[var(--space-surface-alt)]")
+                      }
+                    >
+                      <span className="block text-sm font-bold">
+                        {t("Solo en los platillos que elija")}
+                      </span>
+                      <span
+                        className={
+                          "block text-xs " +
+                          (scope === "items"
+                            ? "text-white/70"
+                            : "text-[var(--dim)]")
+                        }
+                      >
+                        {t("Su precio baja en el menú; lo demás se cobra normal.")}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={scope === "all"}
+                      onClick={() => setScope("all")}
+                      className={
+                        "min-h-12 rounded-lg px-3 py-2 text-left " +
+                        (scope === "all"
+                          ? "bg-black text-white"
+                          : "bg-[var(--space-surface-alt)]")
+                      }
+                    >
+                      <span className="block text-sm font-bold">
+                        {t("En todo el pedido")}
+                      </span>
+                      <span
+                        className={
+                          "block text-xs " +
+                          (scope === "all"
+                            ? "text-white/70"
+                            : "text-[var(--dim)]")
+                        }
+                      >
+                        {t("El % se aplica al subtotal completo del pedido.")}
+                      </span>
+                    </button>
+                  </div>
+                </fieldset>
+                {scope === "items" ? (
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-sm font-semibold" aria-live="polite">
+                        {pickedKeys.length === 0
+                          ? t("Ningún platillo elegido todavía")
+                          : pickedKeys.length === 1
+                            ? t("{n} platillo elegido", { n: pickedKeys.length })
+                            : t("{n} platillos elegidos", { n: pickedKeys.length })}
+                      </p>
+                      <span className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPickedKeys(items.map((item) => item.key))
+                          }
+                          className="min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3 text-xs font-bold"
+                        >
+                          {t("Elegir todos")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPickedKeys([])}
+                          className="min-h-9 rounded-full px-3 text-xs font-bold underline underline-offset-2"
+                        >
+                          {t("Quitar todos")}
+                        </button>
+                      </span>
+                    </div>
+                    <div className="mt-2 max-h-80 space-y-4 overflow-y-auto rounded-xl border border-[var(--border)] p-3">
+                      {itemsByCategory.map((group) => (
+                        <fieldset key={group.category}>
+                          <legend className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                            {tx(group.category)}
+                          </legend>
+                          <div className="mt-1 divide-y divide-[var(--border)]">
+                            {group.dishes.map((dish) => {
+                              const dishPrices = dish.variants.map(
+                                (variant) => variant.cents,
+                              );
+                              const dishMin =
+                                dishPrices.length > 0
+                                  ? Math.min(...dishPrices)
+                                  : 0;
+                              const checked = pickedKeys.includes(dish.key);
+                              return (
+                                <label
+                                  key={dish.key}
+                                  className="flex min-h-12 cursor-pointer items-center gap-3 py-2"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(event) =>
+                                      togglePicked(
+                                        dish.key,
+                                        event.target.checked,
+                                      )
+                                    }
+                                    aria-label={t("Aplicar el descuento en {name}", {
+                                      name: tx(dish.name),
+                                    })}
+                                    className="h-5 w-5 shrink-0 accent-black"
+                                  />
+                                  <img
+                                    src={productPhoto(dish)}
+                                    alt=""
+                                    className="h-10 w-10 shrink-0 rounded-lg object-cover"
+                                  />
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-sm font-semibold">
+                                      {tx(dish.name)}
+                                      {!dish.available ? (
+                                        <span className="font-medium text-[var(--dim)]">
+                                          {t(" (oculto en el menú)")}
+                                        </span>
+                                      ) : null}
+                                    </span>
+                                    <span className="block text-xs text-[var(--dim)]">
+                                      {dishPrices.length > 1
+                                        ? t("Desde {price}", { price: money(dishMin) })
+                                        : money(dishMin)}
+                                      {checked &&
+                                      Number.isFinite(percentValue) &&
+                                      percentValue > 0
+                                        ? t(" → {price} con la promoción", {
+                                            price: money(
+                                              discountedCents(
+                                                dishMin,
+                                                percentValue,
+                                              ),
+                                            ),
+                                          })
+                                        : ""}
+                                    </span>
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </fieldset>
+                      ))}
+                      {items.length === 0 ? (
+                        <p className="text-sm text-[var(--dim)]">
+                          {t("El menú todavía no cargó: espera un momento y vuelve a abrir esta sección.")}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="mt-3 space-y-4">
+                <div>
+                  <label htmlFor="promo-item" className="text-sm font-semibold">
+                    {t("Platillo de la promoción")}
+                  </label>
+                  <select
+                    id="promo-item"
+                    aria-label={t("Platillo de la promoción")}
+                    value={itemKey}
+                    onChange={(event) => setItemKey(event.target.value)}
+                    className={inputClass + " cursor-pointer"}
+                  >
+                    <option value="">{t("Elige el platillo…")}</option>
+                    {items.map((item) => (
+                      <option key={item.key} value={item.key}>
+                        {tx(item.name)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="promo-buy" className="text-sm font-semibold">
+                      {t("El cliente paga")}
+                    </label>
+                    <input
+                      id="promo-buy"
+                      aria-label={t("Piezas que el cliente paga")}
+                      {...FIELDS.createPromotion.buyQty}
+                      type="number"
+                      inputMode="numeric"
+                      value={buyQty}
+                      onChange={(event) => setBuyQty(event.target.value)}
+                      className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="promo-get" className="text-sm font-semibold">
+                      {t("Y se lleva gratis")}
+                    </label>
+                    <input
+                      id="promo-get"
+                      aria-label={t("Piezas gratis")}
+                      {...FIELDS.createPromotion.getQty}
+                      type="number"
+                      inputMode="numeric"
+                      value={getQty}
+                      onChange={(event) => setGetQty(event.target.value)}
+                      className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+                    />
+                  </div>
+                </div>
+                <p className="text-sm text-[var(--dim)]">
+                  {t("Para el 2×1 clásico: paga 1 y se lleva 1 gratis. El descuento se calcula por cada grupo completo de piezas del platillo en el pedido.")}
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div>
+            {stepTitle(3, t("Código y condiciones"), t("El código que el cliente toca en Inicio o escribe en su carrito."))}
+            <div className="mt-3 space-y-4">
+              <div>
+                <label htmlFor="promo-code" className="text-sm font-semibold">
+                  {t("Código de la promoción")}
+                </label>
+                <input
+                  id="promo-code"
+                  aria-label={t("Código de la promoción")}
+                  {...FIELDS.createPromotion.code}
+                  value={code}
+                  onChange={(event) => setCode(event.target.value.toUpperCase())}
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                  placeholder="Ej. TACOS25"
+                  className={inputClass + " font-semibold uppercase"}
+                />
+              </div>
+              <div>
+                <label htmlFor="promo-min" className="text-sm font-semibold">
+                  {t("Subtotal mínimo para que aplique")}{" "}
+                  <span className="font-normal text-[var(--dim)]">{t("(opcional)")}</span>
+                </label>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <span className="font-bold">$</span>
+                  <input
+                    id="promo-min"
+                    aria-label={t("Subtotal mínimo en dólares")}
+                    type="text"
+                    inputMode="decimal"
+                    value={minSubtotal}
+                    onChange={(event) => setMinSubtotal(event.target.value)}
+                    placeholder={t("Sin mínimo")}
+                    className="min-h-12 w-36 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="promo-starts" className="text-sm font-semibold">
+                    {t("Vigente desde")}{" "}
+                    <span className="font-normal text-[var(--dim)]">{t("(opcional)")}</span>
+                  </label>
+                  <input
+                    id="promo-starts"
+                    aria-label={t("Fecha de inicio de la promoción")}
+                    type="date"
+                    value={startsAt}
+                    onChange={(event) => setStartsAt(event.target.value)}
+                    className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="promo-ends" className="text-sm font-semibold">
+                    {t("Hasta")}{" "}
+                    <span className="font-normal text-[var(--dim)]">{t("(opcional)")}</span>
+                  </label>
+                  <input
+                    id="promo-ends"
+                    aria-label={t("Fecha de fin de la promoción")}
+                    type="date"
+                    value={endsAt}
+                    onChange={(event) => setEndsAt(event.target.value)}
+                    className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+                  />
+                </div>
+              </div>
+              {editingId != null ? (
+                <AdminSwitchRow
+                  label={t("Promoción activa")}
+                  sub={t("Apagada, ningún cliente la puede usar.")}
+                  checked={active}
+                  onToggle={() => setActive((value) => !value)}
+                />
+              ) : null}
+            </div>
+          </div>
+
+          <div
+            aria-label={t("Vista previa de la promoción")}
+            className="rounded-2xl bg-[var(--space-surface-alt)] p-4"
+          >
+            <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+              {t("Vista previa · así lo ve el cliente")}
+            </p>
+            {previewItem ? (
+              <div className="mt-3 flex items-center gap-3 rounded-xl bg-white p-3">
+                <img
+                  src={productPhoto(previewItem)}
+                  alt=""
+                  className="h-14 w-14 shrink-0 rounded-lg object-cover"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-bold leading-snug">
+                    {tx(previewItem.name)}
+                  </p>
+                  {kind === PROMO_KIND_PERCENT &&
+                  Number.isFinite(percentValue) &&
+                  percentValue > 0 &&
+                  (scope === "all" || pickedKeys.includes(previewItem.key)) ? (
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-sm">
+                      <span className="font-extrabold">
+                        {money(discountedCents(previewPrice, percentValue))}
+                      </span>
+                      <span className="font-medium text-[var(--dim)] line-through">
+                        {money(previewPrice)}
+                      </span>
+                      <span className="rounded-full bg-[#a31621] px-2 py-0.5 text-xs font-extrabold text-white">
+                        -{percentValue}%
+                      </span>
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-sm font-medium">
+                      {money(previewPrice)}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : null}
+            <p className="mt-3 text-sm leading-relaxed">
+              <b>{previewText}</b>
+              {code.trim()
+                ? t(" con el código {code}", {
+                    code: code.trim().toUpperCase(),
+                  })
+                : t(" con el código que escribas")}
+              {minSubtotal.trim()
+                ? t(" · en pedidos desde ${min}", { min: minSubtotal.trim() })
+                : ""}
+              .
+            </p>
+            <p className="mt-1 text-xs text-[var(--dim)]">
+              {t("En cuanto la promoción esté activa, el precio rebajado se anuncia en el menú y en «Los favoritos», y el descuento se aplica antes de los impuestos.")}
+            </p>
+          </div>
+
+          {error ? (
+            <p
+              role="alert"
+              className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            >
+              {terr(error)}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={submit}
+              className="min-h-12 rounded-lg bg-black px-6 font-semibold text-white disabled:opacity-50"
+            >
+              {busy
+                ? t("Guardando…")
+                : editingId != null
+                  ? t("Guardar la promoción")
+                  : t("Crear la promoción")}
+            </button>
+            {editingId != null ? (
+              <button
+                type="button"
+                onClick={resetForm}
+                className="min-h-12 rounded-lg px-4 font-semibold underline underline-offset-2"
+              >
+                {t("Cancelar la edición")}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </section>
+    <AdminPrintPromo onNotice={onNotice} />
+    </>
+  );
+}
+
+// ---------- Publicidad impresa del portal ----------
+//
+// Bloque de la misma sección «Promociones»: lotes de códigos
+// ÚNICOS de un solo uso para imprimir en volantes o tarjetas y
+// repartir en persona (cumpleaños, mesas, bolsas de pedidos…). A
+// diferencia de las promociones de arriba, estos códigos NUNCA se
+// anuncian en Inicio ni en el carrito: el cliente lo escribe y solo
+// sirve una vez. El dueño crea el lote (porcentaje, cantidad,
+// prefijo, vigencia), descarga el PDF de tarjetas listo para
+// imprimir o el CSV con todos los códigos, y aquí ve cuántos se han
+// usado y qué ventas trajeron.
+
+
+type PromoBatchData =
+  ApiResponse<typeof api, "listPromoBatches">["batches"][number];
+
+function AdminPrintPromo({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, lang, terr } = useLang();
+  const queryClient = useQueryClient();
+  const batchesQuery = useQuery({
+    queryKey: ["promo-batches"],
+    queryFn: () => api.listPromoBatches({ staffToken }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const batches = batchesQuery.data?.batches ?? [];
+  const [name, setName] = useState("");
+  const [percent, setPercent] = useState("25");
+  const [quantityChoice, setQuantityChoice] = useState("50");
+  const [quantityOther, setQuantityOther] = useState("100");
+  const [prefix, setPrefix] = useState("");
+  const [minSubtotal, setMinSubtotal] = useState("");
+  const [startsAt, setStartsAt] = useState("");
+  const [endsAt, setEndsAt] = useState("");
+  const [cardText, setCardText] = useState("");
+  const [error, setError] = useState("");
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["promo-batches"] });
+  };
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? err.message : fallback);
+
+  const create = useMutation({
+    mutationFn: (args: ApiRequest<typeof api, "createPromoBatch">) =>
+      api.createPromoBatch({ ...args, staffToken }),
+    onSuccess: (data) => {
+      invalidate();
+      setName("");
+      setPrefix("");
+      setError("");
+      onNotice(
+        t("Lote «{name}» creado: {count} códigos únicos listos para imprimir.", {
+          name: data.batch.name,
+          count: data.batch.totalCodes,
+        }),
+      );
+    },
+    onError: (err) => showError(err, t("No se pudo crear el lote.")),
+  });
+  const toggle = useMutation({
+    mutationFn: (batch: PromoBatchData) =>
+      api.setPromoBatchActive({
+        staffToken,
+        id: batch.id,
+        active: !batch.active,
+      }),
+    onSuccess: (_data, batch) => {
+      invalidate();
+      setError("");
+      onNotice(
+        batch.active
+          ? t("El lote «{name}» quedó apagado: sus códigos ya no aplican en pedidos nuevos.", {
+              name: batch.name,
+            })
+          : t("El lote «{name}» quedó activo otra vez.", {
+              name: batch.name,
+            }),
+      );
+    },
+    onError: (err) => showError(err, t("No se pudo cambiar el lote.")),
+  });
+  const downloadPdf = useMutation({
+    mutationFn: (batch: PromoBatchData) =>
+      api.downloadPromoBatchPdf({ staffToken, id: batch.id, lang }),
+    onSuccess: (data) => {
+      setError("");
+      // base64 → archivo PDF real y descarga inmediata, como el
+      // reporte de ventas.
+      try {
+        const binary = atob(data.pdfBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const file = new File([bytes], data.fileName, {
+          type: "application/pdf",
+        });
+        const url = URL.createObjectURL(file);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = data.fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } catch {
+        setError(t("No se pudo generar el PDF de las tarjetas."));
+      }
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo generar el PDF de las tarjetas.")),
+  });
+  const downloadCsv = useMutation({
+    mutationFn: (batch: PromoBatchData) =>
+      api.downloadPromoBatchCsv({ staffToken, id: batch.id }),
+    onSuccess: (data) => {
+      setError("");
+      try {
+        const file = new File([data.csvText], data.fileName, {
+          type: "text/csv",
+        });
+        const url = URL.createObjectURL(file);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = data.fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } catch {
+        setError(t("No se pudo descargar la lista de códigos."));
+      }
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo descargar la lista de códigos.")),
+  });
+
+  const submit = () => {
+    if (!name.trim()) {
+      setError(t("Escribe el nombre de la campaña."));
+      return;
+    }
+    const percentValue = Number.parseInt(percent, 10);
+    if (!Number.isFinite(percentValue) || percentValue < 1 || percentValue > 90) {
+      setError(t("Escribe el porcentaje de descuento (1 a 90%)."));
+      return;
+    }
+    const quantity =
+      quantityChoice === "otro"
+        ? Number.parseInt(quantityOther, 10)
+        : Number.parseInt(quantityChoice, 10);
+    if (!Number.isFinite(quantity) || quantity < 10 || quantity > 500) {
+      setError(t("La cantidad debe ser entre 10 y 500 códigos."));
+      return;
+    }
+    const cleanPrefix = prefix.trim().toUpperCase();
+    if (!/^[A-Z0-9]{3,10}$/.test(cleanPrefix)) {
+      setError(t("El prefijo solo puede llevar letras y números (3 a 10 caracteres)."));
+      return;
+    }
+    let minCents = 0;
+    if (minSubtotal.trim()) {
+      const parsed = parsePriceToCents(minSubtotal);
+      if (parsed == null) {
+        setError(t("Revisa el subtotal mínimo: escribe un monto como 30.00 o déjalo vacío."));
+        return;
+      }
+      minCents = parsed;
+    }
+    setError("");
+    create.mutate({
+      name: name.trim(),
+      percent: percentValue,
+      quantity,
+      prefix: cleanPrefix,
+      minSubtotal: minCents,
+      startsAt: startsAt ? new Date(startsAt + "T00:00:00").toISOString() : null,
+      endsAt: endsAt ? new Date(endsAt + "T23:59:59").toISOString() : null,
+      cardText: cardText.trim(),
+    });
+  };
+
+  const vigenciaLabel = (batch: PromoBatchData): string => {
+    const format = (iso: string) =>
+      new Date(iso).toLocaleDateString(localeFor(lang), {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+    if (batch.startsAt && batch.endsAt) {
+      return t("Del {start} al {end}", {
+        start: format(batch.startsAt),
+        end: format(batch.endsAt),
+      });
+    }
+    if (batch.startsAt)
+      return t("Desde el {date}", { date: format(batch.startsAt) });
+    if (batch.endsAt)
+      return t("Hasta el {date}", { date: format(batch.endsAt) });
+    return t("Sin fecha límite");
+  };
+
+  const inputClass =
+    "mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black";
+  const percentValue = Number.parseInt(percent, 10);
+
+  return (
+    <section aria-label={t("Publicidad impresa")} className="mt-10">
+      <h3 className="text-lg font-extrabold">{t("Publicidad impresa")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Códigos únicos de un solo uso para imprimir en volantes o tarjetas y repartir en persona. Nunca se anuncian en la app: el cliente lo escribe en su carrito y solo sirve una vez.")}
+      </p>
+
+      {batchesQuery.isPending ? (
+        <SkeletonRows className="mt-3" count={3} />
+      ) : batchesQuery.isError ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("No se pudieron cargar los lotes.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void batchesQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <>
+          {batches.length === 0 ? (
+            <p className="mt-3 rounded-xl bg-[var(--space-surface-alt)] px-4 py-3 text-sm">
+              {t("Todavía no hay lotes de publicidad impresa. Crea el primero aquí arriba.")}
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-3">
+              {batches.map((batch) => (
+                <li
+                  key={batch.id}
+                  className="rounded-2xl border border-[var(--border)] p-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-[#a31621] px-2.5 py-0.5 text-xs font-extrabold text-white">
+                          {batch.percent}% OFF
+                        </span>
+                        <span className="font-bold leading-snug">
+                          {batch.name}
+                        </span>
+                        {batch.active ? (
+                          <span className="rounded-full bg-[#e8f7ee] px-2 py-0.5 text-xs font-bold text-[#0d6e35]">
+                            {t("Activa ahora")}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-[var(--space-surface-alt)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
+                            {t("Lote apagado")}
+                          </span>
+                        )}
+                      </p>
+                      <p className="mt-1 text-sm text-[var(--dim)]">
+                        {t("{used} de {total} códigos usados", {
+                          used: batch.usedCodes,
+                          total: batch.totalCodes,
+                        })}
+                        {" · "}
+                        {t("{orders} pedidos · {sales} en ventas", {
+                          orders: batch.ordersCount,
+                          sales: money(batch.salesCents),
+                        })}
+                      </p>
+                      <p className="text-sm text-[var(--dim)]">
+                        {vigenciaLabel(batch)}
+                        {batch.minSubtotal > 0
+                          ? t(" · en pedidos desde {min}", {
+                              min: money(batch.minSubtotal),
+                            })
+                          : ""}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={downloadPdf.isPending}
+                      onClick={() => downloadPdf.mutate(batch)}
+                      className="min-h-11 rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+                    >
+                      {downloadPdf.isPending
+                        ? t("Generando…")
+                        : t("Imprimir tarjetas")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={downloadCsv.isPending}
+                      onClick={() => downloadCsv.mutate(batch)}
+                      className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold disabled:opacity-50"
+                    >
+                      {downloadCsv.isPending
+                        ? t("Descargando…")
+                        : t("Descargar códigos")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={toggle.isPending}
+                      onClick={() => toggle.mutate(batch)}
+                      className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2 disabled:opacity-50"
+                    >
+                      {batch.active
+                        ? t("Apagar el lote")
+                        : t("Encender el lote")}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      <div className="mt-6 rounded-2xl border border-[var(--border)] p-4">
+        <h4 className="font-bold">{t("Crear un lote de códigos")}</h4>
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="batch-name" className="text-sm font-semibold">
+              {t("Nombre de la campaña")}
+            </label>
+            <input
+              id="batch-name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder={t("Ej. Volantes de marzo")}
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label htmlFor="batch-percent" className="text-sm font-semibold">
+              {t("% de descuento")}
+            </label>
+            <input
+              id="batch-percent"
+              type="number"
+              min={1}
+              max={90}
+              value={percent}
+              onChange={(event) => setPercent(event.target.value)}
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label htmlFor="batch-quantity" className="text-sm font-semibold">
+              {t("Cantidad de códigos")}
+            </label>
+            <select
+              id="batch-quantity"
+              value={quantityChoice}
+              onChange={(event) => setQuantityChoice(event.target.value)}
+              className={inputClass}
+            >
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="200">200</option>
+              <option value="otro">{t("Otro")}</option>
+            </select>
+            {quantityChoice === "otro" ? (
+              <input
+                aria-label={t("Cantidad de códigos")}
+                type="number"
+                min={10}
+                max={500}
+                value={quantityOther}
+                onChange={(event) => setQuantityOther(event.target.value)}
+                className={inputClass}
+              />
+            ) : null}
+          </div>
+          <div>
+            <label htmlFor="batch-prefix" className="text-sm font-semibold">
+              {t("Prefijo de los códigos")}
+            </label>
+            <input
+              id="batch-prefix"
+              value={prefix}
+              onChange={(event) =>
+                setPrefix(event.target.value.toUpperCase())
+              }
+              placeholder={t("Ej. VOLANTE")}
+              autoCapitalize="characters"
+              autoComplete="off"
+              className={inputClass + " uppercase"}
+            />
+            <p className="mt-1 text-xs text-[var(--dim)]">
+              {t("Los códigos salen como PREFIJO-XXXXXX, con letras y números al azar.")}
+            </p>
+          </div>
+          <div>
+            <label htmlFor="batch-min" className="text-sm font-semibold">
+              {t("Subtotal mínimo (opcional)")}
+            </label>
+            <input
+              id="batch-min"
+              value={minSubtotal}
+              onChange={(event) => setMinSubtotal(event.target.value)}
+              placeholder="30.00"
+              inputMode="decimal"
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <span className="text-sm font-semibold">
+              {t("Vigencia (opcional)")}
+            </span>
+            <div className="mt-1.5 grid grid-cols-2 gap-2">
+              <label className="text-xs font-semibold text-[var(--dim)]">
+                {t("Desde")}
+                <input
+                  type="date"
+                  value={startsAt}
+                  onChange={(event) => setStartsAt(event.target.value)}
+                  className={inputClass}
+                />
+              </label>
+              <label className="text-xs font-semibold text-[var(--dim)]">
+                {t("Hasta")}
+                <input
+                  type="date"
+                  value={endsAt}
+                  onChange={(event) => setEndsAt(event.target.value)}
+                  className={inputClass}
+                />
+              </label>
+            </div>
+          </div>
+          <div className="sm:col-span-2">
+            <label htmlFor="batch-card-text" className="text-sm font-semibold">
+              {t("Texto de la tarjeta")}
+            </label>
+            <input
+              id="batch-card-text"
+              value={cardText}
+              onChange={(event) => setCardText(event.target.value)}
+              placeholder={t("{percent}% de descuento en tu pedido en línea", {
+                percent:
+                  Number.isFinite(percentValue) && percentValue > 0
+                    ? percentValue
+                    : 25,
+              })}
+              className={inputClass}
+            />
+          </div>
+        </div>
+        {error ? (
+          <p
+            role="alert"
+            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          >
+            {terr(error)}
+          </p>
+        ) : null}
+        <button
+          type="button"
+          disabled={create.isPending}
+          onClick={submit}
+          className="mt-4 min-h-12 rounded-lg bg-black px-6 font-semibold text-white disabled:opacity-50"
+        >
+          {create.isPending ? t("Creando…") : t("Crear el lote")}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+// Secciones del portal estilo Uber Eats Manager: «Inicio» (el resumen
+// con el estado de cada sucursal), «Restaurantes» (se despliega en el
+// menú lateral con las tres sucursales; cada una abre su estado y sus
+// horarios) y «Menú» (el menú compartido). «Pedidos» no es una sección
+// propia: lleva al tablero de Cocina de la app.
+// ---------- Portal: avisos SMS automáticos (Twilio) ----------
+//
+// Como Uber Eats: el cliente recibe un mensaje de texto SOLO, sin
+// que nadie toque nada, en cada momento de su pedido (recibido, en
+// preparación, listo, en camino, entregado), y el repartidor puede
+// avisar «ya llegué a tu domicilio» con un botón en su pestaña. Los
+// manda Twilio con la cuenta del dueño: aquí él guarda su Account
+// SID, su Auth Token (el servidor nunca lo devuelve: el campo llega
+// vacío y solo dice si ya hay uno guardado) y su número de Twilio, y
+// enciende los avisos y cada momento por separado. Twilio cobra
+// centavos por mensaje a la cuenta del dueño. Abajo va el registro
+// de los últimos SMS intentados, para comprobar que salen.
+
+type SmsSettingsData = ApiResponse<typeof api, "getSmsSettings">["settings"];
+type SmsEventsData = SmsSettingsData["events"];
+
+const SMS_EVENT_LABELS: Record<string, string> = {
+  recibido: "Pedido recibido",
+  preparacion: "En preparación",
+  listo: "Listo",
+  "en-camino": "En camino",
+  llego: "Repartidor llegó al domicilio",
+  entregado: "Entregado",
+  prueba: "SMS de prueba",
+};
+
+const SMS_EVENT_SWITCHES: {
+  key: keyof SmsEventsData;
+  label: string;
+  sub: string;
+}[] = [
+  {
+    key: "received",
+    label: "Pedido recibido",
+    sub: "Cuando el pedido entra. Si paga con tarjeta, el aviso sale cuando el pago se confirma.",
+  },
+  {
+    key: "preparing",
+    label: "En preparación",
+    sub: "Cuando la cocina acepta el pedido.",
+  },
+  {
+    key: "ready",
+    label: "Listo",
+    sub: "Listo para recoger; en entrega, listo esperando al repartidor.",
+  },
+  {
+    key: "onWay",
+    label: "En camino",
+    sub: "Cuando el repartidor recoge el pedido y sale hacia el domicilio.",
+  },
+  {
+    key: "arrived",
+    label: "Repartidor llegó",
+    sub: "Cuando el repartidor toca «Ya llegué a tu domicilio» en su pestaña.",
+  },
+  {
+    key: "delivered",
+    label: "Entregado",
+    sub: "Cuando el repartidor marca la entrega como entregada.",
+  },
+];
+
+
+function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, lang, terr } = useLang();
+  const queryClient = useQueryClient();
+  const smsQuery = useQuery({
+    queryKey: ["sms-settings"],
+    queryFn: () => api.getSmsSettings({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  const settings = smsQuery.data?.settings ?? null;
+  const log = smsQuery.data?.log ?? [];
+
+  const [enabled, setEnabled] = useState(false);
+  const [accountSid, setAccountSid] = useState("");
+  const [authToken, setAuthToken] = useState("");
+  const [clearAuthToken, setClearAuthToken] = useState(false);
+  const [fromNumber, setFromNumber] = useState("");
+  const [publicUrl, setPublicUrl] = useState("");
+  const [events, setEvents] = useState<SmsEventsData>({
+    received: true,
+    preparing: true,
+    ready: true,
+    onWay: true,
+    arrived: true,
+    delivered: true,
+  });
+  const [error, setError] = useState("");
+  const [testPhone, setTestPhone] = useState("");
+  const [testError, setTestError] = useState("");
+  const [testResult, setTestResult] = useState<{
+    sent: boolean;
+    detail: string;
+  } | null>(null);
+
+  // El formulario se sincroniza con lo guardado cuando el servidor
+  // trae otros valores (comparación por valores, como en la tarjeta
+  // de sucursal: una recarga igual no borra lo que se está
+  // escribiendo). El Auth Token nunca viene del servidor: el campo
+  // siempre arranca vacío.
+  const savedJsonRef = useRef("");
+  useEffect(() => {
+    if (!settings) return;
+    const json = JSON.stringify(settings);
+    if (json === savedJsonRef.current) return;
+    savedJsonRef.current = json;
+    setEnabled(settings.enabled);
+    setAccountSid(settings.accountSid);
+    setFromNumber(settings.fromNumber);
+    setPublicUrl(settings.publicUrl);
+    setEvents(settings.events);
+    setAuthToken("");
+    setClearAuthToken(false);
+  }, [settings]);
+
+  const dirty =
+    settings != null &&
+    (enabled !== settings.enabled ||
+      accountSid.trim() !== settings.accountSid ||
+      authToken.trim() !== "" ||
+      clearAuthToken ||
+      fromNumber.replace(/[^0-9]/g, "") !==
+        settings.fromNumber.replace(/[^0-9]/g, "") ||
+      publicUrl.trim() !== settings.publicUrl ||
+      JSON.stringify(events) !== JSON.stringify(settings.events));
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.updateSmsSettings({
+        staffToken,
+        enabled,
+        accountSid,
+        authToken,
+        clearAuthToken,
+        fromNumber,
+        publicUrl,
+        events,
+      }),
+    onSuccess: (data) => {
+      savedJsonRef.current = JSON.stringify(data.settings);
+      setAccountSid(data.settings.accountSid);
+      setFromNumber(data.settings.fromNumber);
+      setPublicUrl(data.settings.publicUrl);
+      setAuthToken("");
+      setClearAuthToken(false);
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["sms-settings"] });
+      onNotice(
+        data.settings.enabled
+          ? t("Avisos SMS encendidos: el cliente recibirá un mensaje de texto en cada momento encendido de su pedido.")
+          : t("Conexión de Twilio guardada. Los avisos automáticos están apagados."),
+      );
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error
+          ? terr(err.message)
+          : t("No se guardó la conexión. Inténtalo de nuevo."),
+      ),
+  });
+
+  const test = useMutation({
+    mutationFn: () => api.sendTestSms({ staffToken, phone: testPhone, lang }),
+    onSuccess: (data) => {
+      setTestResult(data);
+      void queryClient.invalidateQueries({ queryKey: ["sms-settings"] });
+    },
+    onError: (err) =>
+      setTestResult({
+        sent: false,
+        detail:
+          err instanceof Error
+            ? terr(err.message)
+            : t("No se pudo mandar la prueba. Inténtalo de nuevo."),
+      }),
+  });
+
+  const submit = () => {
+    if (enabled) {
+      if (!accountSid.trim()) {
+        setError(
+          t("Para encender los avisos escribe tu Account SID de Twilio (está en tu consola de Twilio)."),
+        );
+        return;
+      }
+      if (!fromNumber.trim()) {
+        setError(
+          t("Para encender los avisos escribe tu número de Twilio: el número que compraste para mandar los SMS."),
+        );
+        return;
+      }
+      if (clearAuthToken && !authToken.trim()) {
+        setError(
+          t("Marcaste quitar el Auth Token guardado: escribe el nuevo o desmarca la casilla para poder encender los avisos."),
+        );
+        return;
+      }
+      if (!settings?.authTokenSet && !authToken.trim()) {
+        setError(
+          t("Para encender los avisos escribe tu Auth Token de Twilio (está en tu consola, junto al Account SID)."),
+        );
+        return;
+      }
+    }
+    setError("");
+    save.mutate();
+  };
+
+  const submitTest = () => {
+    if (!testPhone.trim()) {
+      setTestError(t("Escribe el teléfono al que quieres mandar la prueba."));
+      return;
+    }
+    setTestError("");
+    setTestResult(null);
+    test.mutate();
+  };
+
+  const inputClass =
+    "mt-2 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 font-semibold outline-none focus:ring-2 focus:ring-black";
+
+  return (
+    <section aria-label={t("Avisos SMS automáticos")} className="mt-5">
+      <h3 className="text-lg font-bold">{t("Avisos SMS automáticos (Twilio)")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Como en Uber Eats: el cliente recibe un mensaje de texto solo, sin que nadie toque nada, cuando su pedido se recibe, está en preparación, está listo, va en camino y se entrega — y el repartidor puede avisar «ya llegué a tu domicilio» con un botón. Los manda Twilio con tu cuenta: Twilio cobra centavos por cada mensaje que sale, y ese cobro es de tu cuenta de Twilio, no de esta app. Sin pedidos no salen mensajes y no hay cobro.")}
+      </p>
+
+      {smsQuery.isPending ? (
+        <div aria-hidden="true" className="mt-4 space-y-3">
+          <SkeletonBar className="h-24 w-full rounded-2xl" />
+          <SkeletonBar className="h-40 w-full rounded-2xl" />
+        </div>
+      ) : smsQuery.isError || !settings ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("No se pudo cargar la conexión de SMS.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void smsQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <div>
+          <p className="mt-3">
+            <span
+              className={
+                "rounded-full px-3 py-1 text-xs font-bold " +
+                (!settings.configured
+                  ? "bg-[#fdecea] text-[#b02a12]"
+                  : settings.enabled
+                    ? "bg-[#e8f7ee] text-[#0d6e35]"
+                    : "bg-[#fdf3e3] text-[#8a5a00]")
+              }
+            >
+              {!settings.configured
+                ? t("Sin conectar: ningún SMS sale")
+                : settings.enabled
+                  ? t("Avisos encendidos")
+                  : t("Conectado · avisos apagados")}
+            </span>
+          </p>
+
+          <div className="mt-4 rounded-xl border border-[var(--border)] p-4">
+            <h4 className="font-bold">{t("Tu conexión de Twilio")}</h4>
+            <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-[var(--dim)]">
+              <li>{t("Crea tu cuenta en twilio.com (o inicia sesión).")}</li>
+              <li>
+                {t("Compra un número de Twilio con SMS (Phone Numbers → Buy a number): ese número es el que manda los avisos.")}
+              </li>
+              <li>
+                {t("En la consola de Twilio (Console Dashboard) copia tu Account SID y tu Auth Token.")}
+              </li>
+              <li>{t("Pégalos aquí con tu número de Twilio y guarda.")}</li>
+            </ol>
+
+            <div className="mt-4">
+              <label htmlFor="sms-account-sid" className="text-base font-bold">
+                Account SID
+              </label>
+              <input
+                id="sms-account-sid"
+                {...FIELDS.updateSmsSettings.accountSid}
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={accountSid}
+                onChange={(event) => setAccountSid(event.target.value)}
+                placeholder="AC…"
+                className={inputClass}
+              />
+            </div>
+
+            <div className="mt-4">
+              <label htmlFor="sms-auth-token" className="text-base font-bold">
+                Auth Token
+              </label>
+              <input
+                id="sms-auth-token"
+                {...FIELDS.updateSmsSettings.authToken}
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={authToken}
+                onChange={(event) => setAuthToken(event.target.value)}
+                placeholder={
+                  settings.authTokenSet
+                    ? t("Guardado — déjalo vacío para no cambiarlo")
+                    : t("Pega tu Auth Token de Twilio")
+                }
+                className={inputClass}
+              />
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                {t("Es la llave secreta de tu cuenta de Twilio: se guarda solo en el servidor y nunca se muestra. No la mandes por chat ni por correo.")}
+              </p>
+              {settings.authTokenSet ? (
+                <label className="mt-2 flex min-h-10 cursor-pointer items-center gap-2 text-sm font-medium">
+                  <input
+                    type="checkbox"
+                    checked={clearAuthToken}
+                    onChange={(event) =>
+                      setClearAuthToken(event.target.checked)
+                    }
+                    aria-label={t("Quitar el Auth Token guardado")}
+                    className="h-5 w-5 shrink-0 accent-black"
+                  />
+                  {t("Quitar el Auth Token guardado")}
+                </label>
+              ) : null}
+            </div>
+
+            <div className="mt-4">
+              <label htmlFor="sms-from-number" className="text-base font-bold">
+                {t("Tu número de Twilio")}
+              </label>
+              <input
+                id="sms-from-number"
+                {...FIELDS.updateSmsSettings.fromNumber}
+                type="tel"
+                autoComplete="off"
+                inputMode="tel"
+                value={fromNumber}
+                onChange={(event) => setFromNumber(event.target.value)}
+                placeholder="Ej. +1 514 555 1234"
+                className={inputClass}
+              />
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                {t("El número que compraste en Twilio, con código de país. Es el número que el cliente verá como remitente.")}
+              </p>
+            </div>
+
+            <div className="mt-4">
+              <label htmlFor="sms-public-url" className="text-base font-bold">
+                {t("Dirección pública de la app")}
+              </label>
+              <input
+                id="sms-public-url"
+                {...FIELDS.updateSmsSettings.publicUrl}
+                type="url"
+                autoComplete="off"
+                spellCheck={false}
+                inputMode="url"
+                value={publicUrl}
+                onChange={(event) => setPublicUrl(event.target.value)}
+                placeholder="https://tudominio.com"
+                className={inputClass}
+              />
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                {t("La dirección de tu página cuando esté publicada. Twilio la necesita para descargar la imagen de los envíos masivos con foto (MMS): sin ella, un envío con imagen no puede salir. Los avisos de pedidos no la usan.")}
+              </p>
+            </div>
+
+            <div className="mt-4">
+              <AdminSwitchRow
+                label={t("Avisos SMS automáticos")}
+                sub={t("Encendido: cada momento encendido de un pedido manda un SMS al cliente, solo.")}
+                checked={enabled}
+                onToggle={() => setEnabled((value) => !value)}
+              />
+            </div>
+          </div>
+
+          <div className="mt-4 rounded-xl border border-[var(--border)] p-4">
+            <h4 className="font-bold">{t("Qué momentos avisan")}</h4>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              {t("Cada momento encendido es un mensaje por pedido: apaga los que no quieras pagar.")}
+            </p>
+            <div className="mt-3 space-y-2">
+              {SMS_EVENT_SWITCHES.map((row) => (
+                <AdminSwitchRow
+                  key={row.key}
+                  label={t(row.label)}
+                  sub={t(row.sub)}
+                  checked={events[row.key]}
+                  onToggle={() =>
+                    setEvents((current) => ({
+                      ...current,
+                      [row.key]: !current[row.key],
+                    }))
+                  }
+                />
+              ))}
+            </div>
+          </div>
+
+          {error ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            >
+              {error}
+            </p>
+          ) : null}
+
+          <button
+            type="button"
+            disabled={!dirty || save.isPending}
+            onClick={submit}
+            className="mt-4 min-h-12 w-full rounded-xl bg-black px-4 font-bold text-white disabled:opacity-40"
+          >
+            {save.isPending ? t("Guardando…") : t("Guardar la conexión de SMS")}
+          </button>
+
+          <div className="mt-4 rounded-xl border border-[var(--border)] p-4">
+            <h4 className="font-bold">{t("SMS de prueba")}</h4>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              {t("Manda una prueba con la conexión guardada a tu propio teléfono, para comprobar que todo funciona antes de que salga un aviso de verdad. Funciona aunque los avisos automáticos estén apagados.")}
+            </p>
+            <label htmlFor="sms-test-phone" className="mt-3 block text-base font-bold">
+              {t("Teléfono para la prueba")}
+            </label>
+            <input
+              id="sms-test-phone"
+              {...FIELDS.sendTestSms.phone}
+              type="tel"
+              autoComplete="tel"
+              inputMode="tel"
+              value={testPhone}
+              onChange={(event) => setTestPhone(event.target.value)}
+              placeholder="Ej. 514 555 1234"
+              aria-describedby={testError ? "sms-test-phone-error" : undefined}
+              className={inputClass}
+            />
+            {testError ? (
+              <p
+                id="sms-test-phone-error"
+                role="alert"
+                className="mt-1 text-sm font-semibold text-[#b02a12]"
+              >
+                {testError}
+              </p>
+            ) : null}
+            <button
+              type="button"
+              disabled={!settings.configured || test.isPending}
+              onClick={submitTest}
+              className="mt-3 min-h-12 w-full rounded-xl bg-[var(--accent)] px-4 font-bold text-white disabled:opacity-40"
+            >
+              {test.isPending ? t("Enviando…") : t("Enviar SMS de prueba")}
+            </button>
+            {!settings.configured ? (
+              <p className="mt-2 text-xs font-medium text-[var(--dim)]">
+                {t("Primero guarda la conexión completa (Account SID, Auth Token y número de Twilio).")}
+              </p>
+            ) : null}
+            {testResult ? (
+              <p
+                role="status"
+                className={
+                  "mt-3 rounded-lg px-4 py-3 text-sm font-semibold " +
+                  (testResult.sent
+                    ? "bg-[#e8f7ee] text-[#0d6e35]"
+                    : "bg-[#fdecea] text-[#b02a12]")
+                }
+              >
+                {testResult.detail}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="mt-4">
+            <h4 className="font-bold">{t("Últimos SMS")}</h4>
+            {log.length === 0 ? (
+              <p className="mt-2 rounded-xl bg-[var(--space-surface-alt)] px-4 py-4 text-sm font-medium">
+                {t("Todavía no se ha intentado mandar ningún SMS. Cuando entre un pedido con los avisos encendidos, o mandes una prueba, cada intento aparecerá aquí con su resultado.")}
+              </p>
+            ) : (
+              <ul className="mt-2 divide-y divide-[var(--border)] border-y border-[var(--border)]">
+                {log.map((entry) => (
+                  <li key={entry.id} className="py-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="min-w-0 font-bold leading-snug">
+                        {t(SMS_EVENT_LABELS[entry.event] ?? entry.event)}
+                        {entry.orderId != null
+                          ? t(" · Pedido #{id}", { id: entry.orderId })
+                          : ""}
+                      </p>
+                      <span
+                        className={
+                          "shrink-0 rounded-full px-2.5 py-0.5 text-xs font-bold " +
+                          (entry.status === "enviado"
+                            ? "bg-[#e8f7ee] text-[#0d6e35]"
+                            : entry.status === "error"
+                              ? "bg-[#fdecea] text-[#b02a12]"
+                              : "bg-[#fdf3e3] text-[#8a5a00]")
+                        }
+                      >
+                        {entry.status === "enviado"
+                          ? t("Enviado")
+                          : entry.status === "error"
+                            ? t("Error")
+                            : t("No salió")}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-sm text-[var(--dim)]">
+                      {entry.toPhone} ·{" "}
+                      {new Date(entry.createdAt).toLocaleString(localeFor(lang), {
+                        day: "numeric",
+                        month: "short",
+                        hour: "numeric",
+                        minute: "2-digit",
+                      })}
+                    </p>
+                    <p className="mt-1 text-sm">{entry.body}</p>
+                    {entry.detail && entry.status !== "enviado" ? (
+                      <p className="mt-0.5 text-xs font-medium text-[var(--dim)]">
+                        {entry.detail}
+                      </p>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+
+type PortalSection =
+  | "inicio"
+  | "sucursal"
+  | "menu"
+  | "repartidores"
+  | "reportes"
+  | "opiniones"
+  | "quejas"
+  | "promociones"
+  | "marketing"
+  | "sms"
+  | "clientes"
+  | "accesos";
+
+// Icono de línea del menú lateral del portal, como los del panel de
+// Uber Eats Manager: trazo gris que se oscurece en la sección activa.
+function PortalNavIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className="h-6 w-6 shrink-0"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {children}
+    </svg>
+  );
+}
+
+const PORTAL_ICON_HOME = (
+  <>
+    <path d="M3 10.5L12 3l9 7.5" />
+    <path d="M5.5 9.5V21h13V9.5" />
+    <path d="M9.5 21v-6h5v6" />
+  </>
+);
+
+const PORTAL_ICON_STORE = (
+  <>
+    <path d="M4 7l1.2-3.5h13.6L20 7a2.8 2.8 0 0 1-5.3 1.2A2.9 2.9 0 0 1 12 9.5a2.9 2.9 0 0 1-2.7-1.3A2.8 2.8 0 0 1 4 7z" />
+    <path d="M5.5 10.5V20h13v-9.5" />
+    <path d="M9.5 20v-5h5v5" />
+  </>
+);
+
+const PORTAL_ICON_RECEIPT = (
+  <>
+    <path d="M6 3h12v18l-2-1.4L14 21l-2-1.4L10 21l-2-1.4L6 21z" />
+    <path d="M9 8h6M9 12h6" />
+  </>
+);
+
+const PORTAL_ICON_UTENSILS = (
+  <>
+    <path d="M6.5 3v5.5" />
+    <path d="M4 3v3.2a2.5 2.5 0 0 0 5 0V3" />
+    <path d="M6.5 8.5V21" />
+    <path d="M17.5 3c-1.7.9-2.7 3-2.7 5.5 0 2 .9 3.5 2.7 3.5v9" />
+  </>
+);
+
+const PORTAL_ICON_BIKE = (
+  <>
+    <circle cx="5.5" cy="17" r="3.5" />
+    <circle cx="18.5" cy="17" r="3.5" />
+    <path d="M5.5 17L9 9h6l3.5 8" />
+    <path d="M9 9L7.5 5.5H5" />
+    <path d="M12.5 5.5h3L18.5 17" />
+    <path d="M9 9h6.5" />
+  </>
+);
+
+const PORTAL_ICON_CHART = (
+  <>
+    <path d="M4 4v16h16" />
+    <path d="M8.5 20v-5" />
+    <path d="M12.5 20V9" />
+    <path d="M16.5 20v-3.5" />
+  </>
+);
+
+const PORTAL_ICON_STAR = (
+  <path d="M12 3.6l2.5 5.4 5.9.7-4.4 4 1.2 5.8L12 16.6l-5.2 2.9L8 13.7 3.6 9.7l5.9-.7z" />
+);
+
+const PORTAL_ICON_ALERT = (
+  <>
+    <path d="M12 3.5L22 20H2z" />
+    <path d="M12 10v4.5" />
+    <path d="M12 17.4h.01" strokeWidth="2.6" />
+  </>
+);
+
+const PORTAL_ICON_TAG = (
+  <>
+    <path d="M3.5 12.5v-9h9L21 12a2 2 0 0 1 0 2.8l-6.2 6.2a2 2 0 0 1-2.8 0l-8.5-8.5z" />
+    <circle cx="8" cy="8" r="1.6" />
+  </>
+);
+
+const PORTAL_ICON_MEGAPHONE = (
+  <>
+    <path d="M3 11v3l3 .5V10.5L3 11z" />
+    <path d="M6 10.5L18 5v14l-12-4.5" />
+    <path d="M18 8.5a4 4 0 0 1 0 7" />
+    <path d="M8.5 15.5V19a1.8 1.8 0 0 0 3.6 0v-2.6" />
+  </>
+);
+
+const PORTAL_ICON_SMS = (
+  <>
+    <path d="M21 12a8 8 0 0 1-8 8H4l-1 1V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z" />
+    <path d="M7.5 11h.01M11 11h.01M14.5 11h.01" strokeWidth="2.6" />
+  </>
+);
+
+const PORTAL_ICON_USERS = (
+  <>
+    <circle cx="9" cy="8.5" r="3.2" />
+    <path d="M3.5 19.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5" />
+    <path d="M15.5 5.9a3.2 3.2 0 0 1 0 5.7M17.8 15.4c1.6.7 2.6 2 3 4.1" />
+  </>
+);
+
+const PORTAL_ICON_KEY = (
+  <>
+    <circle cx="8" cy="14.5" r="4.5" />
+    <path d="M11.2 11.3 20 2.5M17 5.5l3 3M14.2 8.3l2.3 2.3" />
+  </>
+);
+
+const PORTAL_ICON_CHEVRON_RIGHT = (
+  <svg
+    aria-hidden="true"
+    viewBox="0 0 24 24"
+    className="h-5 w-5 shrink-0 text-[var(--dim)]"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2.2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M9 5l7 7-7 7" />
+  </svg>
+);
+
+// Nombre corto de una sucursal para textos compactos del portal:
+// «8390 boulevard St Michel» → «St Michel».
+function branchShortName(branch: string): string {
+  return branch.replace(/^\d+\s+(boulevard|rue|avenue|chemin)\s+/i, "");
+}
+
+// Interruptor del portal: fila con etiqueta, explicación y el control
+// a la derecha. Lo usan el «Disponible para pedir» general y los
+// interruptores de disponibilidad por sucursal.
+function AdminSwitchRow({
+  label,
+  sub,
+  checked,
+  onToggle,
+  disabled = false,
+}: {
+  label: string;
+  sub: string;
+  checked: boolean;
+  onToggle: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onToggle}
+      className="flex w-full items-center justify-between gap-3 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2.5 text-left disabled:opacity-50"
+    >
+      <span className="min-w-0">
+        <span className="block text-sm font-semibold">{label}</span>
+        <span className="block text-xs text-[var(--dim)]">{sub}</span>
+      </span>
+      <span
+        aria-hidden="true"
+        className={
+          "relative h-7 w-12 shrink-0 rounded-full transition-colors " +
+          (checked ? "bg-[var(--accent)]" : "bg-[#c9c9c9]")
+        }
+      >
+        <span
+          className={
+            "absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all " +
+            (checked ? "left-[1.375rem]" : "left-0.5")
+          }
+        />
+      </span>
+    </button>
+  );
+}
+
+// Punto de color con el estado de una sucursal en el menú lateral:
+// verde abierta, ámbar fuera de horario, rojo pausada o desactivada.
+function branchDotClass(state: string): string {
+  return state === "abierta"
+    ? "bg-[#06c167]"
+    : state === "fuera-de-horario"
+      ? "bg-[#e8a33d]"
+      : "bg-[#e03131]";
+}
+
+// Portal con la navegación del Uber Eats Manager de la captura del
+// dueño: menú lateral con iconos y secciones (en el teléfono es un
+// cajón que se abre con el botón ☰ y se cierra con la ✕; en pantallas
+// anchas queda fijo a la izquierda), la sección activa resaltada en
+// gris y «Restaurantes» desplegable con las tres sucursales. El
+// contenido cambia a la derecha sin mezclar todo en una sola página.
+// Portal → Base de datos de clientes: los clientes que se
+// registraron con su cuenta se guardan solos aquí (nombre, correo,
+// teléfono, verificación, consentimiento y su historial de
+// pedidos). Desde aquí el dueño manda promociones y recordatorios
+// por SMS a la audiencia (verificados que aceptaron promociones).
+function AdminCustomers({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const { t, terr, lang } = useLang();
+  const queryClient = useQueryClient();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const [search, setSearch] = useState("");
+  const [message, setMessage] = useState("");
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState("");
+  const imageRef = useRef<HTMLInputElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState("");
+  // Campañas SMS inteligentes: segmento elegido, cupón de la
+  // campaña (para medir pedidos) y plantilla aplicada al mensaje.
+  const [segment, setSegment] = useState<
+    "todos" | "dormidos" | "frecuentes" | "nuevos"
+  >("todos");
+  const [couponCode, setCouponCode] = useState("");
+  const [templateId, setTemplateId] = useState("");
+  // Vista previa de la imagen promocional elegida (URL local del
+  // archivo; se libera al cambiarla o quitarla).
+  useEffect(() => {
+    if (!imageFile) {
+      setImagePreview("");
+      return;
+    }
+    const url = URL.createObjectURL(imageFile);
+    setImagePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [imageFile]);
+  const dbQuery = useQuery({
+    queryKey: ["customers-db", staffToken ?? ""],
+    queryFn: () => api.listRegisteredCustomers({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  // Tamaño del segmento elegido, para mostrarlo antes de enviar.
+  const previewQuery = useQuery({
+    queryKey: ["broadcast-preview", staffToken ?? "", segment],
+    queryFn: () => api.getBroadcastAudiencePreview({ staffToken, segment }),
+  });
+  const segmentCount = previewQuery.data?.count;
+  const segmentOptions: { id: typeof segment; label: string }[] = [
+    { id: "todos", label: t("Todos los de la audiencia") },
+    {
+      id: "dormidos",
+      label: t("Dormidos: último pedido hace 21 días o más"),
+    },
+    { id: "frecuentes", label: t("Frecuentes: 3 pedidos o más") },
+    {
+      id: "nuevos",
+      label: t("Nuevos: cuenta de 3 días o más, sin pedidos"),
+    },
+  ];
+  const segmentLabel = (value: string) =>
+    segmentOptions.find((option) => option.id === value)?.label ?? value;
+  // Plantillas listas: llenan el mensaje (editable después). La
+  // frase del cupón solo entra si el campo de cupón tiene código;
+  // sin código, la plantilla sale sin esa frase.
+  const APP_LINK = "https://el-mariachi-pedidos.onrender.com";
+  const couponSentence = couponCode.trim()
+    ? " " +
+      t("Usa el cupón {CUPON} en tu próximo pedido.", {
+        CUPON: couponCode.trim(),
+      })
+    : "";
+  const templates: { id: string; label: string; text: string }[] = [
+    {
+      id: "regreso",
+      label: t("Regreso: para clientes dormidos"),
+      text:
+        t("¡Te extrañamos! Tus tacos favoritos te esperan en El Mariachi.") +
+        couponSentence +
+        " " +
+        t("Pide aquí: {link}", { link: APP_LINK }),
+    },
+    {
+      id: "gracias",
+      label: t("Gracias: para clientes frecuentes"),
+      text:
+        t(
+          "¡Gracias por ser de nuestros clientes más fieles! Este detalle es para ti.",
+        ) + couponSentence,
+    },
+    {
+      id: "bienvenida",
+      label: t("Bienvenida: para clientes nuevos"),
+      text:
+        t(
+          "¡Bienvenido a El Mariachi! Gracias por crear tu cuenta: tu primer pedido te espera.",
+        ) +
+        couponSentence +
+        " " +
+        t("Pide aquí: {link}", { link: APP_LINK }),
+    },
+    {
+      id: "combo",
+      label: t("Fin de semana: Gran Combo para todos"),
+      text: t(
+        "¡Este fin de semana se antoja el Gran Combo El Mariachi! 6 tacos, 6 quesabirrias, huarache gigante, pozole y horchata para compartir por $99. Pide aquí: {link}",
+        { link: APP_LINK },
+      ),
+    },
+  ];
+  const applyTemplate = (id: string) => {
+    setTemplateId(id);
+    const picked = templates.find((tpl) => tpl.id === id);
+    if (picked) {
+      setMessage(picked.text);
+      setConfirming(false);
+    }
+  };
+  const data = dbQuery.data ?? null;
+  const needle = search.trim().toLowerCase();
+  const visible = (data?.customers ?? []).filter(
+    (customer) =>
+      !needle ||
+      customer.name.toLowerCase().includes(needle) ||
+      (customer.email ?? "").toLowerCase().includes(needle) ||
+      customer.phone.includes(needle),
+  );
+  const send = useMutation({
+    mutationFn: async () => {
+      const image = imageFile ? await fileToBase64(imageFile) : null;
+      return api.sendBroadcastSms({
+        staffToken,
+        message,
+        lang,
+        segment,
+        ...(couponCode.trim()
+          ? { couponCode: couponCode.trim() }
+          : {}),
+        ...(image
+          ? { image: { dataBase64: image.dataBase64, mimeType: image.mimeType } }
+          : {}),
+      });
+    },
+    onSuccess: (result) => {
+      setMessage("");
+      setImageFile(null);
+      setConfirming(false);
+      setError("");
+      onNotice(
+        t(
+          "Envío hecho: {sent} enviados, {failed} con error, de {audience} en la audiencia.",
+          {
+            sent: result.sent,
+            failed: result.failed,
+            audience: result.audience,
+          },
+        ),
+      );
+      void queryClient.invalidateQueries({ queryKey: ["customers-db"] });
+    },
+    onError: (err) => {
+      setConfirming(false);
+      setError(
+        err instanceof Error
+          ? terr(err.message)
+          : t("No se pudo hacer el envío. Inténtalo de nuevo."),
+      );
+    },
+  });
+  const inputClass =
+    "mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black";
+  return (
+    <div>
+      <p className="text-sm text-[var(--dim)]">
+        {t("Aquí se guardan solos los clientes que se registran con su cuenta: nombre, correo y teléfono, para tus promociones y recordatorios. Sin contraseñas (van cifradas) y sin datos de tarjetas (viven en Stripe).")}
+      </p>
+      {dbQuery.isPending ? (
+        <SkeletonRows className="mt-4" count={4} />
+      ) : dbQuery.isError || !data ? (
+        <p
+          role="alert"
+          className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {dbQuery.error instanceof Error
+            ? terr(dbQuery.error.message)
+            : t("No se pudo cargar la base de datos. Inténtalo de nuevo.")}
+        </p>
+      ) : (
+        <>
+          <div className="mt-4 grid grid-cols-3 gap-3">
+            <div className="rounded-2xl bg-[var(--space-surface-alt)] px-3 py-3 text-center">
+              <p className="text-2xl font-bold tabular-nums">{data.totals.registered}</p>
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Registrados")}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-[var(--space-surface-alt)] px-3 py-3 text-center">
+              <p className="text-2xl font-bold tabular-nums">{data.totals.verified}</p>
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Verificados")}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-[var(--space-surface-alt)] px-3 py-3 text-center">
+              <p className="text-2xl font-bold tabular-nums">{data.totals.audience}</p>
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("En la audiencia")}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4">
+            <label htmlFor="customers-search" className="text-sm font-semibold">
+              {t("Buscar")}
+            </label>
+            <input
+              id="customers-search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder={t("Buscar por nombre, correo o teléfono")}
+              className={inputClass}
+            />
+          </div>
+
+          {data.customers.length === 0 ? (
+            <p className="mt-4 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm">
+              {t("Todavía no hay clientes registrados. Cuando un cliente cree su cuenta desde su Perfil, aparece aquí solo.")}
+            </p>
+          ) : visible.length === 0 ? (
+            <p className="mt-4 text-sm text-[var(--dim)]">
+              {t("Ningún cliente coincide con tu búsqueda.")}
+            </p>
+          ) : (
+            <ul className="mt-4 divide-y divide-[var(--border)]">
+              {visible.map((customer) => (
+                <li key={customer.id} className="py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-bold">{customer.name}</p>
+                    {customer.verified ? (
+                      <span className="rounded-full bg-[#e6f7ee] px-2 py-0.5 text-xs font-bold text-[#0a6b38]">
+                        {t("Cuenta verificada")}
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-[#fdf3e3] px-2 py-0.5 text-xs font-bold text-[#8a5a00]">
+                        {t("Sin verificar")}
+                      </span>
+                    )}
+                    <span className="rounded-full bg-[var(--space-surface-alt)] px-2 py-0.5 text-xs font-semibold text-[var(--dim)]">
+                      {customer.marketingConsent
+                        ? t("Acepta promociones")
+                        : t("No acepta promociones")}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-sm text-[var(--dim)]">
+                    {customer.email ?? ""} · {customer.phone}
+                  </p>
+                  <p className="text-sm text-[var(--dim)]">
+                    {customer.orders > 0
+                      ? t("{count} pedidos · {spent}", {
+                          count: customer.orders,
+                          spent: money(customer.spent),
+                        })
+                      : t("Sin pedidos todavía")}
+                    {" · "}
+                    {new Date(customer.registeredAt).toLocaleDateString(
+                      localeFor(lang),
+                      { day: "numeric", month: "short", year: "numeric" },
+                    )}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="mt-8 rounded-2xl border border-[var(--border)] px-4 py-4">
+            <h3 className="font-bold">
+              {t("Enviar promoción o recordatorio por SMS")}
+            </h3>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              {t("El mensaje sale por SMS con tu conexión de Twilio, solo a la audiencia: clientes verificados que aceptaron recibir promociones ({count} ahora). Al frente va «El Mariachi:».", {
+                count: data.totals.audience,
+              })}
+            </p>
+            {error ? (
+              <p
+                role="alert"
+                className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+              >
+                {error}
+              </p>
+            ) : null}
+            <div className="mt-3">
+              <label htmlFor="broadcast-segment" className="text-sm font-semibold">
+                {t("¿A quién le llega?")}
+              </label>
+              <select
+                id="broadcast-segment"
+                value={segment}
+                onChange={(event) => {
+                  setSegment(
+                    event.target.value as typeof segment,
+                  );
+                  setConfirming(false);
+                }}
+                className={inputClass}
+              >
+                {segmentOptions.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                {segmentCount != null
+                  ? t("{count} clientes en este segmento", {
+                      count: segmentCount,
+                    })
+                  : t("Calculando el segmento…")}
+              </p>
+            </div>
+            <div className="mt-3">
+              <label htmlFor="broadcast-template" className="text-sm font-semibold">
+                {t("Plantillas de mensaje")}
+              </label>
+              <select
+                id="broadcast-template"
+                value={templateId}
+                onChange={(event) => applyTemplate(event.target.value)}
+                className={inputClass}
+              >
+                <option value="">
+                  {t("Sin plantilla (escribo el mío)")}
+                </option>
+                {templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="mt-3">
+              <label htmlFor="broadcast-message" className="text-sm font-semibold">
+                {t("Mensaje")}
+              </label>
+              <textarea
+                id="broadcast-message"
+                {...FIELDS.sendBroadcastSms.message}
+                value={message}
+                onChange={(event) => {
+                  setMessage(event.target.value);
+                  setConfirming(false);
+                }}
+                rows={3}
+                placeholder={t("Escribe tu mensaje… (ej. ¡Hoy 2×1 en tacos al pastor!)")}
+                className={inputClass + " min-h-24 py-3"}
+              />
+              <p className="mt-1 text-right text-xs text-[var(--dim)]">
+                {message.length}/600
+              </p>
+            </div>
+            <div className="mt-3">
+              <label htmlFor="broadcast-coupon" className="text-sm font-semibold">
+                {t("Código de cupón (opcional)")}
+              </label>
+              <input
+                id="broadcast-coupon"
+                value={couponCode}
+                onChange={(event) => setCouponCode(event.target.value)}
+                placeholder={t("Ej. REGRESO10")}
+                className={inputClass}
+              />
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                {t("Debe existir en Promociones. Se guarda con el envío para contar cuántos pedidos llegan con ese código.")}
+              </p>
+            </div>
+            <div className="mt-3">
+              <span className="text-sm font-semibold">
+                {t("Imagen promocional (opcional)")}
+              </span>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                {t("Con imagen, el mensaje sale como MMS: a cada cliente le llega el texto con la foto junta. Cuesta un poco más por mensaje que el SMS solo.")}
+              </p>
+              <input
+                ref={imageRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                aria-label={t("Elegir la imagen promocional del envío")}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (file) {
+                    setImageFile(file);
+                    setConfirming(false);
+                  }
+                }}
+              />
+              {imagePreview ? (
+                <div className="mt-2">
+                  <img
+                    src={imagePreview}
+                    alt={t("Imagen promocional elegida para el envío")}
+                    className="max-h-56 w-full rounded-xl object-cover"
+                  />
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => imageRef.current?.click()}
+                      className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold"
+                    >
+                      {t("Cambiar imagen")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImageFile(null);
+                        setConfirming(false);
+                      }}
+                      className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2"
+                    >
+                      {t("Quitar imagen")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => imageRef.current?.click()}
+                  className="mt-2 min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold"
+                >
+                  {t("Agregar imagen")}
+                </button>
+              )}
+            </div>
+            <p className="mt-3 text-sm text-[var(--dim)]">
+              {t("Consejo: los envíos suelen responder mejor los viernes entre 4:00 y 6:00 pm.")}
+            </p>
+            {confirming ? (
+              <div className="mt-2">
+                <p className="text-sm font-semibold">
+                  {imageFile
+                    ? t("¿Seguro? Se manda en este momento, con la imagen (MMS), y Twilio cobra por mensaje.")
+                    : t("¿Seguro? Se manda en este momento y Twilio cobra por mensaje.")}
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <button
+                    type="button"
+                    disabled={send.isPending}
+                    onClick={() => send.mutate()}
+                    className="min-h-12 flex-1 rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+                  >
+                    {send.isPending
+                      ? t("Enviando…")
+                      : t("Sí, enviar ahora")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirming(false)}
+                    className="min-h-12 flex-1 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold"
+                  >
+                    {t("Cancelar")}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={
+                  !message.trim() ||
+                  (segmentCount ?? (segment === "todos" ? 1 : 0)) === 0
+                }
+                onClick={() => setConfirming(true)}
+                className="mt-2 min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+              >
+                {t("Enviar a {count} clientes", {
+                  count:
+                    segmentCount ??
+                    (segment === "todos" ? data.totals.audience : 0),
+                })}
+              </button>
+            )}
+          </div>
+
+          {data.broadcasts.length > 0 ? (
+            <div className="mt-6">
+              <h3 className="font-bold">{t("Envíos anteriores")}</h3>
+              <ul className="mt-2 divide-y divide-[var(--border)]">
+                {data.broadcasts.map((broadcast) => (
+                  <li key={broadcast.id} className="py-3">
+                    <p className="text-sm">{broadcast.body}</p>
+                    {broadcast.imageUrl ? (
+                      <img
+                        src={broadcast.imageUrl}
+                        alt={t("Imagen promocional de este envío")}
+                        className="mt-2 h-24 w-40 rounded-lg object-cover"
+                      />
+                    ) : null}
+                    <p className="mt-0.5 text-sm text-[var(--dim)]">
+                      {t("{sent} de {audience} enviados", {
+                        sent: broadcast.sent,
+                        audience: broadcast.audience,
+                      })}
+                      {" · "}
+                      {new Date(broadcast.createdAt).toLocaleString(
+                        localeFor(lang),
+                        {
+                          day: "numeric",
+                          month: "short",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        },
+                      )}
+                    </p>
+                    <p className="mt-0.5 text-sm text-[var(--dim)]">
+                      {t("Segmento: {segment}", {
+                        segment: segmentLabel(broadcast.segment),
+                      })}
+                      {broadcast.couponCode ? (
+                        <>
+                          {" · "}
+                          {t("Cupón {code}", {
+                            code: broadcast.couponCode,
+                          })}
+                        </>
+                      ) : null}
+                      {broadcast.couponOrders != null ? (
+                        <>
+                          {" · "}
+                          {t("{count} pedidos con este cupón", {
+                            count: broadcast.couponOrders,
+                          })}
+                        </>
+                      ) : null}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+// Portal → Accesos del personal: el dueño crea y administra los
+// usuarios con contraseña de cada área (admin, cocina, repartidor),
+// los desactiva y les cambia la contraseña. En cuanto un área tiene
+// su cuenta, su vista la pide al abrir.
+function AdminStaff({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [role, setRole] = useState<"admin" | "cocina" | "repartidor">(
+    "cocina",
+  );
+  const [error, setError] = useState("");
+  const [newPasswords, setNewPasswords] = useState<Record<number, string>>(
+    {},
+  );
+  const usersQuery = useQuery({
+    queryKey: ["staff-users", staffToken ?? ""],
+    queryFn: () => api.listStaffUsers({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  const users = usersQuery.data?.users ?? [];
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["staff-users"] });
+    void queryClient.invalidateQueries({ queryKey: ["staff-access"] });
+  };
+  const fail = (err: unknown) => {
+    setError(
+      err instanceof Error
+        ? terr(err.message)
+        : t("No se pudo guardar. Inténtalo de nuevo."),
+    );
+  };
+  const create = useMutation({
+    mutationFn: () =>
+      api.createStaffUser({ staffToken, username, password, role }),
+    onSuccess: (data) => {
+      setUsername("");
+      setPassword("");
+      setError("");
+      onNotice(
+        t("Usuario creado: {username} ({role}).", {
+          username: data.user.username,
+          role:
+            data.user.role === "admin"
+              ? t("Administrador (tú)")
+              : data.user.role === "cocina"
+                ? t("Cocina (tablet)")
+                : t("Repartidores"),
+        }),
+      );
+      refresh();
+    },
+    onError: fail,
+  });
+  const setActive = useMutation({
+    mutationFn: (args: { id: number; active: boolean }) =>
+      api.setStaffUserActive({
+        staffToken,
+        id: args.id,
+        active: args.active,
+      }),
+    onSuccess: () => {
+      setError("");
+      refresh();
+    },
+    onError: fail,
+  });
+  const changePassword = useMutation({
+    mutationFn: (args: { id: number; username: string }) =>
+      api.setStaffUserPassword({
+        staffToken,
+        id: args.id,
+        password: newPasswords[args.id] ?? "",
+      }),
+    onSuccess: (_data, args) => {
+      setNewPasswords((prev) => ({ ...prev, [args.id]: "" }));
+      setError("");
+      onNotice(t("Contraseña cambiada para {username}.", {
+        username: args.username,
+      }));
+      refresh();
+    },
+    onError: fail,
+  });
+  const inputClass =
+    "mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black";
+  const roleLabel = (value: string) =>
+    value === "admin"
+      ? t("Administrador (tú)")
+      : value === "cocina"
+        ? t("Cocina (tablet)")
+        : t("Repartidores");
+  return (
+    <div>
+      <p className="text-sm text-[var(--dim)]">
+        {t("Cada área entra con su propio usuario y contraseña: la tablet de cocina con el de cocina, los repartidores con el suyo, y el tuyo de administrador entra a todo y es el único que abre el Portal. Los cambios se guardan al momento.")}
+      </p>
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {error}
+        </p>
+      ) : null}
+      {usersQuery.isPending ? (
+        <SkeletonRows className="mt-4" count={3} />
+      ) : usersQuery.isError ? (
+        <p
+          role="alert"
+          className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {usersQuery.error instanceof Error
+            ? terr(usersQuery.error.message)
+            : t("No se pudieron cargar los usuarios. Inténtalo de nuevo.")}
+        </p>
+      ) : (
+        <>
+          {users.length === 0 ? (
+            <p className="mt-4 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
+              {t("Todavía no hay usuarios del personal. Crea primero tu cuenta de administrador y luego la de cocina y la de repartidores: en cuanto existan, cada vista pedirá su usuario y contraseña.")}
+            </p>
+          ) : (
+            <ul className="mt-4 space-y-3">
+              {users.map((user) => (
+                <li
+                  key={user.id}
+                  className="rounded-2xl border border-[var(--border)] px-4 py-3"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-bold">{user.username}</p>
+                    <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold">
+                      {roleLabel(user.role)}
+                    </span>
+                    <span
+                      className={
+                        "rounded-full px-2.5 py-1 text-xs font-bold " +
+                        (user.active
+                          ? "bg-[#e6f7ee] text-[#0a6b38]"
+                          : "bg-[#fdecea] text-[#b02a12]")
+                      }
+                    >
+                      {user.active ? t("Activa") : t("Desactivada")}
+                    </span>
+                  </div>
+                  <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                    <div className="flex-1">
+                      <label
+                        htmlFor={"staff-newpw-" + user.id}
+                        className="sr-only"
+                      >
+                        {t("Nueva contraseña")}
+                      </label>
+                      <input
+                        id={"staff-newpw-" + user.id}
+                        {...FIELDS.setStaffUserPassword.password}
+                        type="password"
+                        value={newPasswords[user.id] ?? ""}
+                        onChange={(event) =>
+                          setNewPasswords((prev) => ({
+                            ...prev,
+                            [user.id]: event.target.value,
+                          }))
+                        }
+                        placeholder={t("Nueva contraseña")}
+                        autoComplete="new-password"
+                        className="min-h-11 w-full rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 outline-none focus:ring-2 focus:ring-black"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        changePassword.isPending ||
+                        (newPasswords[user.id] ?? "").length < 6
+                      }
+                      onClick={() =>
+                        changePassword.mutate({
+                          id: user.id,
+                          username: user.username,
+                        })
+                      }
+                      className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold disabled:opacity-50"
+                    >
+                      {t("Cambiar")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={setActive.isPending}
+                      onClick={() =>
+                        setActive.mutate({
+                          id: user.id,
+                          active: !user.active,
+                        })
+                      }
+                      className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold disabled:opacity-50"
+                    >
+                      {user.active ? t("Desactivar") : t("Activar")}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="mt-6 rounded-2xl border border-[var(--border)] px-4 py-4">
+            <h3 className="font-bold">{t("Crear usuario")}</h3>
+            <div className="mt-3 space-y-3">
+              <div>
+                <label htmlFor="staff-new-user" className="text-sm font-semibold">
+                  {t("Usuario")}
+                </label>
+                <input
+                  id="staff-new-user"
+                  {...FIELDS.createStaffUser.username}
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label htmlFor="staff-new-pass" className="text-sm font-semibold">
+                  {t("Contraseña")}
+                </label>
+                <input
+                  id="staff-new-pass"
+                  {...FIELDS.createStaffUser.password}
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  autoComplete="new-password"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label htmlFor="staff-new-role" className="text-sm font-semibold">
+                  {t("Área")}
+                </label>
+                <select
+                  id="staff-new-role"
+                  value={role}
+                  onChange={(event) =>
+                    setRole(
+                      event.target.value as
+                        | "admin"
+                        | "cocina"
+                        | "repartidor",
+                    )
+                  }
+                  className={inputClass}
+                >
+                  <option value="admin">{t("Administrador (tú)")}</option>
+                  <option value="cocina">{t("Cocina (tablet)")}</option>
+                  <option value="repartidor">{t("Repartidores")}</option>
+                </select>
+              </div>
+              <button
+                type="button"
+                disabled={
+                  create.isPending ||
+                  username.trim().length < 3 ||
+                  password.length < 6
+                }
+                onClick={() => create.mutate()}
+                className="min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+              >
+                {create.isPending ? t("Enviando…") : t("Crear usuario")}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// Encabezado único de las secciones del Portal en computadora:
+// título grande y, cuando la sección ya tiene una frase corta que la
+// describe (las mismas que usa el resumen de «Inicio»), el subtítulo
+// debajo. En el teléfono manda la barra superior con el título, como
+// siempre, así que este encabezado solo se ve en pantallas md+.
+function PortalSectionHeader({
+  title,
+  subtitle,
+}: {
+  title: string;
+  subtitle?: string;
+}) {
+  return (
+    <>
+      <h2 className="hidden text-2xl font-bold md:block">{title}</h2>
+      {subtitle ? (
+        <p className="mt-1 hidden text-sm text-[var(--dim)] md:block">
+          {subtitle}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+
+function AdminPortal({
+  items,
+  loading,
+  error,
+  onRetry,
+  onOpenOrders,
+}: {
+  items: MenuItemData[];
+  loading: boolean;
+  error: boolean;
+  onRetry: () => void;
+  onOpenOrders: () => void;
+}) {
+  const { t } = useLang();
+  const [section, setSection] = useState<PortalSection>("inicio");
+  const [selectedBranch, setSelectedBranch] = useState<Branch | null>(null);
+  const [restaurantsOpen, setRestaurantsOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [notice, setNotice] = useState("");
+  const settingsQuery = useQuery({
+    queryKey: ["branch-settings"],
+    queryFn: () => api.getBranchSettings({}),
+    ...STAFF_CACHE,
+  });
+  const branches = settingsQuery.data?.branches ?? [];
+  const selectedSettings =
+    branches.find((settings) => settings.branch === selectedBranch) ?? null;
+
+  // La tecla Escape cierra el cajón lateral del teléfono.
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawerOpen]);
+
+  const goInicio = () => {
+    setSection("inicio");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goMenu = () => {
+    setSection("menu");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goCouriers = () => {
+    setSection("repartidores");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goReports = () => {
+    setSection("reportes");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goFeedback = () => {
+    setSection("opiniones");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goComplaints = () => {
+    setSection("quejas");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goMarketing = () => {
+    setSection("marketing");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goPromotions = () => {
+    setSection("promociones");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goSms = () => {
+    setSection("sms");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goCustomers = () => {
+    setSection("clientes");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goStaff = () => {
+    setSection("accesos");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goBranch = (branchName: Branch) => {
+    setSelectedBranch(branchName);
+    setSection("sucursal");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+
+  const sectionTitle =
+    section === "inicio"
+      ? "Inicio"
+      : section === "menu"
+        ? "Menú"
+        : section === "repartidores"
+          ? "Repartidores"
+          : section === "reportes"
+            ? "Reportes"
+            : section === "opiniones"
+              ? "Opiniones"
+              : section === "quejas"
+                ? "Quejas"
+                : section === "promociones"
+                ? "Promociones"
+                : section === "marketing"
+                  ? "Marketing"
+                  : section === "sms"
+                    ? "Avisos SMS"
+                    : section === "clientes"
+                      ? "Base de datos de clientes"
+                      : section === "accesos"
+                        ? "Accesos del personal"
+                        : (selectedBranch ?? "Restaurantes");
+
+  const visibleCount = items.filter((item) => item.available).length;
+  const hiddenCount = items.length - visibleCount;
+
+  const itemClass = (isActive: boolean) =>
+    "flex min-h-12 w-full items-center gap-4 rounded-lg px-3 text-left text-[15px] " +
+    (isActive
+      ? "bg-[#ededed] font-semibold text-[var(--text)]"
+      : "text-[#4d4d4d] hover:bg-[#f6f6f6]");
+
+  const subItemClass = (isActive: boolean) =>
+    "flex min-h-11 w-full items-center gap-3 rounded-lg py-2 pl-12 pr-3 text-left text-[15px] " +
+    (isActive
+      ? "bg-[#ededed] font-semibold text-[var(--text)]"
+      : "text-[#4d4d4d] hover:bg-[#f6f6f6]");
+
+  // La misma lista de navegación sirve para la barra lateral de
+  // escritorio y para el cajón del teléfono; el sufijo evita ids
+  // duplicados cuando las dos copias están en el DOM.
+  const renderNavigation = (idSuffix: string) => (
+    <nav aria-label={t("Secciones del portal")}>
+      <ul className="space-y-1">
+        <li>
+          <button
+            type="button"
+            onClick={goInicio}
+            aria-current={section === "inicio" ? "page" : undefined}
+            className={itemClass(section === "inicio")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_HOME}</PortalNavIcon>
+            {t("Inicio")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={() => setRestaurantsOpen((open) => !open)}
+            aria-expanded={restaurantsOpen}
+            aria-controls={"portal-restaurantes-" + idSuffix}
+            className={itemClass(section === "sucursal")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_STORE}</PortalNavIcon>
+            <span className="flex-1">{t("Restaurantes")}</span>
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className={
+                "h-4 w-4 shrink-0 transition-transform " +
+                (restaurantsOpen ? "rotate-180" : "")
+              }
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </button>
+          {restaurantsOpen ? (
+            <ul id={"portal-restaurantes-" + idSuffix} className="mt-1 space-y-1">
+              {branches.map((settings) => {
+                const status = branchStatusAt(settings);
+                const isActive =
+                  section === "sucursal" && selectedBranch === settings.branch;
+                return (
+                  <li key={settings.branch}>
+                    <button
+                      type="button"
+                      onClick={() => goBranch(settings.branch as Branch)}
+                      aria-current={isActive ? "page" : undefined}
+                      aria-label={t("{branch}. Estado: {state}", {
+                        branch: settings.branch,
+                        state: t(
+                          BRANCH_STATE_LABELS[status.state] ?? status.state,
+                        ),
+                      })}
+                      className={subItemClass(isActive)}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={
+                          "h-2.5 w-2.5 shrink-0 rounded-full " +
+                          branchDotClass(status.state)
+                        }
+                      />
+                      <span className="min-w-0 flex-1 leading-snug">
+                        {settings.branch}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+              {settingsQuery.isPending ? (
+                <li className="py-2 pl-12 pr-3" aria-hidden="true">
+                  <div className="skeleton-pulse h-4 w-24 rounded bg-[var(--space-surface-alt)]" />
+                </li>
+              ) : null}
+            </ul>
+          ) : null}
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerOpen(false);
+              onOpenOrders();
+            }}
+            className={itemClass(false)}
+          >
+            <PortalNavIcon>{PORTAL_ICON_RECEIPT}</PortalNavIcon>
+            {t("Pedidos")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goMenu}
+            aria-current={section === "menu" ? "page" : undefined}
+            className={itemClass(section === "menu")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_UTENSILS}</PortalNavIcon>
+            {t("Menú")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goCouriers}
+            aria-current={section === "repartidores" ? "page" : undefined}
+            className={itemClass(section === "repartidores")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_BIKE}</PortalNavIcon>
+            {t("Repartidores")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goReports}
+            aria-current={section === "reportes" ? "page" : undefined}
+            className={itemClass(section === "reportes")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_CHART}</PortalNavIcon>
+            {t("Reportes")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goFeedback}
+            aria-current={section === "opiniones" ? "page" : undefined}
+            className={itemClass(section === "opiniones")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_STAR}</PortalNavIcon>
+            {t("Opiniones")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goComplaints}
+            aria-current={section === "quejas" ? "page" : undefined}
+            className={itemClass(section === "quejas")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_ALERT}</PortalNavIcon>
+            {t("Quejas")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goPromotions}
+            aria-current={section === "promociones" ? "page" : undefined}
+            className={itemClass(section === "promociones")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_TAG}</PortalNavIcon>
+            {t("Promociones")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goMarketing}
+            aria-current={section === "marketing" ? "page" : undefined}
+            className={itemClass(section === "marketing")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_MEGAPHONE}</PortalNavIcon>
+            {t("Marketing")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goSms}
+            aria-current={section === "sms" ? "page" : undefined}
+            className={itemClass(section === "sms")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_SMS}</PortalNavIcon>
+            {t("Avisos SMS")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goCustomers}
+            aria-current={section === "clientes" ? "page" : undefined}
+            className={itemClass(section === "clientes")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_USERS}</PortalNavIcon>
+            {t("Base de datos de clientes")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goStaff}
+            aria-current={section === "accesos" ? "page" : undefined}
+            className={itemClass(section === "accesos")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_KEY}</PortalNavIcon>
+            {t("Accesos del personal")}
+          </button>
+        </li>
+      </ul>
+    </nav>
+  );
+
+  return (
+    <div className="mt-5 md:flex md:items-start md:gap-8">
+      {/* Barra lateral fija en pantallas anchas. */}
+      <aside className="sticky top-4 hidden w-60 shrink-0 md:block">
+        {renderNavigation("lateral")}
+      </aside>
+
+      {/* Cajón lateral en el teléfono, como el menú de la captura. */}
+      {drawerOpen ? (
+        <div
+          className="fixed inset-0 z-50 md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("Menú del portal")}
+        >
+          <button
+            type="button"
+            aria-label={t("Cerrar el menú del portal")}
+            onClick={() => setDrawerOpen(false)}
+            className="absolute inset-0 h-full w-full cursor-default bg-black/40"
+          />
+          <div className="absolute inset-y-0 left-0 w-[86%] max-w-xs overflow-y-auto bg-white px-3 pb-6 pt-3 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              aria-label={t("Cerrar el menú del portal")}
+              className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--text)]"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className="h-6 w-6"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
+            <div className="mt-2">{renderNavigation("cajon")}</div>
+          </div>
+        </div>
+      ) : null}
+
+      <main className="min-w-0 flex-1">
+        {/* Barra superior del teléfono: abre el cajón lateral. */}
+        <div className="flex items-center gap-2 md:hidden">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label={t("Abrir el menú del portal")}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="h-6 w-6"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
+          </button>
+          <h2 className="min-w-0 text-xl font-bold leading-snug">
+            {t(sectionTitle)}
+          </h2>
+        </div>
+
+        {section === "inicio" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Inicio")}
+              subtitle={t("El estado de tus restaurantes en este momento.")}
+            />
+
+            {settingsQuery.isPending ? (
+              <SkeletonRows className="mt-4" count={3} />
+            ) : settingsQuery.isError ? (
+              <p className="mt-4 text-[var(--dim)]">
+                {t("No se pudieron cargar las sucursales.")}{" "}
+                <button
+                  type="button"
+                  className="font-bold underline"
+                  onClick={() => void settingsQuery.refetch()}
+                >
+                  {t("Reintentar")}
+                </button>
+              </p>
+            ) : (
+              <ul className="mt-4 divide-y divide-[var(--border)] border-y border-[var(--border)]">
+                {branches.map((settings) => {
+                  const status = branchStatusAt(settings);
+                  return (
+                    <li key={settings.branch}>
+                      <button
+                        type="button"
+                        onClick={() => goBranch(settings.branch as Branch)}
+                        aria-label={t("Abrir {branch}: estado y horarios. Estado actual: {state}", {
+                          branch: settings.branch,
+                          state: t(
+                            BRANCH_STATE_LABELS[status.state] ?? status.state,
+                          ),
+                        })}
+                        className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                      >
+                        <span className="text-[#4d4d4d]">
+                          <PortalNavIcon>{PORTAL_ICON_STORE}</PortalNavIcon>
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block font-bold leading-snug">
+                            {settings.branch}
+                          </span>
+                          <span className="block text-sm text-[var(--dim)]">
+                            {status.today.closed
+                              ? t("Hoy no abre")
+                              : status.today.allDay
+                                ? t("Hoy abierto 24 horas")
+                                : t("Hoy {open}–{close}", {
+                                    open: status.today.open,
+                                    close: status.today.close,
+                                  })}
+                          </span>
+                        </span>
+                        <BranchStatusBadge state={status.state} />
+                        {PORTAL_ICON_CHEVRON_RIGHT}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            <ul className="mt-2 divide-y divide-[var(--border)] border-b border-[var(--border)]">
+              <li>
+                <button
+                  type="button"
+                  onClick={goMenu}
+                  aria-label={t("Abrir el menú: precios, fotos y descripciones")}
+                  className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span className="text-[#4d4d4d]">
+                    <PortalNavIcon>{PORTAL_ICON_UTENSILS}</PortalNavIcon>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold leading-snug">{t("Menú")}</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {loading ? (
+                        <span
+                          aria-hidden="true"
+                          className="skeleton-pulse block h-4 w-32 rounded bg-[var(--space-surface-alt)]"
+                        />
+                      ) : (
+                        t("{n} platillos visibles", { n: visibleCount }) +
+                        (hiddenCount > 0
+                          ? t(" · {n} ocultos", { n: hiddenCount })
+                          : "")
+                      )}
+                    </span>
+                  </span>
+                  {PORTAL_ICON_CHEVRON_RIGHT}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={onOpenOrders}
+                  aria-label={t("Abrir Pedidos: el tablero de cocina")}
+                  className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span className="text-[#4d4d4d]">
+                    <PortalNavIcon>{PORTAL_ICON_RECEIPT}</PortalNavIcon>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold leading-snug">{t("Pedidos")}</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {t("El tablero de cocina: por preparar, en preparación y listos")}
+                    </span>
+                  </span>
+                  {PORTAL_ICON_CHEVRON_RIGHT}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={goCouriers}
+                  aria-label={t("Abrir Repartidores: dar de alta y activar repartidores")}
+                  className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span className="text-[#4d4d4d]">
+                    <PortalNavIcon>{PORTAL_ICON_BIKE}</PortalNavIcon>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold leading-snug">{t("Repartidores")}</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {t("Tus repartidores: dar de alta, activar y desactivar")}
+                    </span>
+                  </span>
+                  {PORTAL_ICON_CHEVRON_RIGHT}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={goReports}
+                  aria-label={t("Abrir Reportes: ventas por día, semana y mes con el desglose de impuestos, en PDF para la contadora")}
+                  className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span className="text-[#4d4d4d]">
+                    <PortalNavIcon>{PORTAL_ICON_CHART}</PortalNavIcon>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold leading-snug">{t("Reportes")}</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {t("Ventas por día, semana y mes con TPS y TVQ, en PDF para tu contadora")}
+                    </span>
+                  </span>
+                  {PORTAL_ICON_CHEVRON_RIGHT}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={goFeedback}
+                  aria-label={t("Abrir Opiniones: calificaciones y reportes de los clientes al recibir su pedido")}
+                  className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span className="text-[#4d4d4d]">
+                    <PortalNavIcon>{PORTAL_ICON_STAR}</PortalNavIcon>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold leading-snug">{t("Opiniones")}</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {t("Calificaciones y reportes de los clientes al recibir su pedido")}
+                    </span>
+                  </span>
+                  {PORTAL_ICON_CHEVRON_RIGHT}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={goComplaints}
+                  aria-label={t("Abrir Quejas: los problemas que los clientes reportan con sus pedidos y lo que piden para resolverlos")}
+                  className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span className="text-[#4d4d4d]">
+                    <PortalNavIcon>{PORTAL_ICON_ALERT}</PortalNavIcon>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold leading-snug">{t("Quejas")}</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {t("Los problemas que los clientes reportan con sus pedidos y lo que piden para resolverlos")}
+                    </span>
+                  </span>
+                  {PORTAL_ICON_CHEVRON_RIGHT}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={goPromotions}
+                  aria-label={t("Abrir Promociones: descuentos por porcentaje en los platillos que elijas y 2×1")}
+                  className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span className="text-[#4d4d4d]">
+                    <PortalNavIcon>{PORTAL_ICON_TAG}</PortalNavIcon>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold leading-snug">{t("Promociones")}</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {t("Descuentos por porcentaje en los platillos que elijas y 2×1, con su vigencia")}
+                    </span>
+                  </span>
+                  {PORTAL_ICON_CHEVRON_RIGHT}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={goMarketing}
+                  aria-label={t("Abrir Marketing: logotipo, portada de Inicio, favoritos y banner de oferta")}
+                  className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span className="text-[#4d4d4d]">
+                    <PortalNavIcon>{PORTAL_ICON_MEGAPHONE}</PortalNavIcon>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold leading-snug">{t("Marketing")}</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {t("Logotipo, portada de Inicio, favoritos y banner de oferta")}
+                    </span>
+                  </span>
+                  {PORTAL_ICON_CHEVRON_RIGHT}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={goSms}
+                  aria-label={t("Abrir Avisos SMS: mensajes de texto automáticos al cliente en cada momento de su pedido, con Twilio")}
+                  className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span className="text-[#4d4d4d]">
+                    <PortalNavIcon>{PORTAL_ICON_SMS}</PortalNavIcon>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold leading-snug">{t("Avisos SMS")}</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {t("Mensajes de texto automáticos al cliente en cada momento de su pedido, con tu cuenta de Twilio")}
+                    </span>
+                  </span>
+                  {PORTAL_ICON_CHEVRON_RIGHT}
+                </button>
+              </li>
+            </ul>
+
+            <AdminDemandForecast
+              branches={branches.map((settings) => settings.branch)}
+            />
+          </div>
+        ) : null}
+
+        {section === "sucursal" ? (
+          <div>
+            {notice ? (
+              <p
+                aria-live="polite"
+                className="mt-1 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35] md:mt-0"
+              >
+                {notice}
+              </p>
+            ) : null}
+            {selectedSettings ? (
+              <div>
+                <AdminBranchCard
+                  key={selectedSettings.branch}
+                  settings={selectedSettings}
+                  onNotice={setNotice}
+                />
+                <AdminBranchAvailability
+                  branch={selectedSettings.branch}
+                  items={items}
+                  loading={loading}
+                  error={error}
+                  onRetry={onRetry}
+                  onNotice={setNotice}
+                />
+              </div>
+            ) : settingsQuery.isPending ? (
+              <SkeletonRows className="mt-4" count={3} />
+            ) : settingsQuery.isError ? (
+              <p className="mt-4 text-[var(--dim)]">
+                {t("No se pudo cargar esta sucursal.")}{" "}
+                <button
+                  type="button"
+                  className="font-bold underline"
+                  onClick={() => void settingsQuery.refetch()}
+                >
+                  {t("Reintentar")}
+                </button>
+              </p>
+            ) : (
+              <p className="mt-4 text-[var(--dim)]">
+                {t("Elige una sucursal en «Restaurantes» del menú lateral.")}
+              </p>
+            )}
+          </div>
+        ) : null}
+
+        {section === "menu" ? (
+          <div>
+            <PortalSectionHeader title={t("Menú")} />
+            <AdminMenu
+              items={items}
+              loading={loading}
+              error={error}
+              onRetry={onRetry}
+            />
+          </div>
+        ) : null}
+
+        {section === "repartidores" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Repartidores")}
+              subtitle={t("Tus repartidores: dar de alta, activar y desactivar")}
+            />
+            {notice ? (
+              <p
+                aria-live="polite"
+                className="mt-1 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35] md:mt-3"
+              >
+                {notice}
+              </p>
+            ) : null}
+            <AdminCouriers onNotice={setNotice} />
+          </div>
+        ) : null}
+
+        {section === "reportes" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Reportes")}
+              subtitle={t("Ventas por día, semana y mes con TPS y TVQ, en PDF para tu contadora")}
+            />
+            <AdminReports />
+          </div>
+        ) : null}
+
+        {section === "opiniones" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Opiniones")}
+              subtitle={t("Calificaciones y reportes de los clientes al recibir su pedido")}
+            />
+            <AdminFeedback />
+          </div>
+        ) : null}
+
+        {section === "quejas" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Quejas")}
+              subtitle={t("Los problemas que los clientes reportan con sus pedidos y lo que piden para resolverlos")}
+            />
+            <AdminComplaints />
+          </div>
+        ) : null}
+
+        {section === "promociones" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Promociones")}
+              subtitle={t("Descuentos por porcentaje en los platillos que elijas y 2×1, con su vigencia")}
+            />
+            {notice ? (
+              <p
+                aria-live="polite"
+                className="mt-1 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35] md:mt-3"
+              >
+                {notice}
+              </p>
+            ) : null}
+            <AdminPromotions items={items} onNotice={setNotice} />
+          </div>
+        ) : null}
+
+        {section === "marketing" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Marketing")}
+              subtitle={t("Logotipo, portada de Inicio, favoritos y banner de oferta")}
+            />
+            {notice ? (
+              <p
+                aria-live="polite"
+                className="mt-1 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35] md:mt-3"
+              >
+                {notice}
+              </p>
+            ) : null}
+            <AdminMarketing
+              items={items}
+              loading={loading}
+              onNotice={setNotice}
+            />
+          </div>
+        ) : null}
+
+        {section === "sms" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Avisos SMS")}
+              subtitle={t("Mensajes de texto automáticos al cliente en cada momento de su pedido, con tu cuenta de Twilio")}
+            />
+            {notice ? (
+              <p
+                aria-live="polite"
+                className="mt-1 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35] md:mt-3"
+              >
+                {notice}
+              </p>
+            ) : null}
+            <AdminSms onNotice={setNotice} />
+          </div>
+        ) : null}
+
+        {section === "clientes" ? (
+          <div>
+            <PortalSectionHeader title={t("Base de datos de clientes")} />
+            {notice ? (
+              <p
+                aria-live="polite"
+                className="mt-1 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35] md:mt-3"
+              >
+                {notice}
+              </p>
+            ) : null}
+            <div className="mt-1 md:mt-3">
+              <AdminCustomers onNotice={setNotice} />
+            </div>
+          </div>
+        ) : null}
+
+        {section === "accesos" ? (
+          <div>
+            <PortalSectionHeader title={t("Accesos del personal")} />
+            {notice ? (
+              <p
+                aria-live="polite"
+                className="mt-1 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35] md:mt-3"
+              >
+                {notice}
+              </p>
+            ) : null}
+            <div className="mt-1 md:mt-3">
+              <AdminStaff onNotice={setNotice} />
+            </div>
+          </div>
+        ) : null}
+      </main>
+    </div>
+  );
+}
+
+// Precio escrito por el dueño ("12.50") a centavos; null si no es un
+// monto válido de $0.01 a $1,000.00.
+
+function parsePriceToCents(text: string): number | null {
+  const normalized = text.trim().replace(",", ".");
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) return null;
+  const cents = Math.round(Number(normalized) * 100);
+  return cents >= 1 && cents <= 100000 ? cents : null;
+}
+
+function AdminItemEditor({
+  item,
+  categories,
+  onClose,
+  onNotice,
+}: {
+  item: MenuItemData;
+  categories: string[];
+  onClose: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [name, setName] = useState(item.name);
+  const [category, setCategory] = useState(item.category);
+  // Opciones del selector de categoría: las secciones del Portal,
+  // en su orden. Si el platillo trae una categoría que no está en
+  // la tabla (de antes de que hubiera secciones), va primero en la
+  // lista para que guardar el platillo no se la cambie sola.
+  const categoryOptions = categories.includes(item.category)
+    ? categories
+    : [item.category, ...categories];
+  const [description, setDescription] = useState(item.description);
+  const [available, setAvailable] = useState(item.available);
+  // Sucursales donde el platillo está apagado solo ahí; se guarda al
+  // momento con su propio interruptor, sin esperar a «Guardar cambios».
+  const [branchOff, setBranchOff] = useState<string[]>(item.unavailableBranches);
+  // Opciones (carnes y demás) apagadas solo en una sucursal; igual que
+  // la disponibilidad por sucursal, cada interruptor se guarda al
+  // momento sin esperar a «Guardar cambios».
+  const [optionOff, setOptionOff] = useState(item.unavailableOptions ?? []);
+  const optionGroups = optionGroupsForItem(item);
+  const [prices, setPrices] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      item.variants.map((variant) => [
+        variant.label,
+        (variant.cents / 100).toFixed(2),
+      ]),
+    ),
+  );
+  const [error, setError] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const invalidateMenu = () =>
+    void queryClient.invalidateQueries({ queryKey: ["menu"] });
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? terr(err.message) : fallback);
+
+  const save = useMutation({
+    mutationFn: (args: {
+      id: number;
+      name: string;
+      description: string;
+      category: string;
+      available: boolean;
+      variants: { label: string; cents: number }[];
+    }) => api.updateMenuItem({ ...args, staffToken }),
+    onSuccess: () => {
+      invalidateMenu();
+      onNotice(
+        t("«{name}» quedó guardado: el menú de los clientes ya muestra el cambio.", {
+          name: name.trim(),
+        }),
+      );
+      onClose();
+    },
+    onError: (err) => showError(err, t("No se guardó el cambio. Inténtalo de nuevo.")),
+  });
+
+  const setBranchAvailability = useMutation({
+    mutationFn: (args: { branch: Branch; available: boolean }) =>
+      api.setMenuItemBranchAvailability({
+        staffToken,
+        id: item.id,
+        branch: args.branch,
+        available: args.available,
+      }),
+    onSuccess: (data, args) => {
+      setBranchOff(data.item.unavailableBranches);
+      setError("");
+      invalidateMenu();
+      onNotice(
+        args.available
+          ? t("«{name}» ya se vende otra vez en {branch}.", {
+              name: item.name,
+              branch: branchShortName(args.branch),
+            })
+          : t("«{name}» quedó no disponible solo en {branch}: en las demás sucursales se sigue vendiendo.", {
+              name: item.name,
+              branch: branchShortName(args.branch),
+            }),
+      );
+    },
+    onError: (err) =>
+      showError(err, t("No se guardó la disponibilidad. Inténtalo de nuevo.")),
+  });
+
+  const setOptionAvailability = useMutation({
+    mutationFn: (args: {
+      branch: Branch;
+      group: string;
+      option: string;
+      available: boolean;
+    }) =>
+      api.setMenuItemOptionAvailability({
+        staffToken,
+        id: item.id,
+        branch: args.branch,
+        group: args.group,
+        option: args.option,
+        available: args.available,
+      }),
+    onSuccess: (data, args) => {
+      setOptionOff(data.item.unavailableOptions);
+      setError("");
+      invalidateMenu();
+      onNotice(
+        args.available
+          ? t("La opción «{option}» de «{name}» ya se puede elegir otra vez en {branch}.", {
+              option: tx(args.option),
+              name: item.name,
+              branch: branchShortName(args.branch),
+            })
+          : t("La opción «{option}» de «{name}» quedó no disponible solo en {branch}: el platillo se sigue vendiendo ahí con las demás opciones.", {
+              option: tx(args.option),
+              name: item.name,
+              branch: branchShortName(args.branch),
+            }),
+      );
+    },
+    onError: (err) =>
+      showError(err, t("No se guardó la opción. Inténtalo de nuevo.")),
+  });
+
+  const uploadPhoto = useMutation({
+    mutationFn: async (file: File) => {
+      const { dataBase64, mimeType } = await fileToBase64(file);
+      return api.setMenuItemPhoto({
+        staffToken,
+        id: item.id,
+        image: { dataBase64, mimeType },
+      });
+    },
+    onSuccess: () => {
+      invalidateMenu();
+      setError("");
+      onNotice(t("Foto actualizada: ya es la que ven los clientes en «{name}».", { name: item.name }));
+    },
+    onError: (err) => showError(err, t("No se pudo subir la foto. Inténtalo de nuevo.")),
+  });
+
+  const removePhoto = useMutation({
+    mutationFn: () => api.removeMenuItemPhoto({ staffToken, id: item.id }),
+    onSuccess: () => {
+      invalidateMenu();
+      onNotice(t("Foto quitada: «{name}» vuelve a la foto de referencia.", { name: item.name }));
+    },
+    onError: (err) => showError(err, t("No se pudo quitar la foto. Inténtalo de nuevo.")),
+  });
+
+  const removeItem = useMutation({
+    mutationFn: () => api.deleteMenuItem({ staffToken, id: item.id }),
+    onSuccess: () => {
+      invalidateMenu();
+      onNotice(t("«{name}» se eliminó del menú.", { name: item.name }));
+      onClose();
+    },
+    onError: (err) => showError(err, t("No se pudo eliminar el platillo.")),
+  });
+
+  const submit = () => {
+    if (!name.trim()) {
+      setError(t("Escribe el nombre del platillo."));
+      return;
+    }
+    if (!category.trim()) {
+      setError(t("Escribe la categoría del platillo."));
+      return;
+    }
+    const variants: { label: string; cents: number }[] = [];
+    for (const variant of item.variants) {
+      const cents = parsePriceToCents(prices[variant.label] ?? "");
+      if (cents == null) {
+        setError(
+          t("Revisa el precio de «{label}»: escribe un monto como 12.50.", {
+            label: tx(variant.label),
+          }),
+        );
+        return;
+      }
+      variants.push({ label: variant.label, cents });
+    }
+    setError("");
+    save.mutate({
+      id: item.id,
+      name: name.trim(),
+      description: description.trim(),
+      category: category.trim(),
+      available,
+      variants,
+    });
+  };
+
+  const busy =
+    save.isPending ||
+    uploadPhoto.isPending ||
+    removePhoto.isPending ||
+    removeItem.isPending ||
+    setBranchAvailability.isPending ||
+    setOptionAvailability.isPending;
+
+  return (
+    <div className="mt-3 rounded-xl border border-[var(--border)] p-4">
+      <div className="flex items-center gap-3">
+        <img
+          src={productPhoto(item)}
+          alt={t("Foto actual de {name}", { name: tx(item.name) })}
+          className="h-16 w-16 shrink-0 rounded-lg object-cover"
+        />
+        <div className="min-w-0">
+          <p className="text-sm font-semibold">{t("Foto del platillo")}</p>
+          <p className="text-xs text-[var(--dim)]">
+            {item.photoUrl
+              ? t("Es tu foto propia, la que ven los clientes.")
+              : t("Por ahora se ve la foto de referencia. Sube la tuya cuando la tengas.")}
+          </p>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => fileRef.current?.click()}
+              className="min-h-9 rounded-full bg-black px-3.5 text-sm font-semibold text-white disabled:opacity-40"
+            >
+              {uploadPhoto.isPending ? t("Subiendo…") : item.photoUrl ? t("Cambiar foto") : t("Subir mi foto")}
+            </button>
+            {item.photoUrl ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => removePhoto.mutate()}
+                className="min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+              >
+                {t("Quitar foto")}
+              </button>
+            ) : null}
+          </div>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            aria-label={t("Elegir la foto de {name}", { name: tx(item.name) })}
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) uploadPhoto.mutate(file);
+            }}
+          />
+        </div>
+      </div>
+
+      <label htmlFor={"admin-name-" + item.id} className="mt-4 block text-sm font-semibold">
+        {t("Nombre")}
+      </label>
+      <input
+        id={"admin-name-" + item.id}
+        {...FIELDS.updateMenuItem.name}
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
+      />
+
+      <label htmlFor={"admin-category-" + item.id} className="mt-3 block text-sm font-semibold">
+        {t("Categoría")}
+      </label>
+      <select
+        id={"admin-category-" + item.id}
+        {...FIELDS.updateMenuItem.category}
+        value={category}
+        onChange={(event) => setCategory(event.target.value)}
+        className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-white px-3 outline-none focus:ring-2 focus:ring-black"
+      >
+        {categoryOptions.map((option) => (
+          <option key={option} value={option}>
+            {tx(option)}
+          </option>
+        ))}
+      </select>
+
+      <label htmlFor={"admin-description-" + item.id} className="mt-3 block text-sm font-semibold">
+        {t("Descripción")}
+      </label>
+      <textarea
+        id={"admin-description-" + item.id}
+        {...FIELDS.updateMenuItem.description}
+        value={description}
+        onChange={(event) => setDescription(event.target.value)}
+        rows={3}
+        className="mt-1 w-full rounded-lg border border-[var(--border)] px-3 py-2 outline-none focus:ring-2 focus:ring-black"
+      />
+
+      <div className="mt-4">
+        <p className="text-sm font-semibold">{t("Precios por presentación")}</p>
+        <div className="mt-1 space-y-2">
+          {item.variants.map((variant) => (
+            <div key={variant.label} className="flex items-center justify-between gap-3">
+              <label htmlFor={"admin-price-" + item.id + "-" + variant.label} className="min-w-0 flex-1 text-sm">
+                {tx(variant.label)}
+              </label>
+              <span className="flex items-center gap-1">
+                <span aria-hidden="true" className="text-sm text-[var(--dim)]">$</span>
+                <input
+                  id={"admin-price-" + item.id + "-" + variant.label}
+                  type="number"
+                  inputMode="decimal"
+                  min="0.01"
+                  max="1000"
+                  step="0.01"
+                  value={prices[variant.label] ?? ""}
+                  onChange={(event) =>
+                    setPrices({ ...prices, [variant.label]: event.target.value })
+                  }
+                  className="min-h-10 w-28 rounded-lg border border-[var(--border)] px-2 text-right outline-none focus:ring-2 focus:ring-black"
+                />
+              </span>
+            </div>
+          ))}
+        </div>
+        <p className="mt-1 text-xs text-[var(--dim)]">
+          {t("Las presentaciones no cambian desde aquí, solo sus precios.")}
+        </p>
+      </div>
+
+      <div className="mt-4">
+        <AdminSwitchRow
+          label={t("Disponible para pedir")}
+          sub={
+            available
+              ? t("Encendido: se vende en las sucursales marcadas abajo.")
+              : t("Apagado: no se vende en NINGUNA sucursal.")
+          }
+          checked={available}
+          onToggle={() => setAvailable(!available)}
+        />
+      </div>
+
+      <div className="mt-4">
+        <p className="text-sm font-semibold">{t("Disponibilidad por sucursal")}</p>
+        <p className="mt-0.5 text-xs text-[var(--dim)]">
+          {t("Apaga el platillo solo donde no haya: en las demás sucursales se sigue vendiendo. Cada interruptor se guarda al momento, sin tocar «Guardar cambios».")}
+        </p>
+        <div className="mt-2 space-y-2">
+          {BRANCHES.map((branchName) => {
+            const offHere = branchOff.includes(branchName);
+            return (
+              <AdminSwitchRow
+                key={branchName}
+                label={branchName}
+                sub={
+                  !available
+                    ? t("El platillo está apagado en todas las sucursales.")
+                    : offHere
+                      ? t("No disponible en esta sucursal.")
+                      : t("Se vende en esta sucursal.")
+                }
+                checked={available && !offHere}
+                disabled={!available || setBranchAvailability.isPending}
+                onToggle={() =>
+                  setBranchAvailability.mutate({
+                    branch: branchName,
+                    available: offHere,
+                  })
+                }
+              />
+            );
+          })}
+        </div>
+      </div>
+
+      {optionGroups.length > 0 ? (
+        <div className="mt-4">
+          <p className="text-sm font-semibold">
+            {t("Carnes y opciones por sucursal")}
+          </p>
+          <p className="mt-0.5 text-xs text-[var(--dim)]">
+            {t("Si en una sucursal se acaba una carne, apágala solo ahí: el platillo se sigue vendiendo en esa sucursal con las demás opciones, y en las demás sucursales no cambia nada. Cada interruptor se guarda al momento.")}
+          </p>
+          {BRANCHES.map((branchName) => {
+            const dishOffHere = branchOff.includes(branchName);
+            return (
+              <div key={branchName} className="mt-3">
+                <p className="text-sm font-bold">{branchName}</p>
+                {optionGroups.map((groupDef) => (
+                  <div key={groupDef.group} className="mt-2">
+                    <p className="text-xs font-bold text-[var(--dim)]">
+                      {tx(groupDef.label)}
+                    </p>
+                    <div className="mt-1 space-y-2">
+                      {groupDef.options.map((option) => {
+                        const optionOffHere = optionOff.some(
+                          (unavailableOption) =>
+                            unavailableOption.branch === branchName &&
+                            unavailableOption.group === groupDef.group &&
+                            unavailableOption.option === option,
+                        );
+                        const optionDisabled =
+                          !available ||
+                          dishOffHere ||
+                          setOptionAvailability.isPending;
+                        return (
+                          <AdminSwitchRow
+                            key={groupDef.group + ":" + option}
+                            label={tx(option)}
+                            sub={
+                              !available
+                                ? t("El platillo está apagado en todas las sucursales.")
+                                : dishOffHere
+                                  ? t("El platillo no se vende en esta sucursal.")
+                                  : optionOffHere
+                                    ? t("No disponible en esta sucursal.")
+                                    : t("Se puede elegir en esta sucursal.")
+                            }
+                            checked={
+                              available && !dishOffHere && !optionOffHere
+                            }
+                            disabled={optionDisabled}
+                            onToggle={() =>
+                              setOptionAvailability.mutate({
+                                branch: branchName,
+                                group: groupDef.group,
+                                option,
+                                available: optionOffHere,
+                              })
+                            }
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {error ? (
+        <p className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="mt-4 flex gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={submit}
+          className="min-h-11 flex-1 rounded-lg bg-black px-4 font-semibold text-white disabled:opacity-40"
+        >
+          {save.isPending ? t("Guardando…") : t("Guardar cambios")}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onClose}
+          className="min-h-11 rounded-lg bg-[var(--space-surface-alt)] px-4 font-semibold disabled:opacity-40"
+        >
+          {t("Cancelar")}
+        </button>
+      </div>
+
+      {item.custom ? (
+        <div className="mt-4 border-t border-[var(--border)] pt-3">
+          {confirmDelete ? (
+            <div>
+              <p className="text-sm font-semibold">
+                {t("¿Eliminar «{name}» del menú? No se puede deshacer.", {
+                  name: tx(item.name),
+                })}
+              </p>
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => removeItem.mutate()}
+                  className="min-h-10 flex-1 rounded-lg bg-[#b02a12] px-4 text-sm font-semibold text-white disabled:opacity-40"
+                >
+                  {removeItem.isPending ? t("Eliminando…") : t("Sí, eliminar")}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmDelete(false)}
+                  className="min-h-10 rounded-lg bg-[var(--space-surface-alt)] px-4 text-sm font-semibold disabled:opacity-40"
+                >
+                  {t("Cancelar")}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmDelete(true)}
+              className="min-h-10 rounded-lg px-3 text-sm font-semibold text-[#b02a12] disabled:opacity-40"
+            >
+              {t("Eliminar platillo")}
+            </button>
+          )}
+        </div>
+      ) : (
+        <p className="mt-4 border-t border-[var(--border)] pt-3 text-xs text-[var(--dim)]">
+          {t("Es un platillo del menú original: para quitarlo de la venta, apaga «Disponible para pedir», o apágalo solo en la sucursal donde no haya, en «Disponibilidad por sucursal».")}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function AdminNewItem({
+  categories,
+  initialCategory,
+  onClose,
+  onNotice,
+}: {
+  categories: string[];
+  // Categoría con la que nace el formulario («Combos» desde el botón
+  // «+ Combo» del portal); sin ella, la primera categoría de la lista.
+  initialCategory?: string;
+  onClose: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const isCombo = initialCategory === "Combos";
+  // Si la categoría inicial no está en la lista (p. ej. las
+  // secciones aún no cargan), va primero para que el selector la
+  // muestre seleccionada en vez de un hueco.
+  const categoryOptions =
+    initialCategory && !categories.includes(initialCategory)
+      ? [initialCategory, ...categories]
+      : categories;
+  const [name, setName] = useState("");
+  const [category, setCategory] = useState(initialCategory ?? categories[0] ?? "");
+  const [description, setDescription] = useState("");
+  const [rows, setRows] = useState<{ label: string; price: string }[]>([
+    { label: isCombo ? "Combo" : "Porción", price: "" },
+  ]);
+  const [error, setError] = useState("");
+
+  const create = useMutation({
+    mutationFn: (args: {
+      name: string;
+      category: string;
+      description: string;
+      variants: { label: string; cents: number }[];
+    }) => api.createMenuItem({ ...args, staffToken }),
+    onSuccess: (data) => {
+      void queryClient.invalidateQueries({ queryKey: ["menu"] });
+      onNotice(
+        t("«{name}» ya está en el menú y los clientes lo pueden pedir. Si tienes su foto, súbela desde Editar.", {
+          name: data.item.name,
+        }),
+      );
+      onClose();
+    },
+    onError: (err) =>
+      setError(err instanceof Error ? terr(err.message) : t("No se pudo agregar el platillo.")),
+  });
+
+  const submit = () => {
+    if (!name.trim()) {
+      setError(t("Escribe el nombre del platillo."));
+      return;
+    }
+    if (!category.trim()) {
+      setError(t("Escribe la categoría del platillo."));
+      return;
+    }
+    const variants: { label: string; cents: number }[] = [];
+    for (const row of rows) {
+      if (!row.label.trim()) {
+        setError(t("Cada presentación necesita un nombre, como «Porción» o «Grande»."));
+        return;
+      }
+      const cents = parsePriceToCents(row.price);
+      if (cents == null) {
+        setError(t("Revisa el precio de «{label}»: escribe un monto como 12.50.", { label: row.label.trim() }));
+        return;
+      }
+      variants.push({ label: row.label.trim(), cents });
+    }
+    setError("");
+    create.mutate({
+      name: name.trim(),
+      category: category.trim(),
+      description: description.trim(),
+      variants,
+    });
+  };
+
+  return (
+    <div className="mt-4 rounded-xl border border-[var(--border)] p-4">
+      <h3 className="text-lg font-bold">{isCombo ? t("Combo nuevo") : t("Platillo nuevo")}</h3>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">
+        {isCombo
+          ? t("Es un combo sencillo: el cliente lo agrega tal cual, sin preparación guiada.")
+          : t("Es un platillo sencillo: el cliente lo agrega tal cual, sin preparación guiada.")}
+      </p>
+
+      <label htmlFor="admin-new-name" className="mt-3 block text-sm font-semibold">
+        {t("Nombre")}
+      </label>
+      <input
+        id="admin-new-name"
+        {...FIELDS.createMenuItem.name}
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        placeholder={isCombo ? t("Ej. Gran Combo El Mariachi") : t("Ej. Agua de pepino")}
+        className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+      />
+
+      <label htmlFor="admin-new-category" className="mt-3 block text-sm font-semibold">
+        {t("Categoría")}
+      </label>
+      <select
+        id="admin-new-category"
+        {...FIELDS.createMenuItem.category}
+        value={category}
+        onChange={(event) => setCategory(event.target.value)}
+        className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-white px-3 outline-none focus:ring-2 focus:ring-black"
+      >
+        {categoryOptions.map((option) => (
+          <option key={option} value={option}>
+            {option}
+          </option>
+        ))}
+      </select>
+
+      <label htmlFor="admin-new-description" className="mt-3 block text-sm font-semibold">
+        {t("Descripción")}
+      </label>
+      <textarea
+        id="admin-new-description"
+        {...FIELDS.createMenuItem.description}
+        value={description}
+        onChange={(event) => setDescription(event.target.value)}
+        rows={3}
+        className="mt-1 w-full rounded-lg border border-[var(--border)] px-3 py-2 outline-none focus:ring-2 focus:ring-black"
+      />
+
+      <div className="mt-4">
+        <p className="text-sm font-semibold">{t("Presentaciones y precios")}</p>
+        <div className="mt-1 space-y-2">
+          {rows.map((row, index) => (
+            <div key={index} className="flex items-center gap-2">
+              <label className="sr-only" htmlFor={"admin-new-variant-" + index}>
+                {t("Nombre de la presentación {n}", { n: index + 1 })}
+              </label>
+              <input
+                id={"admin-new-variant-" + index}
+                {...FIELDS.createMenuItem.variants.label}
+                value={row.label}
+                onChange={(event) =>
+                  setRows(rows.map((r, i) => (i === index ? { ...r, label: event.target.value } : r)))
+                }
+                className="min-h-10 min-w-0 flex-1 rounded-lg border border-[var(--border)] px-2 outline-none focus:ring-2 focus:ring-black"
+              />
+              <span className="flex items-center gap-1">
+                <span aria-hidden="true" className="text-sm text-[var(--dim)]">$</span>
+                <label className="sr-only" htmlFor={"admin-new-price-" + index}>
+                  {t("Precio de la presentación {n}", { n: index + 1 })}
+                </label>
+                <input
+                  id={"admin-new-price-" + index}
+                  type="number"
+                  inputMode="decimal"
+                  min="0.01"
+                  max="1000"
+                  step="0.01"
+                  value={row.price}
+                  onChange={(event) =>
+                    setRows(rows.map((r, i) => (i === index ? { ...r, price: event.target.value } : r)))
+                  }
+                  className="min-h-10 w-24 rounded-lg border border-[var(--border)] px-2 text-right outline-none focus:ring-2 focus:ring-black"
+                />
+              </span>
+              {rows.length > 1 ? (
+                <button
+                  type="button"
+                  aria-label={t("Quitar la presentación {label}", {
+                    label: row.label || String(index + 1),
+                  })}
+                  onClick={() => setRows(rows.filter((_, i) => i !== index))}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] font-bold"
+                >
+                  −
+                </button>
+              ) : null}
+            </div>
+          ))}
+        </div>
+        {rows.length < 12 ? (
+          <button
+            type="button"
+            onClick={() => setRows([...rows, { label: "", price: "" }])}
+            className="mt-2 min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold"
+          >
+            {t("+ Otra presentación")}
+          </button>
+        ) : null}
+      </div>
+
+      {error ? (
+        <p className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="mt-4 flex gap-2">
+        <button
+          type="button"
+          disabled={create.isPending}
+          onClick={submit}
+          className="min-h-11 flex-1 rounded-lg bg-black px-4 font-semibold text-white disabled:opacity-40"
+        >
+          {create.isPending ? t("Agregando…") : t("Agregar al menú")}
+        </button>
+        <button
+          type="button"
+          disabled={create.isPending}
+          onClick={onClose}
+          className="min-h-11 rounded-lg bg-[var(--space-surface-alt)] px-4 font-semibold disabled:opacity-40"
+        >
+          {t("Cancelar")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Administrador de secciones del menú (Portal → Menú): el dueño
+// crea, renombra, reordena (subir/bajar), oculta/muestra y borra las
+// secciones que los clientes ven en Inicio. Borrar solo se puede sin
+// platillos: con platillos el botón queda deshabilitado y se explica
+// por qué, para que ninguna comida desaparezca por accidente. Cada
+// cambio se guarda al momento con su propia acción y se avisa arriba
+// (onNotice, el aviso verde del Menú).
+type MenuSectionData =
+  ApiResponse<typeof api, "listMenuCategories">["categories"][number];
+
+function AdminMenuSections({
+  sections,
+  loading,
+  error,
+  onRetry,
+  onNotice,
+}: {
+  sections: MenuSectionData[];
+  loading: boolean;
+  error: boolean;
+  onRetry: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [newName, setNewName] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [failure, setFailure] = useState("");
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["menu-categories"] });
+    void queryClient.invalidateQueries({ queryKey: ["menu"] });
+  };
+  const showError = (err: unknown) =>
+    setFailure(
+      err instanceof Error
+        ? terr(err.message)
+        : t("No se pudo guardar la sección. Inténtalo de nuevo."),
+    );
+
+  const create = useMutation({
+    mutationFn: (name: string) =>
+      api.createMenuCategory({ staffToken, name }),
+    onSuccess: (_data, name) => {
+      setFailure("");
+      setNewName("");
+      invalidate();
+      onNotice(
+        t("Sección «{name}» creada: aparece al final de Inicio. Para llenarla, edita un platillo y elige esta sección.", {
+          name,
+        }),
+      );
+    },
+    onError: showError,
+  });
+
+  const rename = useMutation({
+    mutationFn: (args: { from: string; to: string }) =>
+      api.renameMenuCategory({ staffToken, ...args }),
+    onSuccess: (_data, args) => {
+      setFailure("");
+      setRenaming(null);
+      invalidate();
+      onNotice(
+        t("La sección ahora se llama «{name}» y sus platillos se movieron con ella.", {
+          name: args.to,
+        }),
+      );
+    },
+    onError: showError,
+  });
+
+  const move = useMutation({
+    mutationFn: (args: { name: string; direction: "up" | "down" }) =>
+      api.moveMenuCategory({ staffToken, ...args }),
+    onSuccess: () => {
+      setFailure("");
+      invalidate();
+      onNotice(t("El orden de las secciones se actualizó."));
+    },
+    onError: showError,
+  });
+
+  const setVisible = useMutation({
+    mutationFn: (args: { name: string; visible: boolean }) =>
+      api.setMenuCategoryVisible({ staffToken, ...args }),
+    onSuccess: (_data, args) => {
+      setFailure("");
+      invalidate();
+      onNotice(
+        args.visible
+          ? t("Sección «{name}» visible otra vez en Inicio.", {
+              name: args.name,
+            })
+          : t("Sección «{name}» oculta: sus platillos no se ven ni se pueden pedir.", {
+              name: args.name,
+            }),
+      );
+    },
+    onError: showError,
+  });
+
+  const remove = useMutation({
+    mutationFn: (name: string) =>
+      api.deleteMenuCategory({ staffToken, name }),
+    onSuccess: (_data, name) => {
+      setFailure("");
+      setConfirmDelete(null);
+      invalidate();
+      onNotice(t("Sección «{name}» borrada.", { name }));
+    },
+    onError: showError,
+  });
+
+  const busy =
+    create.isPending ||
+    rename.isPending ||
+    move.isPending ||
+    setVisible.isPending ||
+    remove.isPending;
+
+  const submitCreate = () => {
+    const name = newName.trim();
+    if (!name) {
+      setFailure(t("Escribe el nombre de la sección."));
+      return;
+    }
+    setFailure("");
+    create.mutate(name);
+  };
+
+  const submitRename = (from: string) => {
+    const to = renameValue.trim();
+    if (!to) {
+      setFailure(t("Escribe el nombre nuevo de la sección."));
+      return;
+    }
+    setFailure("");
+    rename.mutate({ from, to });
+  };
+
+  const dishCountText = (count: number) =>
+    count === 0
+      ? t("Sin platillos")
+      : count === 1
+        ? t("1 platillo")
+        : t("{count} platillos", { count });
+
+  return (
+    <section
+      aria-label={t("Secciones del menú")}
+      className="mt-6 rounded-2xl border border-[var(--border)] p-4"
+    >
+      <h3 className="text-lg font-bold">{t("Secciones del menú")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("El orden y la visibilidad de las secciones que ven los clientes en Inicio. Al ocultar una sección, sus platillos dejan de verse y de pedirse hasta que la vuelvas a mostrar.")}
+      </p>
+
+      {failure ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {failure}
+        </p>
+      ) : null}
+
+      {loading ? (
+        <SkeletonRows className="mt-4" count={4} />
+      ) : error ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("No se pudieron cargar las secciones.")}{" "}
+          <button type="button" className="font-bold underline" onClick={onRetry}>
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <>
+          <ul className="mt-2 divide-y divide-[var(--border)]">
+            {sections.map((section, index) => (
+              <li key={section.name} className="py-3">
+                <div className="flex items-center gap-2">
+                  <p className="min-w-0 flex-1 font-semibold leading-snug">
+                    {tx(section.name)}
+                  </p>
+                  <span
+                    className={
+                      "shrink-0 rounded-full px-2.5 py-0.5 text-xs font-bold " +
+                      (section.visible
+                        ? "bg-[#e8f7ee] text-[#0d6e35]"
+                        : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+                    }
+                  >
+                    {section.visible
+                      ? t("Visible en Inicio")
+                      : t("Oculta en Inicio")}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-sm text-[var(--dim)]">
+                  {dishCountText(section.dishCount)}
+                </p>
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy || index === 0}
+                    aria-label={t("Subir «{name}»", { name: section.name })}
+                    onClick={() =>
+                      move.mutate({ name: section.name, direction: "up" })
+                    }
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] disabled:opacity-40"
+                  >
+                    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M5 14l7-7 7 7" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || index === sections.length - 1}
+                    aria-label={t("Bajar «{name}»", { name: section.name })}
+                    onClick={() =>
+                      move.mutate({ name: section.name, direction: "down" })
+                    }
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] disabled:opacity-40"
+                  >
+                    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M5 10l7 7 7-7" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={section.visible}
+                    onClick={() =>
+                      setVisible.mutate({
+                        name: section.name,
+                        visible: !section.visible,
+                      })
+                    }
+                    className="min-h-11 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                  >
+                    {section.visible ? t("Ocultar") : t("Mostrar")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setRenaming(
+                        renaming === section.name ? null : section.name,
+                      );
+                      setRenameValue(section.name);
+                      setConfirmDelete(null);
+                    }}
+                    className="min-h-11 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                  >
+                    {t("Renombrar")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || section.dishCount > 0}
+                    title={
+                      section.dishCount > 0
+                        ? t("Primero mueve o elimina sus platillos para poder borrar esta sección.")
+                        : undefined
+                    }
+                    onClick={() => {
+                      setConfirmDelete(
+                        confirmDelete === section.name ? null : section.name,
+                      );
+                      setRenaming(null);
+                    }}
+                    className="min-h-11 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                  >
+                    {t("Borrar")}
+                  </button>
+                </div>
+
+                {section.dishCount > 0 ? (
+                  <p className="mt-2 text-xs text-[var(--dim)]">
+                    {t("Primero mueve o elimina sus platillos para poder borrar esta sección.")}
+                  </p>
+                ) : null}
+
+                {renaming === section.name ? (
+                  <div className="mt-3">
+                    <label
+                        htmlFor={"admin-rename-section-" + section.name}
+                        className="block text-sm font-semibold"
+                      >
+                        {t("Nombre nuevo")}
+                      </label>
+                      <input
+                        id={"admin-rename-section-" + section.name}
+                        {...FIELDS.renameMenuCategory.to}
+                        value={renameValue}
+                        onChange={(event) => setRenameValue(event.target.value)}
+                        className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
+                      />
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => submitRename(section.name)}
+                      className="min-h-11 rounded-full bg-black px-4 font-semibold text-white disabled:opacity-40"
+                    >
+                      {t("Guardar")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setRenaming(null)}
+                      className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold disabled:opacity-40"
+                    >
+                      {t("Cancelar")}
+                    </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {confirmDelete === section.name && section.dishCount === 0 ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <p className="min-w-44 flex-1 text-sm font-semibold">
+                      {t("¿Borrar la sección «{name}»? Ya no tiene platillos.", {
+                        name: section.name,
+                      })}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => remove.mutate(section.name)}
+                      className="min-h-11 rounded-full bg-[#b02a12] px-4 font-semibold text-white disabled:opacity-40"
+                    >
+                      {t("Borrar")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmDelete(null)}
+                      className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold disabled:opacity-40"
+                    >
+                      {t("Cancelar")}
+                    </button>
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+
+          <div className="mt-2 border-t border-[var(--border)] pt-4">
+            <label
+              htmlFor="admin-new-section"
+              className="block text-sm font-semibold"
+            >
+              {t("Nombre de la sección nueva")}
+            </label>
+            <div className="mt-1 flex gap-2">
+              <input
+                id="admin-new-section"
+                {...FIELDS.createMenuCategory.name}
+                value={newName}
+                onChange={(event) => setNewName(event.target.value)}
+                placeholder={t("Ej.: Mariscos")}
+                className="min-h-11 min-w-0 flex-1 rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
+              />
+              <button
+                type="button"
+                disabled={busy || !newName.trim()}
+                onClick={submitCreate}
+                className="min-h-11 shrink-0 rounded-full bg-black px-4 font-semibold text-white disabled:opacity-40"
+              >
+                {t("Agregar sección")}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function AdminMenu({
+  items,
+  loading,
+  error,
+  onRetry,
+}: {
+  items: MenuItemData[];
+  loading: boolean;
+  error: boolean;
+  onRetry: () => void;
+}) {
+  const { t, tx } = useLang();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [adding, setAdding] = useState(false);
+  // Categoría con la que se abre el formulario de platillo nuevo:
+  // «Combos» cuando el dueño toca «+ Combo», para que el combo nazca
+  // ya en su categoría sin tener que escribirla.
+  const [addingCategory, setAddingCategory] = useState<string | undefined>(
+    undefined,
+  );
+  const [notice, setNotice] = useState("");
+  // Las secciones oficiales del menú: las manda la tabla que el
+  // dueño administra aquí mismo («Secciones del menú»). La lista de
+  // categorías para agrupar y para los selectores de categoría sale
+  // de ahí, en su orden; una categoría con platillos que no esté en
+  // la tabla va al final, para que ningún platillo se pierda.
+  const sectionsQuery = useQuery({
+    queryKey: ["menu-categories"],
+    queryFn: () => api.listMenuCategories({ staffToken }),
+    staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const sections = useMemo(
+    () => sectionsQuery.data?.categories ?? [],
+    [sectionsQuery.data],
+  );
+  const categories = useMemo(() => {
+    const fromSections = sections.map((section) => section.name);
+    const extras = [...new Set(items.map((item) => item.category))].filter(
+      (name) => !fromSections.includes(name),
+    );
+    if (fromSections.length > 0) return [...fromSections, ...extras];
+    // Sin la tabla (aún cargando o respuesta anterior): las del
+    // catálogo más las que ya tengan platillos, como antes.
+    return [...new Set([...CATEGORIES, ...items.map((item) => item.category)])];
+  }, [sections, items]);
+  const groups = useMemo(() => {
+    const map = new Map<string, MenuItemData[]>();
+    for (const item of items) {
+      const list = map.get(item.category) ?? [];
+      list.push(item);
+      map.set(item.category, list);
+    }
+    const entries = [...map.entries()];
+    entries.sort((a, b) => {
+      const indexA = categories.indexOf(a[0]);
+      const indexB = categories.indexOf(b[0]);
+      return (
+        (indexA === -1 ? entries.length : indexA) -
+        (indexB === -1 ? entries.length : indexB)
+      );
+    });
+    return entries;
+  }, [items, categories]);
+
+  return (
+    <div className="mt-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm text-[var(--dim)]">
+            {t("Los precios, las descripciones y las fotos son los mismos para las tres sucursales, pero la disponibilidad no tiene que serlo: en cada platillo puedes apagarlo solo en la sucursal donde no haya, o apagar solo una carne u opción donde se haya acabado, y también desde la página de cada sucursal en «Restaurantes». Todo se aplica al momento en el menú que ven los clientes.")}
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setAddingCategory(undefined);
+              setAdding(true);
+              setEditingId(null);
+            }}
+            className="min-h-11 rounded-full bg-black px-4 font-semibold text-white"
+          >
+            {t("+ Platillo")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAddingCategory("Combos");
+              setAdding(true);
+              setEditingId(null);
+            }}
+            className="min-h-11 rounded-full border border-[var(--border)] bg-white px-4 font-semibold"
+          >
+            {t("+ Combo")}
+          </button>
+        </div>
+      </div>
+
+      {notice ? (
+        <p
+          aria-live="polite"
+          className="mt-3 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]"
+        >
+          {notice}
+        </p>
+      ) : null}
+
+      <AdminMenuSections
+        sections={sections}
+        loading={sectionsQuery.isPending}
+        error={sectionsQuery.isError}
+        onRetry={() => void sectionsQuery.refetch()}
+        onNotice={setNotice}
+      />
+
+      {adding ? (
+        <AdminNewItem
+          categories={categories}
+          initialCategory={addingCategory}
+          onClose={() => setAdding(false)}
+          onNotice={setNotice}
+        />
+      ) : null}
+
+      {loading ? (
+        <SkeletonRows className="mt-4" count={5} />
+      ) : error ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("No se pudo cargar el menú.")}{" "}
+          <button type="button" className="font-bold underline" onClick={onRetry}>
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        groups.map(([categoryName, list]) => (
+          <section key={categoryName} className="mt-6" aria-label={tx(categoryName)}>
+            <h3 className="text-lg font-bold">{tx(categoryName)}</h3>
+            <div className="mt-1 divide-y divide-[var(--border)]">
+              {list.map((item) => {
+                const prices = item.variants.map((variant) => variant.cents);
+                const summary =
+                  prices.length > 1
+                    ? t("Desde {price}", { price: money(Math.min(...prices)) })
+                    : money(prices[0] ?? 0);
+                return (
+                  <div key={item.id} className="py-3">
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={productPhoto(item)}
+                        alt=""
+                        className="h-14 w-14 shrink-0 rounded-lg object-cover"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold leading-snug">{tx(item.name)}</p>
+                        <p className="text-sm text-[var(--dim)]">
+                          {summary}
+                          {item.custom ? t(" · Agregado por ti") : ""}
+                          {!item.available
+                            ? t(" · Oculto en todas las sucursales")
+                            : item.unavailableBranches.length > 0
+                              ? t(" · No disponible en {branches}", {
+                                  branches: item.unavailableBranches
+                                    .map(branchShortName)
+                                    .join(", "),
+                                })
+                              : ""}
+                          {(item.unavailableOptions ?? []).length > 0
+                            ? t(" · Sin {list}", {
+                                list: [
+                                  ...new Set(
+                                    (item.unavailableOptions ?? []).map(
+                                      (unavailableOption) =>
+                                        t("{option} en {branch}", {
+                                          option: tx(unavailableOption.option),
+                                          branch: branchShortName(
+                                            unavailableOption.branch,
+                                          ),
+                                        }),
+                                    ),
+                                  ),
+                                ].join(", "),
+                              })
+                            : ""}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-expanded={editingId === item.id}
+                        onClick={() => {
+                          setEditingId(editingId === item.id ? null : item.id);
+                          setAdding(false);
+                          setAddingCategory(undefined);
+                        }}
+                        className="min-h-10 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-semibold"
+                      >
+                        {editingId === item.id ? t("Cerrar") : t("Editar")}
+                      </button>
+                    </div>
+                    {editingId === item.id ? (
+                      <AdminItemEditor
+                        item={item}
+                        categories={categories}
+                        onClose={() => setEditingId(null)}
+                        onNotice={setNotice}
+                      />
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ))
+      )}
+    </div>
+  );
+}
+
+// Hoja de «Direcciones» (como la de las apps de delivery): el
+// cliente busca su dirección con el buscador predictivo, usa la
+// ubicación actual de su teléfono o toca una dirección guardada, y
+// la app lo cambia a su sucursal más cercana. Abajo, «Explorar cerca
+// de ti» lista las sucursales ordenadas por distancia a su ubicación
+// y «Direcciones guardadas» las de este dispositivo.
+
+// ── Áreas completas que la app monta perezosamente ─────────────────
+// Cada una compone la puerta de acceso con su vista, exactamente
+// como la app las montaba antes en línea.
+
+export function KitchenArea({
+  branch,
+  branchNotice,
+}: {
+  branch: Branch;
+  branchNotice: string | null;
+}) {
+  const { t } = useLang();
+  return (
+    <StaffGate area="cocina" title={t("Cocina")}>
+      <KitchenDisplay branch={branch} branchNotice={branchNotice} />
+    </StaffGate>
+  );
+}
+
+export function PortalArea({
+  items,
+  loading,
+  error,
+  onRetry,
+  onOpenOrders,
+}: {
+  items: MenuItemData[];
+  loading: boolean;
+  error: boolean;
+  onRetry: () => void;
+  onOpenOrders: () => void;
+}) {
+  const { t } = useLang();
+  return (
+    <StaffGate area="admin" title={t("Portal")}>
+      <AdminPortal
+        items={items}
+        loading={loading}
+        error={error}
+        onRetry={onRetry}
+        onOpenOrders={onOpenOrders}
+      />
+    </StaffGate>
+  );
+}
+
+export function CourierArea({ sharing }: { sharing: CourierSharingState }) {
+  const { t } = useLang();
+  return (
+    <StaffGate area="repartidor" title={t("Repartidor")}>
+      <CourierDisplay sharing={sharing} />
+    </StaffGate>
+  );
+}
