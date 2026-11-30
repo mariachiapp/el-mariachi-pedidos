@@ -1131,6 +1131,257 @@ function StaffGate({
 }
 
 
+// ---------- Avisos push con pantalla bloqueada (Web Push) ----------
+//
+// El timbre de estas vistas suena con la app abierta; con la
+// pantalla bloqueada el navegador congela la página y ningún
+// sonido de la página puede salir. El aviso push sí suena: lo
+// muestra el sistema aunque la app esté cerrada. Este control
+// aparece solo en Cocina y Repartidor (nunca en la tienda del
+// cliente): un toque pide el permiso del navegador, suscribe el
+// aparato en el servidor y desde ahí el servidor le manda los
+// avisos de su área. En iPhone, iOS solo deja recibir avisos si
+// la app está agregada a la pantalla de inicio (iOS 16.4+): sin
+// instalar, el control muestra ese paso en vez de un botón muerto.
+
+function pushBase64ToBytes(base64: string): Uint8Array {
+  const padding = "=".repeat((4 - (base64.length % 4)) % 4);
+  const raw = window.atob(base64.replace(/-/g, "+").replace(/_/g, "/") + padding);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+function isIosDevice(): boolean {
+  const ua = navigator.userAgent;
+  return (
+    /iphone|ipad|ipod/i.test(ua) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+
+function isStandaloneApp(): boolean {
+  try {
+    return (
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (navigator as unknown as { standalone?: boolean }).standalone === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+type StaffPushState =
+  | "checking"
+  | "hidden"
+  | "ios-install"
+  | "off-server"
+  | "prompt"
+  | "subscribed"
+  | "denied"
+  | "working";
+
+function StaffPushControl({
+  area,
+  branch,
+  driverId,
+}: {
+  area: "cocina" | "repartidor";
+  branch?: Branch;
+  driverId?: number | null;
+}) {
+  const { t } = useLang();
+  const [state, setState] = useState<StaffPushState>("checking");
+  const [error, setError] = useState("");
+  const supported =
+    typeof window !== "undefined" &&
+    "serviceWorker" in navigator &&
+    "PushManager" in window &&
+    "Notification" in window;
+
+  const syncToServer = async (sub: PushSubscription): Promise<void> => {
+    const json = sub.toJSON();
+    if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+      throw new Error("Suscripción incompleta.");
+    }
+    await api.subscribePush({
+      staffToken: loadStaffToken(area) ?? undefined,
+      role: area,
+      branch: area === "cocina" ? branch : undefined,
+      driverId:
+        area === "repartidor" ? (driverId ?? undefined) : undefined,
+      endpoint: json.endpoint,
+      p256dh: json.keys.p256dh,
+      auth: json.keys.auth,
+      userAgent: navigator.userAgent.slice(0, 300),
+    });
+  };
+
+  // Al abrir la vista: si el aparato ya dio permiso y tiene
+  // suscripción, se re-guarda en el servidor (la fila se mantiene
+  // al día con la sucursal y el repartidor elegidos, y revive si
+  // el navegador renovó el endpoint). Sin permiso no se pide nada:
+  // el navegador solo lo deja pedir tras un toque del usuario.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      if (!supported) {
+        if (!cancelled) {
+          setState(
+            isIosDevice() && !isStandaloneApp() ? "ios-install" : "hidden",
+          );
+        }
+        return;
+      }
+      if (Notification.permission === "denied") {
+        if (!cancelled) setState("denied");
+        return;
+      }
+      try {
+        const registration = await navigator.serviceWorker.ready;
+        const existing = await registration.pushManager.getSubscription();
+        if (Notification.permission === "granted" && existing) {
+          try {
+            await syncToServer(existing);
+          } catch {
+            // El servidor no respondió: el estado local manda.
+          }
+          if (!cancelled) setState("subscribed");
+          return;
+        }
+      } catch {
+        // Sin registro de service worker utilizable: se ofrece
+        // activar, que lo vuelve a intentar con el toque.
+      }
+      if (!cancelled) setState("prompt");
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branch, driverId]);
+
+  const enable = async () => {
+    setError("");
+    setState("working");
+    try {
+      const { publicKey } = await api.getPushPublicKey({});
+      if (!publicKey) {
+        setState("off-server");
+        return;
+      }
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        setState(permission === "denied" ? "denied" : "prompt");
+        return;
+      }
+      const registration = await navigator.serviceWorker.ready;
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: pushBase64ToBytes(publicKey),
+        });
+      }
+      await syncToServer(subscription);
+      setState("subscribed");
+    } catch {
+      setError(
+        t("No se pudieron activar los avisos. Revisa la conexión e inténtalo de nuevo."),
+      );
+      setState("prompt");
+    }
+  };
+
+  const disable = async () => {
+    setState("working");
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.getSubscription();
+      if (subscription) {
+        try {
+          await api.unsubscribePush({
+            staffToken: loadStaffToken(area) ?? undefined,
+            endpoint: subscription.endpoint,
+          });
+        } catch {
+          // Aunque el servidor no responda, la baja local manda.
+        }
+        await subscription.unsubscribe();
+      }
+    } catch {
+      // La baja es mejor esfuerzo: el estado vuelve a «activar».
+    }
+    setState("prompt");
+  };
+
+  if (state === "checking" || state === "hidden") return null;
+  if (state === "ios-install") {
+    return (
+      <p className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
+        {t("Para que este aparato suene con la pantalla bloqueada, agrega la app a la pantalla de inicio (Compartir y luego «Agregar a inicio») y ábrela desde ahí: iOS solo manda los avisos a la app instalada.")}
+      </p>
+    );
+  }
+  if (state === "off-server") {
+    return (
+      <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm font-semibold">
+        {t("Los avisos con pantalla bloqueada aún no están encendidos en el servidor.")}
+      </p>
+    );
+  }
+  if (state === "denied") {
+    return (
+      <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+        {t("Este navegador bloqueó los avisos. Actívalos en los ajustes del sitio para que el aparato suene con la pantalla bloqueada.")}
+      </p>
+    );
+  }
+  if (state === "subscribed") {
+    return (
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <span className="flex items-center gap-2 text-sm font-semibold">
+          <span
+            className="h-2 w-2 shrink-0 rounded-full bg-[#06c167]"
+            aria-hidden="true"
+          />
+          {t("Avisos con pantalla bloqueada: activados")}
+        </span>
+        <button
+          type="button"
+          onClick={() => void disable()}
+          className="min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold"
+        >
+          {t("Desactivar")}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3">
+      <p className="text-sm font-bold">{t("Avisos con pantalla bloqueada")}</p>
+      <p className="mt-1 text-sm">
+        {area === "cocina"
+          ? t("Activa los avisos para que esta tablet suene cuando entre un pedido nuevo, aunque la pantalla esté bloqueada o la app cerrada.")
+          : t("Activa los avisos para que tu teléfono suene cuando una entrega esté lista o te la asignen, aunque la pantalla esté bloqueada o la app cerrada.")}
+      </p>
+      {error ? (
+        <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+          {error}
+        </p>
+      ) : null}
+      <button
+        type="button"
+        disabled={state === "working"}
+        onClick={() => void enable()}
+        className="mt-3 min-h-11 w-full rounded-full bg-black px-4 font-bold text-white disabled:opacity-50"
+      >
+        {state === "working" ? t("Un momento…") : t("Activar avisos")}
+      </button>
+    </div>
+  );
+}
+
 function KitchenDisplay({
   branch,
   branchNotice,
@@ -1590,6 +1841,7 @@ function KitchenDisplay({
           {t("Pantalla siempre encendida mientras Cocina está abierta")}
         </p>
       ) : null}
+      <StaffPushControl area="cocina" branch={branch} />
       {branchNotice ? (
         <p className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
           {t("{notice} Los pedidos nuevos quedan rechazados hasta que la sucursal vuelva a estar abierta en el portal.", {
@@ -2955,6 +3207,7 @@ function CourierDisplay({ sharing }: { sharing: CourierSharingState }) {
                 {t("Pantalla siempre encendida mientras Repartidor está abierta")}
               </p>
             ) : null}
+            <StaffPushControl area="repartidor" driverId={courierId} />
           </div>
           {!me.active ? (
             <p
