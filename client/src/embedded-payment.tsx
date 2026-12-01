@@ -184,6 +184,7 @@ function EmbeddedForm(props: {
   onPaid: () => void;
   onPhase: (phase: EmbeddedPhase) => void;
   onFallback: () => void;
+  onValidationError?: () => void;
 }) {
   const { t } = useLang();
   const stripe = useStripe();
@@ -273,6 +274,9 @@ function EmbeddedForm(props: {
               "No se pudo completar el pago. Revisa los datos de tu tarjeta o inténtalo de nuevo.",
             ),
         );
+        // La App lleva la vista hasta el formulario: el error de
+        // Stripe se lee aquí, no junto al botón de pagar.
+        props.onValidationError?.();
         onPhase("ready");
         return;
       }
@@ -310,6 +314,7 @@ function EmbeddedForm(props: {
               "No se pudo completar el pago. Revisa los datos de tu tarjeta o inténtalo de nuevo.",
             ),
         );
+        props.onValidationError?.();
         onPhase("ready");
         return;
       }
@@ -440,6 +445,10 @@ export function EmbeddedPaymentSection(props: {
   onPhase: (phase: EmbeddedPhase) => void;
   onUnavailable: () => void;
   onFallback: () => void;
+  // Stripe rechazó los datos de la tarjeta al enviar: la App
+  // lleva la vista hasta este formulario para que el cliente
+  // lea el error donde está el campo.
+  onValidationError?: () => void;
 }) {
   const { onUnavailable, onPhase } = props;
   // Stripe.js se pide una sola vez por clave (la misma promesa
@@ -487,6 +496,7 @@ export function EmbeddedPaymentSection(props: {
             onPaid={props.onPaid}
             onPhase={props.onPhase}
             onFallback={props.onFallback}
+            onValidationError={props.onValidationError}
           />
         </Elements>
       </EmbeddedErrorBoundary>
