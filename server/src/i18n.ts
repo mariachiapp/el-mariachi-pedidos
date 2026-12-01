@@ -2416,6 +2416,12 @@ Object.assign(STRINGS, {
     },
   "Registrados": { fr: "Inscrits", en: "Registered" },
   "Verificados": { fr: "Vérifiés", en: "Verified" },
+  "Aquí están TODOS los clientes que se registran con su cuenta, acepten o no las promociones: nombre, correo y teléfono. Desde aquí encuentras a cualquiera para ayudarlo — por ejemplo, darle Crédito Mariachi si algo salió mal con su pedido. Las promociones por SMS solo le llegan a la audiencia: los verificados que sí aceptaron recibirlas. Sin contraseñas (van cifradas) y sin datos de tarjetas (viven en Stripe).":
+    {
+      fr: "Voici TOUS les clients qui s'inscrivent avec leur compte, qu'ils acceptent ou non les promotions : nom, courriel et téléphone. D'ici, tu peux trouver n'importe qui pour l'aider — par exemple, lui donner du Crédit Mariachi si quelque chose s'est mal passé avec sa commande. Les promotions par SMS ne vont qu'à l'audience : les clients vérifiés qui ont accepté de les recevoir. Sans mots de passe (ils sont chiffrés) et sans données de carte (elles vivent dans Stripe).",
+      en: "Here are ALL the customers who register with an account, whether or not they accept promotions: name, email and phone. From here you can find anyone to help them — for example, give them Mariachi Credit if something went wrong with their order. SMS promotions only go to the audience: verified customers who did agree to receive them. No passwords (they're hashed) and no card data (it lives in Stripe).",
+    },
+  "Audiencia de envíos": { fr: "Audience d'envois", en: "Broadcast audience" },
   "En la audiencia": { fr: "Dans l'audience", en: "In the audience" },
   "Buscar por nombre, correo o teléfono": {
     fr: "Chercher par nom, courriel ou téléphone",
