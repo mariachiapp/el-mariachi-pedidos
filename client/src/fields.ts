@@ -1294,6 +1294,46 @@ export const FIELDS = {
       "step": "any"
     }
   },
+  "setMenuItemVariantPhoto": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "variant": {
+      "name": "variant",
+      "required": true
+    },
+    "image": {
+      "dataBase64": {
+        "name": "dataBase64",
+        "required": true
+      },
+      "mimeType": {
+        "name": "mimeType",
+        "required": true
+      }
+    }
+  },
+  "removeMenuItemVariantPhoto": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "variant": {
+      "name": "variant",
+      "required": true
+    }
+  },
   "setMenuItemBranchAvailability": {
     "staffToken": {
       "name": "staffToken"
