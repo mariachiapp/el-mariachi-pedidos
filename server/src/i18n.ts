@@ -6077,6 +6077,31 @@ Object.assign(STRINGS, {
     fr: "Photo carrée : 1200 × 1200 px (minimum 800 × 800). Plat centré, occupant presque tout le cadre ; laissez le coin inférieur droit libre, c'est là que va le bouton +. JPG ou WebP.",
     en: "Square photo: 1200 × 1200 px (minimum 800 × 800). Dish centered, filling most of the frame; keep the bottom-right corner free — the + button sits there. JPG or WebP.",
   },
+  "Cada presentación puede llevar su propia foto; sin foto propia se ve la foto del platillo.": {
+    fr: "Chaque présentation peut avoir sa propre photo ; sans photo propre, on voit celle du plat.",
+    en: "Each serving size can have its own photo; without one, the dish photo is shown.",
+  },
+  "Foto propia de esta presentación.": {
+    fr: "Photo propre à cette présentation.",
+    en: "This serving size has its own photo.",
+  },
+  "Sin foto propia: se ve la foto del platillo.": {
+    fr: "Aucune photo propre : on voit la photo du plat.",
+    en: "No own photo: the dish photo is shown.",
+  },
+  "Subir foto": { fr: "Téléverser la photo", en: "Upload photo" },
+  "Foto de «{label}» actualizada: ya es la que ven los clientes en esa presentación.": {
+    fr: "Photo de «{label}» mise à jour : c'est celle que les clients voient pour cette présentation.",
+    en: "Photo for “{label}” updated: it's now the one customers see for that serving size.",
+  },
+  "Foto de «{label}» quitada: esa presentación vuelve a la foto del platillo.": {
+    fr: "Photo de «{label}» retirée : cette présentation revoit la photo du plat.",
+    en: "Photo for “{label}” removed: that serving size shows the dish photo again.",
+  },
+  "Elegir la foto de la presentación {label}": {
+    fr: "Choisir la photo de la présentation {label}",
+    en: "Choose the photo for the serving size {label}",
+  },
   "Cambiar foto": { fr: "Changer la photo", en: "Change photo" },
   "Subir mi foto": { fr: "Téléverser ma photo", en: "Upload my photo" },
   "Quitar foto": { fr: "Retirer la photo", en: "Remove photo" },
