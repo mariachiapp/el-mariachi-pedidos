@@ -8707,6 +8707,95 @@ function MenuRow({
   );
 }
 
+// Tarjeta del menú estilo «app grande» (la que pidió el dueño con
+// las capturas de McDonald's de referencia): la foto manda. Cuadro
+// cuadrado con esquinas redondeadas y la foto LLENANDO el cuadro
+// (object-cover centrado: todas las tarjetas se ven del mismo
+// tamaño, sin franjas; el dueño aceptó el recorte centrado de las
+// fotos que no son cuadradas y diseñará sus fotos a 1200 × 1200),
+// un solo botón sobre la
+// imagen — el «+» negro en círculo blanco en la esquina inferior
+// derecha, montado sobre el borde — y bajo la foto solo el nombre
+// (hasta dos líneas, con su alto reservado para que la fila quede
+// pareja) y el precio. La descripción, el «Me encanta» y el
+// compartir viven en la ficha del platillo (BuilderDialog), que se
+// abre al tocar la tarjeta o el «+»; en platillos con opciones el
+// «+» abre esa misma ficha-configurador, como antes.
+function MenuCard({
+  name,
+  price,
+  oldPrice,
+  badge,
+  photo,
+  photoAlt,
+  onOpen,
+}: {
+  name: string;
+  price: string;
+  // Precio normal tachado cuando una promoción de porcentaje cubre
+  // el platillo; la insignia («-25%») va sobre la foto, como en las
+  // tarjetas de «Los favoritos».
+  oldPrice?: string;
+  badge?: string;
+  photo: string;
+  photoAlt: string;
+  onOpen: () => void;
+}) {
+  const { t, tx } = useLang();
+  return (
+    <article className="min-w-0">
+      <div className="relative">
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-label={t("Ver {name}", { name: tx(name) })}
+          className="block w-full cursor-pointer"
+        >
+          <span className="relative block aspect-square overflow-hidden rounded-[14px] bg-[#f7f5f1] ring-1 ring-black/5">
+            <img
+              src={photo}
+              alt={photoAlt}
+              loading="lazy"
+              decoding="async"
+              className="h-full w-full object-cover object-center"
+            />
+            {badge ? (
+              <span className="absolute left-2 top-2 rounded-full bg-[#a31621] px-2 py-0.5 text-xs font-extrabold text-white">
+                {badge}
+              </span>
+            ) : null}
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label={t("Agregar {name}", { name: tx(name) })}
+          onClick={onOpen}
+          className="absolute -bottom-4 right-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-white text-black shadow-md ring-1 ring-black/10"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
+      </div>
+      <div onClick={onOpen} className="mt-5 cursor-pointer">
+        <h3 className="line-clamp-2 min-h-[2.75rem] font-semibold leading-snug">
+          {tx(name)}
+        </h3>
+        <p className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5">
+          <span className={oldPrice ? "font-extrabold" : "font-semibold"}>
+            {price}
+          </span>
+          {oldPrice ? (
+            <span className="text-sm font-medium text-[var(--dim)] line-through">
+              {oldPrice}
+            </span>
+          ) : null}
+        </p>
+      </div>
+    </article>
+  );
+}
+
 // ---------- Portal del restaurante ----------
 //
 // El portal se ve como el panel de Uber Eats Manager: un menú lateral
@@ -12487,7 +12576,7 @@ export function App() {
                 <p className="mt-0.5 text-sm text-[var(--dim)]">
                   {t("Los platillos que te encantaron, guardados en este dispositivo para pedirlos rápido.")}
                 </p>
-                <div className="mt-1 divide-y divide-[var(--border)]">
+                <div className="-mx-1 mt-3 grid grid-cols-2 gap-x-3 gap-y-6">
                   {myFavorites.map(({ item, index }) => {
                     const entry = menu[index];
                     if (!entry) return null;
@@ -12495,16 +12584,9 @@ export function App() {
                     const minPrice = Math.min(...prices);
                     const percentPromo = percentPromoFor(item.key);
                     return (
-                      <MenuRow
+                      <MenuCard
                         key={item.key}
                         name={item.name}
-                        meta={tx(
-                          item.description ||
-                            describeDish(
-                              entry,
-                              Object.keys(entry.variants)[0] ?? "",
-                            ),
-                        )}
                         price={
                           prices.length > 1
                             ? t("Desde {price}", {
@@ -12543,9 +12625,6 @@ export function App() {
                           name: tx(item.name),
                         })}
                         onOpen={() => openDish(index)}
-                        isFavorite
-                        onToggleFavorite={() => toggleFavorite(item.key)}
-                        onShare={() => shareDishFor(item, index)}
                       />
                     );
                   })}
@@ -12560,108 +12639,80 @@ export function App() {
               {searching ? t("Resultados") : tx(category)}
             </h2>
 
-            <div className="mt-1 divide-y divide-[var(--border)]">
-              {visibleProducts.flatMap(({ entry, index }) => {
-                const itemData = availableItems[index];
-                const percentPromo = percentPromoFor(entry.key);
-                if (entry.kind === "tacos" && !searching) {
-                  return Object.entries(entry.variants).map(([variant, price]) => (
-                    <MenuRow
-                      key={variant}
-                      name={
-                        variant === "1 taco"
-                          ? tx("1 taco")
-                          : t("Combo {variant}", { variant: tx(variant) })
-                      }
-                      meta={tx(
-                        itemData?.description || describeDish(entry, variant),
-                      )}
+            {visibleProducts.length > 0 ? (
+              <div className="-mx-1 mt-3 grid grid-cols-2 gap-x-3 gap-y-6">
+                {visibleProducts.flatMap(({ entry, index }) => {
+                  const itemData = availableItems[index];
+                  const percentPromo = percentPromoFor(entry.key);
+                  if (entry.kind === "tacos" && !searching) {
+                    return Object.entries(entry.variants).map(([variant, price]) => (
+                      <MenuCard
+                        key={variant}
+                        name={
+                          variant === "1 taco"
+                            ? tx("1 taco")
+                            : t("Combo {variant}", { variant: tx(variant) })
+                        }
+                        price={
+                          percentPromo
+                            ? money(discountedCents(price, percentPromo.percent))
+                            : money(price)
+                        }
+                        oldPrice={percentPromo ? money(price) : undefined}
+                        badge={
+                          percentPromo ? "-" + percentPromo.percent + "%" : undefined
+                        }
+                        photo={itemData ? productPhoto(itemData) : tacosImg}
+                        photoAlt={t("Tacos con cilantro, cebolla y limón")}
+                        onOpen={() => openDish(index, variant)}
+                      />
+                    ));
+                  }
+                  const prices = Object.values(entry.variants);
+                  const minPrice = Math.min(...prices);
+                  return [
+                    <MenuCard
+                      key={entry.key}
+                      name={entry.name}
                       price={
-                        percentPromo
-                          ? money(discountedCents(price, percentPromo.percent))
-                          : money(price)
+                        prices.length > 1
+                          ? t("Desde {price}", {
+                              price: money(
+                                percentPromo
+                                  ? discountedCents(minPrice, percentPromo.percent)
+                                  : minPrice,
+                              ),
+                            })
+                          : money(
+                              percentPromo
+                                ? discountedCents(minPrice, percentPromo.percent)
+                                : minPrice,
+                            )
                       }
-                      oldPrice={percentPromo ? money(price) : undefined}
+                      oldPrice={
+                        percentPromo
+                          ? prices.length > 1
+                            ? t("Desde {price}", { price: money(minPrice) })
+                            : money(minPrice)
+                          : undefined
+                      }
                       badge={
                         percentPromo ? "-" + percentPromo.percent + "%" : undefined
                       }
                       photo={itemData ? productPhoto(itemData) : tacosImg}
-                      photoAlt={t("Tacos con cilantro, cebolla y limón")}
-                      onOpen={() => openDish(index, variant)}
-                      isFavorite={favoriteKeys.includes(entry.key)}
-                      onToggleFavorite={() => toggleFavorite(entry.key)}
-                      onShare={() =>
-                        openShare({
-                          name:
-                            variant === "1 taco"
-                              ? tx("1 taco")
-                              : t("Combo {variant}", {
-                                  variant: tx(variant),
-                                }),
-                          description: tx(
-                            itemData?.description ||
-                              describeDish(entry, variant),
-                          ),
-                          priceText: money(price),
-                        })
-                      }
-                    />
-                  ));
-                }
-                const prices = Object.values(entry.variants);
-                const minPrice = Math.min(...prices);
-                return [
-                  <MenuRow
-                    key={entry.key}
-                    name={entry.name}
-                    meta={tx(
-                      itemData?.description ||
-                        describeDish(entry, Object.keys(entry.variants)[0] ?? ""),
-                    )}
-                    price={
-                      prices.length > 1
-                        ? t("Desde {price}", {
-                            price: money(
-                              percentPromo
-                                ? discountedCents(minPrice, percentPromo.percent)
-                                : minPrice,
-                            ),
-                          })
-                        : money(
-                            percentPromo
-                              ? discountedCents(minPrice, percentPromo.percent)
-                              : minPrice,
-                          )
-                    }
-                    oldPrice={
-                      percentPromo
-                        ? prices.length > 1
-                          ? t("Desde {price}", { price: money(minPrice) })
-                          : money(minPrice)
-                        : undefined
-                    }
-                    badge={
-                      percentPromo ? "-" + percentPromo.percent + "%" : undefined
-                    }
-                    photo={itemData ? productPhoto(itemData) : tacosImg}
-                    photoAlt={t("Foto de {name}", { name: tx(entry.name) })}
-                    onOpen={() => openDish(index)}
-                    isFavorite={favoriteKeys.includes(entry.key)}
-                    onToggleFavorite={() => toggleFavorite(entry.key)}
-                    onShare={() =>
-                      itemData ? shareDishFor(itemData, index) : undefined
-                    }
-                  />,
-                ];
-              })}
-              {visibleProducts.length === 0 && !menuQuery.isPending ? (
-                <p className="py-6 text-[var(--dim)]">
-                  {searching
-                    ? t("Nada coincide con tu búsqueda. Prueba con «tacos», «pozole» o «flan».")
-                    : t("En esta sucursal no hay platillos de esta categoría por ahora. Prueba con otra categoría u otra sucursal.")}
-                </p>
-              ) : null}
-            </div>
+                      photoAlt={t("Foto de {name}", { name: tx(entry.name) })}
+                      onOpen={() => openDish(index)}
+                    />,
+                  ];
+                })}
+              </div>
+            ) : !menuQuery.isPending ? (
+              <p className="py-6 text-[var(--dim)]">
+                {searching
+                  ? t("Nada coincide con tu búsqueda. Prueba con «tacos», «pozole» o «flan».")
+                  : t("En esta sucursal no hay platillos de esta categoría por ahora. Prueba con otra categoría u otra sucursal.")}
+              </p>
+            ) : null}
 
             {/* Banner de oferta de Marketing al final de Inicio: el
                 dueño escribe la insignia, el título y el texto, y
