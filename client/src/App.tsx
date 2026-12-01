@@ -11889,29 +11889,30 @@ export function App() {
         }
       >
         <header className="pt-4">
-          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             {/* Selector real de recogida o entrega: antes era solo una
                 etiqueta que parecía botón y al tocarla no pasaba nada;
                 ahora cambia el modo del pedido igual que el selector
-                del carrito. En teléfono el renglón se parte en dos: el
-                selector se estira a mitades iguales junto a los iconos
-                de perfil y carrito, y la pastilla de idioma baja a su
-                propio renglón, alineada a la derecha — en francés
-                («À récupérer» / «Livraison») todo junto no cabía y
-                «Livraison» se cortaba a media palabra. Desde sm vuelve
-                el renglón único de siempre: selector a la izquierda y
-                el resto agrupado a la derecha (ml-auto en el idioma). */}
+                del carrito. Todo vive en UN solo renglón, como pidió el
+                dueño: selector, pastilla de idioma y los iconos de
+                perfil y carrito. Para que en francés («À récupérer» /
+                «Livraison») nada se corte en pantallas de 360 px, la
+                letra del selector y del idioma va un poco más chica y
+                los rellenos más justos; el selector se reparte el
+                espacio sobrante (flex-1) a mitades iguales y lo demás
+                no se encoge. Desde sm el resto se agrupa a la derecha
+                (ml-auto en el idioma). */}
             <div
               role="group"
               aria-label={t("Entrega o recogida")}
-              className="order-1 flex min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--space-surface-alt)] text-[13px] font-semibold sm:flex-none sm:text-sm"
+              className="flex min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--space-surface-alt)] text-[12.5px] font-semibold sm:flex-none sm:text-sm"
             >
               <button
                 type="button"
                 aria-pressed={fulfillment === "recoger"}
                 onClick={() => setFulfillment("recoger")}
                 className={
-                  "min-h-10 min-w-0 flex-1 whitespace-nowrap px-2.5 sm:flex-none sm:px-4 " +
+                  "min-h-9 min-w-0 flex-1 whitespace-nowrap px-1.5 sm:flex-none sm:px-4 " +
                   (fulfillment === "recoger"
                     ? "bg-black text-white"
                     : "text-[var(--dim)]")
@@ -11924,7 +11925,7 @@ export function App() {
                 aria-pressed={fulfillment === "entrega"}
                 onClick={() => setFulfillment("entrega")}
                 className={
-                  "min-h-10 min-w-0 flex-1 whitespace-nowrap px-2.5 sm:flex-none sm:px-4 " +
+                  "min-h-9 min-w-0 flex-1 whitespace-nowrap px-1.5 sm:flex-none sm:px-4 " +
                   (fulfillment === "entrega"
                     ? "bg-black text-white"
                     : "text-[var(--dim)]")
@@ -11933,31 +11934,29 @@ export function App() {
                 {t("Entrega")}
               </button>
             </div>
-            <div className="order-4 flex basis-full justify-end sm:order-2 sm:ml-auto sm:basis-auto sm:justify-start">
-              <div
-                role="group"
-                aria-label={t("Idioma")}
-                className="flex overflow-hidden rounded-full bg-[var(--space-surface-alt)] text-xs font-bold"
-              >
-                {(["fr", "en", "es"] as Lang[]).map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    aria-pressed={lang === option}
-                    onClick={() => changeLang(option)}
-                    className={
-                      "min-h-10 px-2 uppercase sm:px-2.5 " +
-                      (lang === option
-                        ? "bg-black text-white"
-                        : "text-[var(--dim)]")
-                    }
-                  >
-                    {option}
-                  </button>
-                ))}
-              </div>
+            <div
+              role="group"
+              aria-label={t("Idioma")}
+              className="flex shrink-0 overflow-hidden rounded-full bg-[var(--space-surface-alt)] text-xs font-bold sm:ml-auto"
+            >
+              {(["fr", "en", "es"] as Lang[]).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={lang === option}
+                  onClick={() => changeLang(option)}
+                  className={
+                    "min-h-9 px-1 uppercase sm:px-2.5 " +
+                    (lang === option
+                      ? "bg-black text-white"
+                      : "text-[var(--dim)]")
+                  }
+                >
+                  {option}
+                </button>
+              ))}
             </div>
-            <p className="hidden text-sm font-semibold sm:order-3 sm:block">
+            <p className="hidden text-sm font-semibold sm:block">
               El Mariachi <span className="font-normal text-[var(--dim)]">· Montréal</span>
             </p>
             {/* El Perfil vive aquí arriba, justo al lado del carrito
@@ -11970,7 +11969,7 @@ export function App() {
               aria-pressed={view === "perfil"}
               aria-current={view === "perfil" ? "page" : undefined}
               className={
-                "order-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-full sm:order-4 " +
+                "flex h-9 w-9 shrink-0 items-center justify-center rounded-full " +
                 (view === "perfil"
                   ? "bg-black text-white"
                   : "bg-[var(--space-surface-alt)]")
@@ -11989,7 +11988,7 @@ export function App() {
                   ? t("Abrir el carrito, {n} artículos", { n: cartQuantity })
                   : t("Abrir el carrito")
               }
-              className="order-3 relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] sm:order-5"
+              className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
             >
               <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M4 7h16l-1.2 12.2a1.8 1.8 0 0 1-1.8 1.6H7a1.8 1.8 0 0 1-1.8-1.6L4 7z" />
@@ -12082,10 +12081,12 @@ export function App() {
                         ?.scrollIntoView({ behavior: "smooth", block: "start" });
                     }, 350);
                   }}
-                  className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--accent)] bg-[var(--surface)] px-3 py-2 text-[13px] font-bold text-[var(--accent)]"
+                  className="ml-auto flex min-w-0 items-center gap-1 rounded-full border border-[var(--accent)] bg-[var(--surface)] px-3 py-2 text-[13px] font-bold text-[var(--accent)]"
                 >
-                  {t("Gana 3% en cada pedido")} · {t("Crea tu cuenta")}
-                  <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <span className="min-w-0 text-center leading-snug">
+                    {t("Gana 3% en cada pedido")} · {t("Crea tu cuenta")}
+                  </span>
+                  <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M9 6l6 6-6 6" />
                   </svg>
                 </button>
