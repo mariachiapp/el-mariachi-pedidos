@@ -9892,7 +9892,53 @@ export function App() {
   const [accountToken, setAccountToken] = useState<string | null>(() =>
     loadAccountToken(),
   );
+  // Claves de los pedidos enviados DURANTE esta sesión con la cuenta
+  // abierta: son pedidos DE LA CUENTA aunque su consulta aún no los
+  // haya devuelto cuando el cliente cierra sesión — al salir, salen
+  // del dispositivo igual que los que la consulta sí alcanzó a traer.
+  const sessionAccountKeysRef = useRef<Set<string>>(new Set());
   const changeAccountToken = (next: string | null) => {
+    if (next != null) {
+      // Sesión nueva: las claves «de la sesión» empiezan de cero.
+      sessionAccountKeysRef.current = new Set();
+    } else if (accountToken != null) {
+      // Cerrar sesión (o un token que el servidor ya no reconoce):
+      // la cuenta se va DE ESTE DISPOSITIVO. Sus claves salen del
+      // historial guardado, el seguimiento se suelta si el pedido
+      // seguido era suyo y su caché se borra entero: lo que queda
+      // es un invitado con solo los pedidos que este teléfono hizo
+      // sin cuenta, como debe ser.
+      const lastAccount = queryClient.getQueryData<{
+        orders: MyOrderData[];
+        keys: string[];
+      }>(["account-orders", accountToken]);
+      const accountKeySet = new Set<string>([
+        ...(lastAccount?.keys ?? []),
+        ...sessionAccountKeysRef.current,
+      ]);
+      if (accountKeySet.size > 0) {
+        setOrderKeys((current) => {
+          if (!current.some((key) => accountKeySet.has(key))) return current;
+          const kept = current.filter((key) => !accountKeySet.has(key));
+          persistOrderKeys(kept);
+          return kept;
+        });
+        if (trackingKey != null && accountKeySet.has(trackingKey)) {
+          setTrackingKey(null);
+          try {
+            window.localStorage.removeItem("mariachi.tracking");
+            window.sessionStorage.removeItem(SESSION_ORDER_KEY);
+          } catch {
+            // Sin almacenamiento: el estado en memoria ya se soltó.
+          }
+        }
+      }
+      sessionAccountKeysRef.current = new Set();
+      queryClient.removeQueries({ queryKey: ["account-orders"] });
+      queryClient.removeQueries({ queryKey: ["my-credit"] });
+      queryClient.removeQueries({ queryKey: ["my-account"] });
+      queryClient.removeQueries({ queryKey: ["wallet"] });
+    }
     saveAccountToken(next);
     setAccountToken(next);
   };
@@ -10705,38 +10751,70 @@ export function App() {
     enabled: orderKeys.length > 0,
     refetchInterval: 15000,
   });
-  // Pedidos ligados a la CUENTA (customerId): al entrar, sus claves
-  // se suman a las del dispositivo para que el historial la siga a
-  // cualquier teléfono — incluido un pedido de invitado convertido.
+  // Pedidos ligados a la CUENTA (customerId): se piden con el token
+  // y viven SOLO en memoria mientras hay sesión — la misma forma
+  // que getMyOrders, para que el historial siga a la cuenta entre
+  // dispositivos (incluido un pedido de invitado convertido). Sus
+  // claves JAMÁS se guardan en el historial del dispositivo: la
+  // cuenta sigue a la persona, no al teléfono.
   const accountOrders = useQuery({
     queryKey: ["account-orders", accountToken],
     queryFn: () => api.getAccountOrders({ token: accountToken ?? "" }),
     enabled: accountToken != null,
   });
+  // LIMPIEZA: cada vez que la cuenta devuelve sus claves, cualquiera
+  // de ellas que esté en el historial del dispositivo SALE de ahí
+  // (memoria y localStorage). Así se curan solos los teléfonos que
+  // la versión anterior dejó mezclados — al entrar una vez, la lista
+  // guardada vuelve a ser solo de invitado — y un pedido convertido
+  // al registrarse pasa a vivir solo del lado de la cuenta.
   useEffect(() => {
     const keys = accountOrders.data?.keys ?? [];
     if (keys.length === 0) return;
+    const accountKeySet = new Set(keys);
     setOrderKeys((current) => {
-      const missing = keys.filter((key) => !current.includes(key));
-      if (missing.length === 0) return current;
-      const next = [...current, ...missing].slice(0, MAX_DEVICE_ORDERS);
+      if (!current.some((key) => accountKeySet.has(key))) return current;
+      const next = current.filter((key) => !accountKeySet.has(key));
       persistOrderKeys(next);
       return next;
     });
   }, [accountOrders.data]);
-  const myOrdersList = useMemo(
+  const deviceOrdersList = useMemo(
     () => myOrders.data?.orders ?? [],
     [myOrders.data],
   );
+  const accountOrdersList = useMemo(
+    () => (accountToken != null ? (accountOrders.data?.orders ?? []) : []),
+    [accountOrders.data, accountToken],
+  );
+  // La lista visible de «Pedidos»: la UNIÓN en memoria de los dos
+  // historiales (primero los del dispositivo, luego los de la cuenta
+  // que no estén ya, sin duplicar por id). Sin sesión, la cuenta no
+  // aporta nada y quedan solo los del dispositivo.
+  const myOrdersList = useMemo(() => {
+    const seen = new Set<number>();
+    const union: MyOrderData[] = [];
+    for (const order of [...deviceOrdersList, ...accountOrdersList]) {
+      if (seen.has(order.id)) continue;
+      seen.add(order.id);
+      union.push(order);
+    }
+    return union;
+  }, [deviceOrdersList, accountOrdersList]);
   const keyByOrderId = useMemo(() => {
     const map = new Map<number, string>();
-    const keys = myOrders.data?.keys ?? [];
-    myOrdersList.forEach((order, index) => {
-      const key = keys[index];
+    const deviceKeys = myOrders.data?.keys ?? [];
+    deviceOrdersList.forEach((order, index) => {
+      const key = deviceKeys[index];
+      if (key) map.set(order.id, key);
+    });
+    const accountKeys = accountOrders.data?.keys ?? [];
+    accountOrdersList.forEach((order, index) => {
+      const key = accountKeys[index];
       if (key) map.set(order.id, key);
     });
     return map;
-  }, [myOrders.data, myOrdersList]);
+  }, [myOrders.data, deviceOrdersList, accountOrders.data, accountOrdersList]);
   // El pedido en seguimiento se muestra aparte (grande, en vivo)
   // mientras sigue activo; cuando termina pasa a la lista compacta.
   const trackedFinished = trackedOrder
@@ -10775,6 +10853,12 @@ export function App() {
     deliveryAccessCode?: string;
     deliveryNotes?: string;
   }) => {
+    // Con la sesión abierta, este pedido es DE LA CUENTA: su clave
+    // se anota aparte para que al cerrar sesión salga del
+    // dispositivo aunque la consulta de la cuenta aún no lo traiga.
+    if (accountToken != null) {
+      sessionAccountKeysRef.current.add(variables.key);
+    }
     setOrderKeys((current) => {
       const next = [
         variables.key,
@@ -10817,11 +10901,15 @@ export function App() {
             items: snapshotItems,
           },
         };
-        // Solo se conservan las fotos de los pedidos del historial.
+        // Solo se conservan las fotos de los pedidos visibles: los
+        // del historial del dispositivo Y los de la cuenta (su foto
+        // vive en el dispositivo aunque su clave no: «Volver a
+        // pedir» la usa igual cuando la cuenta está abierta).
         const kept: Record<string, ReorderSnapshot> = {};
         for (const key of [
           variables.key,
           ...orderKeys.filter((saved) => saved !== variables.key),
+          ...(accountOrders.data?.keys ?? []),
         ].slice(0, MAX_DEVICE_ORDERS)) {
           const saved = next[key];
           if (saved) kept[key] = saved;
@@ -10829,6 +10917,12 @@ export function App() {
         persistReorders(kept);
         return kept;
       });
+    }
+    // Con sesión, la cuenta vuelve a pedir SUS pedidos: el recién
+    // enviado entra por esa vía y, al llegar la respuesta, la
+    // limpieza de arriba retira su clave del historial guardado.
+    if (accountToken != null) {
+      void queryClient.invalidateQueries({ queryKey: ["account-orders"] });
     }
   };
 
@@ -13492,7 +13586,7 @@ export function App() {
                   })}
                 </div>
               </section>
-            ) : !trackingKey && orderKeys.length === 0 ? (
+            ) : !trackingKey && myOrdersList.length === 0 ? (
               <p className="mt-3 text-[var(--dim)]">
                 {t("Todavía no haces un pedido desde este dispositivo. Cuando envíes uno, aquí verás si ya está en preparación o listo para recoger.")}
               </p>
