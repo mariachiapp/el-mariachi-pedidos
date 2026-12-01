@@ -1596,6 +1596,43 @@ Object.assign(STRINGS, {
     en: "With this order you'll earn {amount} CAD of Crédito Mariachi",
   },
   "Mi Crédito Mariachi": { fr: "Mon Crédit Mariachi", en: "My Crédito Mariachi" },
+  "Crédito": { fr: "Crédit", en: "Credit" },
+  "Gana 3% en cada pedido": {
+    fr: "Gagne 3 % à chaque commande",
+    en: "Earn 3% on every order",
+  },
+  "Crea tu cuenta": { fr: "Crée ton compte", en: "Create your account" },
+  "¿Cómo funciona el 3%?": {
+    fr: "Comment fonctionne le 3 % ?",
+    en: "How does the 3% work?",
+  },
+  "Pide como siempre y completa tu pedido, al recoger o a domicilio.": {
+    fr: "Commande comme d'habitude et termine ta commande, à emporter ou en livraison.",
+    en: "Order as usual and complete your order, for pickup or delivery.",
+  },
+  "Ganas el 3% de tus productos, directo a tu saldo, automáticamente.": {
+    fr: "Tu gagnes 3 % de tes produits, directement dans ton solde, automatiquement.",
+    en: "You earn 3% of your products, straight into your balance, automatically.",
+  },
+  "Úsalo como dinero en tu próximo pedido, todo o una parte.": {
+    fr: "Utilise-le comme de l'argent à ta prochaine commande, en tout ou en partie.",
+    en: "Spend it like money on your next order, all of it or just part.",
+  },
+  "Un pedido de $50 te deja $1.50 de crédito. Mientras más pides, más crece.": {
+    fr: "Une commande de 50 $ te donne 1,50 $ de crédit. Plus tu commandes, plus il grandit.",
+    en: "A $50 order earns you $1.50 of credit. The more you order, the more it grows.",
+  },
+  "Disponible para usar en tu próximo pedido": {
+    fr: "Disponible à utiliser à ta prochaine commande",
+    en: "Available to use on your next order",
+  },
+  "No vence": { fr: "N'expire jamais", en: "Never expires" },
+  "Tu historial": { fr: "Ton historique", en: "Your history" },
+  "Ver mi Crédito Mariachi": {
+    fr: "Voir mon Crédit Mariachi",
+    en: "View my Crédito Mariachi",
+  },
+  "Ver detalle": { fr: "Voir le détail", en: "View details" },
   "Ganas 3% de crédito en cada pedido que completes y lo usas como dinero en tus próximos pedidos. No vence.": {
     fr: "Tu gagnes 3 % de crédit à chaque commande terminée et tu l'utilises comme de l'argent sur tes prochaines commandes. Il n'expire pas.",
     en: "You earn 3% credit on every order you complete and spend it like money on your next orders. It never expires.",
