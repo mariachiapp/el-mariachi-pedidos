@@ -3246,7 +3246,17 @@ const menuItemSchema = z.object({
   category: z.string(),
   name: z.string(),
   kind: z.string(),
-  variants: z.array(z.object({ label: z.string(), cents: z.number() })),
+  // Cada presentación con su precio y SU foto propia (migración
+  // 0040): `photoUrl` es la dirección de la foto que el dueño subió
+  // para esa presentación, o null si la presentación usa la foto
+  // del platillo (`photoUrl` de abajo) o la de referencia.
+  variants: z.array(
+    z.object({
+      label: z.string(),
+      cents: z.number(),
+      photoUrl: z.string().nullable(),
+    }),
+  ),
   // Grupos de elección del platillo («Relleno», «Elige tu carne», …)
   // con sus opciones, tal como están en el catálogo: el portal los
   // usa para los interruptores por opción y el cliente para armar el
@@ -3388,6 +3398,10 @@ async function rowToPublicItem(
   unavailableOptions?: Map<string, UnavailableOptionWithBranch[]>,
 ): Promise<z.infer<typeof menuItemSchema>> {
   const variants = parseRecord<Record<string, number>>(row.variantsJson, {});
+  const variantPhotos = parseRecord<Record<string, string>>(
+    row.variantPhotosJson ?? "{}",
+    {},
+  );
   const choicesRecord = parseRecord<Record<string, string[]>>(
     row.choicesJson,
     {},
@@ -3395,16 +3409,22 @@ async function rowToPublicItem(
   const map = unavailable ?? (await loadUnavailableBranches(ctx));
   const optionsMap =
     unavailableOptions ?? (await loadUnavailableOptions(ctx));
+  const variantList: z.infer<typeof menuItemSchema>["variants"] = [];
+  for (const [label, cents] of Object.entries(variants)) {
+    const blobKey = variantPhotos[label];
+    variantList.push({
+      label,
+      cents: Number(cents),
+      photoUrl: blobKey ? await ctx.blobs.getUrl(blobKey) : null,
+    });
+  }
   return {
     id: row.id,
     key: row.itemKey,
     category: row.category,
     name: row.name,
     kind: row.kind,
-    variants: Object.entries(variants).map(([label, cents]) => ({
-      label,
-      cents: Number(cents),
-    })),
+    variants: variantList,
     choices: Object.entries(choicesRecord).map(([group, options]) => ({
       group,
       options: Array.isArray(options) ? options.map(String) : [],
@@ -10025,6 +10045,123 @@ export const Actions = {
       await db
         .update(schema.menuItems)
         .set({ photoBlobKey: null })
+        .where(eq(schema.menuItems.id, args.id));
+      ctx.invalidateQueries();
+      const updated = await findMenuItem(ctx, args.id);
+      if (!updated) throw new Error("No se pudo quitar la foto.");
+      return { item: await rowToPublicItem(ctx, updated) };
+    },
+  }),
+
+  setMenuItemVariantPhoto: defineAction({
+    description:
+      "Sube la foto propia de UNA presentación de un platillo desde el portal del restaurante (migración 0040): recibe la imagen en base64 (JPEG, PNG o WebP, hasta unos 4 MB), la guarda como archivo del restaurante y la deja como la foto de esa presentación — las presentaciones de «Tacos» se ven como tarjetas separadas en el menú y cada una muestra la suya; las demás presentaciones y la foto del platillo no cambian.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      variant: z.string().trim().min(1).max(60),
+      image: z.object({
+        dataBase64: z.string().min(1),
+        mimeType: z.string(),
+      }),
+    }),
+    response: z.object({ item: menuItemSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const extensions: Record<string, string> = {
+        "image/jpeg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp",
+      };
+      const extension = extensions[args.image.mimeType];
+      if (!extension) {
+        throw new Error("Esa imagen no sirve: usa una foto JPG, PNG o WebP.");
+      }
+      const base64 = args.image.dataBase64.replace(
+        /^data:[^;]+;base64,/,
+        "",
+      );
+      let bytes: Uint8Array;
+      try {
+        const binary = atob(base64);
+        bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+      } catch {
+        throw new Error("No se pudo leer esa imagen. Elige otra foto.");
+      }
+      if (bytes.length === 0 || bytes.length > 4_500_000) {
+        throw new Error("La foto es demasiado grande: usa una de menos de 4 MB.");
+      }
+      const row = await findMenuItem(ctx, args.id);
+      if (!row) throw new Error("Ese platillo ya no está en el menú.");
+      // La presentación debe existir en el platillo: el portal no
+      // puede inventar presentaciones ni colgar fotos de etiquetas
+      // que el menú no vende.
+      const variants = parseRecord<Record<string, number>>(
+        row.variantsJson,
+        {},
+      );
+      if (!Object.hasOwn(variants, args.variant)) {
+        throw new Error("Esa presentación no es parte de este platillo.");
+      }
+      const variantSlug =
+        args.variant
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "") || "presentacion";
+      const blobKey =
+        "menu-photos/" +
+        row.itemKey +
+        "-" +
+        variantSlug +
+        "-" +
+        Date.now().toString(36) +
+        "." +
+        extension;
+      await ctx.blobs.put(blobKey, bytes, {
+        contentType: args.image.mimeType,
+      });
+      const photos = parseRecord<Record<string, string>>(
+        row.variantPhotosJson ?? "{}",
+        {},
+      );
+      photos[args.variant] = blobKey;
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.menuItems)
+        .set({ variantPhotosJson: JSON.stringify(photos) })
+        .where(eq(schema.menuItems.id, args.id));
+      ctx.invalidateQueries();
+      const updated = await findMenuItem(ctx, args.id);
+      if (!updated) throw new Error("No se pudo guardar la foto.");
+      return { item: await rowToPublicItem(ctx, updated) };
+    },
+  }),
+
+  removeMenuItemVariantPhoto: defineAction({
+    description:
+      "Quita la foto propia de UNA presentación de un platillo en el portal del restaurante: esa presentación vuelve a mostrar la foto del platillo (o la de referencia); las demás presentaciones no cambian.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      variant: z.string().trim().min(1).max(60),
+    }),
+    response: z.object({ item: menuItemSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const row = await findMenuItem(ctx, args.id);
+      if (!row) throw new Error("Ese platillo ya no está en el menú.");
+      const photos = parseRecord<Record<string, string>>(
+        row.variantPhotosJson ?? "{}",
+        {},
+      );
+      delete photos[args.variant];
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.menuItems)
+        .set({ variantPhotosJson: JSON.stringify(photos) })
         .where(eq(schema.menuItems.id, args.id));
       ctx.invalidateQueries();
       const updated = await findMenuItem(ctx, args.id);
