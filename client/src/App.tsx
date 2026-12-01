@@ -5845,6 +5845,73 @@ export interface CartProblem {
   alternatives: string[];
 }
 
+// ---------- Salto al primer campo que falta al pagar ----------
+//
+// Cuando el cliente toca «Pagar» y falta algo arriba (su nombre,
+// la dirección, la hora…), el aviso junto al botón no basta: la
+// página lo lleva sola hasta ese campo, lo enfoca si se puede
+// escribir en él y lo marca con un anillo rojo hasta que lo
+// corrige. Las anclas son los id de los campos/secciones del
+// propio panel del carrito; cuando faltan varias cosas, manda la
+// que va PRIMERO en el orden de la página (la dirección va arriba
+// del nombre), no la primera que el código revisó.
+export const CHECKOUT_ANCHORS = {
+  fulfillment: "checkout-fulfillment",
+  address: "delivery-address",
+  postal: "delivery-postal",
+  name: "pickup-name",
+  phone: "pickup-phone",
+  time: "checkout-time",
+  payment: "checkout-payment",
+  problems: "checkout-cart-problems",
+} as const;
+
+// De varias anclas con error, la primera en el documento.
+export function firstCheckoutAnchorInPageOrder(
+  ids: string[],
+): string | null {
+  let best: string | null = null;
+  let bestEl: HTMLElement | null = null;
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    if (
+      !bestEl ||
+      (bestEl.compareDocumentPosition(el) &
+        Node.DOCUMENT_POSITION_PRECEDING) !==
+        0
+    ) {
+      best = id;
+      bestEl = el;
+    }
+  }
+  return best;
+}
+
+// Lleva la vista al ancla (suave, centrada), la marca con el
+// anillo rojo hasta que el cliente la corrige (escribir o cambiar
+// algo dentro la desmarca) y enfoca su campo si tiene uno.
+export function jumpToCheckoutAnchor(id: string): void {
+  window.setTimeout(() => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    document
+      .querySelectorAll(".checkout-jump-highlight")
+      .forEach((node) => node.classList.remove("checkout-jump-highlight"));
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.add("checkout-jump-highlight");
+    const clear = () => el.classList.remove("checkout-jump-highlight");
+    el.addEventListener("input", clear, { once: true });
+    el.addEventListener("change", clear, { once: true });
+    const focusable = el.matches("input, select, textarea")
+      ? (el as HTMLElement)
+      : el.querySelector<HTMLElement>("input, select, textarea");
+    if (focusable) {
+      window.setTimeout(() => focusable.focus({ preventScroll: true }), 450);
+    }
+  }, 60);
+}
+
 function CartPanel({
   cart,
   setCart,
@@ -6363,7 +6430,7 @@ function CartPanel({
             </div>
           ) : (
             <>
-              <fieldset className="mt-5">
+              <fieldset className="mt-5" id={CHECKOUT_ANCHORS.fulfillment}>
                 <legend className="text-base font-bold">{t("Entrega o recogida")}</legend>
                 <div className="mt-2 divide-y divide-[var(--border)]">
                   <label className="flex min-h-12 cursor-pointer items-center gap-3 py-3">
@@ -7167,7 +7234,7 @@ function CartPanel({
                 ) : null}
               </div>
 
-              <fieldset className="mt-7">
+              <fieldset className="mt-7" id={CHECKOUT_ANCHORS.time}>
                 <legend className="text-base font-bold">
                   {isDelivery ? t("Hora de entrega") : t("Hora de recogida")}
                 </legend>
@@ -7442,7 +7509,7 @@ function CartPanel({
                   )
                 ) : null}
                 {payMethod === "tarjeta" && stripe?.connected && selectedCardId === null && embeddedPublishableKey ? (
-                  <div className="mt-4">
+                  <div className="mt-4" id={CHECKOUT_ANCHORS.payment}>
                     {accountToken ? (
                       <label className="flex min-h-11 cursor-pointer items-center gap-3">
                         <input
@@ -7468,6 +7535,9 @@ function CartPanel({
                         onPhase={onEmbeddedPhase}
                         onUnavailable={onEmbeddedUnavailable}
                         onFallback={onEmbeddedFallback}
+                        onValidationError={() =>
+                          jumpToCheckoutAnchor(CHECKOUT_ANCHORS.payment)
+                        }
                       />
                     </div>
                   </div>
@@ -7476,6 +7546,7 @@ function CartPanel({
 
               {cartProblems.length > 0 ? (
                 <div
+                  id={CHECKOUT_ANCHORS.problems}
                   className="mt-4 rounded-xl border-2 border-[#a31621] bg-white p-4"
                   role="alert"
                 >
@@ -11589,6 +11660,7 @@ export function App() {
               "Algo de tu carrito se acaba de agotar en esta sucursal. Elige otra opción para continuar.",
             ),
           );
+          jumpToCheckoutAnchor(CHECKOUT_ANCHORS.problems);
           return;
         }
       } catch {
@@ -11602,80 +11674,109 @@ export function App() {
     // recibe pedidos; hoy cerrada tampoco; y fuera de horario solo
     // salen pedidos programados (recogida o entrega) a una hora dentro
     // del horario. El servidor valida lo mismo.
+    // Validaciones del formulario: se revisan TODAS antes de
+    // volver, para poder llevar al cliente al PRIMER campo que
+    // falta EN EL ORDEN DE LA PÁGINA (la dirección va arriba del
+    // nombre, aunque aquí se revise después). El aviso que se
+    // muestra sigue siendo el de la primera validación que falla
+    // en el orden de siempre: sucursal, nombre/teléfono, dirección.
+    let firstBlockMessage: string | null = null;
+    const failedAnchors: string[] = [];
+    const noteBlock = (message: string, anchor: string) => {
+      if (firstBlockMessage === null) firstBlockMessage = message;
+      failedAnchors.push(anchor);
+    };
     if (branchStatus) {
       const hoursText = t(" (hoy abre {open}–{close})", {
         open: branchStatus.today.open,
         close: branchStatus.today.close,
       });
       if (branchStatus.state === "pausada") {
-        setCartMessage(
+        noteBlock(
           t("Esta sucursal está cerrada por el momento. Elige otra sucursal o vuelve más tarde."),
+          CHECKOUT_ANCHORS.fulfillment,
         );
-        return;
       }
       if (branchStatus.state === "desactivada") {
-        setCartMessage(
+        noteBlock(
           t("Esta sucursal está desactivada y no está recibiendo pedidos. Elige otra sucursal."),
+          CHECKOUT_ANCHORS.fulfillment,
         );
-        return;
       }
       if (branchStatus.today.closed) {
-        setCartMessage(
+        noteBlock(
           t("Hoy esta sucursal está cerrada. Elige otra sucursal o vuelve otro día."),
+          CHECKOUT_ANCHORS.fulfillment,
         );
-        return;
       }
       if (branchStatus.state === "fuera-de-horario") {
         if (isDelivery) {
           if (pickupTime === PICKUP_ASAP) {
-            setCartMessage(
+            noteBlock(
               t("Esta sucursal está fuera de su horario ahora{hours} y no puede preparar tu entrega. Elige otra sucursal o vuelve dentro del horario.", {
                 hours: hoursText,
               }),
+              CHECKOUT_ANCHORS.time,
             );
-            return;
           }
         } else if (pickupTime === PICKUP_ASAP) {
-          setCartMessage(
+          noteBlock(
             t("Esta sucursal está fuera de su horario ahora{hours}. Elige una hora de recogida dentro del horario.", {
               hours: hoursText,
             }),
+            CHECKOUT_ANCHORS.time,
           );
-          return;
         }
       }
     }
     const cleanName = name.trim();
     const digits = phone.replace(/[^0-9]/g, "");
     const phoneOk = isValidPhoneValue(phone);
+    const newFieldErrors: {
+      name?: string;
+      phone?: string;
+      address?: string;
+    } = {};
     if (!cleanName || !phoneOk) {
       // Error junto a cada campo que falta, además del aviso general.
-      setCartFieldErrors({
-        name: !cleanName ? t("Escribe tu nombre.") : undefined,
-        phone: !phoneOk
-          ? t("Escribe un teléfono válido con su código de país.")
-          : undefined,
-      });
-      setCartMessage(
+      newFieldErrors.name = !cleanName
+        ? t("Escribe tu nombre.")
+        : undefined;
+      newFieldErrors.phone = !phoneOk
+        ? t("Escribe un teléfono válido con su código de país.")
+        : undefined;
+      noteBlock(
         t("Escribe un nombre y un teléfono válido con su código de país."),
+        !cleanName ? CHECKOUT_ANCHORS.name : CHECKOUT_ANCHORS.phone,
       );
-      return;
     }
     if (isDelivery && !activeQuote) {
       if (!deliveryAddress.trim() || !deliveryPostal.trim()) {
-        setCartFieldErrors((current) => ({
-          ...current,
-          address: t(
-            "Escribe tu dirección de entrega y tu código postal: el costo de envío se calcula solo.",
-          ),
-        }));
+        newFieldErrors.address = t(
+          "Escribe tu dirección de entrega y tu código postal: el costo de envío se calcula solo.",
+        );
       }
-      setCartMessage(
+      noteBlock(
         currentQuoteError ??
           (quoteBusy
             ? t("Espera un momento: el costo de envío se está calculando.")
             : t("Escribe tu dirección de entrega y tu código postal: el costo de envío se calcula solo.")),
+        !deliveryAddress.trim()
+          ? CHECKOUT_ANCHORS.address
+          : CHECKOUT_ANCHORS.postal,
       );
+    }
+    if (firstBlockMessage !== null) {
+      if (
+        newFieldErrors.name !== undefined ||
+        newFieldErrors.phone !== undefined ||
+        newFieldErrors.address !== undefined
+      ) {
+        setCartFieldErrors(newFieldErrors);
+      }
+      setCartMessage(firstBlockMessage);
+      const target = firstCheckoutAnchorInPageOrder(failedAnchors);
+      if (target) jumpToCheckoutAnchor(target);
       return;
     }
     const details = {
