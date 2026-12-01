@@ -12427,11 +12427,12 @@ export function App() {
               </div>
             </div>
 
-            {/* Los favoritos: vitrina compacta de 3 por fila con
-                tarjetas chicas (foto, nombre y precio, como las del
-                menú pero más pequeñas). Las elige el dueño en
-                Marketing; la calificación que se muestra es el
-                promedio real de las opiniones de los clientes. */}
+            {/* Los favoritos: vitrina compacta en UNA fila que se
+                desliza hacia los lados, con tarjetas chicas (foto,
+                nombre y precio, como las del menú pero más
+                pequeñas). Las elige el dueño en Marketing; la
+                calificación que se muestra es el promedio real de
+                las opiniones de los clientes. */}
             {!searching && popularPicks.length > 0 ? (
               <section aria-label={t("Los favoritos")} className="mt-6">
                 <div className="flex items-end justify-between gap-3">
@@ -12462,7 +12463,7 @@ export function App() {
                     </p>
                   ) : null}
                 </div>
-                <div className="-mx-1 mt-3 grid grid-cols-3 gap-x-2.5 gap-y-5">
+                <div className="-mx-4 mt-3 flex gap-2.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                   {popularPicks.map(({ item, index }) => {
                     const entry = menu[index];
                     if (!entry) return null;
@@ -12471,9 +12472,9 @@ export function App() {
                     const promo = bogoPromoFor(item.key);
                     const percentPromo = percentPromoFor(item.key);
                     return (
+                      <div key={item.key} className="w-[115px] shrink-0">
                       <MenuCard
                         compact
-                        key={item.key}
                         name={item.name}
                         price={
                           prices.length > 1
@@ -12516,6 +12517,7 @@ export function App() {
                         })}
                         onOpen={() => openDish(index)}
                       />
+                      </div>
                     );
                   })}
                 </div>
