@@ -1550,6 +1550,176 @@ Object.assign(STRINGS, {
     fr: "Remboursement pour article non disponible",
     en: "Refund for unavailable item",
   },
+  // Crédito Mariachi (programa de recompensas)
+  "Crédito Mariachi": { fr: "Crédit Mariachi", en: "Crédito Mariachi" },
+  " − crédito": { fr: " − crédit", en: " − credit" },
+  "Base de impuestos (subtotal{d}{c}{e})": {
+    fr: "Base d'imposition (sous-total{d}{c}{e})",
+    en: "Tax base (subtotal{d}{c}{e})",
+  },
+  "Impuestos calculados sobre {money} (subtotal{d}{c}{e}). La propina no lleva impuestos.": {
+    fr: "Taxes calculées sur {money} (sous-total{d}{c}{e}). Le pourboire n'est pas taxé.",
+    en: "Taxes calculated on {money} (subtotal{d}{c}{e}). The tip is not taxed.",
+  },
+  "Crédito Mariachi ganado con este pedido": {
+    fr: "Crédit Mariachi gagné avec cette commande",
+    en: "Crédito Mariachi earned with this order",
+  },
+  "Tienes {amount} CAD de Crédito Mariachi disponibles": {
+    fr: "Tu as {amount} CAD de Crédit Mariachi disponibles",
+    en: "You have {amount} CAD of Crédito Mariachi available",
+  },
+  "Usar mi crédito": { fr: "Utiliser mon crédit", en: "Use my credit" },
+  "No usar mi crédito": {
+    fr: "Ne pas utiliser mon crédit",
+    en: "Don't use my credit",
+  },
+  "Usar todo mi crédito disponible": {
+    fr: "Utiliser tout mon crédit disponible",
+    en: "Use all my available credit",
+  },
+  "Escribir un monto": { fr: "Écrire un montant", en: "Enter an amount" },
+  "Monto de crédito a usar": {
+    fr: "Montant de crédit à utiliser",
+    en: "Credit amount to use",
+  },
+  "Se aplican {amount} de tu crédito en este pedido.": {
+    fr: "{amount} de ton crédit s'appliquent à cette commande.",
+    en: "{amount} of your credit applies to this order.",
+  },
+  "Tu crédito cubre todo el pedido: no necesitas pagar nada más.": {
+    fr: "Ton crédit couvre toute la commande : tu n'as rien d'autre à payer.",
+    en: "Your credit covers the whole order: there's nothing else to pay.",
+  },
+  "Con este pedido ganarás {amount} CAD de Crédito Mariachi": {
+    fr: "Avec cette commande, tu gagneras {amount} CAD de Crédit Mariachi",
+    en: "With this order you'll earn {amount} CAD of Crédito Mariachi",
+  },
+  "Mi Crédito Mariachi": { fr: "Mon Crédit Mariachi", en: "My Crédito Mariachi" },
+  "Ganas 3% de crédito en cada pedido que completes y lo usas como dinero en tus próximos pedidos. No vence.": {
+    fr: "Tu gagnes 3 % de crédit à chaque commande terminée et tu l'utilises comme de l'argent sur tes prochaines commandes. Il n'expire pas.",
+    en: "You earn 3% credit on every order you complete and spend it like money on your next orders. It never expires.",
+  },
+  "Tu saldo": { fr: "Ton solde", en: "Your balance" },
+  "Disponible para usar": {
+    fr: "Disponible à utiliser",
+    en: "Available to use",
+  },
+  "Tienes un ajuste pendiente: un reembolso retiró crédito que ya habías usado. Tus próximas recompensas lo cubren primero; nunca se te cobra nada.": {
+    fr: "Tu as un ajustement en attente : un remboursement a retiré du crédit que tu avais déjà utilisé. Tes prochaines récompenses le couvrent d'abord ; on ne te facture jamais rien.",
+    en: "You have a pending adjustment: a refund took back credit you had already spent. Your next rewards cover it first; you're never charged anything.",
+  },
+  "Parte de tu saldo está apartado en un pedido en curso y se libera si el pedido se cancela.": {
+    fr: "Une partie de ton solde est réservée pour une commande en cours et se libère si la commande est annulée.",
+    en: "Part of your balance is held for an order in progress and is released if the order is cancelled.",
+  },
+  "Todavía no tienes movimientos. Tu primer crédito llega cuando completes un pedido.": {
+    fr: "Tu n'as pas encore de mouvements. Ton premier crédit arrive quand tu termines une commande.",
+    en: "You have no movements yet. Your first credit arrives when you complete an order.",
+  },
+  "Crédito ganado": { fr: "Crédit gagné", en: "Credit earned" },
+  "Crédito usado": { fr: "Crédit utilisé", en: "Credit used" },
+  "Crédito devuelto": { fr: "Crédit retourné", en: "Credit returned" },
+  "Crédito retirado por reembolso": {
+    fr: "Crédit retiré pour remboursement",
+    en: "Credit taken back for a refund",
+  },
+  "Ajuste del restaurante": {
+    fr: "Ajustement du restaurant",
+    en: "Restaurant adjustment",
+  },
+  "Ajuste manual": { fr: "Ajustement manuel", en: "Manual adjustment" },
+  " · Pedido #{id}": { fr: " · Commande #{id}", en: " · Order #{id}" },
+  "No se pudo cargar tu crédito. Inténtalo de nuevo.": {
+    fr: "Impossible de charger ton crédit. Réessaie.",
+    en: "Your credit couldn't be loaded. Try again.",
+  },
+  "Pagado con Crédito Mariachi": {
+    fr: "Payé avec le Crédit Mariachi",
+    en: "Paid with Crédito Mariachi",
+  },
+  " · Pagado con Crédito Mariachi {amount}": {
+    fr: " · Payé avec le Crédit Mariachi {amount}",
+    en: " · Paid with Crédito Mariachi {amount}",
+  },
+  " · Crédito ganado {amount}": {
+    fr: " · Crédit gagné {amount}",
+    en: " · Credit earned {amount}",
+  },
+  "Crédito Mariachi usado": {
+    fr: "Crédit Mariachi utilisé",
+    en: "Crédito Mariachi used",
+  },
+  "Crédito Mariachi ganado": {
+    fr: "Crédit Mariachi gagné",
+    en: "Crédito Mariachi earned",
+  },
+  "Crédito Mariachi: {amount}": {
+    fr: "Crédit Mariachi : {amount}",
+    en: "Crédito Mariachi: {amount}",
+  },
+  "(ajuste pendiente)": {
+    fr: "(ajustement en attente)",
+    en: "(pending adjustment)",
+  },
+  "Ver crédito": { fr: "Voir le crédit", en: "View credit" },
+  "Cerrar crédito": { fr: "Fermer le crédit", en: "Close credit" },
+  "Saldo {amount}": { fr: "Solde {amount}", en: "Balance {amount}" },
+  "Disponible {amount}": {
+    fr: "Disponible {amount}",
+    en: "Available {amount}",
+  },
+  "Saldo negativo: ajuste pendiente de un reembolso; sus próximas recompensas lo cubren.": {
+    fr: "Solde négatif : ajustement en attente d'un remboursement ; ses prochaines récompenses le couvrent.",
+    en: "Negative balance: pending adjustment from a refund; their next rewards cover it.",
+  },
+  "Sin movimientos de crédito todavía.": {
+    fr: "Aucun mouvement de crédit pour le moment.",
+    en: "No credit movements yet.",
+  },
+  " · por {actor}": { fr: " · par {actor}", en: " · by {actor}" },
+  "Movimiento": { fr: "Mouvement", en: "Movement" },
+  "Sumar crédito": { fr: "Ajouter du crédit", en: "Add credit" },
+  "Restar crédito": { fr: "Retirer du crédit", en: "Subtract credit" },
+  "Monto ($)": { fr: "Montant ($)", en: "Amount ($)" },
+  "Motivo (obligatorio)": {
+    fr: "Motif (obligatoire)",
+    en: "Reason (required)",
+  },
+  "Ej. Compensación por un error en su pedido": {
+    fr: "Ex. Compensation pour une erreur dans sa commande",
+    en: "E.g. Compensation for a mistake in their order",
+  },
+  "Aplicar ajuste": { fr: "Appliquer l'ajustement", en: "Apply adjustment" },
+  "Aplicando…": { fr: "Application…", en: "Applying…" },
+  "Ajuste de crédito aplicado.": {
+    fr: "Ajustement de crédit appliqué.",
+    en: "Credit adjustment applied.",
+  },
+  "No se pudo cargar el crédito de este cliente.": {
+    fr: "Impossible de charger le crédit de ce client.",
+    en: "This customer's credit couldn't be loaded.",
+  },
+  "No se pudo aplicar el ajuste. Inténtalo de nuevo.": {
+    fr: "Impossible d'appliquer l'ajustement. Réessaie.",
+    en: "The adjustment couldn't be applied. Try again.",
+  },
+  "El ajuste debe ser mayor o menor que cero.": {
+    fr: "L'ajustement doit être différent de zéro.",
+    en: "The adjustment must be more or less than zero.",
+  },
+  "Escribe el motivo del ajuste: es obligatorio.": {
+    fr: "Écris le motif de l'ajustement : il est obligatoire.",
+    en: "Write the reason for the adjustment: it's required.",
+  },
+  "No encontramos esa cuenta de cliente.": {
+    fr: "Nous n'avons pas trouvé ce compte client.",
+    en: "We couldn't find that customer account.",
+  },
+  "No se pudo registrar el movimiento de crédito.": {
+    fr: "Impossible d'enregistrer le mouvement de crédit.",
+    en: "The credit movement couldn't be recorded.",
+  },
   "marcado a mano (sin pago en línea)": {
     fr: "marqué à la main (sans paiement en ligne)",
     en: "marked manually (no online payment)",
