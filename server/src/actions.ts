@@ -65,6 +65,7 @@ describeDish,
 hhmmToMinutes,
 isMeatVariantKind,
 menuKey,
+maxUsefulCreditCents,
 optionGroupsFor,
 orderTotals,
 priceLine,
@@ -164,6 +165,12 @@ const orderSchema = z.object({
   tvq: z.number(),
   tip: z.number(),
   total: z.number(),
+  // Crédito Mariachi del pedido: lo que el cliente pagó con su
+  // crédito (centavos; el total de arriba ya lo trae restado) y lo
+  // que ganó al completarse el pedido. 0 en invitados y en pedidos
+  // sin crédito; el recibo muestra ambas líneas cuando aplican.
+  creditUsed: z.number(),
+  creditEarned: z.number(),
   // Retiros del cobro en tienda por artículos no disponibles en
   // pedidos SIN pago en línea (suma de los removedCents de las
   // líneas reembolsadas a mano) y lo que el cliente todavía debe
@@ -305,30 +312,47 @@ function lineSwapMoney(line: PricedLine): {
   refunded: number;
   removed: number;
   absorbed: number;
+  creditReturned: number;
+  productReturned: number;
 } {
   const swap = line.swap;
-  if (!swap) return { refunded: 0, removed: 0, absorbed: 0 };
+  if (!swap)
+    return {
+      refunded: 0,
+      removed: 0,
+      absorbed: 0,
+      creditReturned: 0,
+      productReturned: 0,
+    };
   let refunded = swap.settledRefundCents ?? 0;
   let removed = swap.settledRemovedCents ?? 0;
   let absorbed = swap.settledAbsorbedCents ?? 0;
+  let creditReturned = swap.settledCreditReturnCents ?? 0;
+  let productReturned = swap.settledProductReturnedCents ?? 0;
   if (swap.state === "refunded") {
     refunded += swap.refundCents ?? 0;
     removed += swap.removedCents ?? 0;
+    creditReturned += swap.creditReturnCents ?? 0;
+    productReturned += swap.productReturnedCents ?? 0;
   } else if (swap.state === "accepted" || swap.state === "prepared") {
     refunded += swap.diffRefundCents ?? 0;
     removed += swap.diffRemovedCents ?? 0;
     absorbed += swap.diffAbsorbedCents ?? 0;
+    creditReturned += swap.creditReturnCents ?? 0;
+    productReturned += swap.productReturnedCents ?? 0;
   }
-  return { refunded, removed, absorbed };
+  return { refunded, removed, absorbed, creditReturned, productReturned };
 }
 
 // Total que el pedido ya devolvió o dejó de cobrar por cambios de
-// artículo (reembolsos de artículo + diferencias): el tope de
-// cualquier devolución nueva es total − esto.
+// artículo (reembolsos de artículo + diferencias + la parte de
+// Crédito Mariachi de esas devoluciones): el tope de cualquier
+// devolución nueva es el VALOR del pedido (total + crédito usado)
+// menos esto.
 function orderMoneyReturnedCents(row: OrderRow): number {
   return parseOrderLines(row).reduce((sum, line) => {
     const money = lineSwapMoney(line);
-    return sum + money.refunded + money.removed;
+    return sum + money.refunded + money.removed + money.creditReturned;
   }, 0);
 }
 
@@ -492,25 +516,53 @@ function applySwapChoiceToLine(
   };
 }
 
-// Cuánto se devuelve por UN artículo no disponible: su línea (precio
-// × cantidad) con el descuento del pedido repartido, más su parte
-// proporcional de los impuestos del pedido (TPS+TVQ se calcularon
-// sobre subtotal − descuento + envío). Nunca pasa de lo que falta
-// por devolver del total cobrado.
-function itemRefundCents(row: OrderRow, line: PricedLine): number {
+// La parte del crédito usado que cayó sobre los PRODUCTOS (el
+// resto, si el crédito superó los productos, pagó envío, impuestos
+// o propina sin tocar ya ningún impuesto): es lo que salió de la
+// base gravable al cotizar el pedido.
+function creditOnProductsCents(row: OrderRow): number {
+  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
+  return Math.min(row.creditUsed ?? 0, Math.max(0, row.subtotal - discount));
+}
+
+// El valor de UNA línea con el descuento del pedido repartido (su
+// parte de la base de productos ya con descuentos).
+function proratedLineValueCents(row: OrderRow, line: PricedLine): number {
   const lineTotal = line.cents * line.count;
   if (lineTotal <= 0 || row.subtotal <= 0) return 0;
   const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
-  const effectiveLine = Math.round(
-    (lineTotal * (row.subtotal - discount)) / row.subtotal,
-  );
-  const taxableBase = row.subtotal - discount + row.deliveryFee;
+  return Math.round((lineTotal * (row.subtotal - discount)) / row.subtotal);
+}
+
+// Cuánto se devuelve por UN artículo no disponible, SIN tope: su
+// línea (precio × cantidad) con el descuento del pedido repartido,
+// más su parte proporcional de los impuestos del pedido (TPS+TVQ se
+// calcularon sobre subtotal − descuento − crédito en productos +
+// envío, por eso esa es la base del reparto).
+function itemRefundGrossCents(row: OrderRow, line: PricedLine): number {
+  const lineTotal = line.cents * line.count;
+  if (lineTotal <= 0 || row.subtotal <= 0) return 0;
+  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
+  const effectiveLine = proratedLineValueCents(row, line);
+  const taxableBase =
+    row.subtotal - discount - creditOnProductsCents(row) + row.deliveryFee;
   const taxShare =
     taxableBase > 0
       ? Math.round(((row.tps + row.tvq) * effectiveLine) / taxableBase)
       : 0;
-  const cap = Math.max(0, row.total - orderMoneyReturnedCents(row));
-  return Math.min(effectiveLine + taxShare, cap);
+  return effectiveLine + taxShare;
+}
+
+// Cuánto se devuelve por UN artículo no disponible: el bruto de
+// arriba, sin pasar nunca de lo que falta por devolver del VALOR
+// del pedido (su total a pagar más el crédito usado: el crédito
+// también es dinero del cliente que puede volver).
+function itemRefundCents(row: OrderRow, line: PricedLine): number {
+  const cap = Math.max(
+    0,
+    row.total + (row.creditUsed ?? 0) - orderMoneyReturnedCents(row),
+  );
+  return Math.min(itemRefundGrossCents(row, line), cap);
 }
 
 // La diferencia de precio de un cambio aceptado, CON SIGNO: la
@@ -533,12 +585,449 @@ function swapDifferenceCents(
     prorate(oldLine.cents * oldLine.count) -
     prorate(newLine.cents * newLine.count);
   if (diff === 0) return 0;
-  const taxableBase = row.subtotal - discount + row.deliveryFee;
+  const taxableBase =
+    row.subtotal - discount - creditOnProductsCents(row) + row.deliveryFee;
   const taxShare =
     taxableBase > 0
       ? Math.round(((row.tps + row.tvq) * Math.abs(diff)) / taxableBase)
       : 0;
   return diff > 0 ? diff + taxShare : -(Math.abs(diff) + taxShare);
+}
+
+// ---------- Crédito Mariachi (migración 0039) ----------
+//
+// Programa de recompensas de los clientes REGISTRADOS (con cuenta
+// verificada o con contraseña: la misma fila «cuenta» que resuelve
+// findOrderAccount). Los invitados no ganan, no gastan y no ven
+// nada de crédito. Diseño tal como lo aprobó el dueño:
+//
+// - GANAR: 3% de la base elegible = subtotal de productos YA con
+//   todos los descuentos (cupón o bienvenida 30%) y YA con el
+//   crédito usado en ese mismo pedido restado de los productos.
+//   Sin impuestos, sin propina, sin envío. Se abona SOLO cuando el
+//   pedido se completa: recogida al marcarse recogido (pickedUpAt),
+//   entrega al marcarse entregado (deliveredAt, también por la
+//   sincronización de la entrega exprés).
+// - GASTAR: al pagar, el cliente elige cuánto usar (0..disponible,
+//   topado a lo útil del pedido). El crédito es un descuento sobre
+//   los PRODUCTOS para los impuestos (orderTotals): la base
+//   gravable de productos es max(0, productos − crédito); si el
+//   crédito supera los productos, el excedente paga envío,
+//   impuestos y propina sin cambiar ya ningún impuesto. Si el monto
+//   a pagar queda en $0, el pedido nace «pagado» SIN tocar Stripe.
+// - RESERVA: el crédito elegido queda apartado al crear el pedido
+//   (orders.credit_used): disponible = saldo − reservas vivas de
+//   los pedidos activos del cliente. La comprobación y la creación
+//   van dentro de un candado por cliente (withCustomerCreditLock),
+//   así dos pedidos simultáneos no gastan el mismo saldo dos veces.
+//   Cancelar el pedido (o que nunca se complete) libera la reserva
+//   sola, porque la reserva se DERIVA de los pedidos vivos: no hay
+//   movimiento de «reserva» en el libro. Al completarse, la reserva
+//   se asienta como movimiento 'spend'.
+// - DEVOLUCIONES: cancelar devuelve el crédito (la reserva se
+//   libera; si el pedido ya se había completado no se puede
+//   cancelar). Un reembolso tras completarse retira lo ganado
+//   ('earn_clawback': reembolso total → retiro total; el reembolso
+//   parcial de un artículo → 3% de la parte de producto devuelta).
+//   El dinero que vuelve por una devolución se reparte entre
+//   tarjeta y crédito en la misma proporción en que se pagó: a
+//   Stripe SOLO vuelve lo que la tarjeta pagó. Si el retiro cae
+//   sobre crédito ya gastado, el saldo queda NEGATIVO como ajuste
+//   pendiente: lo próximo que gane lo cubre primero, no puede
+//   gastar mientras el disponible sea ≤ 0 y NUNCA se cobra solo.
+// - LIBRO: credit_movements guarda cada movimiento con signo y el
+//   saldo de customers.credit_balance se actualiza en la misma
+//   operación. Los índices únicos parciales (un 'earn' y un 'spend'
+//   por pedido) hacen el asentamiento idempotente ante webhooks
+//   repetidos y sincronizaciones de entrega repetidas; además, las
+//   lecturas del pedido reintentan el asentamiento de un pedido ya
+//   completado que no se hubiera asentado (la misma auto-reparación
+//   que la entrega exprés, porque la app no tiene reloj interno).
+//
+// «Pagado con crédito» se reconoce así: payment_status = 'pagado',
+// credit_used > 0 y sin stripe_payment_intent_id ni
+// stripe_session_id (nunca hubo cargo). orders.total es SIEMPRE el
+// monto a pagar DESPUÉS del crédito (lo que cobra Stripe o se paga
+// en tienda); el valor completo del pedido es total + credit_used.
+
+type CreditMovementRow = typeof schema.creditMovements.$inferSelect;
+
+// Candado en memoria por cliente para la pareja comprobar-crear al
+// gastar crédito (y para los asientos del libro): la app corre en
+// un solo proceso, así que una cadena de promesas por cliente
+// basta para que dos pedidos simultáneos no gasten el mismo saldo.
+const creditLocks = new Map<number, Promise<unknown>>();
+function withCustomerCreditLock<T>(
+  customerId: number,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const previous = creditLocks.get(customerId) ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  creditLocks.set(
+    customerId,
+    run.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return run;
+}
+
+async function creditMovementOf(
+  ctx: Ctx,
+  orderId: number,
+  type: string,
+): Promise<CreditMovementRow | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.creditMovements)
+    .where(
+      and(
+        eq(schema.creditMovements.orderId, orderId),
+        eq(schema.creditMovements.type, type),
+      ),
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+// Inserta UN movimiento del libro y mueve el saldo del cliente en
+// la misma operación. Para 'earn' y 'spend' (los del asentamiento)
+// la guarda de idempotencia es doble: si ya existe el movimiento de
+// ese tipo para ese pedido, no hace nada y devuelve false (además
+// del índice único de la base, que convertiría un duplicado en
+// error: también se captura y se lee como «ya estaba»).
+async function insertCreditMovement(
+  ctx: Ctx,
+  input: {
+    customerId: number;
+    orderId: number | null;
+    type: "earn" | "spend" | "spend_return" | "earn_clawback" | "manual";
+    amount: number;
+    reason?: string | null;
+    actor?: string | null;
+  },
+): Promise<boolean> {
+  if (input.amount === 0) return false;
+  const db = ctx.db<typeof schema>();
+  if (
+    (input.type === "earn" || input.type === "spend") &&
+    input.orderId != null &&
+    (await creditMovementOf(ctx, input.orderId, input.type))
+  ) {
+    return false;
+  }
+  try {
+    await db.insert(schema.creditMovements).values({
+      customerId: input.customerId,
+      orderId: input.orderId,
+      type: input.type,
+      amount: input.amount,
+      reason: input.reason ?? null,
+      actor: input.actor ?? null,
+    });
+  } catch {
+    // El índice único por (pedido, tipo) frenó un duplicado
+    // simultáneo: el movimiento ya quedó asentado por el otro.
+    if (input.type === "earn" || input.type === "spend") return false;
+    throw new Error("No se pudo registrar el movimiento de crédito.");
+  }
+  const rows = await db
+    .select()
+    .from(schema.customers)
+    .where(eq(schema.customers.id, input.customerId))
+    .limit(1);
+  const customer = rows[0];
+  if (customer) {
+    await db
+      .update(schema.customers)
+      .set({
+        creditBalance: (customer.creditBalance ?? 0) + input.amount,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.customers.id, input.customerId));
+  }
+  ctx.invalidateQueries();
+  return true;
+}
+
+// Crédito de ESTE pedido que sigue apartado (reservado y aún no
+// devuelto por reembolsos de artículos o diferencias): lo reservado
+// al crearlo menos lo que las devoluciones ya regresaron al saldo.
+function orderCreditHeldCents(row: OrderRow): number {
+  const used = row.creditUsed ?? 0;
+  if (used <= 0) return 0;
+  const returned = parseOrderLines(row).reduce(
+    (sum, line) => sum + lineSwapMoney(line).creditReturned,
+    0,
+  );
+  return Math.max(0, used - returned);
+}
+
+// Saldo disponible para gastar: el saldo del libro menos las
+// reservas vivas (pedidos del cliente no cancelados, con crédito,
+// cuyo 'spend' aún no se asienta al completarse).
+async function customerCreditAvailable(
+  ctx: Ctx,
+  customerId: number,
+): Promise<{ balance: number; available: number }> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.customers)
+    .where(eq(schema.customers.id, customerId))
+    .limit(1);
+  const balance = rows[0]?.creditBalance ?? 0;
+  const orders = await db
+    .select()
+    .from(schema.orders)
+    .where(eq(schema.orders.customerId, customerId));
+  let held = 0;
+  for (const order of orders) {
+    if (order.cancelledAt || (order.creditUsed ?? 0) <= 0) continue;
+    if (await creditMovementOf(ctx, order.id, "spend")) continue;
+    held += orderCreditHeldCents(order);
+  }
+  return { balance, available: balance - held };
+}
+
+// El crédito que un pedido puede usar de verdad: lo que el cliente
+// pidió, topado a su disponible y a lo útil del pedido (nadie gasta
+// más crédito del que deja el total en $0). Sin cuenta o sin saldo
+// disponible, 0. Se llama DENTRO del candado del cliente, junto con
+// la creación del pedido, para que la pareja comprobar-crear sea
+// atómica.
+async function resolveOrderCreditCents(
+  ctx: Ctx,
+  accountId: number | null,
+  requestedCents: number | undefined,
+  priced: { subtotal: number; tip: number; deliveryFee: number; discount: number },
+): Promise<number> {
+  if (!accountId || !requestedCents || requestedCents <= 0) return 0;
+  const { available } = await customerCreditAvailable(ctx, accountId);
+  if (available <= 0) return 0;
+  const useful = maxUsefulCreditCents(
+    priced.subtotal,
+    priced.tip,
+    priced.deliveryFee,
+    priced.discount,
+  );
+  return Math.max(0, Math.min(requestedCents, available, useful));
+}
+
+// La base elegible del crédito ganado por un pedido, con las líneas
+// TAL COMO ESTÁN ahora: subtotal de productos con el descuento
+// repartido, menos la parte de producto ya devuelta (las líneas
+// reembolsadas del todo no cuentan; las de un cambio aceptado
+// cuentan sin la diferencia devuelta), menos el crédito que cayó
+// sobre los productos en este mismo pedido.
+function creditEligibleBaseCents(row: OrderRow, lines: PricedLine[]): number {
+  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
+  const productBase = row.subtotal - discount;
+  if (productBase <= 0 || row.subtotal <= 0) return 0;
+  let surviving = 0;
+  for (const line of lines) {
+    if (line.swap?.state === "refunded") continue;
+    const prorated = proratedLineValueCents(row, line);
+    surviving += Math.max(
+      0,
+      prorated - lineSwapMoney(line).productReturned,
+    );
+  }
+  return Math.max(0, surviving - creditOnProductsCents(row));
+}
+
+// El 3% que un pedido gana al completarse, sobre su base elegible.
+function creditEarnCentsFor(row: OrderRow, lines: PricedLine[]): number {
+  return Math.round((creditEligibleBaseCents(row, lines) * 3) / 100);
+}
+
+// Asienta el crédito de un pedido YA completado: la reserva se
+// vuelve 'spend' y lo ganado entra como 'earn', cada uno una sola
+// vez (guardas de creditMovementOf + índices únicos). Nunca lanza:
+// un fallo se anota y la siguiente lectura del pedido lo reintenta
+// (maybeSettleCredit), igual que la auto-reparación de Exprés.
+async function settleCreditOnCompletion(
+  ctx: Ctx,
+  row: OrderRow,
+): Promise<void> {
+  try {
+    if (!row.customerId || row.cancelledAt) return;
+    if (!row.pickedUpAt && !row.deliveredAt) return;
+    const customerId = row.customerId;
+    await withCustomerCreditLock(customerId, async () => {
+      const held = orderCreditHeldCents(row);
+      if (held > 0) {
+        await insertCreditMovement(ctx, {
+          customerId,
+          orderId: row.id,
+          type: "spend",
+          amount: -held,
+        });
+      }
+      const earnMovement = await creditMovementOf(ctx, row.id, "earn");
+      if (earnMovement) {
+        if ((row.creditEarned ?? 0) !== earnMovement.amount) {
+          const db = ctx.db<typeof schema>();
+          await db
+            .update(schema.orders)
+            .set({ creditEarned: earnMovement.amount })
+            .where(eq(schema.orders.id, row.id));
+          ctx.invalidateQueries();
+        }
+        return;
+      }
+      const earn = creditEarnCentsFor(row, parseOrderLines(row));
+      if (earn > 0) {
+        const inserted = await insertCreditMovement(ctx, {
+          customerId,
+          orderId: row.id,
+          type: "earn",
+          amount: earn,
+        });
+        if (inserted) {
+          const db = ctx.db<typeof schema>();
+          await db
+            .update(schema.orders)
+            .set({ creditEarned: earn })
+            .where(eq(schema.orders.id, row.id));
+          ctx.invalidateQueries();
+        }
+      }
+    });
+  } catch (error) {
+    console.error(
+      "No se pudo asentar el Crédito Mariachi del pedido #" + row.id + ":",
+      error,
+    );
+  }
+}
+
+// Reintento del asentamiento en las lecturas del pedido: si el
+// pedido ya se completó y trae cuenta, se asienta lo que falte (la
+// operación es idempotente y barata cuando ya está todo asentado:
+// dos consultas por los movimientos).
+async function maybeSettleCredit(ctx: Ctx, row: OrderRow): Promise<void> {
+  if (!row.customerId || row.cancelledAt) return;
+  if (!row.pickedUpAt && !row.deliveredAt) return;
+  await settleCreditOnCompletion(ctx, row);
+}
+
+// Reparte una devolución de dinero de UN pedido entre tarjeta y
+// crédito, en la misma proporción en que el pedido se pagó: a
+// Stripe (o a lo por cobrar) solo vuelve lo que la tarjeta puso; el
+// resto vuelve al saldo como crédito. Barrido final: si la
+// devolución agota lo que queda del valor del pedido, TODO el
+// crédito apartado que quede vuelve al saldo (sin dejar centavos
+// huérfanos por el redondeo de la proporción).
+function splitMoneyReturnCents(
+  row: OrderRow,
+  lines: PricedLine[],
+  amountCents: number,
+): { cardCents: number; creditCents: number } {
+  const creditUsed = row.creditUsed ?? 0;
+  if (amountCents <= 0 || creditUsed <= 0) {
+    return { cardCents: Math.max(0, amountCents), creditCents: 0 };
+  }
+  const held = lines.reduce(
+    (sum, line) => sum + lineSwapMoney(line).creditReturned,
+    0,
+  );
+  const creditHeld = Math.max(0, creditUsed - held);
+  if (creditHeld <= 0) return { cardCents: amountCents, creditCents: 0 };
+  const orderValue = row.total + creditUsed;
+  const alreadyReturned = lines.reduce((sum, line) => {
+    const money = lineSwapMoney(line);
+    return sum + money.refunded + money.removed + money.creditReturned;
+  }, 0);
+  const remainingValue = Math.max(0, orderValue - alreadyReturned);
+  let creditCents: number;
+  if (amountCents >= remainingValue) {
+    creditCents = creditHeld;
+  } else {
+    creditCents = Math.min(
+      creditHeld,
+      Math.round((amountCents * creditUsed) / Math.max(1, orderValue)),
+    );
+  }
+  return { cardCents: amountCents - creditCents, creditCents };
+}
+
+// Tras una devolución de dinero YA ejecutada sobre un pedido que ya
+// se había completado (su 'earn' ya entró), retira la parte del
+// crédito ganado que corresponde a la parte de producto devuelta
+// ('earn_clawback'), una sola vez por línea (la línea guarda cuánto
+// se le retiró ya). Si el pedido aún no se completa, no hay nada que
+// retirar: la base elegible al completarse ya excluye lo devuelto.
+// Nunca lanza por el lado del libro: si el movimiento no se puede
+// escribir, se anota en consola y la devolución ya hecha manda.
+async function applyEarnClawbackForReturn(
+  ctx: Ctx,
+  row: OrderRow,
+  linesBefore: PricedLine[],
+  lineIndex: number,
+  productReturnedCents: number,
+): Promise<void> {
+  try {
+    if (!row.customerId || productReturnedCents <= 0) return;
+    const line = linesBefore[lineIndex];
+    if (!line || (line.swap?.creditClawbackCents ?? 0) > 0) return;
+    const earnMovement = await creditMovementOf(ctx, row.id, "earn");
+    if (!earnMovement || earnMovement.amount <= 0) return;
+    const db = ctx.db<typeof schema>();
+    const priorClawbacks = await db
+      .select()
+      .from(schema.creditMovements)
+      .where(
+        and(
+          eq(schema.creditMovements.orderId, row.id),
+          eq(schema.creditMovements.type, "earn_clawback"),
+        ),
+      );
+    const alreadyClawed = priorClawbacks.reduce(
+      (sum, movement) => sum + Math.abs(movement.amount),
+      0,
+    );
+    const remainingEarn = Math.max(0, earnMovement.amount - alreadyClawed);
+    if (remainingEarn <= 0) return;
+    const baseBefore = creditEligibleBaseCents(row, linesBefore);
+    const claw =
+      baseBefore > 0
+        ? Math.min(
+            remainingEarn,
+            Math.round(
+              (earnMovement.amount * productReturnedCents) / baseBefore,
+            ),
+          )
+        : remainingEarn;
+    if (claw <= 0) return;
+    const inserted = await insertCreditMovement(ctx, {
+      customerId: row.customerId,
+      orderId: row.id,
+      type: "earn_clawback",
+      amount: -claw,
+    });
+    if (inserted) {
+      // La línea anota su retiro para no repetirlo si la devolución
+      // se reintentara (la guarda vive en la foto de la línea).
+      const lines = parseOrderLines(row);
+      const current = lines[lineIndex];
+      if (current?.swap) {
+        current.swap = {
+          ...current.swap,
+          creditClawbackCents:
+            (current.swap.creditClawbackCents ?? 0) + claw,
+        };
+        await saveOrderLines(ctx, row.id, lines);
+      }
+    }
+  } catch (error) {
+    console.error(
+      "No se pudo retirar el crédito ganado del pedido #" + row.id + ":",
+      error,
+    );
+  }
 }
 
 // SMS del cambio por el canal de siempre (Twilio de Avisos SMS), en
@@ -622,17 +1111,44 @@ async function executeItemRefund(
   try {
     const refundCents = itemRefundCents(row, line);
     const previousSwap = line.swap;
+    // Crédito Mariachi: la devolución se reparte entre tarjeta y
+    // crédito en la proporción en que se pagó el pedido. A Stripe
+    // (o a lo por cobrar en tienda) solo vuelve la parte de tarjeta;
+    // la parte de crédito vuelve al saldo (si el pedido ya se
+    // completó, con un movimiento 'spend_return'; si no, la reserva
+    // se encoge sola porque la línea ya anota lo devuelto).
+    const split = splitMoneyReturnCents(row, lines, refundCents);
+    const gross = itemRefundGrossCents(row, line);
+    const productPart =
+      gross > 0
+        ? Math.round(
+            (refundCents * proratedLineValueCents(row, line)) / gross,
+          )
+        : 0;
     const paidOnline = row.paymentStatus === "pagado" && refundCents > 0;
+    const cardCents = split.cardCents;
     line.swap = {
       ...previousSwap,
       state: "refunded",
       resolution: paidOnline ? "reembolso" : "manual",
-      refundCents: paidOnline ? refundCents : 0,
-      removedCents: paidOnline ? 0 : refundCents,
+      refundCents: paidOnline ? cardCents : 0,
+      removedCents: paidOnline ? 0 : cardCents,
+      ...(split.creditCents > 0
+        ? {
+            creditReturnCents:
+              (previousSwap.creditReturnCents ?? 0) + split.creditCents,
+          }
+        : {}),
+      ...(productPart > 0
+        ? {
+            productReturnedCents:
+              (previousSwap.productReturnedCents ?? 0) + productPart,
+          }
+        : {}),
       decidedAt: Date.now(),
     };
     await saveOrderLines(ctx, row.id, lines);
-    if (paidOnline) {
+    if (paidOnline && cardCents > 0) {
       try {
         let paymentIntentId = row.stripePaymentIntentId ?? null;
         if (!paymentIntentId && row.stripeSessionId) {
@@ -649,7 +1165,7 @@ async function executeItemRefund(
         }
         const refund = await ctx.executePrivileged(
           privileged.stripeRefundPayment,
-          { paymentIntentId, amountCents: refundCents },
+          { paymentIntentId, amountCents: cardCents },
         );
         line.swap = { ...line.swap, refundId: refund.refundId };
         await saveOrderLines(ctx, row.id, lines);
@@ -661,8 +1177,34 @@ async function executeItemRefund(
         throw error;
       }
     }
+    // La devolución ya quedó hecha: si el pedido ya se había
+    // completado, la parte de crédito vuelve al saldo con su
+    // movimiento y lo ganado por la parte devuelta se retira.
+    if (split.creditCents > 0 && row.customerId) {
+      const settled = await creditMovementOf(ctx, row.id, "spend");
+      if (settled) {
+        await insertCreditMovement(ctx, {
+          customerId: row.customerId,
+          orderId: row.id,
+          type: "spend_return",
+          amount: split.creditCents,
+        });
+      }
+    }
+    if (row.customerId && productPart > 0) {
+      const linesBefore = parseOrderLines(row).map((l, i) =>
+        i === lineIndex ? { ...l, swap: previousSwap } : l,
+      );
+      await applyEarnClawbackForReturn(
+        ctx,
+        row,
+        linesBefore,
+        lineIndex,
+        productPart,
+      );
+    }
     ctx.invalidateQueries();
-    return { refundCents: paidOnline ? refundCents : 0 };
+    return { refundCents: paidOnline ? cardCents : 0 };
   } finally {
     itemRefundsInFlight.delete(flightKey);
   }
@@ -722,15 +1264,48 @@ async function settleSwapAcceptance(
       decidedAt: Date.now(),
     };
     let stripeAmount = 0;
+    // La parte de PRODUCTO de la diferencia (sin impuestos): la
+    // que sale de la base elegible del Crédito Mariachi.
+    let diffProductPart = 0;
+    // La parte de Crédito Mariachi de la diferencia devuelta.
+    let diffCreditCents = 0;
     if (signed > 0) {
-      const remaining = Math.max(0, row.total - orderMoneyReturnedCents(row));
+      const remaining = Math.max(
+        0,
+        row.total + (row.creditUsed ?? 0) - orderMoneyReturnedCents(row),
+      );
       const amount = Math.min(signed, remaining);
       if (amount > 0) {
+        // Crédito Mariachi: la diferencia se reparte entre tarjeta
+        // y crédito en la proporción en que se pagó el pedido.
+        const split = splitMoneyReturnCents(row, lines, amount);
+        const discount = Math.min(
+          Math.max(row.discount ?? 0, 0),
+          row.subtotal,
+        );
+        const prorate = (lineTotal: number) =>
+          row.subtotal > 0
+            ? Math.round((lineTotal * (row.subtotal - discount)) / row.subtotal)
+            : 0;
+        diffProductPart = Math.max(
+          0,
+          prorate(line.cents * line.count) -
+            prorate(updated.cents * updated.count),
+        );
         if (paidOnline) {
-          newSwap.diffRefundCents = amount;
-          stripeAmount = amount;
+          newSwap.diffRefundCents = split.cardCents;
+          stripeAmount = split.cardCents;
         } else {
-          newSwap.diffRemovedCents = amount;
+          newSwap.diffRemovedCents = split.cardCents;
+        }
+        if (split.creditCents > 0) {
+          diffCreditCents = split.creditCents;
+          newSwap.creditReturnCents =
+            (swap.creditReturnCents ?? 0) + split.creditCents;
+        }
+        if (diffProductPart > 0) {
+          newSwap.productReturnedCents =
+            (swap.productReturnedCents ?? 0) + diffProductPart;
         }
       }
     } else if (signed < 0) {
@@ -769,6 +1344,31 @@ async function settleSwapAcceptance(
         await saveOrderLines(ctx, row.id, lines);
         throw error;
       }
+    }
+    // La diferencia ya quedó liquidada: si el pedido ya se había
+    // completado, la parte de crédito vuelve al saldo con su
+    // movimiento y lo ganado por la parte de producto devuelta se
+    // retira (antes de completarse, la reserva se encoge sola y la
+    // base elegible al completar ya la excluye).
+    if (diffCreditCents > 0 && row.customerId) {
+      const settled = await creditMovementOf(ctx, row.id, "spend");
+      if (settled) {
+        await insertCreditMovement(ctx, {
+          customerId: row.customerId,
+          orderId: row.id,
+          type: "spend_return",
+          amount: diffCreditCents,
+        });
+      }
+    }
+    if (row.customerId && diffProductPart > 0) {
+      await applyEarnClawbackForReturn(
+        ctx,
+        row,
+        lines.map((l, i) => (i === lineIndex ? line : l)),
+        lineIndex,
+        diffProductPart,
+      );
     }
     ctx.invalidateQueries();
     return updated;
@@ -860,6 +1460,8 @@ function toOrder(
     tvq: row.tvq,
     tip: row.tip,
     total: row.total,
+    creditUsed: row.creditUsed ?? 0,
+    creditEarned: row.creditEarned ?? 0,
     itemRemovals,
     amountDue:
       row.paymentStatus === "pagado"
@@ -1448,6 +2050,12 @@ const reportTotalsSchema = z.object({
   tvq: z.number(),
   tips: z.number(),
   total: z.number(),
+  // Crédito Mariachi del periodo (centavos): lo que los clientes
+  // pagaron CON su crédito (el «total» de arriba ya lo trae restado:
+  // es lo cobrado en dinero) y lo que ganaron al completarse sus
+  // pedidos. Cifras propias, como los reembolsos de artículos.
+  creditUsed: z.number(),
+  creditEarned: z.number(),
 });
 
 const salesReportSchema = z.object({
@@ -1500,6 +2108,11 @@ const salesReportSchema = z.object({
       // asumió la diferencia. No es dinero devuelto: es costo
       // asumido, y va en su propia cifra.
       swapAbsorbed: z.number(),
+      // Crédito Mariachi de este pedido (centavos): lo que pagó
+      // con su crédito (el total de la fila ya lo trae restado) y
+      // lo que ganó al completarse.
+      creditUsed: z.number(),
+      creditEarned: z.number(),
     }),
   ),
 });
@@ -1517,6 +2130,8 @@ function emptyReportTotals(): ReportTotals {
     tvq: 0,
     tips: 0,
     total: 0,
+    creditUsed: 0,
+    creditEarned: 0,
   };
 }
 
@@ -1529,6 +2144,8 @@ function accumulateReportTotals(bucket: ReportTotals, row: OrderRow): void {
   bucket.tvq += row.tvq;
   bucket.tips += row.tip;
   bucket.total += row.total;
+  bucket.creditUsed += row.creditUsed ?? 0;
+  bucket.creditEarned += row.creditEarned ?? 0;
 }
 
 // Arma el reporte de un periodo desde los pedidos guardados: totales
@@ -1624,6 +2241,8 @@ async function buildSalesReport(
       itemRefunds: orderItemRefundsCents(row),
       swapDiffRefunds: orderSwapDiffRefundsCents(row),
       swapAbsorbed: orderSwapAbsorbedCents(row),
+      creditUsed: row.creditUsed ?? 0,
+      creditEarned: row.creditEarned ?? 0,
     });
   }
 
@@ -3351,6 +3970,11 @@ const orderRequestSchema = z.object({
   // nombre de su cliente de Stripe y le ofrece sus tarjetas
   // guardadas. Opcional: sin perfil, el pago es de invitado.
   profileKey: z.string().min(8).max(80).optional(),
+  // Crédito Mariachi que el cliente eligió usar en este pedido
+  // (centavos): solo un deseo — el servidor lo recorta a su saldo
+  // disponible y a lo útil del pedido, y sin cuenta registrada vale
+  // 0 siempre. Sin el campo, no se usa crédito.
+  creditToUse: z.number().int().min(0).max(100_000_000).optional(),
 });
 
 type OrderRequest = z.infer<typeof orderRequestSchema>;
@@ -3704,6 +4328,7 @@ function priceOrderItems(
   menu: MenuEntry[],
   deliveryFee = 0,
   discount = 0,
+  creditUsed = 0,
 ): {
   lines: PricedLine[];
   totals: ReturnType<typeof orderTotals>;
@@ -3721,7 +4346,10 @@ function priceOrderItems(
       error instanceof Error ? error.message : "Propina inválida",
     );
   }
-  return { lines, totals: orderTotals(subtotal, tip, deliveryFee, discount) };
+  return {
+    lines,
+    totals: orderTotals(subtotal, tip, deliveryFee, discount, creditUsed),
+  };
 }
 
 // Resuelve el cupón de Marketing del pedido: lo busca por código,
@@ -4026,6 +4654,10 @@ async function insertOrder(
     // Origen del descuento cuando no vino de un cupón: «welcome»
     // si lo ganó el 30% de bienvenida del primer pedido.
     discountSource?: string | null;
+    // Crédito Mariachi apartado por este pedido (centavos): la
+    // reserva vive en esta columna desde la creación y se asienta
+    // como 'spend' al completarse el pedido.
+    creditUsed?: number;
   },
 ): Promise<OrderRow> {
   const db = ctx.db<typeof schema>();
@@ -4065,6 +4697,7 @@ async function insertOrder(
       stripeLivemode: payment.stripeLivemode ?? null,
       customerId: payment.customerId ?? null,
       stripePaymentIntentId: payment.stripePaymentIntentId ?? null,
+      creditUsed: payment.creditUsed ?? 0,
     })
     .returning();
   const row = inserted[0];
@@ -4460,7 +5093,14 @@ async function syncExpressDeliveryStatus(
     .set(patch)
     .where(eq(schema.orders.id, row.id));
   ctx.invalidateQueries();
-  return { ...row, ...patch };
+  const updated = { ...row, ...patch };
+  // Crédito Mariachi: si el socio ya entregó, el pedido se
+  // completó — se asienta su crédito (idempotente: esta
+  // sincronización corre en cada lectura y no duplica nada).
+  if (patch.deliveredAt) {
+    await settleCreditOnCompletion(ctx, updated);
+  }
+  return updated;
 }
 
 // ---------- Avisos SMS automáticos al cliente (Twilio) ----------
@@ -5122,6 +5762,11 @@ const accountViewSchema = z.object({
   // de descuento de bienvenida y el carrito lo refleja en el total
   // (el servidor lo aplica al crear el pedido, sin código).
   welcomeEligible: z.boolean(),
+  // Crédito Mariachi: su saldo del libro y lo que puede gastar
+  // ahora (saldo menos las reservas de sus pedidos activos). El
+  // saldo puede ser negativo (ajuste pendiente de un reembolso).
+  creditBalance: z.number(),
+  creditAvailable: z.number(),
   // Dirección de su foto de perfil (archivo propio servido como
   // /files/…); null mientras no suba una: la app muestra su inicial.
   photoUrl: z.string().nullable(),
@@ -5132,6 +5777,7 @@ function toAccountView(
   row: CustomerRow,
   welcomeEligible = false,
   photoUrl: string | null = null,
+  credit: { balance: number; available: number } = { balance: 0, available: 0 },
 ): AccountView {
   return {
     name: row.name,
@@ -5142,6 +5788,8 @@ function toAccountView(
     profileKey: row.profileKey,
     registeredAt: row.createdAt.toISOString(),
     welcomeEligible,
+    creditBalance: credit.balance,
+    creditAvailable: credit.available,
     photoUrl,
   };
 }
@@ -5157,7 +5805,52 @@ async function accountViewFor(
     row,
     await welcomeDiscountEligible(ctx, row.id),
     row.photoKey ? await ctx.blobs.getUrl(row.photoKey) : null,
+    await customerCreditAvailable(ctx, row.id),
   );
+}
+
+// Un movimiento del libro de Crédito Mariachi tal como lo ven el
+// cliente (su historial en el Perfil) y el dueño (el historial de
+// cada cliente en el Portal): tipo, monto con signo, el pedido que
+// lo originó (null en ajustes manuales), el motivo y quién lo hizo.
+const creditMovementViewSchema = z.object({
+  id: z.number(),
+  type: z.enum(["earn", "spend", "spend_return", "earn_clawback", "manual"]),
+  amount: z.number(),
+  orderId: z.number().nullable(),
+  reason: z.string().nullable(),
+  actor: z.string().nullable(),
+  createdAt: z.string(),
+});
+type CreditMovementView = z.infer<typeof creditMovementViewSchema>;
+
+function toCreditMovementView(
+  row: CreditMovementRow,
+): CreditMovementView {
+  return {
+    id: row.id,
+    type: row.type as CreditMovementView["type"],
+    amount: row.amount,
+    orderId: row.orderId ?? null,
+    reason: row.reason ?? null,
+    actor: row.actor ?? null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+// El historial completo de un cliente, del más nuevo al más viejo.
+async function creditHistoryFor(
+  ctx: Ctx,
+  customerId: number,
+): Promise<CreditMovementView[]> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.creditMovements)
+    .where(eq(schema.creditMovements.customerId, customerId))
+    .orderBy(desc(schema.creditMovements.id))
+    .limit(200);
+  return rows.map(toCreditMovementView);
 }
 
 const staffUserViewSchema = z.object({
@@ -6837,28 +7530,59 @@ export const Actions = {
       const menu = await loadMenuEntries(ctx, args.branch);
       const lines = priceOrderLines(args, menu);
       const coupon = await resolveOrderDiscount(ctx, args, lines, menu);
-      const priced = priceOrderItems(
-        args,
-        menu,
-        delivery?.fee ?? 0,
-        coupon.discount,
-      );
-      const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
-        paymentStatus: "pendiente",
-        couponCode: coupon.couponCode,
-        discountSource: coupon.discountSource,
-        // Con cuenta, el pedido queda ligado a su historial (y
-        // cuenta para su primer pedido); de invitado, como siempre.
-        customerId: coupon.accountId,
-      });
-      // Si el pedido trajo un código impreso de un solo uso, queda
-      // reclamado desde su creación: este pedido ya está confirmado
-      // (paga al recoger). Nunca detiene el pedido.
-      await claimUniquePromoCode(ctx, row);
-      // Aviso SMS automático «recibimos tu pedido» (si el dueño
-      // conectó Twilio y encendió los avisos; nunca detiene el pedido).
-      await notifyOrderSms(ctx, row, "recibido");
-      return { order: toOrder(row) };
+      // Crédito Mariachi: con cuenta y crédito elegido, la pareja
+      // comprobar-crear va dentro del candado del cliente (la
+      // reserva nace con el pedido). Si el crédito cubre TODO el
+      // pedido, nace «pagado» sin tocar Stripe: pagó con su crédito.
+      const finishCreate = async (creditUsed: number) => {
+        const priced = priceOrderItems(
+          args,
+          menu,
+          delivery?.fee ?? 0,
+          coupon.discount,
+          creditUsed,
+        );
+        const paidWithCredit =
+          priced.totals.creditApplied > 0 && priced.totals.total === 0;
+        const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
+          paymentStatus: paidWithCredit ? "pagado" : "pendiente",
+          couponCode: coupon.couponCode,
+          discountSource: coupon.discountSource,
+          // Con cuenta, el pedido queda ligado a su historial (y
+          // cuenta para su primer pedido); de invitado, como siempre.
+          customerId: coupon.accountId,
+          creditUsed: priced.totals.creditApplied,
+        });
+        // Si el pedido trajo un código impreso de un solo uso, queda
+        // reclamado desde su creación: este pedido ya está confirmado
+        // (paga al recoger). Nunca detiene el pedido.
+        await claimUniquePromoCode(ctx, row);
+        // Aviso SMS automático «recibimos tu pedido» (si el dueño
+        // conectó Twilio y encendió los avisos; nunca detiene el pedido).
+        await notifyOrderSms(ctx, row, "recibido");
+        return { order: toOrder(row) };
+      };
+      if (coupon.accountId && (args.creditToUse ?? 0) > 0) {
+        const accountId = coupon.accountId;
+        return await withCustomerCreditLock(accountId, async () => {
+          const raced = await findOrderByKey(ctx, args.key);
+          if (raced) return { order: toOrder(raced) };
+          const pre = priceOrderItems(
+            args,
+            menu,
+            delivery?.fee ?? 0,
+            coupon.discount,
+          );
+          const creditUsed = await resolveOrderCreditCents(
+            ctx,
+            accountId,
+            args.creditToUse,
+            pre.totals,
+          );
+          return finishCreate(creditUsed);
+        });
+      }
+      return finishCreate(0);
     },
   }),
 
@@ -7156,6 +7880,7 @@ export const Actions = {
       privileged.deliveryQuote,
       privileged.stripeStatus,
       privileged.stripeUpsertCustomer,
+      privileged.twilioSendSms,
     ],
     async handler(ctx, args) {
       const { phone, pickupTime, delivery, details } =
@@ -7185,11 +7910,18 @@ export const Actions = {
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
       const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
+      // Crédito Mariachi: el tramo que cotiza, abre la página de
+      // Stripe y crea el pedido vive en finishStart para poder
+      // correrlo dentro del candado del cliente cuando trae crédito
+      // elegido (la reserva nace con el pedido). En una retoma, el
+      // crédito es el que el pedido ya trae apartado: no cambia.
+      const finishStart = async (creditUsed: number) => {
       const priced = priceOrderItems(
         args,
         menu,
         delivery?.fee ?? 0,
         coupon.discount,
+        creditUsed,
       );
       // La página de Stripe sale en el idioma del cliente: los
       // nombres de las líneas y el cupón se traducen con su idioma.
@@ -7260,6 +7992,35 @@ export const Actions = {
           livemode: existingRow.stripeLivemode === 1,
         };
       }
+      if (
+        !existingRow &&
+        priced.totals.total === 0 &&
+        priced.totals.creditApplied > 0
+      ) {
+        // Crédito Mariachi completo: el pedido nace PAGADO con su
+        // crédito, sin página de Stripe (nada que cobrar). Sale el
+        // mismo aviso de «recibido» y la entrega exprés si aplica,
+        // como cuando un pago se confirma.
+        const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
+          paymentStatus: "pagado",
+          customerId: coupon.accountId ?? walletCustomer?.id ?? null,
+          couponCode: coupon.couponCode,
+          discountSource: coupon.discountSource,
+          creditUsed: priced.totals.creditApplied,
+        });
+        await notifyOrderSms(ctx, row, "recibido");
+        await ensureExpressDelivery(ctx, row);
+        await claimUniquePromoCode(ctx, row);
+        let livemode = false;
+        try {
+          livemode = (
+            await ctx.executePrivileged(privileged.stripeStatus, {})
+          ).livemode;
+        } catch {
+          livemode = false;
+        }
+        return { order: toOrder(row), checkoutUrl: null, livemode };
+      }
       const session = await ctx.executePrivileged(
         privileged.stripeCreateCheckout,
         {
@@ -7269,8 +8030,11 @@ export const Actions = {
           // El descuento del cupón viaja aparte: el handler crea un
           // cupón de Stripe por el monto exacto para que la página de
           // pago sume lo mismo que la app (si Stripe no lo acepta,
-          // reparte el descuento entre las líneas).
-          discountCents: priced.totals.discount,
+          // reparte el descuento entre las líneas). El Crédito
+          // Mariachi usado viaja sumado a ese mismo descuento: la
+          // página cobra el total ya con el crédito restado, y el
+          // recibo de la app es el que separa las dos cosas.
+          discountCents: priced.totals.discount + priced.totals.creditApplied,
           discountLabel:
             coupon.discountSource === DISCOUNT_SOURCE_WELCOME
               ? translate(
@@ -7315,11 +8079,43 @@ export const Actions = {
         stripeSessionId: session.sessionId,
         stripeCheckoutUrl: session.url,
         stripeLivemode: session.livemode ? 1 : 0,
-        customerId: walletCustomer?.id ?? null,
+        customerId: coupon.accountId ?? walletCustomer?.id ?? null,
         couponCode: coupon.couponCode,
         discountSource: coupon.discountSource,
+        creditUsed: priced.totals.creditApplied,
       });
       return { order: toOrder(row), checkoutUrl: session.url, livemode: session.livemode };
+      };
+      if (existingRow) {
+        return finishStart(existingRow.creditUsed ?? 0);
+      }
+      if (coupon.accountId && (args.creditToUse ?? 0) > 0) {
+        const accountId = coupon.accountId;
+        return await withCustomerCreditLock(accountId, async () => {
+          const raced = await findOrderByKey(ctx, args.key);
+          if (raced) {
+            return {
+              order: toOrder(raced),
+              checkoutUrl: raced.stripeCheckoutUrl ?? null,
+              livemode: raced.stripeLivemode === 1,
+            };
+          }
+          const pre = priceOrderItems(
+            args,
+            menu,
+            delivery?.fee ?? 0,
+            coupon.discount,
+          );
+          const creditUsed = await resolveOrderCreditCents(
+            ctx,
+            accountId,
+            args.creditToUse,
+            pre.totals,
+          );
+          return finishStart(creditUsed);
+        });
+      }
+      return finishStart(0);
     },
   }),
 
@@ -7411,6 +8207,7 @@ export const Actions = {
       privileged.deliveryQuote,
       privileged.stripeStatus,
       privileged.stripeUpsertCustomer,
+      privileged.twilioSendSms,
     ],
     async handler(ctx, args) {
       const { phone, pickupTime, delivery, details } =
@@ -7479,6 +8276,7 @@ export const Actions = {
           menu,
           delivery?.fee ?? 0,
           coupon.discount,
+          existingRow.creditUsed ?? 0,
         );
         if (existingRow.stripePaymentIntentId) {
           let intent: {
@@ -7568,37 +8366,100 @@ export const Actions = {
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
       const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
-      const priced = priceOrderItems(
-        args,
-        menu,
-        delivery?.fee ?? 0,
-        coupon.discount,
-      );
       const walletCustomer = await resolveWalletCustomer();
-      const created = await ctx.executePrivileged(
-        privileged.stripeCreatePaymentIntent,
-        {
-          amountCents: priced.totals.total,
-          orderKey: args.key,
-          customerId: walletCustomer?.stripeCustomerId ?? null,
-          saveCard: args.saveCard,
-          description,
-        },
-      );
-      const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
-        paymentStatus: "procesando",
-        stripePaymentIntentId: created.paymentIntentId,
-        stripeLivemode: created.livemode ? 1 : 0,
-        customerId: walletCustomer?.id ?? coupon.accountId,
-        couponCode: coupon.couponCode,
-        discountSource: coupon.discountSource,
-      });
-      return {
-        order: toOrder(row),
-        clientSecret: created.clientSecret,
-        checkoutUrl: null,
-        livemode: created.livemode,
+      // Crédito Mariachi: el tramo que cotiza, crea el intento y
+      // crea el pedido vive en finishEmbedded para correrlo dentro
+      // del candado del cliente cuando trae crédito elegido (la
+      // reserva nace con el pedido). Si el crédito cubre TODO, el
+      // pedido nace «pagado» sin crear intento: no hay cobro de $0.
+      const finishEmbedded = async (creditUsed: number) => {
+        const priced = priceOrderItems(
+          args,
+          menu,
+          delivery?.fee ?? 0,
+          coupon.discount,
+          creditUsed,
+        );
+        if (priced.totals.total === 0 && priced.totals.creditApplied > 0) {
+          const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
+            paymentStatus: "pagado",
+            customerId: coupon.accountId ?? walletCustomer?.id ?? null,
+            couponCode: coupon.couponCode,
+            discountSource: coupon.discountSource,
+            creditUsed: priced.totals.creditApplied,
+          });
+          await notifyOrderSms(ctx, row, "recibido");
+          await ensureExpressDelivery(ctx, row);
+          await claimUniquePromoCode(ctx, row);
+          let livemode = false;
+          try {
+            livemode = (
+              await ctx.executePrivileged(privileged.stripeStatus, {})
+            ).livemode;
+          } catch {
+            livemode = false;
+          }
+          return {
+            order: toOrder(row),
+            clientSecret: null,
+            checkoutUrl: null,
+            livemode,
+          };
+        }
+        const created = await ctx.executePrivileged(
+          privileged.stripeCreatePaymentIntent,
+          {
+            amountCents: priced.totals.total,
+            orderKey: args.key,
+            customerId: walletCustomer?.stripeCustomerId ?? null,
+            saveCard: args.saveCard,
+            description,
+          },
+        );
+        const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
+          paymentStatus: "procesando",
+          stripePaymentIntentId: created.paymentIntentId,
+          stripeLivemode: created.livemode ? 1 : 0,
+          customerId: walletCustomer?.id ?? coupon.accountId,
+          couponCode: coupon.couponCode,
+          discountSource: coupon.discountSource,
+          creditUsed: priced.totals.creditApplied,
+        });
+        return {
+          order: toOrder(row),
+          clientSecret: created.clientSecret,
+          checkoutUrl: null,
+          livemode: created.livemode,
+        };
       };
+      if (coupon.accountId && (args.creditToUse ?? 0) > 0) {
+        const accountId = coupon.accountId;
+        return await withCustomerCreditLock(accountId, async () => {
+          const raced = await findOrderByKey(ctx, args.key);
+          if (raced) {
+            return {
+              order: toOrder(raced),
+              clientSecret: null,
+              checkoutUrl: raced.stripeCheckoutUrl ?? null,
+              livemode: raced.stripeLivemode === 1,
+            };
+          }
+          const pre = priceOrderItems(
+            args,
+            menu,
+            delivery?.fee ?? 0,
+            coupon.discount,
+          );
+          const creditUsed = await resolveOrderCreditCents(
+            ctx,
+            accountId,
+            args.creditToUse,
+            pre.totals,
+          );
+          return finishEmbedded(creditUsed);
+        });
+      }
+      return finishEmbedded(0);
     },
   }),
 
@@ -7960,12 +8821,59 @@ export const Actions = {
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
       const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
+      // Crédito Mariachi: el tramo que cotiza, cobra y crea el
+      // pedido vive en finishSaved para correrlo dentro del candado
+      // del cliente cuando trae crédito elegido. Si la tarjeta es
+      // rechazada, finishSaved lanza ANTES de crear el pedido: no
+      // nace pedido ni reserva, y el crédito queda intacto. Si el
+      // crédito cubre TODO, no hay cobro: el pedido nace «pagado».
+      const finishSaved = async (creditUsed: number) => {
+      const stripeCustomerId = withCustomer.stripeCustomerId;
+      if (!stripeCustomerId) {
+        throw new Error("No se pudo preparar tu billetera en Stripe.");
+      }
       const priced = priceOrderItems(
         args,
         menu,
         delivery?.fee ?? 0,
         coupon.discount,
+        creditUsed,
       );
+      if (priced.totals.total === 0 && priced.totals.creditApplied > 0) {
+        const row = await insertOrder(
+          ctx,
+          args,
+          phone,
+          pickupTime,
+          priced,
+          delivery,
+          details,
+          {
+            paymentStatus: "pagado",
+            customerId: withCustomer.id,
+            couponCode: coupon.couponCode,
+            discountSource: coupon.discountSource,
+            creditUsed: priced.totals.creditApplied,
+          },
+        );
+        await notifyOrderSms(ctx, row, "recibido");
+        await ensureExpressDelivery(ctx, row);
+        await claimUniquePromoCode(ctx, row);
+        let livemode = false;
+        try {
+          livemode = (
+            await ctx.executePrivileged(privileged.stripeStatus, {})
+          ).livemode;
+        } catch {
+          livemode = false;
+        }
+        return {
+          order: toOrder(row),
+          outcome: "paid" as const,
+          redirectUrl: null,
+          livemode,
+        };
+      }
       let charge: {
         paymentIntentId: string;
         status: string;
@@ -7976,7 +8884,7 @@ export const Actions = {
         charge = await ctx.executePrivileged(
           privileged.stripePayWithSavedCard,
           {
-            customerId: withCustomer.stripeCustomerId,
+            customerId: stripeCustomerId,
             paymentMethodId: args.paymentMethodId,
             amountCents: priced.totals.total,
             orderKey: args.key,
@@ -8014,6 +8922,7 @@ export const Actions = {
           customerId: withCustomer.id,
           couponCode: coupon.couponCode,
           discountSource: coupon.discountSource,
+          creditUsed: priced.totals.creditApplied,
         },
       );
       if (paid) {
@@ -8033,6 +8942,38 @@ export const Actions = {
         redirectUrl: charge.redirectUrl,
         livemode: charge.livemode,
       };
+      };
+      if (coupon.accountId && (args.creditToUse ?? 0) > 0) {
+        const accountId = coupon.accountId;
+        return await withCustomerCreditLock(accountId, async () => {
+          const raced = await findOrderByKey(ctx, args.key);
+          if (raced) {
+            return {
+              order: toOrder(raced),
+              outcome:
+                raced.paymentStatus === "pagado"
+                  ? ("paid" as const)
+                  : ("requires_action" as const),
+              redirectUrl: null,
+              livemode: raced.stripeLivemode === 1,
+            };
+          }
+          const pre = priceOrderItems(
+            args,
+            menu,
+            delivery?.fee ?? 0,
+            coupon.discount,
+          );
+          const creditUsed = await resolveOrderCreditCents(
+            ctx,
+            accountId,
+            args.creditToUse,
+            pre.totals,
+          );
+          return finishSaved(creditUsed);
+        });
+      }
+      return finishSaved(0);
     },
   }),
 
@@ -8122,9 +9063,23 @@ export const Actions = {
       // En entregas exprés, el estado del socio se refleja aquí:
       // si ya entregó, el pedido pasa a su etapa final.
       const synced = await syncExpressDeliveryStatus(ctx, healed);
+      // Crédito Mariachi: si el pedido ya se completó y su crédito
+      // no se hubiera asentado (un fallo a media completación), este
+      // vistazo lo asienta (idempotente) y el pedido se relee para
+      // que el recibo ya traiga su crédito ganado.
+      await maybeSettleCredit(ctx, synced);
+      let settledRow = synced;
+      if ((synced.pickedUpAt || synced.deliveredAt) && synced.customerId) {
+        const freshRows = await db
+          .select()
+          .from(schema.orders)
+          .where(eq(schema.orders.id, synced.id))
+          .limit(1);
+        if (freshRows[0]) settledRow = freshRows[0];
+      }
       // El mapa del seguimiento necesita el pin del destino: si el
       // pedido aún no lo tiene, se geocodifica y se guarda ahora.
-      const withDest = await ensureDeliveryDestCoords(ctx, synced);
+      const withDest = await ensureDeliveryDestCoords(ctx, settledRow);
       const order = await toOrderPublic(ctx, withDest);
       // La ubicación del repartidor propio SOLO viaja al cliente
       // mientras va en camino con su pedido. En cualquier otro paso
@@ -8267,6 +9222,41 @@ export const Actions = {
           ),
         );
       }
+      // --- Pagado SOLO con Crédito Mariachi (sin cargo a ninguna
+      // tarjeta: no hay intento ni sesión de Stripe): no hay nada
+      // que reembolsar en Stripe; el crédito vuelve solo al saldo
+      // porque su reserva se deriva de los pedidos vivos y este
+      // deja de estarlo. Se cancela dentro de la misma ventana.
+      if (
+        !row.stripePaymentIntentId &&
+        !row.stripeSessionId &&
+        (row.creditUsed ?? 0) > 0
+      ) {
+        const elapsedCreditMs = now.getTime() - row.createdAt.getTime();
+        if (elapsedCreditMs > CANCEL_REFUND_WINDOW_MS) {
+          throw new Error(
+            translate(
+              lang,
+              "Ya pasaron los 5 minutos para cancelar con reembolso y tu pedido ya entró a preparación. Llama al restaurante al 438-229-5158 o al 514-979-5528 y con gusto te ayudamos.",
+            ),
+          );
+        }
+        await db
+          .update(schema.orders)
+          .set({ cancelledAt: now, paymentStatus: "reembolsado" })
+          .where(eq(schema.orders.id, row.id));
+        ctx.invalidateQueries();
+        await releaseUniquePromoCode(ctx, row);
+        return {
+          cancelled: true as const,
+          refund: "full" as const,
+          order: toOrder({
+            ...row,
+            cancelledAt: now,
+            paymentStatus: "reembolsado",
+          }),
+        };
+      }
       // El cargo a reembolsar: con tarjeta guardada el PaymentIntent
       // quedó guardado en el pedido; con Checkout se lee de la
       // sesión (el pedido solo guarda el id de la sesión).
@@ -8358,6 +9348,9 @@ export const Actions = {
         );
       for (const entry of found) {
         await evaluateSwapTimers(ctx, entry.row);
+        // Crédito Mariachi: asienta el crédito de un pedido ya
+        // completado que lo tuviera pendiente (idempotente).
+        await maybeSettleCredit(ctx, entry.row);
       }
       return {
         orders: await toOrdersPublic(
@@ -8405,6 +9398,9 @@ export const Actions = {
         // Cambios de artículo en espera: el recordatorio de los 5
         // minutos también se evalúa al abrir/sondear la comanda.
         await evaluateSwapTimers(ctx, row);
+        // Crédito Mariachi: asienta el crédito de un pedido ya
+        // completado que lo tuviera pendiente (idempotente).
+        await maybeSettleCredit(ctx, row);
         healedActive.push(await healExpressDeliveryIfStuck(ctx, row));
       }
       // Cancelados de hoy (día de Montréal) en esta sucursal, del
@@ -8586,6 +9582,14 @@ export const Actions = {
         .set({ stage: 3, pickedUpAt: new Date() })
         .where(eq(schema.orders.id, args.id));
       ctx.invalidateQueries();
+      // Crédito Mariachi: al recogerse, el pedido se completó — la
+      // reserva se asienta como gasto y lo ganado entra al saldo
+      // (idempotente; nunca detiene la cocina).
+      await settleCreditOnCompletion(ctx, {
+        ...row,
+        stage: 3,
+        pickedUpAt: new Date(),
+      });
       return { ok: true as const, stage: 3 };
     },
   }),
@@ -9521,7 +10525,13 @@ export const Actions = {
       // descontado o absorbido por esa línea.
       const priorMoney = line.swap
         ? lineSwapMoney(line)
-        : { refunded: 0, removed: 0, absorbed: 0 };
+        : {
+            refunded: 0,
+            removed: 0,
+            absorbed: 0,
+            creditReturned: 0,
+            productReturned: 0,
+          };
       line.swap = {
         state: "offered",
         group: selection.group,
@@ -9538,6 +10548,12 @@ export const Actions = {
           : {}),
         ...(priorMoney.absorbed > 0
           ? { settledAbsorbedCents: priorMoney.absorbed }
+          : {}),
+        ...(priorMoney.creditReturned > 0
+          ? { settledCreditReturnCents: priorMoney.creditReturned }
+          : {}),
+        ...(priorMoney.productReturned > 0
+          ? { settledProductReturnedCents: priorMoney.productReturned }
           : {}),
       };
       await saveOrderLines(ctx, row.id, lines);
@@ -10234,6 +11250,10 @@ export const Actions = {
         );
       } else if (args.step === 3) {
         await notifyOrderSms(ctx, updated, "entregado");
+        // Crédito Mariachi: la entrega se completó — la reserva se
+        // asienta como gasto y lo ganado entra al saldo del cliente
+        // (idempotente; nunca detiene la entrega).
+        await settleCreditOnCompletion(ctx, updated);
       }
       return { order: await toOrderPublic(ctx, updated) };
     },
@@ -11911,6 +12931,9 @@ export const Actions = {
           registeredAt: z.string(),
           orders: z.number(),
           spent: z.number(),
+          // Saldo de Crédito Mariachi (centavos; puede ser
+          // negativo como ajuste pendiente de un reembolso).
+          creditBalance: z.number(),
         }),
       ),
       totals: z.object({
@@ -11992,6 +13015,7 @@ export const Actions = {
           registeredAt: row.createdAt.toISOString(),
           orders: orderStats.get(row.id)?.count ?? 0,
           spent: orderStats.get(row.id)?.spent ?? 0,
+          creditBalance: row.creditBalance ?? 0,
         })),
         totals: {
           registered: registered.length,
@@ -12031,6 +13055,123 @@ export const Actions = {
             };
           }),
         ),
+      };
+    },
+  }),
+
+  getMyCredit: defineAction({
+    description:
+      "El Crédito Mariachi del cliente con sesión iniciada: su saldo del libro, lo que puede gastar ahora (saldo menos las reservas de sus pedidos activos) y su historial completo de movimientos (ganado, gastado, devoluciones, retiros y ajustes manuales), del más nuevo al más viejo. Sin sesión vigente devuelve null: los invitados no tienen crédito.",
+    request: z.object({ token: z.string().min(1).max(200) }),
+    response: z.object({
+      credit: z
+        .object({
+          balance: z.number(),
+          available: z.number(),
+          movements: z.array(creditMovementViewSchema),
+        })
+        .nullable(),
+    }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      const account = await findCustomerBySession(ctx, args.token);
+      if (!account) return { credit: null };
+      const { balance, available } = await customerCreditAvailable(
+        ctx,
+        account.id,
+      );
+      return {
+        credit: {
+          balance,
+          available,
+          movements: await creditHistoryFor(ctx, account.id),
+        },
+      };
+    },
+  }),
+
+  getCustomerCredit: defineAction({
+    description:
+      "El Crédito Mariachi de UN cliente para el Portal (Base de datos de clientes): su saldo, su disponible y su historial completo de movimientos. Exige la sesión de admin en cuanto existe un admin activo.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      customerId: z.number().int().positive(),
+    }),
+    response: z.object({
+      balance: z.number(),
+      available: z.number(),
+      movements: z.array(creditMovementViewSchema),
+    }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const { balance, available } = await customerCreditAvailable(
+        ctx,
+        args.customerId,
+      );
+      return {
+        balance,
+        available,
+        movements: await creditHistoryFor(ctx, args.customerId),
+      };
+    },
+  }),
+
+  adjustCustomerCredit: defineAction({
+    description:
+      "Ajuste manual del Crédito Mariachi de un cliente desde el Portal: suma o resta el monto indicado (centavos, con signo, nunca 0) y lo deja asentado en el libro como movimiento 'manual' con el MOTIVO obligatorio y el usuario del personal que lo hizo. Exige la sesión de admin en cuanto existe un admin activo.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      customerId: z.number().int().positive(),
+      amount: z.number().int().min(-100_000_000).max(100_000_000),
+      reason: z.string().trim().min(1).max(300),
+    }),
+    response: z.object({
+      balance: z.number(),
+      available: z.number(),
+      movements: z.array(creditMovementViewSchema),
+    }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      if (args.amount === 0) {
+        throw new Error("El ajuste debe ser mayor o menor que cero.");
+      }
+      if (!args.reason.trim()) {
+        throw new Error("Escribe el motivo del ajuste: es obligatorio.");
+      }
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.customers)
+        .where(eq(schema.customers.id, args.customerId))
+        .limit(1);
+      const customer = rows[0];
+      if (!customer || !isAccountRow(customer)) {
+        throw new Error("No encontramos esa cuenta de cliente.");
+      }
+      const staffUser = args.staffToken
+        ? await findStaffBySession(ctx, args.staffToken)
+        : null;
+      const actor = staffUser?.username ?? "portal";
+      await withCustomerCreditLock(args.customerId, async () => {
+        await insertCreditMovement(ctx, {
+          customerId: args.customerId,
+          orderId: null,
+          type: "manual",
+          amount: args.amount,
+          reason: args.reason.trim(),
+          actor,
+        });
+      });
+      const { balance, available } = await customerCreditAvailable(
+        ctx,
+        args.customerId,
+      );
+      return {
+        balance,
+        available,
+        movements: await creditHistoryFor(ctx, args.customerId),
       };
     },
   }),
