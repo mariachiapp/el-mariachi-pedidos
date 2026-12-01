@@ -6073,6 +6073,10 @@ Object.assign(STRINGS, {
     fr: "Pour l'instant, on voit la photo de référence. Téléverse la tienne quand tu l'auras.",
     en: "For now the reference photo is shown. Upload yours when you have it.",
   },
+  "Foto cuadrada: 1200 × 1200 px (mínimo 800 × 800). Platillo centrado ocupando casi todo el cuadro; deja libre la esquina inferior derecha, ahí va el botón +. Formato JPG o WebP.": {
+    fr: "Photo carrée : 1200 × 1200 px (minimum 800 × 800). Plat centré, occupant presque tout le cadre ; laissez le coin inférieur droit libre, c'est là que va le bouton +. JPG ou WebP.",
+    en: "Square photo: 1200 × 1200 px (minimum 800 × 800). Dish centered, filling most of the frame; keep the bottom-right corner free — the + button sits there. JPG or WebP.",
+  },
   "Cambiar foto": { fr: "Changer la photo", en: "Change photo" },
   "Subir mi foto": { fr: "Téléverser ma photo", en: "Upload my photo" },
   "Quitar foto": { fr: "Retirer la photo", en: "Remove photo" },
