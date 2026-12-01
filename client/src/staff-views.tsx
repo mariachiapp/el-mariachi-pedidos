@@ -922,10 +922,14 @@ function PrintTicketModal({
               tip={order.tip}
               total={order.total}
               itemRemovals={order.itemRemovals}
+              creditUsed={order.creditUsed}
+              creditEarned={order.creditEarned}
             />
             <p className="mt-2 text-base">
               {order.paymentStatus === "pagado"
-                ? t("Pagado en línea")
+                ? order.creditUsed > 0 && order.total === 0
+                  ? t("Pagado con Crédito Mariachi")
+                  : t("Pagado en línea")
                 : order.paymentStatus === "procesando"
                   ? t("Pago en línea en proceso")
                   : isDelivery
@@ -5515,6 +5519,22 @@ function AdminReports() {
                   { label: t("TPS (5%)"), value: money(report.totals.tps) },
                   { label: t("TVQ (9.975%)"), value: money(report.totals.tvq) },
                   { label: t("Propinas"), value: money(report.totals.tips) },
+                  ...(report.totals.creditUsed > 0
+                    ? [
+                        {
+                          label: t("Crédito Mariachi usado"),
+                          value: "−" + money(report.totals.creditUsed),
+                        },
+                      ]
+                    : []),
+                  ...(report.totals.creditEarned > 0
+                    ? [
+                        {
+                          label: t("Crédito Mariachi ganado"),
+                          value: money(report.totals.creditEarned),
+                        },
+                      ]
+                    : []),
                 ].map((stat) => (
                   <div
                     key={stat.label}
@@ -5679,6 +5699,16 @@ function AdminReports() {
                       {order.swapAbsorbed > 0
                         ? t(" · Diferencia absorbida por la casa {amount}", {
                             amount: money(order.swapAbsorbed),
+                          })
+                        : ""}
+                      {order.creditUsed > 0
+                        ? t(" · Pagado con Crédito Mariachi {amount}", {
+                            amount: money(order.creditUsed),
+                          })
+                        : ""}
+                      {order.creditEarned > 0
+                        ? t(" · Crédito ganado {amount}", {
+                            amount: money(order.creditEarned),
                           })
                         : ""}
                     </p>
@@ -9228,6 +9258,228 @@ function branchDotClass(state: string): string {
 // anchas queda fijo a la izquierda), la sección activa resaltada en
 // gris y «Restaurantes» desplegable con las tres sucursales. El
 // contenido cambia a la derecha sin mezclar todo en una sola página.
+// Crédito Mariachi de UN cliente en el Portal: su saldo, su
+// historial de movimientos y el ajuste manual (monto + motivo
+// obligatorio; queda asentado con el usuario que lo hizo).
+function CustomerCreditPanel({
+  customerId,
+  staffToken,
+  onNotice,
+}: {
+  customerId: number;
+  staffToken: string | undefined;
+  onNotice: (message: string) => void;
+}) {
+  const { t, terr, lang } = useLang();
+  const queryClient = useQueryClient();
+  const [amount, setAmount] = useState("");
+  const [direction, setDirection] = useState<"sumar" | "restar">("sumar");
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const creditQuery = useQuery({
+    queryKey: ["customer-credit", staffToken ?? "", customerId],
+    queryFn: () => api.getCustomerCredit({ staffToken, customerId }),
+  });
+  const credit = creditQuery.data ?? null;
+  const typeLabel = (type: string): string =>
+    type === "earn"
+      ? t("Crédito ganado")
+      : type === "spend"
+        ? t("Crédito usado")
+        : type === "spend_return"
+          ? t("Crédito devuelto")
+          : type === "earn_clawback"
+            ? t("Crédito retirado por reembolso")
+            : t("Ajuste manual");
+  const adjust = useMutation({
+    mutationFn: () => {
+      const cents = Math.round(
+        (Number.parseFloat(amount.replace(",", ".")) || 0) * 100,
+      );
+      return api.adjustCustomerCredit({
+        staffToken,
+        customerId,
+        amount: direction === "restar" ? -cents : cents,
+        reason: reason.trim(),
+      });
+    },
+    onSuccess: () => {
+      setAmount("");
+      setReason("");
+      setError("");
+      onNotice(t("Ajuste de crédito aplicado."));
+      void queryClient.invalidateQueries({
+        queryKey: ["customer-credit"],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["customers-db"] });
+    },
+    onError: (err) => {
+      setError(
+        err instanceof Error
+          ? terr(err.message)
+          : t("No se pudo aplicar el ajuste. Inténtalo de nuevo."),
+      );
+    },
+  });
+  const amountCents = Math.round(
+    (Number.parseFloat(amount.replace(",", ".")) || 0) * 100,
+  );
+  const inputClass =
+    "mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black";
+  return (
+    <div className="mt-3 rounded-xl border border-[var(--border)] px-4 py-3">
+      {creditQuery.isPending ? (
+        <SkeletonRows count={2} />
+      ) : creditQuery.isError || !credit ? (
+        <p role="alert" className="text-sm font-semibold text-[#b02a12]">
+          {creditQuery.error instanceof Error
+            ? terr(creditQuery.error.message)
+            : t("No se pudo cargar el crédito de este cliente.")}
+        </p>
+      ) : (
+        <>
+          <p className="text-sm">
+            <span className="font-bold">{t("Crédito Mariachi")}</span>
+            {" · "}
+            {t("Saldo {amount}", { amount: money(credit.balance) })}
+            {" · "}
+            {t("Disponible {amount}", {
+              amount: money(Math.max(0, credit.available)),
+            })}
+          </p>
+          {credit.balance < 0 ? (
+            <p className="mt-1 text-sm font-semibold text-[#8a5a00]">
+              {t(
+                "Saldo negativo: ajuste pendiente de un reembolso; sus próximas recompensas lo cubren.",
+              )}
+            </p>
+          ) : null}
+          {credit.movements.length === 0 ? (
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              {t("Sin movimientos de crédito todavía.")}
+            </p>
+          ) : (
+            <ul className="mt-2 divide-y divide-[var(--border)]">
+              {credit.movements.slice(0, 30).map((movement) => (
+                <li key={movement.id} className="flex gap-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold">
+                      {typeLabel(movement.type)}
+                      {movement.orderId != null
+                        ? t(" · Pedido #{id}", { id: movement.orderId })
+                        : ""}
+                    </p>
+                    <p className="text-xs text-[var(--dim)]">
+                      {new Date(movement.createdAt).toLocaleString(
+                        localeFor(lang),
+                        {
+                          day: "numeric",
+                          month: "short",
+                          year: "numeric",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        },
+                      )}
+                      {movement.actor
+                        ? t(" · por {actor}", { actor: movement.actor })
+                        : ""}
+                    </p>
+                    {movement.reason ? (
+                      <p className="mt-0.5 text-xs text-[var(--dim)]">
+                        {movement.reason}
+                      </p>
+                    ) : null}
+                  </div>
+                  <p className="shrink-0 text-sm font-bold tabular-nums">
+                    {movement.amount >= 0 ? "+" : "−"}
+                    {money(Math.abs(movement.amount))}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-3 border-t border-[var(--border)] pt-3">
+            <p className="text-sm font-bold">{t("Ajuste manual")}</p>
+            {error ? (
+              <p
+                role="alert"
+                className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+              >
+                {error}
+              </p>
+            ) : null}
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <div>
+                <label
+                  htmlFor={"credit-adj-dir-" + customerId}
+                  className="text-sm font-semibold"
+                >
+                  {t("Movimiento")}
+                </label>
+                <select
+                  id={"credit-adj-dir-" + customerId}
+                  value={direction}
+                  onChange={(event) =>
+                    setDirection(event.target.value as "sumar" | "restar")
+                  }
+                  className={inputClass}
+                >
+                  <option value="sumar">{t("Sumar crédito")}</option>
+                  <option value="restar">{t("Restar crédito")}</option>
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor={"credit-adj-amount-" + customerId}
+                  className="text-sm font-semibold"
+                >
+                  {t("Monto ($)")}
+                </label>
+                <input
+                  id={"credit-adj-amount-" + customerId}
+                  value={amount}
+                  onChange={(event) => setAmount(event.target.value)}
+                  inputMode="decimal"
+                  placeholder="0.00"
+                  className={inputClass}
+                />
+              </div>
+            </div>
+            <div className="mt-2">
+              <label
+                htmlFor={"credit-adj-reason-" + customerId}
+                className="text-sm font-semibold"
+              >
+                {t("Motivo (obligatorio)")}
+              </label>
+              <input
+                id={"credit-adj-reason-" + customerId}
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                placeholder={t("Ej. Compensación por un error en su pedido")}
+                className={inputClass}
+              />
+            </div>
+            <button
+              type="button"
+              disabled={
+                adjust.isPending || amountCents <= 0 || !reason.trim()
+              }
+              onClick={() => {
+                setError("");
+                adjust.mutate();
+              }}
+              className="mt-3 min-h-12 w-full rounded-full bg-[#a31621] px-4 font-semibold text-white disabled:opacity-50"
+            >
+              {adjust.isPending ? t("Aplicando…") : t("Aplicar ajuste")}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 // Portal → Base de datos de clientes: los clientes que se
 // registraron con su cuenta se guardan solos aquí (nombre, correo,
 // teléfono, verificación, consentimiento y su historial de
@@ -9242,6 +9494,9 @@ function AdminCustomers({
   const queryClient = useQueryClient();
   const staffToken = loadStaffToken("admin") ?? undefined;
   const [search, setSearch] = useState("");
+  // Cliente con el panel de Crédito Mariachi abierto (saldo,
+  // historial y ajuste manual).
+  const [creditOpenId, setCreditOpenId] = useState<number | null>(null);
   const [message, setMessage] = useState("");
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState("");
@@ -9497,6 +9752,39 @@ function AdminCustomers({
                       { day: "numeric", month: "short", year: "numeric" },
                     )}
                   </p>
+                  <p className="mt-1 text-sm">
+                    <span className="font-semibold">
+                      {t("Crédito Mariachi: {amount}", {
+                        amount: money(customer.creditBalance),
+                      })}
+                    </span>
+                    {customer.creditBalance < 0 ? (
+                      <span className="font-semibold text-[#8a5a00]">
+                        {" "}
+                        {t("(ajuste pendiente)")}
+                      </span>
+                    ) : null}{" "}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCreditOpenId(
+                          creditOpenId === customer.id ? null : customer.id,
+                        )
+                      }
+                      className="font-semibold text-[#a31621] underline"
+                    >
+                      {creditOpenId === customer.id
+                        ? t("Cerrar crédito")
+                        : t("Ver crédito")}
+                    </button>
+                  </p>
+                  {creditOpenId === customer.id ? (
+                    <CustomerCreditPanel
+                      customerId={customer.id}
+                      staffToken={staffToken}
+                      onNotice={onNotice}
+                    />
+                  ) : null}
                 </li>
               ))}
             </ul>

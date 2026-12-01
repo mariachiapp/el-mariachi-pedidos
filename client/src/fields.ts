@@ -573,6 +573,11 @@ export const FIELDS = {
     },
     "profileKey": {
       "name": "profileKey"
+    },
+    "creditToUse": {
+      "name": "creditToUse",
+      "type": "number",
+      "step": "any"
     }
   },
   "getStripeStatus": {},
@@ -752,6 +757,11 @@ export const FIELDS = {
     },
     "profileKey": {
       "name": "profileKey"
+    },
+    "creditToUse": {
+      "name": "creditToUse",
+      "type": "number",
+      "step": "any"
     }
   },
   "confirmCardPayment": {
@@ -841,6 +851,11 @@ export const FIELDS = {
     },
     "profileKey": {
       "name": "profileKey"
+    },
+    "creditToUse": {
+      "name": "creditToUse",
+      "type": "number",
+      "step": "any"
     },
     "saveCard": {
       "name": "saveCard",
@@ -987,6 +1002,11 @@ export const FIELDS = {
     "profileKey": {
       "name": "profileKey",
       "required": true
+    },
+    "creditToUse": {
+      "name": "creditToUse",
+      "type": "number",
+      "step": "any"
     },
     "paymentMethodId": {
       "name": "paymentMethodId",
@@ -2022,6 +2042,44 @@ export const FIELDS = {
   "listRegisteredCustomers": {
     "staffToken": {
       "name": "staffToken"
+    }
+  },
+  "getMyCredit": {
+    "token": {
+      "name": "token",
+      "required": true
+    }
+  },
+  "getCustomerCredit": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "customerId": {
+      "name": "customerId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "adjustCustomerCredit": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "customerId": {
+      "name": "customerId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "amount": {
+      "name": "amount",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "reason": {
+      "name": "reason",
+      "required": true
     }
   },
   "getBroadcastAudiencePreview": {

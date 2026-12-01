@@ -472,6 +472,11 @@ export const privileged = definePrivilegedContracts({
             // casa (centavos, costo asumido, no devolución).
             swapDiffRefunds: z.number().int().nonnegative().default(0),
             swapAbsorbed: z.number().int().nonnegative().default(0),
+            // Crédito Mariachi del pedido (centavos): lo pagado con
+            // crédito (el total ya lo trae restado) y lo ganado al
+            // completarse.
+            creditUsed: z.number().int().nonnegative().default(0),
+            creditEarned: z.number().int().nonnegative().default(0),
           }),
         ),
       }),
@@ -692,6 +697,8 @@ const PDF_TEXT: Record<
     itemRefunds: "Reembolso por artículo no disponible (devuelto)",
     swapDiffRefunds: "Reembolso por diferencia de cambio (devuelto)",
     swapAbsorbed: "Diferencia absorbida por la casa",
+    creditUsed: "Crédito Mariachi usado (pagado con crédito)",
+    creditEarned: "Crédito Mariachi ganado por los clientes",
     periodTotal: "TOTAL DEL PERIODO",
     paidOnline: "Pagados en línea con tarjeta ({n} pedidos)",
     payAtPickup: "Por cobrar al recoger ({n} pedidos)",
@@ -751,6 +758,8 @@ const PDF_TEXT: Record<
     itemRefunds: "Remboursement pour article non disponible (retourné)",
     swapDiffRefunds: "Remboursement pour différence de changement (retourné)",
     swapAbsorbed: "Différence absorbée par la maison",
+    creditUsed: "Crédit Mariachi utilisé (payé avec le crédit)",
+    creditEarned: "Crédit Mariachi gagné par les clients",
     periodTotal: "TOTAL DE LA PÉRIODE",
     paidOnline: "Payées en ligne par carte ({n} commandes)",
     payAtPickup: "À percevoir à la récupération ({n} commandes)",
@@ -810,6 +819,8 @@ const PDF_TEXT: Record<
     itemRefunds: "Refund for unavailable item (returned)",
     swapDiffRefunds: "Swap difference refund (returned)",
     swapAbsorbed: "Difference absorbed by the house",
+    creditUsed: "Crédito Mariachi used (paid with credit)",
+    creditEarned: "Crédito Mariachi earned by customers",
     periodTotal: "PERIOD TOTAL",
     paidOnline: "Paid online by card ({n} orders)",
     payAtPickup: "To collect at pickup ({n} orders)",
@@ -1846,6 +1857,25 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     );
     if (swapAbsorbedTotal > 0) {
       summaryRow(pt("swapAbsorbed"), formatPdfMoney(-swapAbsorbedTotal));
+    }
+    // Crédito Mariachi: lo que los clientes pagaron con su crédito
+    // (el total del periodo es lo cobrado en dinero: el crédito va
+    // en su propia fila, en negativo como los descuentos) y lo que
+    // ganaron al completarse sus pedidos (cifra informativa: es
+    // crédito que volverá como descuento, no dinero cobrado).
+    const creditUsedTotal = report.orders.reduce(
+      (sum, order) => sum + (order.creditUsed ?? 0),
+      0,
+    );
+    if (creditUsedTotal > 0) {
+      summaryRow(pt("creditUsed"), formatPdfMoney(-creditUsedTotal));
+    }
+    const creditEarnedTotal = report.orders.reduce(
+      (sum, order) => sum + (order.creditEarned ?? 0),
+      0,
+    );
+    if (creditEarnedTotal > 0) {
+      summaryRow(pt("creditEarned"), formatPdfMoney(creditEarnedTotal), true);
     }
     ensure(19);
     drawRule(y + 11);

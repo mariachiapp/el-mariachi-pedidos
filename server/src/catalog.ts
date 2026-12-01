@@ -206,6 +206,27 @@ export interface LineSwap {
   settledRefundCents?: number;
   settledRemovedCents?: number;
   settledAbsorbedCents?: number;
+  // Crédito Mariachi y las devoluciones de dinero de esta línea
+  // (reembolso del artículo o diferencia de un cambio): cuando un
+  // pedido pagó en parte con crédito, cada devolución se reparte en
+  // la misma proporción — la parte de tarjeta vuelve por Stripe (o
+  // se descuenta de lo por cobrar) y la parte de crédito vuelve al
+  // saldo del cliente: creditReturnCents es esa parte de crédito
+  // (con impuestos, como el resto de montos del cambio).
+  // productReturnedCents es la parte de PRODUCTO (sin impuestos) de
+  // TODO lo devuelto por la línea: la que sale de la base elegible
+  // del crédito ganado (al completarse, o como retiro si el
+  // reembolso llega después). settledCreditReturnCents /
+  // settledProductReturnedCents conservan lo ya devuelto cuando un
+  // cambio nuevo reemplaza la foto, igual que los demás settled*.
+  creditReturnCents?: number;
+  productReturnedCents?: number;
+  settledCreditReturnCents?: number;
+  settledProductReturnedCents?: number;
+  // Retiro del crédito ganado (earn_clawback) ya aplicado por el
+  // reembolso de ESTA línea tras completarse el pedido: el candado
+  // para no retirar dos veces lo mismo por la misma línea.
+  creditClawbackCents?: number;
 }
 
 // Las opciones elegidas de una línea, mapeadas a su grupo, con la
@@ -613,16 +634,37 @@ export function tipCentsFor(subtotal: number, percent: number): number {
 // impuestos se calculan sobre (subtotal − descuento + envío), y el
 // descuento nunca supera el subtotal. Sin descuento (discount = 0) el
 // cálculo es exactamente el de siempre.
+//
+// Crédito Mariachi (creditUsed, 5.º parámetro opcional): el crédito
+// funciona como un descuento sobre los PRODUCTOS para los impuestos:
+// la base gravable de productos es max(0, subtotal − descuento −
+// crédito) y el envío se sigue gravando completo. Si el crédito
+// supera los productos, el excedente paga envío/impuestos/propina
+// sin cambiar ya ningún impuesto (solo baja el monto a pagar, 1 a 1).
+// El crédito aplicado nunca supera el monto que deja el total en 0
+// (maxUsefulCreditCents): nadie gasta más crédito del necesario.
+// Sin crédito (creditUsed = 0) el resultado es idéntico al de
+// siempre, centavo a centavo.
 export function orderTotals(
   subtotal: number,
   tip = 0,
   deliveryFee = 0,
   discount = 0,
+  creditUsed = 0,
 ) {
   const appliedDiscount = Math.min(Math.max(discount, 0), subtotal);
-  const taxable = subtotal - appliedDiscount + deliveryFee;
+  const productBase = subtotal - appliedDiscount;
+  const requestedCredit = Math.max(creditUsed, 0);
+  const creditApplied = Math.min(
+    requestedCredit,
+    maxUsefulCreditCents(subtotal, tip, deliveryFee, appliedDiscount),
+  );
+  const creditOnProducts = Math.min(creditApplied, productBase);
+  const taxable = productBase - creditOnProducts + deliveryFee;
   const tps = Math.round(taxable / 20);
   const tvq = Math.round((taxable * 399) / 4000);
+  const totalBeforeCredit =
+    productBase + tps + tvq + tip + deliveryFee;
   return {
     subtotal,
     discount: appliedDiscount,
@@ -630,8 +672,41 @@ export function orderTotals(
     tvq,
     tip,
     deliveryFee,
-    total: subtotal - appliedDiscount + tps + tvq + tip + deliveryFee,
+    creditApplied,
+    creditOnProducts,
+    totalBeforeCredit,
+    total: Math.max(0, totalBeforeCredit - creditApplied),
   };
+}
+
+// El mayor crédito útil para un pedido: el monto que deja el total
+// exactamente en 0. Como el crédito también baja los impuestos al
+// comerse los productos, no es una fórmula cerrada: se busca por
+// bisección sobre orderTotals (el total baja de forma monótona con
+// el crédito). Sin crédito útil (pedido en 0) devuelve 0.
+export function maxUsefulCreditCents(
+  subtotal: number,
+  tip = 0,
+  deliveryFee = 0,
+  discount = 0,
+): number {
+  const appliedDiscount = Math.min(Math.max(discount, 0), subtotal);
+  const productBase = subtotal - appliedDiscount;
+  const dueAt = (credit: number) => {
+    const taxable = Math.max(0, productBase - credit) + deliveryFee;
+    const tps = Math.round(taxable / 20);
+    const tvq = Math.round((taxable * 399) / 4000);
+    return productBase + tps + tvq + tip + deliveryFee - credit;
+  };
+  if (dueAt(0) <= 0) return 0;
+  let lo = 0;
+  let hi = dueAt(0);
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (dueAt(mid) <= 0) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
 }
 
 // ---------- Cupones de Marketing ----------
