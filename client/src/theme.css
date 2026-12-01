@@ -189,6 +189,48 @@
   animation: cart-pop 260ms ease;
 }
 
+/* Celebración del Crédito Mariachi: cuando el 3% cae mientras el
+   cliente está en la app, la pastilla del encabezado pulsa una vez
+   y una insignia «+$X.XX» sube y se desvanece sobre ella. CSS puro:
+   el estado de React solo la monta una vez por aumento de lo ganado. */
+@keyframes credit-chip-celebrate {
+  0% {
+    scale: 1;
+  }
+  30% {
+    scale: 1.12;
+  }
+  55% {
+    scale: 0.97;
+  }
+  100% {
+    scale: 1;
+  }
+}
+.credit-chip-celebrate {
+  animation: credit-chip-celebrate 700ms ease;
+}
+@keyframes credit-earn-float {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  15% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-14px);
+  }
+}
+.credit-earn-badge {
+  animation: credit-earn-float 2500ms ease forwards;
+}
+
 /* Pedido recién llegado a cocina: un anillo del rojo de la marca
    pulsa alrededor de su tarjeta mientras el pedido es nuevo, además
    del timbre y del aviso a pantalla completa de siempre. */
@@ -442,6 +484,12 @@
     scale: 1;
   }
   .cart-pop {
+    animation: none;
+  }
+  .credit-chip-celebrate {
+    animation: none;
+  }
+  .credit-earn-badge {
     animation: none;
   }
   .skeleton-pulse {
