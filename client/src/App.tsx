@@ -2159,6 +2159,15 @@ export function productPhoto(item: MenuItemData): string {
   return item.photoUrl ?? DISH_PHOTOS[item.key] ?? CATEGORY_PHOTOS[item.category] ?? tacosImg;
 }
 
+// Foto de UNA presentación del platillo (migración 0040): si el
+// dueño le subió foto propia a esa presentación, esa manda; si no,
+// la foto del platillo. Las tarjetas de «Tacos» y la cabecera de la
+// ficha usan esta, para que cada presentación se vea con su foto.
+export function variantPhoto(item: MenuItemData, variant: string): string {
+  const own = item.variants.find((v) => v.label === variant)?.photoUrl;
+  return own ?? productPhoto(item);
+}
+
 function newKey(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return crypto.randomUUID();
@@ -2526,7 +2535,7 @@ function BuilderDialog({
       <div className="mx-auto flex h-full w-full max-w-2xl flex-col">
         <div className="relative shrink-0">
           <img
-            src={itemData ? productPhoto(itemData) : tacosImg}
+            src={itemData ? variantPhoto(itemData, draft.variant) : tacosImg}
             alt={t("Foto de {name}", { name: tx(entry.name) })}
             className="h-52 w-full object-cover sm:h-64"
           />
@@ -12662,7 +12671,7 @@ export function App() {
                         badge={
                           percentPromo ? "-" + percentPromo.percent + "%" : undefined
                         }
-                        photo={itemData ? productPhoto(itemData) : tacosImg}
+                        photo={itemData ? variantPhoto(itemData, variant) : tacosImg}
                         photoAlt={t("Tacos con cilantro, cebolla y limón")}
                         onOpen={() => openDish(index, variant)}
                       />
