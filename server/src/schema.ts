@@ -128,6 +128,17 @@ export const orders = sqliteTable("orders", {
   // hizo con el perfil de este dispositivo. Null en los pedidos sin
   // perfil (todos los anteriores a la billetera).
   customerId: integer("customer_id"),
+  // Crédito Mariachi reservado al crear el pedido y gastado al
+  // completarse (centavos): mientras el pedido vive, ese monto está
+  // apartado del saldo disponible del cliente; al completarse se
+  // asienta como movimiento 'spend' del libro. 0 en invitados y en
+  // pedidos sin crédito.
+  creditUsed: integer("credit_used").notNull().default(0),
+  // Crédito Mariachi ganado por este pedido al completarse
+  // (centavos): 3% de la base elegible (subtotal de productos ya con
+  // descuentos y con el crédito usado en este pedido). Lo escribe el
+  // asentamiento al completarse; 0 mientras tanto.
+  creditEarned: integer("credit_earned").notNull().default(0),
   // PaymentIntent de Stripe cuando el pedido se pagó (o se está
   // pagando) con una tarjeta guardada de la billetera, sin pasar por
   // la página de Checkout. Null en pagos con Checkout y al recoger.
@@ -647,6 +658,13 @@ export const customers = sqliteTable(
     // Perfil. Null mientras no suba una (y siempre en los perfiles
     // de dispositivo sin cuenta): la app muestra su inicial.
     photoKey: text("photo_key"),
+    // Saldo de Crédito Mariachi (centavos): lo ganado menos lo
+    // gastado, con sus devoluciones y retiros ya aplicados. Puede
+    // quedar NEGATIVO como ajuste pendiente (un reembolso le quitó
+    // crédito que ya había gastado): los próximos créditos que gane
+    // lo cubren primero y nunca se cobra solo. Solo se mueve junto
+    // con su movimiento en credit_movements, en la misma operación.
+    creditBalance: integer("credit_balance").notNull().default(0),
     // Cliente de Stripe del dueño al que se guardan las tarjetas.
     // Null hasta que el cliente agrega una tarjeta o paga en línea
     // con su perfil.
@@ -917,3 +935,36 @@ export const pushSubscriptions = sqliteTable(
     uniqueIndex("push_subscriptions_endpoint").on(table.endpoint),
   ],
 );
+
+// Libro del Crédito Mariachi: CADA movimiento del saldo de un
+// cliente registrado queda aquí, con signo (positivo suma, negativo
+// resta): 'earn' (+3% al completarse un pedido), 'spend' (−, al
+// completarse el pedido que usó crédito), 'spend_return' (+,
+// devolución de crédito de una cancelación o un reembolso parcial),
+// 'earn_clawback' (−, retiro de lo ganado cuando un pedido ya
+// completado se reembolsa) y 'manual' (±, ajuste del dueño desde el
+// Portal: motivo obligatorio en `reason` y su usuario en `actor`).
+// El saldo vive en customers.credit_balance y se actualiza en la
+// misma operación que inserta el movimiento. Los índices únicos
+// parciales de la migración 0039 (un 'earn' y un 'spend' por pedido)
+// son el candado de idempotencia del asentamiento al completarse.
+export const creditMovements = sqliteTable("credit_movements", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  customerId: integer("customer_id")
+    .notNull()
+    .references(() => customers.id),
+  // Pedido que originó el movimiento; null en los ajustes manuales.
+  orderId: integer("order_id").references(() => orders.id),
+  type: text("type").notNull(),
+  // Monto con signo, en centavos.
+  amount: integer("amount").notNull(),
+  // Motivo: obligatorio en los ajustes manuales; en los demás, la
+  // explicación corta que ve el cliente en su historial.
+  reason: text("reason"),
+  // Usuario del personal que hizo el ajuste manual; null en los
+  // movimientos automáticos del sistema.
+  actor: text("actor"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
