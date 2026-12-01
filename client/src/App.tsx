@@ -2982,6 +2982,8 @@ export function ReceiptBreakdown({
   tipPercent = null,
   total,
   itemRemovals = 0,
+  creditUsed = 0,
+  creditEarned = 0,
   print = false,
 }: {
   subtotal: number;
@@ -3004,10 +3006,20 @@ export function ReceiptBreakdown({
   // calculado por el servidor): se muestra como renglón negativo
   // y el total final es lo que el cliente sí paga.
   itemRemovals?: number;
+  // Crédito Mariachi del pedido: lo que el cliente pagó con su
+  // crédito (renglón negativo; el total ya lo trae restado y la
+  // base de impuestos ya lo trae fuera de los productos) y lo que
+  // ganó al completarse (renglón informativo al final, no suma).
+  creditUsed?: number;
+  creditEarned?: number;
   print?: boolean;
 }) {
   const { t } = useLang();
-  const taxable = subtotal - discount + deliveryFee;
+  const creditOnProducts = Math.min(
+    Math.max(creditUsed, 0),
+    Math.max(0, subtotal - discount),
+  );
+  const taxable = subtotal - discount - creditOnProducts + deliveryFee;
   const rows: { label: string; value: ReactNode; strong?: boolean; isTotal?: boolean }[] = [
     { label: t("Subtotal"), value: money(subtotal) },
   ];
@@ -3021,6 +3033,12 @@ export function ReceiptBreakdown({
       value: "−" + money(discount),
     });
   }
+  if (creditUsed > 0) {
+    rows.push({
+      label: t("Crédito Mariachi"),
+      value: "−" + money(creditUsed),
+    });
+  }
   if (showDelivery) {
     rows.push({
       label:
@@ -3029,10 +3047,11 @@ export function ReceiptBreakdown({
       value: deliveryFeeNode ?? money(deliveryFee),
     });
   }
-  if (deliveryFee > 0 || discount > 0) {
+  if (deliveryFee > 0 || discount > 0 || creditUsed > 0) {
     rows.push({
-      label: t("Base de impuestos (subtotal{d}{e})", {
+      label: t("Base de impuestos (subtotal{d}{c}{e})", {
         d: discount > 0 ? t(" − descuento") : "",
+        c: creditUsed > 0 ? t(" − crédito") : "",
         e: deliveryFee > 0 ? t(" + envío") : "",
       }),
       value: money(taxable),
@@ -3067,13 +3086,23 @@ export function ReceiptBreakdown({
     isTotal: true,
   });
   const taxNote = t(
-    "Impuestos calculados sobre {money} (subtotal{d}{e}). La propina no lleva impuestos.",
+    "Impuestos calculados sobre {money} (subtotal{d}{c}{e}). La propina no lleva impuestos.",
     {
       money: money(taxable),
       d: discount > 0 ? t(" − descuento") : "",
+      c: creditUsed > 0 ? t(" − crédito") : "",
       e: deliveryFee > 0 ? t(" + envío") : "",
     },
   );
+  // Crédito ganado con este pedido: renglón informativo tras el
+  // total (no suma al total: es saldo que entra a su cuenta).
+  const earnedRow =
+    creditEarned > 0 ? (
+      <p className="mt-1 flex justify-between gap-3 font-semibold text-[#0a6b38]">
+        <span>{t("Crédito Mariachi ganado con este pedido")}</span>
+        <span>{"+" + money(creditEarned)}</span>
+      </p>
+    ) : null;
 
   if (print) {
     return (
@@ -3090,6 +3119,7 @@ export function ReceiptBreakdown({
             <span>{row.value}</span>
           </p>
         ))}
+        {earnedRow}
         <p className="mt-1 text-sm">{taxNote}</p>
       </div>
     );
@@ -3116,6 +3146,7 @@ export function ReceiptBreakdown({
           </div>
         ))}
       </dl>
+      {earnedRow}
       <p className="mt-2 text-xs text-[var(--dim)]">{taxNote}</p>
     </div>
   );
@@ -4405,6 +4436,140 @@ function AccountPanel({
   );
 }
 
+// «Mi Crédito Mariachi» del Perfil: el saldo del cliente, lo que
+// puede gastar ahora y su historial completo de movimientos del
+// libro (ganado, gastado, devoluciones, retiros y ajustes), tal
+// como lo lleva el servidor. Un saldo negativo se muestra tal cual:
+// es un ajuste pendiente que sus próximas recompensas cubren.
+function MyCreditPanel({ token }: { token: string }) {
+  const { t, lang } = useLang();
+  const creditQuery = useQuery({
+    queryKey: ["my-credit", token],
+    queryFn: () => api.getMyCredit({ token }),
+  });
+  const credit = creditQuery.data?.credit ?? null;
+  const typeLabel = (type: string): string =>
+    type === "earn"
+      ? t("Crédito ganado")
+      : type === "spend"
+        ? t("Crédito usado")
+        : type === "spend_return"
+          ? t("Crédito devuelto")
+          : type === "earn_clawback"
+            ? t("Crédito retirado por reembolso")
+            : t("Ajuste del restaurante");
+  return (
+    <section
+      aria-labelledby="perfil-credito-titulo"
+      className="mt-6 rounded-2xl bg-[var(--space-surface)] px-5 py-5"
+    >
+      <h3 id="perfil-credito-titulo" className="text-lg font-bold">
+        {t("Mi Crédito Mariachi")}
+      </h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t(
+          "Ganas 3% de crédito en cada pedido que completes y lo usas como dinero en tus próximos pedidos. No vence.",
+        )}
+      </p>
+      {creditQuery.isPending ? (
+        <SkeletonRows className="mt-4" count={3} />
+      ) : creditQuery.isError || !credit ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {t("No se pudo cargar tu crédito. Inténtalo de nuevo.")}
+        </p>
+      ) : (
+        <>
+          <div className="mt-4 flex flex-wrap items-end gap-x-6 gap-y-2">
+            <div>
+              <p className="text-3xl font-bold tabular-nums">
+                {money(credit.balance)}
+              </p>
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Tu saldo")}
+              </p>
+            </div>
+            <div>
+              <p className="text-xl font-bold tabular-nums">
+                {money(Math.max(0, credit.available))}
+              </p>
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Disponible para usar")}
+              </p>
+            </div>
+          </div>
+          {credit.balance < 0 ? (
+            <p className="mt-3 rounded-lg bg-[#fff7e6] px-4 py-3 text-sm font-semibold">
+              {t(
+                "Tienes un ajuste pendiente: un reembolso retiró crédito que ya habías usado. Tus próximas recompensas lo cubren primero; nunca se te cobra nada.",
+              )}
+            </p>
+          ) : null}
+          {credit.available < credit.balance && credit.balance >= 0 ? (
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              {t(
+                "Parte de tu saldo está apartado en un pedido en curso y se libera si el pedido se cancela.",
+              )}
+            </p>
+          ) : null}
+          {credit.movements.length === 0 ? (
+            <p className="mt-4 text-sm text-[var(--dim)]">
+              {t(
+                "Todavía no tienes movimientos. Tu primer crédito llega cuando completes un pedido.",
+              )}
+            </p>
+          ) : (
+            <ul className="mt-4 divide-y divide-[var(--border)]">
+              {credit.movements.map((movement) => (
+                <li key={movement.id} className="flex gap-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold">
+                      {typeLabel(movement.type)}
+                      {movement.orderId != null
+                        ? t(" · Pedido #{id}", { id: movement.orderId })
+                        : ""}
+                    </p>
+                    <p className="text-xs text-[var(--dim)]">
+                      {new Date(movement.createdAt).toLocaleString(
+                        localeFor(lang),
+                        {
+                          day: "numeric",
+                          month: "short",
+                          year: "numeric",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        },
+                      )}
+                    </p>
+                    {movement.reason ? (
+                      <p className="mt-0.5 text-xs text-[var(--dim)]">
+                        {movement.reason}
+                      </p>
+                    ) : null}
+                  </div>
+                  <p
+                    className={
+                      "shrink-0 text-sm font-bold tabular-nums " +
+                      (movement.amount >= 0
+                        ? "text-[#0a6b38]"
+                        : "text-[var(--dim)]")
+                    }
+                  >
+                    {movement.amount >= 0 ? "+" : "−"}
+                    {money(Math.abs(movement.amount))}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 // Enlace privado de un pedido: la clave del pedido ES el acceso, así
 // que el cliente puede guardarlo o compartirlo desde cualquier
 // teléfono sin cuenta.
@@ -4904,6 +5069,12 @@ function ProfileView({
           onTokenChange={onAccountTokenChange}
         />
       </div>
+
+      {/* Mi Crédito Mariachi: solo con sesión iniciada (los
+          invitados no tienen crédito ni ven esta sección). */}
+      {account && accountToken ? (
+        <MyCreditPanel token={accountToken} />
+      ) : null}
 
       {/* Accesos rápidos, como en el ejemplo: Favoritos, Billetera y Pedidos. */}
       <div className="mt-5 grid grid-cols-3 gap-3">
@@ -5448,6 +5619,10 @@ function CartPanel({
   onRemovePromo,
   onClose,
   onSubmit,
+  creditChoice,
+  setCreditChoice,
+  creditCustom,
+  setCreditCustom,
   profileKey,
   onAdoptProfileKey,
   accountToken,
@@ -5537,6 +5712,11 @@ function CartPanel({
   onRemovePromo: () => void;
   onClose: () => void;
   onSubmit: () => void;
+  // Elección de Crédito Mariachi al pagar (vive en la App).
+  creditChoice: "none" | "all" | "custom";
+  setCreditChoice: (value: "none" | "all" | "custom") => void;
+  creditCustom: string;
+  setCreditCustom: (value: string) => void;
   // Entrada con código por correo a mitad del pago: la sesión vive
   // en la App; entrar aquí NO reinicia el carrito ni los datos.
   profileKey: string;
@@ -5719,6 +5899,29 @@ function CartPanel({
       );
     },
   });
+  // Crédito Mariachi del carrito (solo cuentas con sesión y saldo
+  // disponible: los invitados no ven nada de esto): cuánto elige
+  // usar el cliente en ESTE pedido — nada, todo su disponible o un
+  // monto escrito. La elección vive en la App (el envío del pedido
+  // la necesita); aquí se calcula lo pedido y lo aplicado con la
+  // misma regla del servidor (orderTotals) para que el resumen sea
+  // el cobro exacto. El servidor recorta la cifra a su disponible
+  // real y a lo útil del pedido al crear el pedido.
+  const creditAvailable = checkoutAccount?.creditAvailable ?? 0;
+  const creditRequested =
+    !checkoutAccount || creditAvailable <= 0
+      ? 0
+      : creditChoice === "all"
+        ? creditAvailable
+        : creditChoice === "custom"
+          ? Math.max(
+              0,
+              Math.round(
+                (Number.parseFloat(creditCustom.replace(",", ".")) || 0) *
+                  100,
+              ),
+            )
+          : 0;
   const promoBelowMinimum =
     appliedPromo != null && appliedPromo.minSubtotal > subtotal;
   // Líneas válidas ya cotizadas, compartidas por el cálculo del
@@ -5795,7 +5998,18 @@ function CartPanel({
     }
     return 0;
   };
-  const totals = orderTotals(subtotal, tip, deliveryFee, discount);
+  const totals = orderTotals(subtotal, tip, deliveryFee, discount, creditRequested);
+  // Crédito que de verdad se aplica en este resumen (orderTotals lo
+  // recorta a lo útil del pedido) y lo que el pedido va a ganar al
+  // completarse: 3% de los productos ya con descuentos y con el
+  // crédito usado restado.
+  const creditApplied = totals.creditApplied;
+  const creditEarnEstimate = checkoutAccount
+    ? Math.round(
+        (Math.max(0, subtotal - discount - totals.creditOnProducts) * 3) /
+          100,
+      )
+    : 0;
   // El pago incrustado manda cuando el cliente paga con tarjeta
   // nueva («Otra tarjeta» o sin billetera) y la clave publicable
   // está disponible: el botón principal confirma el cargo dentro
@@ -6493,6 +6707,62 @@ function CartPanel({
                     )}
                   </p>
                 ) : null}
+                {checkoutAccount && creditAvailable > 0 ? (
+                  <div className="mt-3 rounded-lg bg-[#fdf3f3] px-4 py-3">
+                    <p className="text-sm font-bold">
+                      {t("Tienes {amount} CAD de Crédito Mariachi disponibles", {
+                        amount: money(creditAvailable),
+                      })}
+                    </p>
+                    <label
+                      htmlFor="cart-credit-choice"
+                      className="mt-2 block text-sm font-semibold"
+                    >
+                      {t("Usar mi crédito")}
+                    </label>
+                    <select
+                      id="cart-credit-choice"
+                      value={creditChoice}
+                      onChange={(event) =>
+                        setCreditChoice(
+                          event.target.value as "none" | "all" | "custom",
+                        )
+                      }
+                      className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+                    >
+                      <option value="none">{t("No usar mi crédito")}</option>
+                      <option value="all">
+                        {t("Usar todo mi crédito disponible")}
+                      </option>
+                      <option value="custom">{t("Escribir un monto")}</option>
+                    </select>
+                    {creditChoice === "custom" ? (
+                      <input
+                        id="cart-credit-amount"
+                        aria-label={t("Monto de crédito a usar")}
+                        value={creditCustom}
+                        onChange={(event) => setCreditCustom(event.target.value)}
+                        inputMode="decimal"
+                        placeholder="0.00"
+                        className="mt-2 min-h-12 w-full rounded-lg bg-[var(--space-surface)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+                      />
+                    ) : null}
+                    {creditApplied > 0 ? (
+                      <p className="mt-2 text-sm text-[var(--dim)]">
+                        {t("Se aplican {amount} de tu crédito en este pedido.", {
+                          amount: money(creditApplied),
+                        })}
+                      </p>
+                    ) : null}
+                    {creditApplied > 0 && totals.total === 0 ? (
+                      <p className="mt-2 text-sm font-semibold text-[#0a6b38]">
+                        {t(
+                          "Tu crédito cubre todo el pedido: no necesitas pagar nada más.",
+                        )}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
                 <div className="mt-3">
                   <ReceiptBreakdown
                   subtotal={totals.subtotal}
@@ -6514,8 +6784,16 @@ function CartPanel({
                   tip={totals.tip}
                   tipPercent={tipPercent}
                   total={totals.total}
+                  creditUsed={creditApplied}
                 />
                 </div>
+                {checkoutAccount && creditEarnEstimate > 0 ? (
+                  <p className="mt-2 text-sm font-semibold text-[#0a6b38]">
+                    {t("Con este pedido ganarás {amount} CAD de Crédito Mariachi", {
+                      amount: money(creditEarnEstimate),
+                    })}
+                  </p>
+                ) : null}
               </div>
 
               <div className="mt-6 space-y-4">
@@ -9290,6 +9568,43 @@ export function App() {
     saveAccountToken(next);
     setAccountToken(next);
   };
+  // Crédito Mariachi al pagar: la elección del cliente (nada, todo
+  // o un monto) vive aquí porque el envío del pedido también vive
+  // aquí; el panel del carrito la muestra y calcula el resumen con
+  // la misma cuenta de la sesión (la consulta «my-account» es la
+  // misma del Perfil y del carrito: caché compartida).
+  const [creditChoice, setCreditChoice] = useState<
+    "none" | "all" | "custom"
+  >("none");
+  const [creditCustom, setCreditCustom] = useState("");
+  const appAccountQuery = useQuery({
+    queryKey: ["my-account", accountToken],
+    queryFn: () => api.getMyAccount({ token: accountToken ?? "" }),
+    enabled: accountToken != null,
+  });
+  const appAccount = appAccountQuery.data?.account ?? null;
+  const creditRequestedApp =
+    !appAccount || appAccount.creditAvailable <= 0
+      ? 0
+      : creditChoice === "all"
+        ? appAccount.creditAvailable
+        : creditChoice === "custom"
+          ? Math.max(
+              0,
+              Math.round(
+                (Number.parseFloat(creditCustom.replace(",", ".")) || 0) *
+                  100,
+              ),
+            )
+          : 0;
+  // Al vaciarse el carrito (pedido enviado o limpieza manual), la
+  // elección de crédito vuelve a «nada» para el próximo pedido.
+  useEffect(() => {
+    if (cart.length === 0) {
+      setCreditChoice("none");
+      setCreditCustom("");
+    }
+  }, [cart.length]);
   // Correo opcional del invitado al pagar: guarda el enlace de su
   // pedido y sirve para crear su cuenta después de comprar.
   const [guestEmail, setGuestEmail] = useState<string>(() => {
@@ -10269,7 +10584,9 @@ export function App() {
       deliveryAccessCode?: string;
       deliveryNotes?: string;
       couponCode?: string;
+      creditToUse?: number;
       lang: Lang;
+      profileKey?: string;
     }) => api.createOrder(args),
     onSuccess: (_data, variables) => {
       rememberOrder(variables);
@@ -10289,6 +10606,7 @@ export function App() {
       setCartOpen(false);
       setView("pedido");
       void queryClient.invalidateQueries({ queryKey: ["order-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["my-account"] });
     },
     onError: (error) => {
       setCartMessage(
@@ -10317,6 +10635,7 @@ export function App() {
       deliveryAccessCode?: string;
       deliveryNotes?: string;
       couponCode?: string;
+      creditToUse?: number;
       lang: Lang;
       profileKey?: string;
     }) => api.startCardPayment(args),
@@ -10378,6 +10697,7 @@ export function App() {
       deliveryAccessCode?: string;
       deliveryNotes?: string;
       couponCode?: string;
+      creditToUse?: number;
       lang: Lang;
       profileKey: string;
       paymentMethodId: string;
@@ -10404,6 +10724,7 @@ export function App() {
       setView("pedido");
       void queryClient.invalidateQueries({ queryKey: ["order-status"] });
       void queryClient.invalidateQueries({ queryKey: ["wallet"] });
+      void queryClient.invalidateQueries({ queryKey: ["my-account"] });
     },
     onError: (error) => {
       setCartMessage(
@@ -10436,6 +10757,7 @@ export function App() {
       deliveryAccessCode?: string;
       deliveryNotes?: string;
       couponCode?: string;
+      creditToUse?: number;
       lang: Lang;
       profileKey?: string;
       saveCard: boolean;
@@ -10464,6 +10786,20 @@ export function App() {
         setCartOpen(false);
         setView("pedido");
         void queryClient.invalidateQueries({ queryKey: ["order-status"] });
+      } else if (!data.clientSecret && data.order.paymentStatus === "pagado") {
+        // El Crédito Mariachi cubrió todo el pedido: nació pagado
+        // sin intento de Stripe. Se va al seguimiento como con
+        // cualquier pago confirmado.
+        setCart([]);
+        setAppliedPromo(null);
+        setTipPercent(0);
+        resetQuote();
+        setRequestKey(null);
+        setCartMessage("");
+        setCartOpen(false);
+        setView("pedido");
+        void queryClient.invalidateQueries({ queryKey: ["order-status"] });
+        void queryClient.invalidateQueries({ queryKey: ["my-account"] });
       }
     },
     onError: (error, variables) => {
@@ -10715,6 +11051,10 @@ export function App() {
       // Cupón de Marketing aplicado en el carrito: viaja solo el
       // código; el servidor lo valida y calcula el descuento.
       couponCode: appliedPromo?.code,
+      // Crédito Mariachi elegido (solo cuentas con saldo): viaja
+      // el monto que el cliente pidió usar; el servidor lo recorta
+      // a su disponible real y a lo útil del pedido.
+      creditToUse: creditRequestedApp > 0 ? creditRequestedApp : undefined,
       // El idioma elegido: los SMS y la página de pago salen en él.
       lang,
     };
@@ -10723,6 +11063,9 @@ export function App() {
       requestKey?.signature === signature ? requestKey.key : newKey();
     if (requestKey?.signature !== signature) setRequestKey({ signature, key });
     const args = { key, ...details };
+    // Si el crédito cubre todo el pedido, el servidor lo nace
+    // «pagado» sin abrir ningún cobro en cualquiera de estos
+    // caminos (no hay cargos de $0 en Stripe).
     // Entrega = solo tarjeta, aunque el estado dijera otra cosa; el
     // servidor además rechaza entregas sin pago en línea.
     if (isDelivery || payMethod === "tarjeta") {
@@ -10756,7 +11099,7 @@ export function App() {
         startCardPayment.mutate({ ...args, profileKey });
       }
     } else {
-      createOrder.mutate(args);
+      createOrder.mutate({ ...args, profileKey });
     }
   };
 
@@ -11855,6 +12198,8 @@ export function App() {
                     tip={trackedOrder.tip}
                     total={trackedOrder.total}
                     itemRemovals={trackedOrder.itemRemovals}
+                    creditUsed={trackedOrder.creditUsed}
+                    creditEarned={trackedOrder.creditEarned}
                   />
                 </div>
               </section>
@@ -12205,6 +12550,8 @@ export function App() {
                     tip={trackedOrder.tip}
                     total={trackedOrder.total}
                     itemRemovals={trackedOrder.itemRemovals}
+                    creditUsed={trackedOrder.creditUsed}
+                    creditEarned={trackedOrder.creditEarned}
                   />
                 </div>
                 <OrderCancelControl
@@ -12491,6 +12838,8 @@ export function App() {
                                   tvq={order.tvq}
                                   tip={order.tip}
                                   total={order.total}
+                                  creditUsed={order.creditUsed}
+                                  creditEarned={order.creditEarned}
                                 />
                               </div>
                               <dl className="mt-4 space-y-2 border-t border-[var(--border)] pt-4 text-sm">
@@ -12893,6 +13242,10 @@ export function App() {
           onRemovePromo={() => setAppliedPromo(null)}
           onClose={() => setCartOpen(false)}
           onSubmit={submitOrder}
+          creditChoice={creditChoice}
+          setCreditChoice={setCreditChoice}
+          creditCustom={creditCustom}
+          setCreditCustom={setCreditCustom}
           profileKey={profileKey}
           onAdoptProfileKey={adoptProfileKey}
           accountToken={accountToken}
