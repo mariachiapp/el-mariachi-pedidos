@@ -11521,6 +11521,9 @@ function AdminItemEditor({
               if (file) uploadPhoto.mutate(file);
             }}
           />
+          <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
+            {t("Foto cuadrada: 1200 × 1200 px (mínimo 800 × 800). Platillo centrado ocupando casi todo el cuadro; deja libre la esquina inferior derecha, ahí va el botón +. Formato JPG o WebP.")}
+          </p>
         </div>
       </div>
 
