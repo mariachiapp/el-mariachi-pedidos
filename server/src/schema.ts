@@ -225,6 +225,11 @@ export const drivers = sqliteTable("drivers", {
 // `choices_json` guardan los mapas del catálogo ({etiqueta: centavos} y
 // {grupo: [opciones]}). `photo_blob_key` apunta a la foto propia que el
 // dueño subió (blob); sin foto se usa la foto de referencia del catálogo.
+// `variant_photos_json` (migración 0040) guarda el mapa {etiqueta de la
+// presentación: clave del blob} con la foto propia de CADA presentación:
+// las presentaciones de «Tacos» se ven como tarjetas separadas en el menú
+// y cada una puede llevar su foto; la presentación sin foto propia usa
+// la foto del platillo.
 export const menuItems = sqliteTable("menu_items", {  id: integer("id").primaryKey({ autoIncrement: true }),
   // Clave estable del platillo (del nombre original); no cambia aunque
   // el dueño renombre el platillo.
@@ -235,6 +240,9 @@ export const menuItems = sqliteTable("menu_items", {  id: integer("id").primaryK
   // platillos agregados en el portal son siempre "plain".
   kind: text("kind").notNull().default("plain"),
   variantsJson: text("variants_json").notNull(),
+  // Mapa {presentación: clave del blob} con la foto propia de cada
+  // presentación (migración 0040); '{}' = ninguna tiene foto propia.
+  variantPhotosJson: text("variant_photos_json").notNull().default("{}"),
   choicesJson: text("choices_json").notNull().default("{}"),
   meat: text("meat"),
   description: text("description").notNull().default(""),
