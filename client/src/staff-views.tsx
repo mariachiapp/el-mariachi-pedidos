@@ -11423,6 +11423,65 @@ function AdminItemEditor({
     onError: (err) => showError(err, t("No se pudo quitar la foto. Inténtalo de nuevo.")),
   });
 
+  // Foto propia de cada presentación (migración 0040): como los
+  // interruptores de sucursal, se guarda al momento sin esperar a
+  // «Guardar cambios». `variantPhotos` guarda etiqueta → photoUrl
+  // (null = esa presentación se ve con la foto del platillo).
+  const [variantPhotos, setVariantPhotos] = useState<
+    Record<string, string | null>
+  >(() =>
+    Object.fromEntries(
+      item.variants.map((variant) => [variant.label, variant.photoUrl]),
+    ),
+  );
+  const variantFileRef = useRef<HTMLInputElement>(null);
+  const [pendingVariant, setPendingVariant] = useState<string>("");
+
+  const uploadVariantPhoto = useMutation({
+    mutationFn: async (args: { variant: string; file: File }) => {
+      const { dataBase64, mimeType } = await fileToBase64(args.file);
+      return api.setMenuItemVariantPhoto({
+        staffToken,
+        id: item.id,
+        variant: args.variant,
+        image: { dataBase64, mimeType },
+      });
+    },
+    onSuccess: (data, args) => {
+      const updated = data.item.variants.find(
+        (variant) => variant.label === args.variant,
+      );
+      setVariantPhotos((current) => ({
+        ...current,
+        [args.variant]: updated?.photoUrl ?? null,
+      }));
+      invalidateMenu();
+      setError("");
+      onNotice(
+        t("Foto de «{label}» actualizada: ya es la que ven los clientes en esa presentación.", {
+          label: tx(args.variant),
+        }),
+      );
+    },
+    onError: (err) => showError(err, t("No se pudo subir la foto. Inténtalo de nuevo.")),
+  });
+
+  const removeVariantPhoto = useMutation({
+    mutationFn: (variant: string) =>
+      api.removeMenuItemVariantPhoto({ staffToken, id: item.id, variant }),
+    onSuccess: (_data, variant) => {
+      setVariantPhotos((current) => ({ ...current, [variant]: null }));
+      invalidateMenu();
+      setError("");
+      onNotice(
+        t("Foto de «{label}» quitada: esa presentación vuelve a la foto del platillo.", {
+          label: tx(variant),
+        }),
+      );
+    },
+    onError: (err) => showError(err, t("No se pudo quitar la foto. Inténtalo de nuevo.")),
+  });
+
   const removeItem = useMutation({
     mutationFn: () => api.deleteMenuItem({ staffToken, id: item.id }),
     onSuccess: () => {
@@ -11470,6 +11529,8 @@ function AdminItemEditor({
     save.isPending ||
     uploadPhoto.isPending ||
     removePhoto.isPending ||
+    uploadVariantPhoto.isPending ||
+    removeVariantPhoto.isPending ||
     removeItem.isPending ||
     setBranchAvailability.isPending ||
     setOptionAvailability.isPending;
@@ -11569,31 +11630,93 @@ function AdminItemEditor({
 
       <div className="mt-4">
         <p className="text-sm font-semibold">{t("Precios por presentación")}</p>
-        <div className="mt-1 space-y-2">
+        <p className="mt-0.5 text-xs text-[var(--dim)]">
+          {t("Cada presentación puede llevar su propia foto; sin foto propia se ve la foto del platillo.")}
+        </p>
+        <div className="mt-1 space-y-3">
           {item.variants.map((variant) => (
-            <div key={variant.label} className="flex items-center justify-between gap-3">
-              <label htmlFor={"admin-price-" + item.id + "-" + variant.label} className="min-w-0 flex-1 text-sm">
-                {tx(variant.label)}
-              </label>
-              <span className="flex items-center gap-1">
-                <span aria-hidden="true" className="text-sm text-[var(--dim)]">$</span>
-                <input
-                  id={"admin-price-" + item.id + "-" + variant.label}
-                  type="number"
-                  inputMode="decimal"
-                  min="0.01"
-                  max="1000"
-                  step="0.01"
-                  value={prices[variant.label] ?? ""}
-                  onChange={(event) =>
-                    setPrices({ ...prices, [variant.label]: event.target.value })
-                  }
-                  className="min-h-10 w-28 rounded-lg border border-[var(--border)] px-2 text-right outline-none focus:ring-2 focus:ring-black"
+            <div key={variant.label}>
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor={"admin-price-" + item.id + "-" + variant.label} className="min-w-0 flex-1 text-sm">
+                  {tx(variant.label)}
+                </label>
+                <span className="flex items-center gap-1">
+                  <span aria-hidden="true" className="text-sm text-[var(--dim)]">$</span>
+                  <input
+                    id={"admin-price-" + item.id + "-" + variant.label}
+                    type="number"
+                    inputMode="decimal"
+                    min="0.01"
+                    max="1000"
+                    step="0.01"
+                    value={prices[variant.label] ?? ""}
+                    onChange={(event) =>
+                      setPrices({ ...prices, [variant.label]: event.target.value })
+                    }
+                    className="min-h-10 w-28 rounded-lg border border-[var(--border)] px-2 text-right outline-none focus:ring-2 focus:ring-black"
+                  />
+                </span>
+              </div>
+              <div className="mt-1.5 flex items-center gap-2.5">
+                <img
+                  src={variantPhotos[variant.label] ?? productPhoto(item)}
+                  alt={t("Foto de {name}", { name: tx(variant.label) })}
+                  className="h-10 w-10 shrink-0 rounded-md object-cover"
                 />
-              </span>
+                <p className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+                  {variantPhotos[variant.label]
+                    ? t("Foto propia de esta presentación.")
+                    : t("Sin foto propia: se ve la foto del platillo.")}
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setPendingVariant(variant.label);
+                    variantFileRef.current?.click();
+                  }}
+                  className="min-h-9 shrink-0 rounded-full bg-black px-3.5 text-sm font-semibold text-white disabled:opacity-40"
+                >
+                  {uploadVariantPhoto.isPending &&
+                  uploadVariantPhoto.variables?.variant === variant.label
+                    ? t("Subiendo…")
+                    : variantPhotos[variant.label]
+                      ? t("Cambiar foto")
+                      : t("Subir foto")}
+                </button>
+                {variantPhotos[variant.label] ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => removeVariantPhoto.mutate(variant.label)}
+                    className="min-h-9 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                  >
+                    {t("Quitar foto")}
+                  </button>
+                ) : null}
+              </div>
             </div>
           ))}
         </div>
+        <input
+          ref={variantFileRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          aria-label={t("Elegir la foto de la presentación {label}", {
+            label: tx(pendingVariant),
+          })}
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file && pendingVariant) {
+              uploadVariantPhoto.mutate({ variant: pendingVariant, file });
+            }
+          }}
+        />
+        <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
+          {t("Foto cuadrada: 1200 × 1200 px (mínimo 800 × 800). Platillo centrado ocupando casi todo el cuadro; deja libre la esquina inferior derecha, ahí va el botón +. Formato JPG o WebP.")}
+        </p>
         <p className="mt-1 text-xs text-[var(--dim)]">
           {t("Las presentaciones no cambian desde aquí, solo sus precios.")}
         </p>
