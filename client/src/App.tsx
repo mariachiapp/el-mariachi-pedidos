@@ -174,7 +174,7 @@ export type AdminPromotionData = ApiResponse<
   typeof api,
   "listPromotions"
 >["promotions"][number];
-type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil";
+type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito";
 
 export const money = (cents: number) => "$" + (cents / 100).toFixed(2);
 const simplify = (value: string) =>
@@ -4436,18 +4436,40 @@ function AccountPanel({
   );
 }
 
-// «Mi Crédito Mariachi» del Perfil: el saldo del cliente, lo que
-// puede gastar ahora y su historial completo de movimientos del
-// libro (ganado, gastado, devoluciones, retiros y ajustes), tal
-// como lo lleva el servidor. Un saldo negativo se muestra tal cual:
-// es un ajuste pendiente que sus próximas recompensas cubren.
-function MyCreditPanel({ token }: { token: string }) {
+// Moneda del Crédito Mariachi: el mismo glifo en la pastilla del
+// encabezado y en la tarjeta de saldo de la pantalla del crédito.
+function CreditCoinGlyph({ className }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className={className ?? "h-5 w-5"}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 6.8v10.4M15.2 9.3c-.6-1-1.8-1.5-3.2-1.5-1.8 0-3.2.9-3.2 2.2 0 3.1 6.4 1.7 6.4 4.1 0 1.3-1.4 2.2-3.2 2.2-1.4 0-2.6-.6-3.2-1.5" />
+    </svg>
+  );
+}
+
+type CreditMovementData = NonNullable<
+  ApiResponse<typeof api, "getMyCredit">["credit"]
+>["movements"][number];
+
+// La lista de movimientos del libro de crédito (ganado, gastado,
+// devoluciones, retiros y ajustes), compartida por el bloque del
+// Perfil y por la pantalla «Crédito Mariachi»: fecha, pedido y
+// monto con signo, igual en los dos sitios.
+function CreditHistoryList({
+  movements,
+}: {
+  movements: CreditMovementData[];
+}) {
   const { t, lang } = useLang();
-  const creditQuery = useQuery({
-    queryKey: ["my-credit", token],
-    queryFn: () => api.getMyCredit({ token }),
-  });
-  const credit = creditQuery.data?.credit ?? null;
   const typeLabel = (type: string): string =>
     type === "earn"
       ? t("Crédito ganado")
@@ -4459,13 +4481,100 @@ function MyCreditPanel({ token }: { token: string }) {
             ? t("Crédito retirado por reembolso")
             : t("Ajuste del restaurante");
   return (
+    <ul className="divide-y divide-[var(--border)]">
+      {movements.map((movement) => (
+        <li key={movement.id} className="flex gap-3 py-2.5">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold">
+              {typeLabel(movement.type)}
+              {movement.orderId != null
+                ? t(" · Pedido #{id}", { id: movement.orderId })
+                : ""}
+            </p>
+            <p className="text-xs text-[var(--dim)]">
+              {new Date(movement.createdAt).toLocaleString(localeFor(lang), {
+                day: "numeric",
+                month: "short",
+                year: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </p>
+            {movement.reason ? (
+              <p className="mt-0.5 text-xs text-[var(--dim)]">
+                {movement.reason}
+              </p>
+            ) : null}
+          </div>
+          <p
+            className={
+              "shrink-0 text-sm font-bold tabular-nums " +
+              (movement.amount >= 0 ? "text-[#0a6b38]" : "text-[var(--dim)]")
+            }
+          >
+            {movement.amount >= 0 ? "+" : "−"}
+            {money(Math.abs(movement.amount))}
+          </p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// «Mi Crédito Mariachi» del Perfil: el saldo del cliente, lo que
+// puede gastar ahora y su historial completo de movimientos del
+// libro (ganado, gastado, devoluciones, retiros y ajustes), tal
+// como lo lleva el servidor. Un saldo negativo se muestra tal cual:
+// es un ajuste pendiente que sus próximas recompensas cubren.
+// Todo el bloque es tocable: abre la pantalla «Crédito Mariachi»,
+// donde el programa se explica y motiva a pedir de nuevo.
+function MyCreditPanel({
+  token,
+  onOpen,
+}: {
+  token: string;
+  onOpen?: () => void;
+}) {
+  const { t } = useLang();
+  const creditQuery = useQuery({
+    queryKey: ["my-credit", token],
+    queryFn: () => api.getMyCredit({ token }),
+  });
+  const credit = creditQuery.data?.credit ?? null;
+  return (
     <section
       aria-labelledby="perfil-credito-titulo"
-      className="mt-6 rounded-2xl bg-[var(--space-surface)] px-5 py-5"
+      className={
+        "mt-6 rounded-2xl bg-[var(--space-surface)] px-5 py-5" +
+        (onOpen ? " cursor-pointer" : "")
+      }
+      onClick={onOpen}
+      role={onOpen ? "button" : undefined}
+      tabIndex={onOpen ? 0 : undefined}
+      onKeyDown={
+        onOpen
+          ? (event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                onOpen();
+              }
+            }
+          : undefined
+      }
     >
-      <h3 id="perfil-credito-titulo" className="text-lg font-bold">
-        {t("Mi Crédito Mariachi")}
-      </h3>
+      <div className="flex items-start justify-between gap-3">
+        <h3 id="perfil-credito-titulo" className="text-lg font-bold">
+          {t("Mi Crédito Mariachi")}
+        </h3>
+        {onOpen ? (
+          <span className="flex shrink-0 items-center gap-0.5 pt-0.5 text-sm font-semibold text-[var(--accent)]">
+            {t("Ver detalle")}
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9 6l6 6-6 6" />
+            </svg>
+          </span>
+        ) : null}
+      </div>
       <p className="mt-1 text-sm text-[var(--dim)]">
         {t(
           "Ganas 3% de crédito en cada pedido que completes y lo usas como dinero en tus próximos pedidos. No vence.",
@@ -4521,52 +4630,163 @@ function MyCreditPanel({ token }: { token: string }) {
               )}
             </p>
           ) : (
-            <ul className="mt-4 divide-y divide-[var(--border)]">
-              {credit.movements.map((movement) => (
-                <li key={movement.id} className="flex gap-3 py-2.5">
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold">
-                      {typeLabel(movement.type)}
-                      {movement.orderId != null
-                        ? t(" · Pedido #{id}", { id: movement.orderId })
-                        : ""}
-                    </p>
-                    <p className="text-xs text-[var(--dim)]">
-                      {new Date(movement.createdAt).toLocaleString(
-                        localeFor(lang),
-                        {
-                          day: "numeric",
-                          month: "short",
-                          year: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        },
-                      )}
-                    </p>
-                    {movement.reason ? (
-                      <p className="mt-0.5 text-xs text-[var(--dim)]">
-                        {movement.reason}
-                      </p>
-                    ) : null}
-                  </div>
-                  <p
-                    className={
-                      "shrink-0 text-sm font-bold tabular-nums " +
-                      (movement.amount >= 0
-                        ? "text-[#0a6b38]"
-                        : "text-[var(--dim)]")
-                    }
-                  >
-                    {movement.amount >= 0 ? "+" : "−"}
-                    {money(Math.abs(movement.amount))}
-                  </p>
-                </li>
-              ))}
-            </ul>
+            <div className="mt-4">
+              <CreditHistoryList movements={credit.movements} />
+            </div>
           )}
         </>
       )}
     </section>
+  );
+}
+
+// Pantalla «Crédito Mariachi»: la vitrina del programa para el
+// cliente con sesión. Tarjeta roja con su saldo, la explicación
+// del 3% en tres pasos, el ejemplo que motiva ($50 → $1.50), su
+// historial y el botón para volver a pedir. Se abre desde la
+// pastilla del encabezado de Inicio y desde el bloque del Perfil.
+// Con saldo en cero también se muestra completa: es la pantalla
+// que enseña el programa y dan ganas de estrenarlo.
+function CreditScreenView({
+  token,
+  onBack,
+  onOrderNow,
+}: {
+  token: string;
+  onBack: () => void;
+  onOrderNow: () => void;
+}) {
+  const { t } = useLang();
+  const creditQuery = useQuery({
+    queryKey: ["my-credit", token],
+    queryFn: () => api.getMyCredit({ token }),
+  });
+  const credit = creditQuery.data?.credit ?? null;
+  const steps = [
+    t("Pide como siempre y completa tu pedido, al recoger o a domicilio."),
+    t("Ganas el 3% de tus productos, directo a tu saldo, automáticamente."),
+    t("Úsalo como dinero en tu próximo pedido, todo o una parte."),
+  ];
+  return (
+    <main className="mt-5">
+      <button
+        type="button"
+        onClick={onBack}
+        className="flex items-center gap-1 text-sm font-semibold text-[var(--dim)]"
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M15 6l-6 6 6 6" />
+        </svg>
+        {t("Volver")}
+      </button>
+      <h2 className="mt-3 text-2xl font-bold">{t("Crédito Mariachi")}</h2>
+
+      {/* Tarjeta del saldo: el rojo de la marca, con el saldo
+          grande, lo disponible para el próximo pedido y el
+          «No vence» que quita el miedo a perderlo. */}
+      <section
+        aria-label={t("Mi Crédito Mariachi")}
+        className="mt-4 rounded-2xl bg-[var(--accent)] px-5 py-5 text-white"
+      >
+        <p className="flex items-center gap-2 text-sm font-semibold text-white/85">
+          <CreditCoinGlyph className="h-5 w-5" />
+          {t("Mi Crédito Mariachi")}
+        </p>
+        {credit ? (
+          <>
+            <p className="mt-2 text-4xl font-bold tabular-nums">
+              {money(credit.balance)}
+            </p>
+            <p className="mt-1.5 text-sm text-white/90">
+              {t("Disponible para usar en tu próximo pedido")}:{" "}
+              <span className="font-bold">
+                {money(Math.max(0, credit.available))}
+              </span>
+            </p>
+            <p className="mt-3 inline-flex rounded-full bg-white/20 px-3 py-1 text-xs font-bold">
+              {t("No vence")}
+            </p>
+          </>
+        ) : creditQuery.isError ? (
+          <p role="alert" className="mt-3 text-sm font-semibold">
+            {t("No se pudo cargar tu crédito. Inténtalo de nuevo.")}
+          </p>
+        ) : (
+          <div
+            aria-hidden="true"
+            className="mt-3 h-16 animate-pulse rounded-xl bg-white/20"
+          />
+        )}
+      </section>
+      {credit && credit.balance < 0 ? (
+        <p className="mt-3 rounded-lg bg-[#fff7e6] px-4 py-3 text-sm font-semibold">
+          {t(
+            "Tienes un ajuste pendiente: un reembolso retiró crédito que ya habías usado. Tus próximas recompensas lo cubren primero; nunca se te cobra nada.",
+          )}
+        </p>
+      ) : null}
+      {credit && credit.available < credit.balance && credit.balance >= 0 ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t(
+            "Parte de tu saldo está apartado en un pedido en curso y se libera si el pedido se cancela.",
+          )}
+        </p>
+      ) : null}
+
+      {/* La explicación del programa en tres pasos. */}
+      <section aria-labelledby="credito-como-funciona" className="mt-7">
+        <h3 id="credito-como-funciona" className="text-lg font-bold">
+          {t("¿Cómo funciona el 3%?")}
+        </h3>
+        <ol className="mt-3 space-y-3.5">
+          {steps.map((step, index) => (
+            <li key={index} className="flex items-start gap-3">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-sm font-bold text-white">
+                {index + 1}
+              </span>
+              <p className="pt-0.5 text-[15px] leading-snug">{step}</p>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      {/* El ejemplo que motiva: cifras exactas del programa. */}
+      <section className="mt-6 rounded-2xl bg-[var(--space-surface)] px-5 py-4">
+        <p className="text-[15px] font-semibold leading-snug">
+          {t(
+            "Un pedido de $50 te deja $1.50 de crédito. Mientras más pides, más crece.",
+          )}
+        </p>
+      </section>
+
+      {/* Su historial: los mismos movimientos del Perfil. */}
+      <section aria-labelledby="credito-historial" className="mt-7">
+        <h3 id="credito-historial" className="text-lg font-bold">
+          {t("Tu historial")}
+        </h3>
+        {credit ? (
+          credit.movements.length === 0 ? (
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              {t(
+                "Todavía no tienes movimientos. Tu primer crédito llega cuando completes un pedido.",
+              )}
+            </p>
+          ) : (
+            <CreditHistoryList movements={credit.movements} />
+          )
+        ) : (
+          <SkeletonRows className="mt-2" count={3} />
+        )}
+      </section>
+
+      <button
+        type="button"
+        onClick={onOrderNow}
+        className="mt-7 min-h-12 w-full rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
+      >
+        {t("Pedir ahora")}
+      </button>
+    </main>
   );
 }
 
@@ -4719,11 +4939,13 @@ function ProfileView({
   onAdoptProfileKey,
   accountToken,
   onAccountTokenChange,
+  onOpenCredit,
 }: {
   profileKey: string;
   onAdoptProfileKey: (key: string) => void;
   accountToken: string | null;
   onAccountTokenChange: (token: string | null) => void;
+  onOpenCredit: () => void;
   wallet: WalletData | null;
   walletLoading: boolean;
   favorites: { item: MenuItemData; index: number }[];
@@ -5073,7 +5295,7 @@ function ProfileView({
       {/* Mi Crédito Mariachi: solo con sesión iniciada (los
           invitados no tienen crédito ni ven esta sección). */}
       {account && accountToken ? (
-        <MyCreditPanel token={accountToken} />
+        <MyCreditPanel token={accountToken} onOpen={onOpenCredit} />
       ) : null}
 
       {/* Accesos rápidos, como en el ejemplo: Favoritos, Billetera y Pedidos. */}
@@ -9052,6 +9274,14 @@ export function App() {
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, []);
   const [view, setView] = useState<View>("menu");
+  // De dónde se abrió la pantalla «Crédito Mariachi»: su «Volver»
+  // regresa a esa vista (Inicio desde la pastilla del encabezado;
+  // Perfil desde su bloque de crédito).
+  const [creditOrigin, setCreditOrigin] = useState<View>("menu");
+  const openCredit = (from: View) => {
+    setCreditOrigin(from);
+    setView("credito");
+  };
   // Estado del compartir ubicación del repartidor: lo alimenta la
   // vigilancia a nivel app (CourierLocationSharer, montada abajo
   // sin importar la pestaña) y lo muestra la vista Repartidor.
@@ -9583,6 +9813,51 @@ export function App() {
     enabled: accountToken != null,
   });
   const appAccount = appAccountQuery.data?.account ?? null;
+  // El Crédito Mariachi a nivel App: la MISMA consulta que pintan
+  // el bloque del Perfil y la pantalla del crédito (clave
+  // compartida), aquí para la pastilla del encabezado. Vive en la
+  // raíz para que el saldo enseñe siempre el último valor conocido
+  // y nunca un $0.00 falso mientras una recarga está en curso.
+  const headerCreditQuery = useQuery({
+    queryKey: ["my-credit", accountToken],
+    queryFn: () => api.getMyCredit({ token: accountToken ?? "" }),
+    enabled: accountToken != null,
+  });
+  const headerCredit = headerCreditQuery.data?.credit ?? null;
+  // Refrescar el crédito = invalidar su consulta y la de la cuenta
+  // (que lleva el disponible que usa el carrito al pagar).
+  const refreshCredit = () => {
+    void queryClient.invalidateQueries({ queryKey: ["my-credit"] });
+    void queryClient.invalidateQueries({ queryKey: ["my-account"] });
+  };
+  // Al volver a Inicio, el saldo se pide de nuevo: si un pedido se
+  // completó mientras el cliente estaba en otra vista, la pastilla
+  // ya trae el crédito recién ganado.
+  useEffect(() => {
+    if (view === "menu" && accountToken != null) refreshCredit();
+    // Solo al entrar a Inicio.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+  // Al enviarse un pedido nuevo (la lista de claves crece), el
+  // disponible puede bajar por la reserva: se pide de nuevo.
+  useEffect(() => {
+    if (accountToken != null) refreshCredit();
+    // Solo cuando cambia la lista de pedidos del dispositivo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderKeys]);
+  // Cuando el pedido seguido se completa (recogido o entregado),
+  // el 3% cae en ese momento: la pastilla lo refleja sin que el
+  // cliente tenga que recargar nada.
+  const trackedCompleted = trackedOrder
+    ? isOrderDelivered(trackedOrder) || isOrderPickedUp(trackedOrder)
+    : false;
+  const prevTrackedCompleted = useRef(false);
+  useEffect(() => {
+    if (trackedCompleted && !prevTrackedCompleted.current) refreshCredit();
+    prevTrackedCompleted.current = trackedCompleted;
+    // Solo en la transición a completado.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trackedCompleted]);
   const creditRequestedApp =
     !appAccount || appAccount.creditAvailable <= 0
       ? 0
@@ -11370,29 +11645,73 @@ export function App() {
               </button>
             </div>
           </div>
-          <div className="mt-3">
-            <label htmlFor="branch" className="block text-xs font-medium text-[var(--dim)]">
-              {fulfillment === "entrega" ? t("Tu pedido sale de") : t("Recoger en")}
-            </label>
-            <div className="relative mt-0.5 inline-flex max-w-full items-center">
-              <select
-                id="branch"
-                value={branch}
-                onChange={(event) => {
-                  changeBranch(event.target.value as Branch);
-                }}
-                className="max-w-full cursor-pointer appearance-none bg-transparent pr-6 text-base font-semibold"
-              >
-                {BRANCHES.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
-              <svg aria-hidden="true" viewBox="0 0 24 24" className="pointer-events-none absolute right-0 h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M6 9l6 6 6-6" />
-              </svg>
+          <div className="mt-3 flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
+            <div className="min-w-0">
+              <label htmlFor="branch" className="block text-xs font-medium text-[var(--dim)]">
+                {fulfillment === "entrega" ? t("Tu pedido sale de") : t("Recoger en")}
+              </label>
+              <div className="relative mt-0.5 inline-flex max-w-full items-center">
+                <select
+                  id="branch"
+                  value={branch}
+                  onChange={(event) => {
+                    changeBranch(event.target.value as Branch);
+                  }}
+                  className="max-w-full cursor-pointer appearance-none bg-transparent pr-6 text-base font-semibold"
+                >
+                  {BRANCHES.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="pointer-events-none absolute right-0 h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </div>
             </div>
+            {/* La vitrina del Crédito Mariachi, junto a la sucursal:
+                con sesión, la pastilla roja con el disponible (abre
+                la pantalla del crédito); sin sesión, el anuncio que
+                invita a crear la cuenta. Mientras el saldo carga la
+                primera vez no se pinta nada: jamás un $0.00 falso ni
+                el anuncio de invitado para quien sí tiene cuenta. */}
+            {view === "menu" || view === "pedido" || view === "perfil" ? (
+              headerCredit ? (
+                <button
+                  type="button"
+                  onClick={() => openCredit(view)}
+                  aria-label={t("Ver mi Crédito Mariachi")}
+                  className="ml-auto flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--accent)] py-2 pl-3 pr-2.5 text-[13px] font-bold text-white shadow-sm"
+                >
+                  <CreditCoinGlyph className="h-5 w-5" />
+                  <span className="whitespace-nowrap tabular-nums">
+                    {t("Crédito")} · {money(Math.max(0, headerCredit.available))}
+                  </span>
+                  <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9 6l6 6-6 6" />
+                  </svg>
+                </button>
+              ) : accountToken == null || headerCreditQuery.isSuccess ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setView("perfil");
+                    window.setTimeout(() => {
+                      document
+                        .getElementById("perfil-cuenta")
+                        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }, 350);
+                  }}
+                  className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--accent)] bg-[var(--surface)] px-3 py-2 text-[13px] font-bold text-[var(--accent)]"
+                >
+                  {t("Gana 3% en cada pedido")} · {t("Crea tu cuenta")}
+                  <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9 6l6 6-6 6" />
+                  </svg>
+                </button>
+              ) : null
+            ) : null}
           </div>
           {/* Ubicación del cliente: al tocarla se abre la hoja de
               «Direcciones»; al fijar su ubicación, la app cambia
@@ -13010,6 +13329,7 @@ export function App() {
             profileKey={profileKey}
             accountToken={accountToken}
             onAccountTokenChange={changeAccountToken}
+            onOpenCredit={() => openCredit("perfil")}
             wallet={wallet.data ?? null}
             walletLoading={wallet.isPending}
             favorites={myFavorites}
@@ -13027,6 +13347,14 @@ export function App() {
             savedAddresses={savedAddresses}
             onManageAddresses={() => setLocationOpen(true)}
             onAdoptProfileKey={adoptProfileKey}
+          />
+        ) : null}
+
+        {view === "credito" && accountToken ? (
+          <CreditScreenView
+            token={accountToken}
+            onBack={() => setView(creditOrigin)}
+            onOrderNow={() => setView("menu")}
           />
         ) : null}
       </div>
