@@ -500,3 +500,14 @@
     box-shadow: 0 0 0 3px rgba(163, 22, 33, 0.55);
   }
 }
+
+/* Salto al campo que falta al pagar: cuando el cliente toca
+   «Pagar» y algo falta arriba, la página lo lleva a ese campo y
+   lo marca con este anillo rojo; la marca se quita sola en cuanto
+   el cliente escribe o cambia ese campo. */
+.checkout-jump-highlight {
+  box-shadow:
+    0 0 0 2px #b02a12,
+    0 0 0 6px rgba(176, 42, 18, 0.16) !important;
+  border-radius: 12px;
+}
