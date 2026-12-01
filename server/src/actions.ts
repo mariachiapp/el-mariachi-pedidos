@@ -856,6 +856,20 @@ async function settleCreditOnCompletion(
     if (!row.customerId || row.cancelledAt) return;
     if (!row.pickedUpAt && !row.deliveredAt) return;
     const customerId = row.customerId;
+    // Solo las CUENTAS ganan: el pedido puede venir ligado a la
+    // fila del PERFIL de un invitado (su billetera crea la fila y
+    // el pedido la referencia), pero un invitado no gana crédito —
+    // la misma puerta de findOrderAccount con la que al crear no
+    // se le aparta nada. Si ese pedido se ligó a una cuenta
+    // después (la oferta tras comprar como invitado), al
+    // completarse la fila ya es cuenta y sí gana.
+    const customerRows = await ctx
+      .db<typeof schema>()
+      .select()
+      .from(schema.customers)
+      .where(eq(schema.customers.id, customerId))
+      .limit(1);
+    if (!customerRows[0] || !isAccountRow(customerRows[0])) return;
     await withCustomerCreditLock(customerId, async () => {
       const held = orderCreditHeldCents(row);
       if (held > 0) {

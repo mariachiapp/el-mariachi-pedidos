@@ -4641,22 +4641,26 @@ function MyCreditPanel({
 }
 
 // Pantalla «Crédito Mariachi»: la vitrina del programa para el
-// cliente con sesión. Tarjeta roja con su saldo, la explicación
-// del 3% en tres pasos, el ejemplo que motiva ($50 → $1.50), su
-// historial y el botón para volver a pedir. Se abre desde la
-// pastilla del encabezado de Inicio y desde el bloque del Perfil.
-// Con saldo en cero también se muestra completa: es la pantalla
-// que enseña el programa y dan ganas de estrenarlo.
+// cliente con sesión. Tarjeta roja con su saldo, el ancla que
+// traduce el disponible a un platillo real del menú, la
+// explicación del 3% en tres pasos, el ejemplo que motiva
+// ($50 → $1.50), su historial y el botón para volver a pedir. Se
+// abre desde la pastilla del encabezado de Inicio y desde el
+// bloque del Perfil. Con saldo en cero también se muestra
+// completa: es la pantalla que enseña el programa y dan ganas de
+// estrenarlo.
 function CreditScreenView({
   token,
+  items,
   onBack,
   onOrderNow,
 }: {
   token: string;
+  items: ApiResponse<typeof api, "getMenu">["items"];
   onBack: () => void;
   onOrderNow: () => void;
 }) {
-  const { t } = useLang();
+  const { t, tx } = useLang();
   const creditQuery = useQuery({
     queryKey: ["my-credit", token],
     queryFn: () => api.getMyCredit({ token }),
@@ -4667,6 +4671,43 @@ function CreditScreenView({
     t("Ganas el 3% de tus productos, directo a tu saldo, automáticamente."),
     t("Úsalo como dinero en tu próximo pedido, todo o una parte."),
   ];
+  // El ancla en comida real: el disponible traducido a un platillo
+  // del menú vigente de su sucursal (precio base o la presentación
+  // más barata de cada platillo). Si ya le alcanza para algo, el
+  // platillo MÁS CARO que cubre; si no, la meta más barata con lo
+  // que le falta. Una sola línea, bajo la tarjeta del saldo.
+  const anchor = (() => {
+    if (!credit || items.length === 0) return null;
+    const availableCents = Math.max(0, credit.available);
+    const priced = items
+      .map((item) => ({
+        name: item.name,
+        price: Math.min(...item.variants.map((variant) => variant.cents)),
+      }))
+      .filter((entry) => Number.isFinite(entry.price) && entry.price > 0);
+    if (priced.length === 0) return null;
+    let bestCovered: { name: string; price: number } | null = null;
+    for (const entry of priced) {
+      if (
+        entry.price <= availableCents &&
+        (bestCovered == null || entry.price > bestCovered.price)
+      ) {
+        bestCovered = entry;
+      }
+    }
+    if (bestCovered) {
+      return { kind: "covered" as const, ...bestCovered, missing: 0 };
+    }
+    let cheapest = priced[0]!;
+    for (const entry of priced) {
+      if (entry.price < cheapest.price) cheapest = entry;
+    }
+    return {
+      kind: "missing" as const,
+      ...cheapest,
+      missing: cheapest.price - availableCents,
+    };
+  })();
   return (
     <main className="mt-5">
       <button
@@ -4718,6 +4759,20 @@ function CreditScreenView({
           />
         )}
       </section>
+      {anchor ? (
+        <p className="mt-3 rounded-2xl bg-[var(--space-surface)] px-5 py-3.5 text-[15px] font-semibold leading-snug">
+          {anchor.kind === "covered"
+            ? t("Ya te alcanza para: {name} ({price})", {
+                name: tx(anchor.name),
+                price: money(anchor.price),
+              })
+            : t("Te faltan {missing} para: {name} ({price})", {
+                missing: money(anchor.missing),
+                name: tx(anchor.name),
+                price: money(anchor.price),
+              })}
+        </p>
+      ) : null}
       {credit && credit.balance < 0 ? (
         <p className="mt-3 rounded-lg bg-[#fff7e6] px-4 py-3 text-sm font-semibold">
           {t(
@@ -9824,6 +9879,65 @@ export function App() {
     enabled: accountToken != null,
   });
   const headerCredit = headerCreditQuery.data?.credit ?? null;
+  // Total ganado histórico del libro (solo movimientos «earn»): es
+  // la señal de la celebración — sube únicamente cuando el 3% cae,
+  // aunque al mismo tiempo se asiente el gasto del pedido — y la
+  // que distingue a quien NUNCA ha ganado (pastilla de invitación
+  // «Gana 3%») de quien ya ganó y se lo gastó todo (su $0.00 es
+  // veraz y se muestra tal cual).
+  const headerCreditEarnedTotal = headerCredit
+    ? headerCredit.movements
+        .filter((movement) => movement.type === "earn")
+        .reduce((sum, movement) => sum + movement.amount, 0)
+    : null;
+  // Celebración de la pastilla: cuando el total ganado SUBE con la
+  // app abierta, la pastilla pulsa y una insignia «+$X.XX» flota
+  // una sola vez por aumento. La primera carga solo siembra el
+  // valor conocido (nunca celebra lo que ya estaba), una bajada
+  // jamás celebra y el mismo aumento no se repite: el valor visto
+  // vive en una referencia, no en almacenamiento.
+  const [creditCelebration, setCreditCelebration] = useState<{
+    amount: number;
+    seq: number;
+  } | null>(null);
+  const prevEarnedRef = useRef<{ token: string; total: number } | null>(null);
+  const celebrationTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (accountToken == null) {
+      prevEarnedRef.current = null;
+      setCreditCelebration(null);
+      return;
+    }
+    if (headerCreditEarnedTotal == null) return;
+    const prev = prevEarnedRef.current;
+    prevEarnedRef.current = {
+      token: accountToken,
+      total: headerCreditEarnedTotal,
+    };
+    // Primera vista de esta cuenta (o cambio de cuenta): solo se
+    // siembra el valor; celebrar exige ver el aumento en vivo.
+    if (prev == null || prev.token !== accountToken) return;
+    if (headerCreditEarnedTotal <= prev.total) return;
+    setCreditCelebration({
+      amount: headerCreditEarnedTotal - prev.total,
+      seq: Date.now(),
+    });
+    if (celebrationTimerRef.current != null) {
+      window.clearTimeout(celebrationTimerRef.current);
+    }
+    celebrationTimerRef.current = window.setTimeout(
+      () => setCreditCelebration(null),
+      2600,
+    );
+  }, [headerCreditEarnedTotal, accountToken]);
+  useEffect(
+    () => () => {
+      if (celebrationTimerRef.current != null) {
+        window.clearTimeout(celebrationTimerRef.current);
+      }
+    },
+    [],
+  );
   // Refrescar el crédito = invalidar su consulta y la de la cuenta
   // (que lleva el disponible que usa el carrito al pagar).
   const refreshCredit = () => {
@@ -10587,6 +10701,14 @@ export function App() {
       ? trackedDelivered
       : trackedOrder.stage >= 2
     : false;
+  // ¿El pedido seguido es DE la cuenta con sesión? Solo a su dueño
+  // se le enseña «Tu saldo ahora es…» bajo el aviso de crédito
+  // ganado: el enlace privado lo puede abrir cualquiera.
+  const trackedIsAccountOrder =
+    trackedOrder != null &&
+    (accountOrders.data?.orders ?? []).some(
+      (order) => order.id === trackedOrder.id,
+    );
   const historyOrders = useMemo(
     () =>
       trackedOrder && !trackedFinished
@@ -11671,26 +11793,45 @@ export function App() {
               </div>
             </div>
             {/* La vitrina del Crédito Mariachi, junto a la sucursal:
-                con sesión, la pastilla roja con el disponible (abre
-                la pantalla del crédito); sin sesión, el anuncio que
-                invita a crear la cuenta. Mientras el saldo carga la
-                primera vez no se pinta nada: jamás un $0.00 falso ni
-                el anuncio de invitado para quien sí tiene cuenta. */}
+                con sesión, la pastilla roja (abre la pantalla del
+                crédito): con el disponible si ya ganó alguna vez, o
+                la invitación «Gana 3%» si nunca ha ganado — un $0.00
+                sin historia no motiva a nadie — y celebra con pulso
+                e insignia «+$X.XX» cuando el 3% cae con la app
+                abierta. Sin sesión, el anuncio que invita a crear la
+                cuenta. Mientras el saldo carga la primera vez no se
+                pinta nada: jamás un $0.00 falso ni el anuncio de
+                invitado para quien sí tiene cuenta. */}
             {view === "menu" || view === "pedido" || view === "perfil" ? (
               headerCredit ? (
                 <button
                   type="button"
                   onClick={() => openCredit(view)}
                   aria-label={t("Ver mi Crédito Mariachi")}
-                  className="ml-auto flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--accent)] py-2 pl-3 pr-2.5 text-[13px] font-bold text-white shadow-sm"
+                  className={
+                    "relative ml-auto flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--accent)] py-2 pl-3 pr-2.5 text-[13px] font-bold text-white shadow-sm" +
+                    (creditCelebration ? " credit-chip-celebrate" : "")
+                  }
                 >
                   <CreditCoinGlyph className="h-5 w-5" />
                   <span className="whitespace-nowrap tabular-nums">
-                    {t("Crédito")} · {money(Math.max(0, headerCredit.available))}
+                    {t("Crédito")} ·{" "}
+                    {headerCreditEarnedTotal === 0
+                      ? t("Gana 3%")
+                      : money(Math.max(0, headerCredit.available))}
                   </span>
                   <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M9 6l6 6-6 6" />
                   </svg>
+                  {creditCelebration ? (
+                    <span
+                      key={creditCelebration.seq}
+                      aria-hidden="true"
+                      className="credit-earn-badge pointer-events-none absolute -top-3.5 right-1 rounded-full bg-white px-2 py-0.5 text-xs font-bold tabular-nums text-[var(--accent)] shadow-md"
+                    >
+                      +{money(creditCelebration.amount)}
+                    </span>
+                  ) : null}
                 </button>
               ) : accountToken == null || headerCreditQuery.isSuccess ? (
                 <button
@@ -12461,6 +12602,36 @@ export function App() {
                 se queda solo. */}
             {trackedOrder && !trackedOrder.cancelledAt ? (
               <MascotTracking order={trackedOrder} />
+            ) : null}
+            {/* La celebración del 3% en el seguimiento: al
+                completarse el pedido (recogido o entregado), si el
+                pedido ganó Crédito Mariachi se anuncia en grande,
+                y a su dueño con sesión se le dice su saldo nuevo.
+                Los pedidos de invitado nunca ganan (su earned es 0)
+                y no enseñan nada. */}
+            {trackedOrder &&
+            !trackedOrder.cancelledAt &&
+            trackedOrder.creditEarned > 0 &&
+            (isOrderPickedUp(trackedOrder) ||
+              isOrderDelivered(trackedOrder)) ? (
+              <section
+                aria-label={t("Crédito Mariachi")}
+                className="mt-4 rounded-2xl bg-[var(--accent)] px-5 py-4 text-white"
+              >
+                <p className="flex items-center gap-2 font-bold">
+                  <CreditCoinGlyph className="h-5 w-5" />
+                  {t("¡Ganaste {amount} de Crédito Mariachi con este pedido!", {
+                    amount: money(trackedOrder.creditEarned),
+                  })}
+                </p>
+                {trackedIsAccountOrder && headerCredit ? (
+                  <p className="mt-1 text-sm text-white/90">
+                    {t("Tu saldo ahora es {amount}", {
+                      amount: money(headerCredit.balance),
+                    })}
+                  </p>
+                ) : null}
+              </section>
             ) : null}
             {trackedOrder && trackedOrder.cancelledAt ? (
               <section className="mt-4">
@@ -13353,6 +13524,7 @@ export function App() {
         {view === "credito" && accountToken ? (
           <CreditScreenView
             token={accountToken}
+            items={availableItems}
             onBack={() => setView(creditOrigin)}
             onOrderNow={() => setView("menu")}
           />
