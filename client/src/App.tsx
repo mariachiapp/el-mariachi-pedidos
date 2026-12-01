@@ -8738,6 +8738,7 @@ function MenuCard({
   photo,
   photoAlt,
   onOpen,
+  compact = false,
 }: {
   name: string;
   price: string;
@@ -8749,6 +8750,9 @@ function MenuCard({
   photo: string;
   photoAlt: string;
   onOpen: () => void;
+  // Versión compacta (la vitrina de «Los favoritos» de Inicio):
+  // misma tarjeta, más chica — botón «+» y letra menores.
+  compact?: boolean;
 }) {
   const { t, tx } = useLang();
   return (
@@ -8769,7 +8773,14 @@ function MenuCard({
               className="h-full w-full object-cover object-center"
             />
             {badge ? (
-              <span className="absolute left-2 top-2 rounded-full bg-[#a31621] px-2 py-0.5 text-xs font-extrabold text-white">
+              <span
+                className={
+                  "absolute rounded-full bg-[#a31621] font-extrabold text-white " +
+                  (compact
+                    ? "left-1.5 top-1.5 px-1.5 py-0.5 text-[10px]"
+                    : "left-2 top-2 px-2 py-0.5 text-xs")
+                }
+              >
                 {badge}
               </span>
             ) : null}
@@ -8779,23 +8790,36 @@ function MenuCard({
           type="button"
           aria-label={t("Agregar {name}", { name: tx(name) })}
           onClick={onOpen}
-          className="absolute -bottom-4 right-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-white text-black shadow-md ring-1 ring-black/10"
+          className={
+            "absolute flex items-center justify-center rounded-full bg-white text-black shadow-md ring-1 ring-black/10 " +
+            (compact ? "-bottom-3 right-1.5 h-8 w-8" : "-bottom-4 right-2.5 h-10 w-10")
+          }
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+          <svg aria-hidden="true" viewBox="0 0 24 24" className={compact ? "h-4 w-4" : "h-5 w-5"} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
             <path d="M12 5v14M5 12h14" />
           </svg>
         </button>
       </div>
-      <div onClick={onOpen} className="mt-5 cursor-pointer">
-        <h3 className="line-clamp-2 min-h-[2.75rem] font-semibold leading-snug">
+      <div onClick={onOpen} className={compact ? "mt-4 cursor-pointer" : "mt-5 cursor-pointer"}>
+        <h3
+          className={
+            "line-clamp-2 font-semibold leading-snug " +
+            (compact ? "min-h-[2.3rem] text-[13px]" : "min-h-[2.75rem]")
+          }
+        >
           {tx(name)}
         </h3>
-        <p className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5">
+        <p className={"mt-0.5 flex flex-wrap items-baseline gap-x-1.5 " + (compact ? "text-[13px]" : "")}>
           <span className={oldPrice ? "font-extrabold" : "font-semibold"}>
             {price}
           </span>
           {oldPrice ? (
-            <span className="text-sm font-medium text-[var(--dim)] line-through">
+            <span
+              className={
+                "font-medium text-[var(--dim)] line-through " +
+                (compact ? "text-xs" : "text-sm")
+              }
+            >
               {oldPrice}
             </span>
           ) : null}
@@ -12403,10 +12427,11 @@ export function App() {
               </div>
             </div>
 
-            {/* Los favoritos: tarjetas grandes con foto, como los
-                «Popular Picks» de las apps grandes. Las elige el
-                dueño en Marketing; la calificación que se muestra es
-                el promedio real de las opiniones de los clientes. */}
+            {/* Los favoritos: vitrina compacta de 3 por fila con
+                tarjetas chicas (foto, nombre y precio, como las del
+                menú pero más pequeñas). Las elige el dueño en
+                Marketing; la calificación que se muestra es el
+                promedio real de las opiniones de los clientes. */}
             {!searching && popularPicks.length > 0 ? (
               <section aria-label={t("Los favoritos")} className="mt-6">
                 <div className="flex items-end justify-between gap-3">
@@ -12437,7 +12462,7 @@ export function App() {
                     </p>
                   ) : null}
                 </div>
-                <div className="-mx-4 mt-3 flex snap-x gap-3 overflow-x-auto px-4 pb-2 [scrollbar-width:none]">
+                <div className="-mx-1 mt-3 grid grid-cols-3 gap-x-2.5 gap-y-5">
                   {popularPicks.map(({ item, index }) => {
                     const entry = menu[index];
                     if (!entry) return null;
@@ -12446,130 +12471,51 @@ export function App() {
                     const promo = bogoPromoFor(item.key);
                     const percentPromo = percentPromoFor(item.key);
                     return (
-                      <article
+                      <MenuCard
+                        compact
                         key={item.key}
-                        className="relative w-44 shrink-0 snap-start overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)]"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => openDish(index)}
-                          aria-label={t("Ver {name}", { name: tx(item.name) })}
-                          className="block w-full text-left"
-                        >
-                          <span className="relative block">
-                            <img
-                              src={productPhoto(item)}
-                              alt={t("Foto de {name}", { name: tx(item.name) })}
-                              className="h-28 w-full object-cover"
-                            />
-                            {percentPromo ? (
-                              <span className="absolute left-2 top-2 rounded-full bg-[#a31621] px-2.5 py-1 text-xs font-extrabold text-white">
-                                {t("-{p}% en este platillo", {
-                                  p: percentPromo.percent,
-                                })}
-                              </span>
-                            ) : promo ? (
-                              <span className="absolute left-2 top-2 rounded-full bg-[#a31621] px-2.5 py-1 text-xs font-extrabold text-white">
-                                {t("{badge} en este platillo", {
-                                  badge:
-                                    promo.buyQty + promo.getQty + "×" + promo.buyQty,
-                                })}
-                              </span>
-                            ) : null}
-                          </span>
-                          <span className="block p-3">
-                            <span className="block font-bold leading-snug">
-                              {tx(item.name)}
-                            </span>
-                            <span className="mt-0.5 line-clamp-2 block text-xs leading-relaxed text-[var(--dim)]">
-                              {tx(
-                                item.description ||
-                                  describeDish(
-                                    entry,
-                                    Object.keys(entry.variants)[0] ?? "",
-                                  ),
-                              )}
-                            </span>
-                            <span className="mt-2 flex items-center justify-between gap-2">
-                              <span>
-                                <span className="font-bold">
-                                  {prices.length > 1
-                                    ? t("Desde {price}", {
-                                        price: money(
-                                          percentPromo
-                                            ? discountedCents(
-                                                minPrice,
-                                                percentPromo.percent,
-                                              )
-                                            : minPrice,
-                                        ),
-                                      })
-                                    : money(
-                                        percentPromo
-                                          ? discountedCents(
-                                              minPrice,
-                                              percentPromo.percent,
-                                            )
-                                          : minPrice,
-                                      )}
-                                </span>
-                                {percentPromo ? (
-                                  <span className="ml-1.5 text-sm font-medium text-[var(--dim)] line-through">
-                                    {money(minPrice)}
-                                  </span>
-                                ) : null}
-                              </span>
-                              <span
-                                aria-hidden="true"
-                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white"
-                              >
-                                <svg
-                                  viewBox="0 0 24 24"
-                                  className="h-5 w-5"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  strokeWidth="2.4"
-                                  strokeLinecap="round"
-                                >
-                                  <path d="M12 5v14M5 12h14" />
-                                </svg>
-                              </span>
-                            </span>
-                          </span>
-                        </button>
-                        <span className="absolute right-2 top-[4.5rem] flex gap-1.5">
-                          <button
-                            type="button"
-                            aria-label={t("Compartir {name}", {
-                              name: tx(item.name),
-                            })}
-                            onClick={() => shareDishFor(item, index)}
-                            className="flex h-8 w-8 items-center justify-center rounded-full bg-white/95 shadow-md ring-1 ring-black/5"
-                          >
-                            <ShareGlyph className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-pressed={favoriteKeys.includes(item.key)}
-                            aria-label={
-                              favoriteKeys.includes(item.key)
-                                ? t("Quitar {name} de Mis favoritos", {
-                                    name: tx(item.name),
-                                  })
-                                : t("Guardar {name} en Mis favoritos", {
-                                    name: tx(item.name),
-                                  })
-                            }
-                            onClick={() => toggleFavorite(item.key)}
-                            className="flex h-8 w-8 items-center justify-center rounded-full bg-white/95 shadow-md ring-1 ring-black/5"
-                          >
-                            <HeartGlyph
-                              filled={favoriteKeys.includes(item.key)}
-                              className="h-5 w-5"
-                            />
-                          </button>
-                        </span>
-                      </article>
+                        name={item.name}
+                        price={
+                          prices.length > 1
+                            ? t("Desde {price}", {
+                                price: money(
+                                  percentPromo
+                                    ? discountedCents(
+                                        minPrice,
+                                        percentPromo.percent,
+                                      )
+                                    : minPrice,
+                                ),
+                              })
+                            : money(
+                                percentPromo
+                                  ? discountedCents(
+                                      minPrice,
+                                      percentPromo.percent,
+                                    )
+                                  : minPrice,
+                              )
+                        }
+                        oldPrice={
+                          percentPromo
+                            ? prices.length > 1
+                              ? t("Desde {price}", { price: money(minPrice) })
+                              : money(minPrice)
+                            : undefined
+                        }
+                        badge={
+                          percentPromo
+                            ? "-" + percentPromo.percent + "%"
+                            : promo
+                              ? promo.buyQty + promo.getQty + "×" + promo.buyQty
+                              : undefined
+                        }
+                        photo={productPhoto(item)}
+                        photoAlt={t("Foto de {name}", {
+                          name: tx(item.name),
+                        })}
+                        onOpen={() => openDish(index)}
+                      />
                     );
                   })}
                 </div>
