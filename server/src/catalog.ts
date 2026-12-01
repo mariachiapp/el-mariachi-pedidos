@@ -184,6 +184,28 @@ export interface LineSwap {
   removedCents?: number;
   refundId?: string;
   decidedAt?: number;
+  // Liquidación por DIFERENCIA de precio al aceptar una alternativa
+  // de otro precio (la regla ya no es solo igual precio):
+  // - diffRefundCents: pagado en línea y alternativa más barata →
+  //   la diferencia (con su parte proporcional de impuestos) se
+  //   devuelve por Stripe; diffRefundId es su comprobante.
+  // - diffRemovedCents: sin pagar y más barata → la diferencia (con
+  //   impuestos) se descuenta de lo por cobrar en tienda.
+  // - diffAbsorbedCents: alternativa más cara → la casa absorbe la
+  //   diferencia (con impuestos); es solo registro para el reporte
+  //   de ventas, nadie cobra ni devuelve nada.
+  diffRefundCents?: number;
+  diffRefundId?: string;
+  diffRemovedCents?: number;
+  diffAbsorbedCents?: number;
+  // Dinero ya liquidado por cambios ANTERIORES de esta misma línea:
+  // al ofrecer un cambio nuevo sobre una línea ya aceptada o
+  // preparada, la foto del cambio se reemplaza, y estos acumulados
+  // conservan lo ya devuelto, descontado y absorbido para que los
+  // topes de reembolso y el reporte de ventas no lo pierdan.
+  settledRefundCents?: number;
+  settledRemovedCents?: number;
+  settledAbsorbedCents?: number;
 }
 
 // Las opciones elegidas de una línea, mapeadas a su grupo, con la
@@ -229,8 +251,9 @@ export function selectionsForLine(
 // dos cosas tienen precio propio: la presentación (cada variante
 // trae su precio) y la opción pagada del grupo «Huevo» (+EXTRA). Las
 // demás opciones de grupo son gratis: por eso un cambio entre
-// opciones del mismo grupo casi siempre es de igual precio, y la
-// regla «mismo precio» de la cocina se comprueba con esta función.
+// opciones del mismo grupo casi siempre es de igual precio, y con
+// esta función la cocina calcula la DIFERENCIA de precio de un
+// cambio (las carnes de las quesabirrias sí cuestan distinto).
 export function optionPriceDelta(
   entry: MenuEntry,
   group: string,

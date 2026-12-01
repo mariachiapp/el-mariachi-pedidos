@@ -738,14 +738,42 @@ function OrderHelpCard({
 // ---------- Cambio de artículo (cliente) ----------
 //
 // Cuando a la cocina se le acaba una opción que el cliente ya había
-// elegido y pagado, le ofrece un cambio entre alternativas del mismo
-// grupo y precio. La tarjeta aparece en el seguimiento del pedido
-// (con cuenta o con el enlace privado de invitado) y se responde
-// con un toque; la elección queda guardada en el pedido y se ve en
-// el recibo. Si ninguna sirve, el cliente pide ayuda o reembolso y
-// la cocina lo resuelve (reembolso del artículo desde la comanda).
+// elegido, le ofrece un cambio entre alternativas del mismo grupo
+// (cualquier precio: si la alternativa es más barata se le devuelve
+// la diferencia; si es más cara, la casa la absorbe y nunca paga
+// más). La tarjeta aparece en el seguimiento del pedido (con cuenta
+// o con el enlace privado de invitado) y se responde con un toque;
+// la elección queda guardada en el pedido y se ve en el recibo. Si
+// ninguna sirve, el cliente pide ayuda o reembolso y la cocina lo
+// resuelve (reembolso del artículo desde la comanda).
 
 type OrderLineData = Order["lines"][number];
+
+// La liquidación por diferencia de precio de un cambio aceptado,
+// como coletilla de la nota del recibo: lo que el servidor YA
+// guardó en el pedido (el monto real, no una estimación).
+function swapMoneySuffix(
+  swap: NonNullable<OrderLineData["swap"]>,
+  t: (spanish: string, vars?: Record<string, string | number>) => string,
+): string {
+  if (swap.diffRefundCents != null && swap.diffRefundCents > 0) {
+    return (
+      " · " +
+      t("Se te devolvieron {amount}", {
+        amount: money(swap.diffRefundCents),
+      })
+    );
+  }
+  if (swap.diffRemovedCents != null && swap.diffRemovedCents > 0) {
+    return (
+      " · " +
+      t("Pagas {amount} menos por la diferencia", {
+        amount: money(swap.diffRemovedCents),
+      })
+    );
+  }
+  return "";
+}
 
 // Nota breve del estado del cambio bajo una línea del recibo.
 export function LineSwapNote({ line }: { line: OrderLineData }) {
@@ -758,6 +786,7 @@ export function LineSwapNote({ line }: { line: OrderLineData }) {
         {t("Cambio confirmado: ahora va con {option}", {
           option: tx(swap.chosenOption ?? ""),
         })}
+        {swapMoneySuffix(swap, t)}
       </p>
     );
   }
@@ -767,6 +796,7 @@ export function LineSwapNote({ line }: { line: OrderLineData }) {
         {t("La cocina lo prepara con {option} (la primera alternativa ofrecida)", {
           option: tx(swap.chosenOption ?? ""),
         })}
+        {swapMoneySuffix(swap, t)}
       </p>
     );
   }
@@ -849,24 +879,84 @@ function OrderSwapCards({
           (candidate) => candidate.key === line.itemKey,
         );
         const entry = item ? toMenuEntry(item, order.branch) : null;
-        // «Ver otras opciones»: las demás del mismo grupo y precio
-        // que siguen disponibles en esta sucursal (el servidor
-        // valida la elección final de todos modos).
+        // «Ver otras opciones»: las demás del mismo grupo que siguen
+        // disponibles en esta sucursal, de cualquier precio (el
+        // servidor valida la elección final de todos modos).
         const others: string[] = (() => {
           if (!entry) return [];
           const groupOptions =
             swap.group === VARIANT_OPTION_GROUP
               ? Object.keys(entry.variants)
               : (entry.choices[swap.group] ?? []);
-          const fromDelta = optionPriceDelta(entry, swap.group, swap.fromOption);
           return groupOptions.filter(
             (option) =>
               option !== swap.fromOption &&
               !swap.offeredOptions.includes(option) &&
-              !isOptionUnavailable(entry, swap.group, option) &&
-              optionPriceDelta(entry, swap.group, option) === fromDelta,
+              !isOptionUnavailable(entry, swap.group, option),
           );
         })();
+        // La nota de precio de cada alternativa: más barata → cuánto
+        // se le devuelve (la diferencia de la línea con el descuento
+        // repartido y su parte proporcional de impuestos, la misma
+        // fórmula del servidor; el monto definitivo es el que el
+        // pedido guarda al aceptar); más cara → sin costo extra,
+        // porque la casa absorbe la diferencia; igual → sin nota.
+        const diffNote = (
+          option: string,
+        ): { kind: "back"; amount: number } | { kind: "free" } | null => {
+          if (!entry) return null;
+          const unitDelta =
+            optionPriceDelta(entry, swap.group, option) -
+            optionPriceDelta(entry, swap.group, swap.fromOption);
+          if (unitDelta === 0) return null;
+          if (unitDelta > 0) return { kind: "free" };
+          if (order.subtotal <= 0) return null;
+          const discount = Math.min(Math.max(order.discount, 0), order.subtotal);
+          const diffBase = Math.round(
+            (Math.abs(unitDelta) * line.count * (order.subtotal - discount)) /
+              order.subtotal,
+          );
+          const taxableBase = order.subtotal - discount + order.deliveryFee;
+          const taxShare =
+            taxableBase > 0
+              ? Math.round(((order.tps + order.tvq) * diffBase) / taxableBase)
+              : 0;
+          return { kind: "back", amount: diffBase + taxShare };
+        };
+        const optionButton = (option: string, primary: boolean) => {
+          const note = diffNote(option);
+          return (
+            <button
+              key={option}
+              type="button"
+              disabled={answer.isPending}
+              onClick={() =>
+                answer.mutate({ lineIndex: index, choice: option })
+              }
+              className={
+                primary
+                  ? "min-h-14 rounded-xl bg-[#a31621] px-4 text-base font-bold text-white disabled:opacity-50"
+                  : "min-h-14 rounded-xl bg-[var(--space-surface-alt)] px-4 text-base font-bold disabled:opacity-50"
+              }
+            >
+              <span className="block">
+                {t("Con {option}", { option: tx(option) })}
+              </span>
+              {note?.kind === "back" ? (
+                <span className="block text-sm font-semibold opacity-90">
+                  {t("Se te devuelven {amount}", {
+                    amount: money(note.amount),
+                  })}
+                </span>
+              ) : null}
+              {note?.kind === "free" ? (
+                <span className="block text-sm font-semibold opacity-90">
+                  {t("Sin costo extra para ti")}
+                </span>
+              ) : null}
+            </button>
+          );
+        };
         return (
           <section
             key={index}
@@ -886,36 +976,12 @@ function OrderSwapCards({
               )}
             </p>
             <div className="mt-3 grid gap-2">
-              {swap.offeredOptions.map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  disabled={answer.isPending}
-                  onClick={() =>
-                    answer.mutate({ lineIndex: index, choice: option })
-                  }
-                  className="min-h-14 rounded-xl bg-[#a31621] px-4 text-base font-bold text-white disabled:opacity-50"
-                >
-                  {t("Con {option}", { option: tx(option) })}
-                </button>
-              ))}
+              {swap.offeredOptions.map((option) => optionButton(option, true))}
             </div>
             {others.length > 0 ? (
               showOthers[index] ? (
                 <div className="mt-2 grid gap-2">
-                  {others.map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      disabled={answer.isPending}
-                      onClick={() =>
-                        answer.mutate({ lineIndex: index, choice: option })
-                      }
-                      className="min-h-14 rounded-xl bg-[var(--space-surface-alt)] px-4 text-base font-bold disabled:opacity-50"
-                    >
-                      {t("Con {option}", { option: tx(option) })}
-                    </button>
-                  ))}
+                  {others.map((option) => optionButton(option, false))}
                 </div>
               ) : (
                 <button

@@ -1592,6 +1592,47 @@ Object.assign(STRINGS, {
     fr: "Alternatives au même prix à offrir",
     en: "Same-price alternatives to offer",
   },
+  "Alternativas para ofrecer": {
+    fr: "Alternatives à offrir",
+    en: "Alternatives to offer",
+  },
+  "No hay otra opción del mismo grupo disponible en esta sucursal.": {
+    fr: "Aucune autre option du même groupe n'est disponible dans cette succursale.",
+    en: "No other option in the same group is available at this branch.",
+  },
+  "mismo precio": { fr: "même prix", en: "same price" },
+  "Las alternativas deben ser del mismo grupo y estar disponibles en esta sucursal.": {
+    fr: "Les alternatives doivent être du même groupe et disponibles dans cette succursale.",
+    en: "The alternatives must be in the same group and available at this branch.",
+  },
+  "Diferencia devuelta al cliente: {amount}": {
+    fr: "Différence remboursée au client : {amount}",
+    en: "Difference refunded to the customer: {amount}",
+  },
+  "Diferencia absorbida por la casa: {amount}": {
+    fr: "Différence absorbée par la maison : {amount}",
+    en: "Difference absorbed by the house: {amount}",
+  },
+  "Se descuentan {amount} de lo por cobrar por la diferencia": {
+    fr: "{amount} en moins à percevoir pour la différence",
+    en: "{amount} off the amount due for the difference",
+  },
+  "Se te devuelven {amount}": {
+    fr: "On vous rembourse {amount}",
+    en: "You get {amount} back",
+  },
+  "Sin costo extra para ti": {
+    fr: "Sans frais supplémentaires pour vous",
+    en: "No extra cost for you",
+  },
+  "Se te devolvieron {amount}": {
+    fr: "On vous a remboursé {amount}",
+    en: "You were refunded {amount}",
+  },
+  "Pagas {amount} menos por la diferencia": {
+    fr: "Vous payez {amount} de moins pour la différence",
+    en: "You pay {amount} less for the difference",
+  },
   "No hay otra opción del mismo grupo y precio disponible en esta sucursal.": {
     fr: "Aucune autre option du même groupe et du même prix n'est disponible dans cette succursale.",
     en: "No other option in the same group at the same price is available at this branch.",
@@ -1673,6 +1714,14 @@ Object.assign(STRINGS, {
   " · Reembolso por artículo no disponible −{amount}": {
     fr: " · Remboursement pour article non disponible −{amount}",
     en: " · Refund for unavailable item −{amount}",
+  },
+  " · Reembolso por diferencia de cambio −{amount}": {
+    fr: " · Remboursement pour différence de changement −{amount}",
+    en: " · Swap difference refund −{amount}",
+  },
+  " · Diferencia absorbida por la casa {amount}": {
+    fr: " · Différence absorbée par la maison {amount}",
+    en: " · Difference absorbed by the house {amount}",
   },
   // SMS del cambio de artículo
   "El Mariachi: nos falta un ingrediente de tu pedido #{id} ({dish}). Te ofrecemos un cambio sin costo: elige tu alternativa aquí: {link}": {

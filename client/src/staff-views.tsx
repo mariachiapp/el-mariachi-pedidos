@@ -1748,7 +1748,8 @@ function KitchenAvailability({
 // El cambio de artículo de UNA línea de la comanda: el estado del
 // cambio (esperando respuesta, confirmado, rechazado, reembolsado),
 // el aviso de los 10 minutos con sus tres salidas, y el formulario
-// «Ofrecer cambio» con las alternativas del mismo grupo y precio.
+// «Ofrecer cambio» con las alternativas del mismo grupo (cualquier
+// precio; la diferencia se liquida al aceptar).
 function KitchenLineSwap({
   order,
   lineIndex,
@@ -1854,11 +1855,13 @@ function KitchenLineSwap({
     waitingMs >= 10 * 60 * 1000 &&
     (swap.snoozedUntil == null || now >= swap.snoozedUntil);
 
-  // Alternativas del mismo grupo y precio para la selección elegida
-  // del formulario, calculadas con los datos de disponibilidad de la
-  // sucursal del pedido (las apagadas no se pueden ofrecer).
+  // Alternativas del mismo grupo para la selección elegida del
+  // formulario, calculadas con los datos de disponibilidad de la
+  // sucursal del pedido (las apagadas no se pueden ofrecer). De
+  // cualquier precio: cada una trae su diferencia contra la opción
+  // que se acabó, para que la cocina la vea antes de ofrecer.
   const selection = line.selections[selectionIdx] ?? line.selections[0];
-  const alternatives: string[] = (() => {
+  const alternatives: { option: string; delta: number }[] = (() => {
     if (!item || !selection) return [];
     const groupOptions =
       selection.group === VARIANT_OPTION_GROUP
@@ -1886,12 +1889,17 @@ function KitchenLineSwap({
       selection.group,
       selection.option,
     );
-    return groupOptions.filter(
-      (option) =>
-        option !== selection.option &&
-        !offSet.has(selection.group + "|" + option) &&
-        optionPriceDelta(entryLike, selection.group, option) === fromDelta,
-    );
+    return groupOptions
+      .filter(
+        (option) =>
+          option !== selection.option &&
+          !offSet.has(selection.group + "|" + option),
+      )
+      .map((option) => ({
+        option,
+        delta:
+          optionPriceDelta(entryLike, selection.group, option) - fromDelta,
+      }));
   })();
 
   return (
@@ -1903,16 +1911,39 @@ function KitchenLineSwap({
         </p>
       ) : null}
       {swap?.state === "accepted" || swap?.state === "prepared" ? (
-        <p className="rounded-lg bg-[#e8f7ee] px-3 py-2 text-sm font-bold text-[#0d6e35]">
-          {swap.state === "accepted"
-            ? t("Cambio confirmado por el cliente · {dish} con {option}", {
-                dish: dishName,
-                option: tx(swap.chosenOption ?? ""),
-              })
-            : t("Sin respuesta: se prepara con {option} (primera alternativa ofrecida)", {
-                option: tx(swap.chosenOption ?? ""),
+        <>
+          <p className="rounded-lg bg-[#e8f7ee] px-3 py-2 text-sm font-bold text-[#0d6e35]">
+            {swap.state === "accepted"
+              ? t("Cambio confirmado por el cliente · {dish} con {option}", {
+                  dish: dishName,
+                  option: tx(swap.chosenOption ?? ""),
+                })
+              : t("Sin respuesta: se prepara con {option} (primera alternativa ofrecida)", {
+                  option: tx(swap.chosenOption ?? ""),
+                })}
+          </p>
+          {swap.diffRefundCents != null && swap.diffRefundCents > 0 ? (
+            <p className="mt-1 px-3 text-sm font-bold text-[#0d6e35]">
+              {t("Diferencia devuelta al cliente: {amount}", {
+                amount: money(swap.diffRefundCents),
               })}
-        </p>
+            </p>
+          ) : null}
+          {swap.diffRemovedCents != null && swap.diffRemovedCents > 0 ? (
+            <p className="mt-1 px-3 text-sm font-bold text-[#0d6e35]">
+              {t("Se descuentan {amount} de lo por cobrar por la diferencia", {
+                amount: money(swap.diffRemovedCents),
+              })}
+            </p>
+          ) : null}
+          {swap.diffAbsorbedCents != null && swap.diffAbsorbedCents > 0 ? (
+            <p className="mt-1 px-3 text-sm font-bold text-[#8a5a00]">
+              {t("Diferencia absorbida por la casa: {amount}", {
+                amount: money(swap.diffAbsorbedCents),
+              })}
+            </p>
+          ) : null}
+        </>
       ) : null}
       {swap?.state === "rejected" ? (
         <div className="rounded-lg bg-[#fdecea] px-3 py-2">
@@ -2020,17 +2051,17 @@ function KitchenLineSwap({
           {selection ? (
             <>
               <p className="mt-3 text-sm font-bold">
-                {t("Alternativas del mismo precio para ofrecer")}
+                {t("Alternativas para ofrecer")}
               </p>
               {availability.isPending ? (
                 <SkeletonBar className="mt-2 h-11 w-full" />
               ) : alternatives.length === 0 ? (
                 <p className="mt-1 text-sm text-[var(--dim)]">
-                  {t("No hay otra opción del mismo grupo y precio disponible en esta sucursal.")}
+                  {t("No hay otra opción del mismo grupo disponible en esta sucursal.")}
                 </p>
               ) : (
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {alternatives.map((option) => {
+                  {alternatives.map(({ option, delta }) => {
                     const active = picked.includes(option);
                     return (
                       <button
@@ -2051,7 +2082,10 @@ function KitchenLineSwap({
                             : "bg-[var(--space-surface-alt)]")
                         }
                       >
-                        {tx(option)}
+                        {tx(option)} ·{" "}
+                        {delta === 0
+                          ? t("mismo precio")
+                          : (delta < 0 ? "−" : "+") + money(Math.abs(delta))}
                       </button>
                     );
                   })}
@@ -5635,6 +5669,16 @@ function AdminReports() {
                       {order.itemRefunds > 0
                         ? t(" · Reembolso por artículo no disponible −{amount}", {
                             amount: money(order.itemRefunds),
+                          })
+                        : ""}
+                      {order.swapDiffRefunds > 0
+                        ? t(" · Reembolso por diferencia de cambio −{amount}", {
+                            amount: money(order.swapDiffRefunds),
+                          })
+                        : ""}
+                      {order.swapAbsorbed > 0
+                        ? t(" · Diferencia absorbida por la casa {amount}", {
+                            amount: money(order.swapAbsorbed),
                           })
                         : ""}
                     </p>
