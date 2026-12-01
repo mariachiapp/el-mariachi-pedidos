@@ -11889,26 +11889,29 @@ export function App() {
         }
       >
         <header className="pt-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
             {/* Selector real de recogida o entrega: antes era solo una
                 etiqueta que parecía botón y al tocarla no pasaba nada;
                 ahora cambia el modo del pedido igual que el selector
-                del carrito. En teléfono todo el renglón va junto
-                (espacios y rellenos cortos, letra un punto menor) para
-                que el carrito nunca se salga de la pantalla; el grupo
-                de la derecha no se encoge y este selector es el que
-                cede el espacio que falte. */}
+                del carrito. En teléfono el renglón se parte en dos: el
+                selector se estira a mitades iguales junto a los iconos
+                de perfil y carrito, y la pastilla de idioma baja a su
+                propio renglón, alineada a la derecha — en francés
+                («À récupérer» / «Livraison») todo junto no cabía y
+                «Livraison» se cortaba a media palabra. Desde sm vuelve
+                el renglón único de siempre: selector a la izquierda y
+                el resto agrupado a la derecha (ml-auto en el idioma). */}
             <div
               role="group"
               aria-label={t("Entrega o recogida")}
-              className="flex min-w-0 overflow-hidden rounded-full bg-[var(--space-surface-alt)] text-[13px] font-semibold sm:text-sm"
+              className="order-1 flex min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--space-surface-alt)] text-[13px] font-semibold sm:flex-none sm:text-sm"
             >
               <button
                 type="button"
                 aria-pressed={fulfillment === "recoger"}
                 onClick={() => setFulfillment("recoger")}
                 className={
-                  "min-h-9 whitespace-nowrap px-2.5 sm:px-4 " +
+                  "min-h-10 min-w-0 flex-1 whitespace-nowrap px-2.5 sm:flex-none sm:px-4 " +
                   (fulfillment === "recoger"
                     ? "bg-black text-white"
                     : "text-[var(--dim)]")
@@ -11921,7 +11924,7 @@ export function App() {
                 aria-pressed={fulfillment === "entrega"}
                 onClick={() => setFulfillment("entrega")}
                 className={
-                  "min-h-9 whitespace-nowrap px-2.5 sm:px-4 " +
+                  "min-h-10 min-w-0 flex-1 whitespace-nowrap px-2.5 sm:flex-none sm:px-4 " +
                   (fulfillment === "entrega"
                     ? "bg-black text-white"
                     : "text-[var(--dim)]")
@@ -11930,7 +11933,7 @@ export function App() {
                 {t("Entrega")}
               </button>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="order-4 flex basis-full justify-end sm:order-2 sm:ml-auto sm:basis-auto sm:justify-start">
               <div
                 role="group"
                 aria-label={t("Idioma")}
@@ -11943,7 +11946,7 @@ export function App() {
                     aria-pressed={lang === option}
                     onClick={() => changeLang(option)}
                     className={
-                      "min-h-8 px-2 uppercase sm:px-2.5 " +
+                      "min-h-10 px-2 uppercase sm:px-2.5 " +
                       (lang === option
                         ? "bg-black text-white"
                         : "text-[var(--dim)]")
@@ -11953,54 +11956,54 @@ export function App() {
                   </button>
                 ))}
               </div>
-              <p className="hidden text-sm font-semibold sm:block">
-                El Mariachi <span className="font-normal text-[var(--dim)]">· Montréal</span>
-              </p>
-              {/* El Perfil vive aquí arriba, justo al lado del carrito
-                  (antes era una pestaña más de la barra de abajo): un
-                  solo toque lleva a la vista de perfil del cliente. */}
-              <button
-                type="button"
-                onClick={() => setView("perfil")}
-                aria-label={t("Ir a tu perfil")}
-                aria-pressed={view === "perfil"}
-                aria-current={view === "perfil" ? "page" : undefined}
-                className={
-                  "flex h-9 w-9 shrink-0 items-center justify-center rounded-full sm:h-10 sm:w-10 " +
-                  (view === "perfil"
-                    ? "bg-black text-white"
-                    : "bg-[var(--space-surface-alt)]")
-                }
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="8" r="4" />
-                  <path d="M4.5 20.5a7.5 7.5 0 0 1 15 0" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                onClick={() => setCartOpen(true)}
-                aria-label={
-                  cartQuantity > 0
-                    ? t("Abrir el carrito, {n} artículos", { n: cartQuantity })
-                    : t("Abrir el carrito")
-                }
-                className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] sm:h-10 sm:w-10"
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M4 7h16l-1.2 12.2a1.8 1.8 0 0 1-1.8 1.6H7a1.8 1.8 0 0 1-1.8-1.6L4 7z" />
-                  <path d="M8.5 10V6.5a3.5 3.5 0 0 1 7 0V10" />
-                </svg>
-                {cartQuantity > 0 ? (
-                  <span
-                    key={cartPopKey}
-                    className="cart-pop absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-xs font-bold tabular-nums text-white"
-                  >
-                    {cartQuantity}
-                  </span>
-                ) : null}
-              </button>
             </div>
+            <p className="hidden text-sm font-semibold sm:order-3 sm:block">
+              El Mariachi <span className="font-normal text-[var(--dim)]">· Montréal</span>
+            </p>
+            {/* El Perfil vive aquí arriba, justo al lado del carrito
+                (antes era una pestaña más de la barra de abajo): un
+                solo toque lleva a la vista de perfil del cliente. */}
+            <button
+              type="button"
+              onClick={() => setView("perfil")}
+              aria-label={t("Ir a tu perfil")}
+              aria-pressed={view === "perfil"}
+              aria-current={view === "perfil" ? "page" : undefined}
+              className={
+                "order-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-full sm:order-4 " +
+                (view === "perfil"
+                  ? "bg-black text-white"
+                  : "bg-[var(--space-surface-alt)]")
+              }
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="8" r="4" />
+                <path d="M4.5 20.5a7.5 7.5 0 0 1 15 0" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              aria-label={
+                cartQuantity > 0
+                  ? t("Abrir el carrito, {n} artículos", { n: cartQuantity })
+                  : t("Abrir el carrito")
+              }
+              className="order-3 relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] sm:order-5"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 7h16l-1.2 12.2a1.8 1.8 0 0 1-1.8 1.6H7a1.8 1.8 0 0 1-1.8-1.6L4 7z" />
+                <path d="M8.5 10V6.5a3.5 3.5 0 0 1 7 0V10" />
+              </svg>
+              {cartQuantity > 0 ? (
+                <span
+                  key={cartPopKey}
+                  className="cart-pop absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-xs font-bold tabular-nums text-white"
+                >
+                  {cartQuantity}
+                </span>
+              ) : null}
+            </button>
           </div>
           <div className="mt-3 flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
             <div className="min-w-0">
