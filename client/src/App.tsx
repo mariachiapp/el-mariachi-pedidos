@@ -1442,6 +1442,11 @@ function branchesByDistance(
 // se salta y se avisa, igual que con la foto del carrito.
 
 const ORDER_KEYS_STORAGE_KEY = "mariachi.orderKeys";
+// Clave del enlace privado (?pedido=) consumido en ESTA sesión: vive
+// en sessionStorage para que al recargar dentro de la misma sesión
+// el seguimiento se reabra aunque la URL ya quedó limpia; una sesión
+// nueva (otro navegador, otra pestaña) no la hereda y abre en Inicio.
+const SESSION_ORDER_KEY = "mariachi.sessionOrderKey";
 const REORDERS_STORAGE_KEY = "mariachi.reorders";
 const MAX_DEVICE_ORDERS = 30;
 
@@ -9360,11 +9365,10 @@ export function App() {
         setView("perfil");
         void queryClient.invalidateQueries({ queryKey: ["wallet"] });
       }
-      // Enlace privado de un pedido (?pedido=clave): la clave ES el
-      // acceso — se suma al historial del dispositivo y la app abre
-      // en el seguimiento de ese pedido.
-      const sharedKey = params.get("pedido");
-      if (sharedKey && sharedKey.length >= 8) {
+      // Abrir el seguimiento de un pedido por su clave: la clave ES
+      // el acceso — se suma al historial del dispositivo y la app
+      // abre en el seguimiento de ese pedido.
+      const openSharedOrder = (sharedKey: string) => {
         setOrderKeys((current) => {
           if (current.includes(sharedKey)) return current;
           const next = [sharedKey, ...current].slice(0, MAX_DEVICE_ORDERS);
@@ -9378,6 +9382,45 @@ export function App() {
           // Sin almacenamiento: el seguimiento igual se abre.
         }
         setView("pedido");
+      };
+      // Enlace privado de un pedido (?pedido=clave): además de
+      // abrirlo, la clave queda en sessionStorage — al recargar
+      // dentro de la misma sesión el seguimiento se reabre aunque
+      // la URL ya quedó limpia (abajo).
+      const sharedKey = params.get("pedido");
+      if (sharedKey && sharedKey.length >= 8) {
+        try {
+          window.sessionStorage.setItem(SESSION_ORDER_KEY, sharedKey);
+        } catch {
+          // Sin almacenamiento de sesión: el enlace igual abre.
+        }
+        openSharedOrder(sharedKey);
+      } else if (
+        targetView !== "cocina" &&
+        targetView !== "repartidor" &&
+        !params.has("billetera")
+      ) {
+        // Misma sesión, URL ya limpia (p. ej. el cliente recargó
+        // mientras veía su pedido): se reabre el seguimiento del
+        // enlace privado que trajo a esta sesión. Una sesión nueva
+        // (sessionStorage vacío) siempre abre en Inicio.
+        let sessionKey: string | null = null;
+        try {
+          sessionKey = window.sessionStorage.getItem(SESSION_ORDER_KEY);
+        } catch {
+          sessionKey = null;
+        }
+        if (sessionKey && sessionKey.length >= 8) {
+          openSharedOrder(sessionKey);
+        }
+      }
+      // Higiene de enlaces: los parámetros ya se consumieron; se
+      // retiran de la barra de direcciones sin recargar, para que
+      // copiar «el enlace del sitio» nunca copie sin querer el
+      // enlace privado de un pedido (ni el área del personal, ni el
+      // retorno de la billetera).
+      if (window.location.search) {
+        window.history.replaceState(null, "", window.location.pathname);
       }
     } catch {
       // Sin URL legible: la app abre en Inicio, como siempre.
