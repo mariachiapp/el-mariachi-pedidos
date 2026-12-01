@@ -9658,7 +9658,7 @@ function AdminCustomers({
   return (
     <div>
       <p className="text-sm text-[var(--dim)]">
-        {t("Aquí se guardan solos los clientes que se registran con su cuenta: nombre, correo y teléfono, para tus promociones y recordatorios. Sin contraseñas (van cifradas) y sin datos de tarjetas (viven en Stripe).")}
+        {t("Aquí están TODOS los clientes que se registran con su cuenta, acepten o no las promociones: nombre, correo y teléfono. Desde aquí encuentras a cualquiera para ayudarlo — por ejemplo, darle Crédito Mariachi si algo salió mal con su pedido. Las promociones por SMS solo le llegan a la audiencia: los verificados que sí aceptaron recibirlas. Sin contraseñas (van cifradas) y sin datos de tarjetas (viven en Stripe).")}
       </p>
       {dbQuery.isPending ? (
         <SkeletonRows className="mt-4" count={4} />
@@ -9689,7 +9689,7 @@ function AdminCustomers({
             <div className="rounded-2xl bg-[var(--space-surface-alt)] px-3 py-3 text-center">
               <p className="text-2xl font-bold tabular-nums">{data.totals.audience}</p>
               <p className="text-xs font-semibold text-[var(--dim)]">
-                {t("En la audiencia")}
+                {t("Audiencia de envíos")}
               </p>
             </div>
           </div>
