@@ -1601,6 +1601,23 @@ Object.assign(STRINGS, {
     fr: "Gagne 3 % à chaque commande",
     en: "Earn 3% on every order",
   },
+  "Gana 3%": { fr: "Gagne 3 %", en: "Earn 3%" },
+  "¡Ganaste {amount} de Crédito Mariachi con este pedido!": {
+    fr: "Tu as gagné {amount} de Crédit Mariachi avec cette commande !",
+    en: "You earned {amount} of Crédito Mariachi with this order!",
+  },
+  "Tu saldo ahora es {amount}": {
+    fr: "Ton solde est maintenant de {amount}",
+    en: "Your balance is now {amount}",
+  },
+  "Ya te alcanza para: {name} ({price})": {
+    fr: "Tu as déjà de quoi te payer : {name} ({price})",
+    en: "You already have enough for: {name} ({price})",
+  },
+  "Te faltan {missing} para: {name} ({price})": {
+    fr: "Il te manque {missing} pour : {name} ({price})",
+    en: "You're {missing} away from: {name} ({price})",
+  },
   "Crea tu cuenta": { fr: "Crée ton compte", en: "Create your account" },
   "¿Cómo funciona el 3%?": {
     fr: "Comment fonctionne le 3 % ?",
