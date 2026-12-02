@@ -5809,6 +5809,106 @@ Object.assign(STRINGS, {
 });
 
 Object.assign(STRINGS, {
+  // Portal: WhatsApp oficial (AdminWhatsappConnect)
+  "WhatsApp oficial": {
+    fr: "WhatsApp officiel",
+    en: "Official WhatsApp",
+  },
+  "WhatsApp oficial (Meta)": {
+    fr: "WhatsApp officiel (Meta)",
+    en: "Official WhatsApp (Meta)",
+  },
+  "Conecta tu número de siempre a la plataforma oficial de WhatsApp sin dejar tu app: tus clientes, tu catálogo y tus chats se quedan en tu app WhatsApp Business, y esta app podrá mandar los avisos de pedido también por WhatsApp. La conexión se hace una sola vez, con el registro oficial de Meta, y se confirma dentro de tu app de WhatsApp.":
+    {
+      fr: "Connectez votre numéro habituel à la plateforme officielle WhatsApp sans quitter votre application : vos clients, votre catalogue et vos discussions restent dans votre application WhatsApp Business, et cette application pourra aussi envoyer les avis de commande par WhatsApp. La connexion se fait une seule fois, avec l'inscription officielle de Meta, et se confirme dans votre application WhatsApp.",
+      en: "Connect your usual number to the official WhatsApp platform without leaving your app: your customers, your catalog and your chats stay in your WhatsApp Business app, and this app will also be able to send order notices over WhatsApp. The connection is made once, with Meta's official signup, and is confirmed inside your WhatsApp app.",
+    },
+  "Cargando la conexión de WhatsApp…": {
+    fr: "Chargement de la connexion WhatsApp…",
+    en: "Loading the WhatsApp connection…",
+  },
+  "No se pudo cargar la conexión de WhatsApp.": {
+    fr: "Impossible de charger la connexion WhatsApp.",
+    en: "The WhatsApp connection could not be loaded.",
+  },
+  "Conectado": { fr: "Connecté", en: "Connected" },
+  "Conexión pendiente: Meta ya confirmó tu número, pero falta terminar el paso final en el servidor. Avísale a Muse.":
+    {
+      fr: "Connexion en attente : Meta a déjà confirmé votre numéro, mais il reste l'étape finale à terminer sur le serveur. Prévenez Muse.",
+      en: "Connection pending: Meta already confirmed your number, but the final step still needs to be finished on the server. Let Muse know.",
+    },
+  "Todavía no está conectado.": {
+    fr: "Pas encore connecté.",
+    en: "Not connected yet.",
+  },
+  "Falta la configuración de Meta: todavía no está creada la configuración de registro de la app «Mariachi Delivery» en el panel de Meta, así que el botón de conexión no puede abrirse aún. Avísale a Muse para prepararla.":
+    {
+      fr: "Il manque la configuration de Meta : la configuration d'inscription de l'application « Mariachi Delivery » n'est pas encore créée dans le panneau de Meta, donc le bouton de connexion ne peut pas encore s'ouvrir. Prévenez Muse pour la préparer.",
+      en: "Meta configuration missing: the signup configuration for the “Mariachi Delivery” app has not been created in Meta's panel yet, so the connect button cannot open yet. Let Muse know so it can be prepared.",
+    },
+  "Conectar mi número de WhatsApp": {
+    fr: "Connecter mon numéro WhatsApp",
+    en: "Connect my WhatsApp number",
+  },
+  "Volver a conectar mi número de WhatsApp": {
+    fr: "Reconnecter mon numéro WhatsApp",
+    en: "Reconnect my WhatsApp number",
+  },
+  "Conectando…": { fr: "Connexion…", en: "Connecting…" },
+  "Abriendo el registro de Meta…": {
+    fr: "Ouverture de l'inscription Meta…",
+    en: "Opening Meta's signup…",
+  },
+  "Meta confirmó tu número. Terminando la conexión…": {
+    fr: "Meta a confirmé votre numéro. Fin de la connexion…",
+    en: "Meta confirmed your number. Finishing the connection…",
+  },
+  "¡Listo! Tu número de WhatsApp quedó conectado a la plataforma de Meta y tu app de WhatsApp sigue igual que siempre.":
+    {
+      fr: "C'est fait ! Votre numéro WhatsApp est connecté à la plateforme de Meta et votre application WhatsApp reste exactement comme avant.",
+      en: "Done! Your WhatsApp number is now connected to Meta's platform and your WhatsApp app stays just as it always was.",
+    },
+  "WhatsApp oficial conectado.": {
+    fr: "WhatsApp officiel connecté.",
+    en: "Official WhatsApp connected.",
+  },
+  "Meta confirmó tu número, pero falta un paso en el servidor: todavía no está guardado el secreto de la app de Meta, así que la conexión quedó pendiente. Avísale a Muse para terminarla.":
+    {
+      fr: "Meta a confirmé votre numéro, mais il manque une étape sur le serveur : le secret de l'application Meta n'est pas encore enregistré, donc la connexion reste en attente. Prévenez Muse pour la terminer.",
+      en: "Meta confirmed your number, but a server step is missing: the Meta app secret is not saved yet, so the connection is left pending. Let Muse know to finish it.",
+    },
+  "Meta confirmó tu número, pero el intercambio final falló. La conexión quedó pendiente: inténtalo de nuevo en un momento.":
+    {
+      fr: "Meta a confirmé votre numéro, mais l'échange final a échoué. La connexion reste en attente : réessayez dans un moment.",
+      en: "Meta confirmed your number, but the final exchange failed. The connection is left pending: try again in a moment.",
+    },
+  "No se pudo terminar la conexión: ": {
+    fr: "Impossible de terminer la connexion : ",
+    en: "The connection could not be finished: ",
+  },
+  "Cancelaste el registro en Meta. Tu WhatsApp no cambió en nada; puedes intentarlo cuando quieras.":
+    {
+      fr: "Vous avez annulé l'inscription dans Meta. Votre WhatsApp n'a pas changé du tout ; vous pouvez réessayer quand vous voulez.",
+      en: "You cancelled the signup in Meta. Your WhatsApp did not change at all; you can try again whenever you like.",
+    },
+  "Meta devolvió un error en el registro: ": {
+    fr: "Meta a renvoyé une erreur dans l'inscription : ",
+    en: "Meta returned an error in the signup: ",
+  },
+  "error desconocido.": {
+    fr: "erreur inconnue.",
+    en: "unknown error.",
+  },
+  "El registro de Meta se cerró sin terminar. Tu WhatsApp no cambió en nada.":
+    {
+      fr: "L'inscription Meta s'est fermée sans se terminer. Votre WhatsApp n'a pas changé du tout.",
+      en: "Meta's signup closed without finishing. Your WhatsApp did not change at all.",
+    },
+  "No se pudo cargar el registro de Meta. Revisa tu conexión a internet e inténtalo de nuevo.":
+    {
+      fr: "Impossible de charger l'inscription Meta. Vérifiez votre connexion Internet et réessayez.",
+      en: "Meta's signup could not be loaded. Check your internet connection and try again.",
+    },
   // Portal: Avisos SMS (AdminSms)
   "Avisos SMS automáticos": {
     fr: "Avis SMS automatiques",
