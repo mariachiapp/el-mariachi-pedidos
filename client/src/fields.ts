@@ -644,6 +644,43 @@ export const FIELDS = {
       }
     }
   },
+  "getKitchenSound": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "setKitchenSound": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "sound": {
+      "name": "sound",
+      "required": true
+    }
+  },
+  "uploadKitchenSound": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "audio": {
+      "dataBase64": {
+        "name": "dataBase64",
+        "required": true
+      },
+      "mimeType": {
+        "name": "mimeType",
+        "required": true
+      },
+      "fileName": {
+        "name": "fileName"
+      }
+    }
+  },
+  "removeKitchenSound": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
   "sendTestSms": {
     "staffToken": {
       "name": "staffToken"

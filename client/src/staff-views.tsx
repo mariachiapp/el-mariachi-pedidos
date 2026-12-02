@@ -83,10 +83,12 @@ import {
   money,
   optionGroupsForItem,
   playCourierChime,
+  playKitchenAlertSound,
   playKitchenChime,
   productPhoto,
   saveStaffToken,
   speakKitchenAnnouncement,
+  subscribeKitchenAudioState,
   unlockKitchenAudio,
   useLockPageScroll,
   whatsappLink,
@@ -96,6 +98,7 @@ import {
   type CourierData,
   type FeedbackEntryData,
   type HeroSlideData,
+  type KitchenSoundKey,
   type MenuItemData,
   type Order,
   type SiteContentData,
@@ -2176,6 +2179,262 @@ function KitchenLineSwap({
   );
 }
 
+// ---------- Sonido de aviso de comanda nueva (Cocina) ----------
+//
+// El dueño elige qué suena cuando entra una comanda nueva: uno de
+// los cinco timbres que la app genera (fuerte — el de siempre —,
+// campana, alarma, melodía o timbre de puerta) o su propio archivo
+// de audio. La elección es un ajuste del SERVIDOR (las acciones
+// get/set/upload/removeKitchenSound): todos los aparatos de cocina
+// suenan igual y el cambio vale al momento, sin tocar cada tablet.
+// Cada opción se puede «Escuchar» antes de elegirla; elegir guarda
+// al momento. Subir un archivo NO cambia el sonido que suena: queda
+// como la opción «Sonido propio» para elegirla en la lista.
+const KITCHEN_SOUND_OPTIONS: Array<{ key: KitchenSoundKey; label: string }> = [
+  { key: "fuerte", label: "Fuerte (actual)" },
+  { key: "campana", label: "Campana" },
+  { key: "alarma", label: "Alarma" },
+  { key: "melodia", label: "Melodía" },
+  { key: "timbre", label: "Timbre" },
+];
+
+function KitchenSoundSettings({
+  staffToken,
+}: {
+  staffToken: string | undefined;
+}) {
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const soundQuery = useQuery({
+    queryKey: ["kitchen-sound"],
+    queryFn: () => api.getKitchenSound({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  const view = soundQuery.data?.sound;
+  const selected: KitchenSoundKey = view?.sound ?? "fuerte";
+  const customUrl = view?.customUrl ?? null;
+  const customName = view?.customName ?? "";
+
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["kitchen-sound"] });
+  };
+  const showError = (mutationError: unknown) => {
+    setNotice("");
+    setError(
+      mutationError instanceof Error
+        ? mutationError.message
+        : t("No se guardó el cambio. Vuelve a intentarlo."),
+    );
+  };
+
+  const select = useMutation({
+    mutationFn: (sound: KitchenSoundKey) =>
+      api.setKitchenSound({ staffToken, sound }),
+    onSuccess: () => {
+      setError("");
+      setNotice("");
+      refresh();
+    },
+    onError: showError,
+  });
+
+  const upload = useMutation({
+    mutationFn: async (file: File) => {
+      // El mismo tope que valida el servidor (2 MB): se avisa aquí
+      // antes de leer y mandar un archivo enorme.
+      if (file.size > 2 * 1024 * 1024) {
+        throw new Error(
+          "El audio es demasiado grande: usa uno de menos de 2 MB.",
+        );
+      }
+      const { dataBase64, mimeType } = await fileToBase64(file);
+      return api.uploadKitchenSound({
+        staffToken,
+        audio: {
+          dataBase64,
+          mimeType: mimeType || file.type,
+          fileName: file.name,
+        },
+      });
+    },
+    onSuccess: () => {
+      setError("");
+      setNotice(t("Tu sonido se subió: ya puedes elegirlo en la lista."));
+      refresh();
+    },
+    onError: showError,
+  });
+
+  const remove = useMutation({
+    mutationFn: () => api.removeKitchenSound({ staffToken }),
+    onSuccess: () => {
+      setError("");
+      setNotice("");
+      refresh();
+    },
+    onError: showError,
+  });
+
+  const busy = select.isPending || upload.isPending || remove.isPending;
+
+  // Escuchar una opción sin elegirla: el toque ya arma el contexto
+  // (es un gesto) y suena esa opción una vez, sea la elegida o no.
+  const preview = (sound: KitchenSoundKey) => {
+    const audio = unlockKitchenAudio();
+    playKitchenAlertSound(audio, sound, customUrl);
+  };
+
+  const soundRow = (key: KitchenSoundKey, label: string, sub?: string) => {
+    const isSelected = selected === key;
+    return (
+      <div
+        key={key}
+        data-sound-option={key}
+        data-selected={isSelected ? "true" : "false"}
+        className={
+          "flex items-center gap-3 rounded-2xl border px-4 py-3 " +
+          (isSelected
+            ? "border-[#a31621] bg-[#fdf3f3]"
+            : "border-[var(--border)] bg-white")
+        }
+      >
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => select.mutate(key)}
+          aria-pressed={isSelected}
+          className="flex min-h-11 flex-1 items-center gap-3 text-left disabled:opacity-50"
+        >
+          <span
+            aria-hidden="true"
+            className={
+              "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 " +
+              (isSelected
+                ? "border-[#a31621] bg-[#a31621]"
+                : "border-[var(--border)] bg-white")
+            }
+          >
+            {isSelected ? (
+              <svg viewBox="0 0 24 24" className="h-4 w-4 text-white" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4.5 12.5l5 5L19.5 7" />
+              </svg>
+            ) : null}
+          </span>
+          <span>
+            <span className="block text-base font-bold">{t(label)}</span>
+            {sub ? (
+              <span className="block text-xs font-medium text-[var(--dim)]">
+                {sub}
+              </span>
+            ) : null}
+            {isSelected ? (
+              <span className="block text-xs font-bold text-[#a31621]">
+                {t("Elegido")}
+              </span>
+            ) : null}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => preview(key)}
+          aria-label={t("Escuchar") + ": " + t(label)}
+          className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-full bg-black px-4 font-bold text-white"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor">
+            <path d="M7 4.8v14.4c0 .9 1 1.5 1.8 1L20 13a1.2 1.2 0 0 0 0-2L8.8 3.9C8 3.4 7 3.9 7 4.8z" />
+          </svg>
+          {t("Escuchar")}
+        </button>
+      </div>
+    );
+  };
+
+  return (
+    <section
+      aria-label={t("Sonido de aviso de comanda nueva")}
+      className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--space-surface)] px-4 py-4"
+    >
+      <h3 className="text-lg font-extrabold">
+        {t("Sonido de aviso de comanda nueva")}
+      </h3>
+      <p className="mt-0.5 text-sm font-medium text-[var(--dim)]">
+        {t("El cambio vale para todos los aparatos de cocina.")}
+      </p>
+      {error ? (
+        <p
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          role="alert"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      {notice ? (
+        <p
+          aria-live="polite"
+          className="mt-3 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]"
+        >
+          {notice}
+        </p>
+      ) : null}
+      <div className="mt-3 space-y-2">
+        {KITCHEN_SOUND_OPTIONS.map((option) =>
+          soundRow(option.key, option.label),
+        )}
+        {customUrl
+          ? soundRow(
+              "propio",
+              "Sonido propio",
+              customName || undefined,
+            )
+          : null}
+      </div>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,audio/ogg,.mp3,.wav,.m4a,.ogg"
+        className="hidden"
+        aria-label={t("Subir un sonido propio")}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) upload.mutate(file);
+        }}
+      />
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => fileInputRef.current?.click()}
+          className="min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+        >
+          {upload.isPending
+            ? t("Subiendo…")
+            : customUrl
+              ? t("Cambiar el archivo")
+              : t("Subir un sonido propio")}
+        </button>
+        {customUrl ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => remove.mutate()}
+            className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2 disabled:opacity-40"
+          >
+            {t("Quitar")}
+          </button>
+        ) : null}
+        <span className="text-xs font-medium text-[var(--dim)]">
+          {t("Audio MP3, WAV, M4A u OGG, hasta 2 MB.")}
+        </span>
+      </div>
+    </section>
+  );
+}
+
 function KitchenDisplay({
   branch,
   branchNotice,
@@ -2199,6 +2458,27 @@ function KitchenDisplay({
   const [audioReady, setAudioReady] = useState<boolean>(() =>
     kitchenAudioReady(),
   );
+  // El estado del contexto se sigue EN VIVO, no solo con el pulso
+  // de 1 s de abajo: cuando un toque lo arma o el sistema lo
+  // interrumpe (iPhone), el indicador y la banda de activación se
+  // enteran en el momento en que pasa.
+  useEffect(
+    () =>
+      subscribeKitchenAudioState(() => setAudioReady(kitchenAudioReady())),
+    [],
+  );
+  // El sonido de aviso elegido por el dueño: ajuste del servidor
+  // (lo edita la sección KitchenSoundSettings de este mismo
+  // tablero), compartido por todos los aparatos de cocina. El ciclo
+  // de aviso suena ESTA elección, no un timbre fijo.
+  const soundSettings = useQuery({
+    queryKey: ["kitchen-sound"],
+    queryFn: () => api.getKitchenSound({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  const soundChoice: KitchenSoundKey =
+    soundSettings.data?.sound.sound ?? "fuerte";
+  const soundCustomUrl = soundSettings.data?.sound.customUrl ?? null;
   // ¿La pantalla está mantenida encendida por el bloqueo de vigilia
   // (Wake Lock)? Sin él, la tablet se duerme a los pocos minutos, la
   // página queda suspendida y ningún aviso puede sonar ni verse: una
@@ -2447,6 +2727,18 @@ function KitchenDisplay({
     if (unlockKitchenAudio()) setAudioReady(kitchenAudioReady());
   };
 
+  // La banda roja de activación: su toque ES el gesto que el
+  // navegador exige, así que reanuda el contexto dentro del propio
+  // toque y, como confirmación, suena el aviso elegido una vez —
+  // el personal OYE que la cocina ya quedó armada (y si el sonido
+  // elegido es el archivo propio, ese toque también lo deja listo
+  // en iPhone, donde un <audio> tampoco suena sin gesto previo).
+  const activateSound = () => {
+    const audio = unlockKitchenAudio();
+    setAudioReady(kitchenAudioReady());
+    playKitchenAlertSound(audio, soundChoice, soundCustomUrl);
+  };
+
   // El estado del sonido se sincroniza solo: el contexto compartido
   // puede desbloquearse con un toque fuera del tablero (la app lo
   // reanuda con cualquier toque) y el sistema puede suspenderlo al
@@ -2504,13 +2796,17 @@ function KitchenDisplay({
     };
   }, []);
 
-  // El timbre se repite mientras haya un aviso sin atender.
+  // El aviso se repite mientras haya un pedido sin atender, con el
+  // sonido ELEGIDO por el dueño (el timbre de siempre, otro de la
+  // app o su archivo propio). Si el contexto sigue sin poder sonar
+  // (nadie ha tocado la pantalla), el ciclo no programa nada — los
+  // tonos quedarían en cola — pero la banda roja de activación late
+  // en pantalla: el aviso nunca falla en silencio.
   const alertActive = alertOrders.length > 0;
   useEffect(() => {
     if (!alertActive || !soundOn) return;
     const audio = unlockKitchenAudio();
-    if (!audio) return;
-    playKitchenChime(audio);
+    playKitchenAlertSound(audio, soundChoice, soundCustomUrl);
     try {
       navigator.vibrate?.([220, 110, 220]);
     } catch {
@@ -2518,10 +2814,10 @@ function KitchenDisplay({
     }
     const timer = setInterval(() => {
       const current = unlockKitchenAudio();
-      if (current) playKitchenChime(current);
+      playKitchenAlertSound(current, soundChoice, soundCustomUrl);
     }, 4000);
     return () => clearInterval(timer);
-  }, [alertActive, soundOn, audioReady]);
+  }, [alertActive, soundOn, audioReady, soundChoice, soundCustomUrl]);
 
   const toggleSound = () => {
     unlockAudio();
@@ -2663,10 +2959,39 @@ function KitchenDisplay({
           {soundOn ? t("Sonido activado") : t("Sonido silenciado")}
         </button>
       </div>
-      {soundOn && !audioReady ? (
-        <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm font-semibold">
-          {t("Toca la pantalla una vez para activar el sonido: cuando entre un pedido nuevo, la cocina suena hasta que lo atiendan.")}
+      {soundOn ? (
+        <p
+          data-testid="kitchen-sound-chip"
+          data-audio-state={audioReady ? "running" : "not-running"}
+          className="mt-3 flex items-center gap-2 text-sm font-semibold text-[var(--dim)]"
+        >
+          <span
+            className={
+              "h-2 w-2 shrink-0 rounded-full " +
+              (audioReady ? "bg-[#06c167]" : "bg-[#d8cfc4]")
+            }
+            aria-hidden="true"
+          />
+          {audioReady ? t("Sonido activado") : t("Sonido sin activar")}
         </p>
+      ) : null}
+      {soundOn && !audioReady ? (
+        <button
+          type="button"
+          data-testid="kitchen-sound-activate"
+          data-pulsing={alertActive ? "true" : "false"}
+          onClick={activateSound}
+          className={
+            "mt-3 flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl bg-[#a31621] px-4 text-lg font-extrabold text-white " +
+            (alertActive ? "kitchen-sound-alert" : "")
+          }
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M11 5L6.5 9H3v6h3.5L11 19z" />
+            <path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" />
+          </svg>
+          {t("Toca aquí para activar el sonido")}
+        </button>
       ) : null}
       {wakeLockOn ? (
         <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-[var(--dim)]">
@@ -2678,6 +3003,7 @@ function KitchenDisplay({
         </p>
       ) : null}
       <StaffPushControl area="cocina" branch={branch} />
+      <KitchenSoundSettings staffToken={staffToken} />
       {branchNotice ? (
         <p className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
           {t("{notice} Los pedidos nuevos quedan rechazados hasta que la sucursal vuelva a estar abierta en el portal.", {
