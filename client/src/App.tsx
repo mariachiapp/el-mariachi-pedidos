@@ -10498,12 +10498,6 @@ export function App() {
   // Aviso de «Volver a pedir» (qué se agregó al carrito y qué ya no
   // está disponible), visible sobre la pestaña «Pedidos».
   const [reorderNotice, setReorderNotice] = useState("");
-  // Confirmación EN LÍNEA de la tarjeta «Pide de nuevo» de Inicio:
-  // el id del pedido cuya repetición espera el «Sí, reemplazar»
-  // porque la bolsa ya trae artículos (nunca se vacía en silencio).
-  const [reorderConfirmId, setReorderConfirmId] = useState<number | null>(
-    null,
-  );
   const [requestKey, setRequestKey] = useState<{ signature: string; key: string } | null>(null);
 
   useLockPageScroll(
@@ -11503,22 +11497,6 @@ export function App() {
     }
     return union;
   }, [deviceOrdersList, accountOrdersList]);
-  // «Pide de nuevo» de Inicio: el pedido TERMINADO más reciente que
-  // este cliente puede repetir (ni cancelado ni en curso: repetir el
-  // que se está preparando no tiene sentido, y el cancelado tampoco).
-  // Sale de la MISMA unión que alimenta el historial — con sesión,
-  // los de la cuenta; de invitado, los del dispositivo — y se repite
-  // por el MISMO camino de siempre (reorderOrder). Sin pedidos
-  // terminados no hay tarjeta y el Inicio queda como siempre.
-  const lastReorderOrder = useMemo(() => {
-    let best: MyOrderData | null = null;
-    for (const order of myOrdersList) {
-      if (order.cancelledAt) continue;
-      if (!isOrderPickedUp(order) && !isOrderDelivered(order)) continue;
-      if (!best || order.id > best.id) best = order;
-    }
-    return best;
-  }, [myOrdersList]);
   // Saludo personal de Inicio: solo con sesión y nombre conocido
   // («Buenas tardes, Mariana»); el invitado conserva el saludo
   // genérico de siempre y no ve ningún cambio.
@@ -12981,122 +12959,6 @@ export function App() {
                   {t("Ver")}
                 </span>
               </button>
-            ) : null}
-
-            {/* Aviso de «Volver a pedir» lanzado desde la tarjeta de
-                abajo (p. ej. ya nada de ese pedido está disponible):
-                el mismo aviso que se ve en «Pedidos», aquí junto a
-                donde el cliente tocó. */}
-            {reorderNotice ? (
-              <div className="mt-3 flex items-start gap-3 rounded-xl bg-[var(--space-surface-alt)] px-4 py-3">
-                <p className="flex-1 text-sm">{reorderNotice}</p>
-                <button
-                  type="button"
-                  onClick={() => setReorderNotice("")}
-                  aria-label={t("Cerrar aviso")}
-                  className="shrink-0 font-bold text-[var(--dim)]"
-                >
-                  ✕
-                </button>
-              </div>
-            ) : null}
-
-            {/* «Pide de nuevo»: el último pedido TERMINADO del
-                cliente (de su cuenta o de este dispositivo), listo
-                para repetirse en un toque por el mismo camino del
-                historial: cada línea se vuelve a cotizar contra el
-                menú vigente de la sucursal de ese pedido, a precios
-                de hoy, y lo que ya no esté disponible se avisa. Si
-                la bolsa ya trae artículos, primero se confirma el
-                reemplazo EN la tarjeta — nunca se vacía en silencio. */}
-            {!searching && lastReorderOrder && menuItems.length > 0 ? (
-              <section
-                aria-label={t("Pide de nuevo")}
-                className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4"
-              >
-                <div className="flex items-center gap-2">
-                  <svg
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    className="h-5 w-5 text-[var(--accent)]"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M3 12a9 9 0 1 0 2.6-6.4" />
-                    <path d="M3 4v5h5" />
-                  </svg>
-                  <h2 className="text-base font-bold">
-                    {t("Pide de nuevo")}
-                  </h2>
-                  <span className="ml-auto text-xs font-medium text-[var(--dim)]">
-                    {t("Tu último pedido")}
-                  </span>
-                </div>
-                <p className="mt-2 line-clamp-2 font-semibold">
-                  {lastReorderOrder.lines
-                    .map(
-                      (line) =>
-                        line.count +
-                        " × " +
-                        translateTicketPart(
-                          lang,
-                          "dish",
-                          ticketLine(line).dish,
-                        ),
-                    )
-                    .join(" · ")}
-                </p>
-                <p className="mt-1 text-sm text-[var(--dim)]">
-                  {lastReorderOrder.branch} ·{" "}
-                  {money(lastReorderOrder.total)}
-                </p>
-                {reorderConfirmId === lastReorderOrder.id ? (
-                  <div className="mt-3">
-                    <p className="text-sm font-semibold">
-                      {t("Tu bolsa ya tiene artículos. ¿Reemplazarlos con este pedido?")}
-                    </p>
-                    <div className="mt-2 flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReorderConfirmId(null);
-                          reorderOrder(lastReorderOrder);
-                        }}
-                        className="min-h-11 flex-1 rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
-                      >
-                        {t("Sí, reemplazar")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setReorderConfirmId(null)}
-                        className="min-h-11 flex-1 rounded-full px-4 font-semibold"
-                      >
-                        {t("Cancelar")}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (cart.length > 0) {
-                        setReorderConfirmId(lastReorderOrder.id);
-                        return;
-                      }
-                      reorderOrder(lastReorderOrder);
-                    }}
-                    aria-label={t("Volver a pedir el pedido #{id}: se carga en tu carrito tal como lo pediste", {
-                      id: lastReorderOrder.id,
-                    })}
-                    className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-4 font-bold text-white"
-                  >
-                    {t("Pedir de nuevo")}
-                  </button>
-                )}
-              </section>
             ) : null}
 
             {/* Carrusel de portadas: lo manda Marketing (varias fotos
