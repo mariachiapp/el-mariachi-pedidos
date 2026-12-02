@@ -6946,6 +6946,10 @@ Object.assign(STRINGS, {
     fr: "Avec notre livreur · {km} km",
     en: "With our own courier · {km} km",
   },
+  "El tiempo puede ser de 45 a 80 minutos": {
+    fr: "Le délai peut être de 45 à 80 minutes",
+    en: "Delivery time can be 45 to 80 minutes",
+  },
   "Llega en ~{min} min": {
     fr: "Arrivée dans ~{min} min",
     en: "Arrives in ~{min} min",
