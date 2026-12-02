@@ -186,6 +186,12 @@ const orderSchema = z.object({
   // Cuándo el cliente recogió el pedido en tienda (solo recogida,
   // etapa 3 «Recogido»). Null mientras espera o si es entrega.
   pickedUpAt: z.string().nullable(),
+  // Hora prometida de la cocina (ISO): en pedidos «lo antes
+  // posible», la que la cocina fijó al aceptar (y pudo extender);
+  // en programados, la hora que el cliente eligió hoy. Null
+  // mientras un pedido ASAP no se acepta. El seguimiento del
+  // cliente y la cuenta regresiva de la comanda la leen de aquí.
+  promisedAt: z.string().nullable(),
   pickupTime: z.string(),
   fulfillment: z.string(),
   deliveryAddress: z.string().nullable(),
@@ -1417,6 +1423,25 @@ async function evaluateSwapTimers(ctx: Ctx, row: OrderRow): Promise<void> {
   if (reminded) await notifySwapSms(ctx, row, "cambio-recordatorio");
 }
 
+// La hora prometida de un pedido, como un solo instante: la que
+// la cocina guardó (la fijó al aceptar un pedido «lo antes
+// posible» o la extendió en preparación), o — en un pedido
+// programado sin hora guardada — la hora «HH:MM» que el cliente
+// eligió para hoy, el día de Montréal en que creó el pedido.
+// Null en pedidos ASAP que la cocina aún no acepta.
+function promisedAtOf(row: OrderRow): Date | null {
+  if (row.promisedAt) return row.promisedAt;
+  const pickupTime = row.pickupTime ?? PICKUP_ASAP;
+  if (pickupTime === PICKUP_ASAP) return null;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(pickupTime);
+  if (!match) return null;
+  const dayStart = torontoDayStartUtc(torontoDateString(row.createdAt));
+  return new Date(
+    dayStart.getTime() +
+      (Number(match[1]) * 60 + Number(match[2])) * 60_000,
+  );
+}
+
 function toOrder(
   row: OrderRow,
   courierName: string | null = null,
@@ -1486,6 +1511,7 @@ function toOrder(
     readyAt: row.readyAt ? row.readyAt.toISOString() : null,
     printedAt: row.printedAt ? row.printedAt.toISOString() : null,
     pickedUpAt: row.pickedUpAt ? row.pickedUpAt.toISOString() : null,
+    promisedAt: promisedAtOf(row)?.toISOString() ?? null,
     pickupTime: row.pickupTime ?? PICKUP_ASAP,
     fulfillment: row.fulfillment ?? FULFILLMENT_PICKUP,
     deliveryAddress: row.deliveryAddress ?? null,
@@ -9764,10 +9790,14 @@ export const Actions = {
 
   acceptOrder: defineAction({
     description:
-      "La cocina acepta un pedido nuevo (como en la tablet de pedidos): pasa de «Por preparar» a «En preparación» y guarda la hora de aceptación. El cliente ve su pedido «En preparación» en el seguimiento y, si el dueño conectó Twilio y encendió los avisos SMS, recibe solo el mensaje de texto de que su pedido ya está en preparación.",
+      "La cocina acepta un pedido nuevo (como en la tablet de pedidos): pasa de «Por preparar» a «En preparación» y guarda la hora de aceptación. En los pedidos «lo antes posible», la cocina elige en el mismo toque cuántos minutos promete (10/15/20/25/30; 15 si no elige): la hora prometida queda guardada y el cliente la ve en su seguimiento. En los programados la promesa sigue siendo la hora que el cliente eligió y no se toca. La aceptación es atómica: dos toques simultáneos no pueden aceptar dos veces el mismo pedido. El cliente ve su pedido «En preparación» en el seguimiento y, si el dueño conectó Twilio y encendió los avisos SMS, recibe solo el mensaje de texto de que su pedido ya está en preparación.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
+      // Minutos prometidos al aceptar un pedido «lo antes
+      // posible»: los elige la cocina con las pastillas de la
+      // comanda. Sin valor (clientes anteriores) valen 15.
+      minutes: z.number().int().min(5).max(60).optional(),
     }),
     response: z.object({ ok: z.literal(true), stage: z.number() }),
     privileged: [privileged.twilioSendSms],
@@ -9784,10 +9814,32 @@ export const Actions = {
       if (row.stage !== 0) {
         throw new Error("Este pedido ya fue aceptado. Actualiza la cocina.");
       }
-      await db
+      // Aceptación atómica: la actualización solo toca la fila si
+      // sigue «Por preparar»; si otro aparato aceptó en el mismo
+      // instante, este toque no actualiza nada y avisa.
+      const changes: {
+        stage: number;
+        acceptedAt: Date;
+        promisedAt?: Date;
+      } = { stage: 1, acceptedAt: new Date() };
+      if ((row.pickupTime ?? PICKUP_ASAP) === PICKUP_ASAP) {
+        changes.promisedAt = new Date(
+          Date.now() + (args.minutes ?? 15) * 60_000,
+        );
+      }
+      const updated = await db
         .update(schema.orders)
-        .set({ stage: 1, acceptedAt: new Date() })
-        .where(eq(schema.orders.id, args.id));
+        .set(changes)
+        .where(
+          and(
+            eq(schema.orders.id, args.id),
+            eq(schema.orders.stage, 0),
+          ),
+        )
+        .returning();
+      if (updated.length === 0) {
+        throw new Error("Este pedido ya fue aceptado. Actualiza la cocina.");
+      }
       ctx.invalidateQueries();
       await notifyOrderSms(ctx, row, "preparacion");
       return { ok: true as const, stage: 1 };
@@ -9816,10 +9868,21 @@ export const Actions = {
       if (row.stage !== 1) {
         throw new Error("Este pedido no está en preparación. Actualiza la cocina.");
       }
-      await db
+      // Atómico, como la aceptación: solo pasa a «Listos» si
+      // sigue en preparación en este instante.
+      const updated = await db
         .update(schema.orders)
         .set({ stage: 2, readyAt: new Date() })
-        .where(eq(schema.orders.id, args.id));
+        .where(
+          and(
+            eq(schema.orders.id, args.id),
+            eq(schema.orders.stage, 1),
+          ),
+        )
+        .returning();
+      if (updated.length === 0) {
+        throw new Error("Este pedido no está en preparación. Actualiza la cocina.");
+      }
       ctx.invalidateQueries();
       await notifyOrderSms(ctx, row, "listo");
       return { ok: true as const, stage: 2 };
@@ -9828,14 +9891,27 @@ export const Actions = {
 
   markOrderPickedUp: defineAction({
     description:
-      "La cocina marca un pedido de recogida ya listo como «Recogido» cuando el cliente lo recoge en el mostrador: pasa a la etapa final (3) y guarda la hora de recogida. El pedido sale de la columna «Listos» del tablero y queda en «Recogidos»; el cliente ve «Recogido» en su seguimiento. Las entregas a domicilio no usan esta acción: su etapa final la pone el repartidor al entregar.",
+      "La cocina marca un pedido de recogida ya listo como «Recogido» cuando el cliente lo recoge en el mostrador: pasa a la etapa final (3) y guarda la hora de recogida. El pedido sale de la columna «Listos» del tablero y queda en «Recogidos»; el cliente ve «Recogido» en su seguimiento. Antes de entregar la bolsa, el personal escribe el número del pedido tal como lo ve en la comanda: la acción lo valida contra el pedido (si viaja un número que no coincide, no se marca nada). Las entregas a domicilio no usan esta acción: su etapa final la pone el repartidor al entregar.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
+      // Número que el personal escribió al confirmar la entrega
+      // de la bolsa: debe ser el número del propio pedido. Los
+      // clientes anteriores no lo mandan y la acción vale como
+      // siempre; si viaja, se exige la coincidencia exacta.
+      confirmNumber: z.number().int().positive().optional(),
     }),
     response: z.object({ ok: z.literal(true), stage: z.number() }),
     async handler(ctx, args): Promise<{ ok: true; stage: number }> {
       await requireKitchenAccess(ctx, args.staffToken);
+      if (
+        args.confirmNumber != null &&
+        args.confirmNumber !== args.id
+      ) {
+        throw new Error(
+          "El número no coincide con el pedido. Revísalo e inténtalo de nuevo.",
+        );
+      }
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -9854,20 +9930,85 @@ export const Actions = {
           "Este pedido todavía no está listo para recoger. Actualiza la cocina.",
         );
       }
-      await db
+      // Atómico, como la aceptación: solo se marca recogido si
+      // sigue listo en este instante.
+      const updated = await db
         .update(schema.orders)
         .set({ stage: 3, pickedUpAt: new Date() })
-        .where(eq(schema.orders.id, args.id));
+        .where(
+          and(
+            eq(schema.orders.id, args.id),
+            eq(schema.orders.stage, 2),
+          ),
+        )
+        .returning();
+      const updatedRow = updated[0];
+      if (!updatedRow) {
+        throw new Error(
+          "Este pedido todavía no está listo para recoger. Actualiza la cocina.",
+        );
+      }
       ctx.invalidateQueries();
       // Crédito Mariachi: al recogerse, el pedido se completó — la
       // reserva se asienta como gasto y lo ganado entra al saldo
       // (idempotente; nunca detiene la cocina).
-      await settleCreditOnCompletion(ctx, {
-        ...row,
-        stage: 3,
-        pickedUpAt: new Date(),
-      });
+      await settleCreditOnCompletion(ctx, updatedRow);
       return { ok: true as const, stage: 3 };
+    },
+  }),
+
+  extendOrderTime: defineAction({
+    description:
+      "La cocina da más tiempo a un pedido en preparación: suma 5, 10 o 15 minutos a la hora prometida (la fijada al aceptar, o la que el cliente eligió en un pedido programado) y el seguimiento del cliente muestra la hora nueva. Si la hora prometida ya pasó, el extra corre desde ahora. Solo vale en preparación: ni antes de aceptar ni cuando ya está listo.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      minutes: z.union([z.literal(5), z.literal(10), z.literal(15)]),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      promisedAt: z.string().nullable(),
+    }),
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ ok: true; promisedAt: string | null }> {
+      await requireKitchenAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("El pedido ya no existe.");
+      if (row.stage !== 1) {
+        throw new Error(
+          "Solo se puede dar más tiempo a un pedido en preparación.",
+        );
+      }
+      const base = promisedAtOf(row);
+      const from = Math.max(base?.getTime() ?? 0, Date.now());
+      const next = new Date(from + args.minutes * 60_000);
+      // Atómico: la extensión solo toca el pedido si sigue en
+      // preparación en este instante.
+      const updated = await db
+        .update(schema.orders)
+        .set({ promisedAt: next })
+        .where(
+          and(
+            eq(schema.orders.id, args.id),
+            eq(schema.orders.stage, 1),
+          ),
+        )
+        .returning();
+      if (updated.length === 0) {
+        throw new Error(
+          "Solo se puede dar más tiempo a un pedido en preparación.",
+        );
+      }
+      ctx.invalidateQueries();
+      return { ok: true as const, promisedAt: next.toISOString() };
     },
   }),
 

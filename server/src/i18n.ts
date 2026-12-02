@@ -7662,3 +7662,77 @@ Object.assign(STRINGS, {
     en: "The kitchen sound couldn't be loaded.",
   },
 });
+Object.assign(STRINGS, {
+  // Etapa 1 de cocina: botones de sonido con su nombre, conexión,
+  // barra de estado, tiempos prometidos y confirmación de recogida.
+  "Activar sonido": { fr: "Activer le son", en: "Turn on sound" },
+  "Probar sonido": { fr: "Tester le son", en: "Test sound" },
+  "Sonido del tablero": { fr: "Son du tableau", en: "Board sound" },
+  "El sonido de este aparato ya está activado.": {
+    fr: "Le son de cet appareil est déjà activé.",
+    en: "This device's sound is already on.",
+  },
+  "«Probar sonido» suena el aviso elegido tal como suena cuando entra un pedido nuevo.": {
+    fr: "« Tester le son » joue l'alerte choisie exactement comme quand une nouvelle commande arrive.",
+    en: "“Test sound” plays the chosen alert just like it sounds when a new order comes in.",
+  },
+  "En línea": { fr: "En ligne", en: "Online" },
+  "Sin conexión": { fr: "Hors ligne", en: "Offline" },
+  "Sin conexión: los pedidos nuevos no llegarán hasta que vuelva. La app reintenta sola.": {
+    fr: "Hors ligne : les nouvelles commandes n'arriveront pas avant le retour de la connexion. L'app réessaie toute seule.",
+    en: "Offline: new orders won't arrive until the connection is back. The app keeps retrying on its own.",
+  },
+  "Recibiendo pedidos": { fr: "Commandes ouvertes", en: "Taking orders" },
+  "Pedidos en pausa": { fr: "Commandes en pause", en: "Orders paused" },
+  "Etapas de la cocina": { fr: "Étapes de la cuisine", en: "Kitchen stages" },
+  "Aceptar y preparar": { fr: "Accepter et préparer", en: "Accept & start" },
+  "Marcar listo": { fr: "Marquer prêt", en: "Mark ready" },
+  "Confirmar recogida": { fr: "Confirmer la cueillette", en: "Confirm pickup" },
+  "¿En cuánto tiempo estará listo?": {
+    fr: "Dans combien de temps ce sera prêt ?",
+    en: "How long until it's ready?",
+  },
+  "{n} min": { fr: "{n} min", en: "{n} min" },
+  "+{n} min": { fr: "+{n} min", en: "+{n} min" },
+  "Listo hacia las {time}": {
+    fr: "Prêt vers {time}",
+    en: "Ready around {time}",
+  },
+  "Faltan {n} min": { fr: "Plus que {n} min", en: "{n} min left" },
+  "Vencido hace {n} min": {
+    fr: "En retard de {n} min",
+    en: "{n} min overdue",
+  },
+  "Agregar {n} minutos al pedido #{id}": {
+    fr: "Ajouter {n} minutes à la commande #{id}",
+    en: "Add {n} minutes to order #{id}",
+  },
+  "Escribe el número del pedido tal como se ve en la comanda para confirmar que entregas la bolsa correcta.": {
+    fr: "Écris le numéro de la commande tel qu'il apparaît sur le bon pour confirmer que tu remets le bon sac.",
+    en: "Type the order number exactly as shown on the ticket to confirm you're handing over the right bag.",
+  },
+  "Número del pedido": { fr: "Numéro de la commande", en: "Order number" },
+  "El número no coincide: revisa la comanda e inténtalo de nuevo.": {
+    fr: "Le numéro ne correspond pas : vérifie le bon et réessaie.",
+    en: "That number doesn't match: check the ticket and try again.",
+  },
+  "El número no coincide con el pedido. Revísalo e inténtalo de nuevo.": {
+    fr: "Le numéro ne correspond pas à la commande. Vérifie-le et réessaie.",
+    en: "That number doesn't match the order. Check it and try again.",
+  },
+  "Solo se puede dar más tiempo a un pedido en preparación.": {
+    fr: "On ne peut ajouter du temps qu'à une commande en préparation.",
+    en: "Extra time can only be added to an order in preparation.",
+  },
+  "Listo hacia las": { fr: "Prêt vers", en: "Ready around" },
+  "Comida lista hacia las": {
+    fr: "Repas prêt vers",
+    en: "Food ready around",
+  },
+});
+Object.assign(STRINGS, {
+  "¿Necesitas más tiempo?": {
+    fr: "Besoin de plus de temps ?",
+    en: "Need more time?",
+  },
+});

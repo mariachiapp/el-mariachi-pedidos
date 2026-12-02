@@ -47,6 +47,14 @@ export const orders = sqliteTable("orders", {
   // lo guarda la cocina al marcar «Recogido» (etapa 3). Null en
   // entregas a domicilio y mientras el pedido sigue esperando.
   pickedUpAt: integer("picked_up_at", { mode: "timestamp_ms" }),
+  // Hora prometida por la cocina (migración 0042): en los pedidos
+  // «lo antes posible» la fija la cocina al aceptar (ahora + los
+  // minutos que elige) y puede extenderla en preparación con
+  // +5/+10/+15. En los programados la promesa es la hora que
+  // eligió el cliente (pickup_time) y esta columna queda en null,
+  // salvo que la cocina la extienda (guarda la programada + extra).
+  // Null en pedidos sin aceptar y en todos los anteriores.
+  promisedAt: integer("promised_at", { mode: "timestamp_ms" }),
   // Propina en centavos CAD: porcentaje del subtotal elegido por el
   // cliente al pagar (0, 10, 15 o 20%). Sin impuestos.
   tip: integer("tip").notNull().default(0),
