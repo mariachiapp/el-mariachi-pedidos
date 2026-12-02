@@ -705,6 +705,35 @@ export const customers = sqliteTable(
   (table) => [uniqueIndex("customers_profile_key").on(table.profileKey)],
 );
 
+// Sesiones de las cuentas de clientes, UNA POR DISPOSITIVO (migración
+// 0044). Antes la sesión vivía en dos columnas del renglón del
+// cliente (session_token_hash / session_expires_at): entrar en un
+// segundo teléfono SOBREESCRIBÍA el hash y la sesión del primero
+// moría en silencio — su historial de cuenta salía vacío sin cerrar
+// sesión. Ahora cada entrada crea su propio renglón aquí; las
+// columnas viejas se siguen escribiendo por compatibilidad y la
+// búsqueda acepta ambos caminos (las sesiones de antes de esta
+// migración siguen vivas por la columna vieja).
+export const customerSessions = sqliteTable(
+  "customer_sessions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    customerId: integer("customer_id")
+      .notNull()
+      .references(() => customers.id),
+    // Hash SHA-256 del token (el token en claro solo vive en el
+    // teléfono del cliente).
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index("customer_sessions_customer_idx").on(table.customerId),
+  ],
+);
+
 // Tarjetas guardadas en la billetera del cliente. La tarjeta REAL
 // vive en Stripe (adjunta a su cliente de Stripe): aquí solo se
 // guarda lo que se puede mostrar — marca, últimos 4 dígitos y

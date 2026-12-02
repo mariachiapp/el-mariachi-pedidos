@@ -22,7 +22,7 @@ import {
   notifyKitchenSwapPush,
   vapidPublicKey,
 } from "./push";
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or } from "drizzle-orm";
 import * as schema from "./schema";
 import {
 MONTH_NAMES_I18N,
@@ -1061,7 +1061,6 @@ async function notifySwapSms(
 ): Promise<void> {
   try {
     const settings = await loadSmsSettings(ctx);
-    if (!settings.enabled) return;
     const lang: Lang = isLang(row.lang) ? row.lang : "fr";
     const link = appUrl() + "/?pedido=" + row.orderKey;
     const dishName =
@@ -1079,10 +1078,30 @@ async function notifySwapSms(
             "El Mariachi: seguimos esperando tu elección para el cambio de tu pedido #{id}. Elige tu alternativa aquí: {link}",
             { id: row.id, link },
           );
+    if (!settings.enabled) {
+      // Antes este regreso era silencioso y el SMS de cambio no
+      // dejaba rastro en el historial: ahora queda «omitido» con
+      // su motivo, como los demás avisos.
+      try {
+        const db = ctx.db<typeof schema>();
+        await db.insert(schema.smsLog).values({
+          orderId: row.id,
+          toPhone: smsToE164(row.phone) ?? row.phone,
+          event: kind,
+          body,
+          status: "omitido",
+          detail:
+            "Los avisos SMS están desactivados en Portal → Avisos SMS.",
+        });
+      } catch {
+        // El registro nunca bloquea.
+      }
+      return;
+    }
     await attemptSms(ctx, {
       settings,
       orderId: row.id,
-      to: row.phone,
+      to: smsToE164(row.phone) ?? row.phone,
       event: kind,
       body,
     });
@@ -2203,14 +2222,13 @@ async function buildSalesReport(
   const startUtc = torontoDayStartUtc(range.startDate);
   const endUtc = torontoDayStartUtc(addDaysToReportDate(range.endDate, 1));
   const db = ctx.db<typeof schema>();
-  const rows = await db
+  const fetched = await db
     .select()
     .from(schema.orders)
     .where(
       and(
         gte(schema.orders.createdAt, startUtc),
         lt(schema.orders.createdAt, endUtc),
-        ne(schema.orders.paymentStatus, "procesando"),
         // Cancelados: los reembolsados y los que nunca se cobraron
         // NO son venta y quedan fuera. Los de entrega exprés
         // cancelados conservan «pagado» (el dinero se quedó) y SÍ
@@ -2223,6 +2241,19 @@ async function buildSalesReport(
       ),
     )
     .orderBy(asc(schema.orders.createdAt), asc(schema.orders.id));
+  // Los «procesando» (pago en línea sin confirmar en la app) se
+  // filtran aquí y no en SQL: normalmente son pagos abandonados a
+  // mitad y NO son venta, pero si la cocina los completó (recogido
+  // o entregado) la venta SÍ ocurrió y entran al reporte con su
+  // estado a la vista. Antes, esos pedidos completados
+  // desaparecían del reporte y de los totales por sucursal.
+  const rows = fetched.filter(
+    (row) =>
+      row.paymentStatus !== "procesando" ||
+      row.pickedUpAt != null ||
+      row.deliveredAt != null ||
+      row.stage >= DELIVERY_FINAL_STAGE,
+  );
 
   const totals = emptyReportTotals();
   let paidOnlineCount = 0;
@@ -4096,6 +4127,12 @@ const orderRequestSchema = z.object({
   // nombre de su cliente de Stripe y le ofrece sus tarjetas
   // guardadas. Opcional: sin perfil, el pago es de invitado.
   profileKey: z.string().min(8).max(80).optional(),
+  // Token de sesión de la cuenta, si el cliente entró: el servidor
+  // resuelve la cuenta DUEÑA del token y el pedido nace ligado a
+  // ella aunque la clave de perfil de este dispositivo sea otra
+  // (segundo teléfono sin adoptar la clave, clave recreada…). Sin
+  // token válido, manda la clave de perfil de siempre.
+  accountToken: z.string().min(16).max(200).optional(),
   // Crédito Mariachi que el cliente eligió usar en este pedido
   // (centavos): solo un deseo — el servidor lo recorta a su saldo
   // disponible y a lo útil del pedido, y sin cuenta registrada vale
@@ -4692,6 +4729,23 @@ async function welcomeDiscountEligible(
 // resuelta (para ligar el pedido a su historial) y el origen del
 // descuento ganador («welcome» o null cuando ganó el cupón o no
 // hubo descuento).
+// La cuenta dueña de un pedido que se está creando: primero el
+// token de sesión (la prueba más fuerte: el cliente entró en ESTE
+// dispositivo), y si no hay token válido, la cuenta de la clave de
+// perfil de siempre. Resolver por token evita que un pedido quede
+// huérfano de historial cuando la clave del dispositivo no es la
+// de la cuenta (segundo teléfono, clave recreada al entrar).
+async function resolveOrderAccount(
+  ctx: Ctx,
+  args: { profileKey?: string; accountToken?: string },
+): Promise<CustomerRow | null> {
+  if (args.accountToken) {
+    const bySession = await findCustomerBySession(ctx, args.accountToken);
+    if (bySession && isAccountRow(bySession)) return bySession;
+  }
+  return findOrderAccount(ctx, args.profileKey);
+}
+
 async function resolveOrderDiscount(
   ctx: Ctx,
   args: OrderRequest,
@@ -4704,7 +4758,7 @@ async function resolveOrderDiscount(
   discountSource: string | null;
   accountId: number | null;
 }> {
-  const account = await findOrderAccount(ctx, args.profileKey);
+  const account = await resolveOrderAccount(ctx, args);
   let coupon: {
     discount: number;
     couponCode: string | null;
@@ -5494,7 +5548,6 @@ export async function notifyOrderSms(
   }
   try {
     const settings = await loadSmsSettings(ctx);
-    if (settings.enabled !== 1) return;
     const body = smsBodyFor(event, order, courierName);
     const to = smsToE164(order.phone);
     const skip = async (detail: string) => {
@@ -5512,6 +5565,16 @@ export async function notifyOrderSms(
         // El registro nunca bloquea.
       }
     };
+    if (settings.enabled !== 1) {
+      // Antes este regreso era silencioso: el pedido avanzaba y el
+      // historial de SMS no mostraba NADA de él, como si el aviso
+      // se hubiera perdido. Ahora queda el renglón «omitido» con
+      // su motivo, igual que los demás caminos de omisión.
+      await skip(
+        "Los avisos SMS están desactivados en Portal → Avisos SMS.",
+      );
+      return;
+    }
     if (!smsEventEnabled(settings, event)) {
       await skip("Este aviso está apagado en Portal → Avisos SMS.");
       return;
@@ -6195,13 +6258,34 @@ async function startCustomerSession(
   );
   const tokenHash = await hashValue(ctx, token);
   const db = ctx.db<typeof schema>();
+  const expiresAt = new Date(
+    Date.now() + CUSTOMER_SESSION_DAYS * 86_400_000,
+  );
+  // Sesión por dispositivo (migración 0044): cada entrada crea su
+  // propio renglón, así entrar en otro teléfono ya NO mata la
+  // sesión de este (antes el hash único se sobreescribía y el
+  // primer teléfono perdía su historial sin cerrar sesión). Las
+  // columnas viejas del cliente se siguen escribiendo por
+  // compatibilidad. De paso se limpian las sesiones vencidas de
+  // la cuenta.
+  await db
+    .delete(schema.customerSessions)
+    .where(
+      and(
+        eq(schema.customerSessions.customerId, customer.id),
+        lt(schema.customerSessions.expiresAt, new Date()),
+      ),
+    );
+  await db.insert(schema.customerSessions).values({
+    customerId: customer.id,
+    tokenHash,
+    expiresAt,
+  });
   await db
     .update(schema.customers)
     .set({
       sessionTokenHash: tokenHash,
-      sessionExpiresAt: new Date(
-        Date.now() + CUSTOMER_SESSION_DAYS * 86_400_000,
-      ),
+      sessionExpiresAt: expiresAt,
       updatedAt: new Date(),
     })
     .where(eq(schema.customers.id, customer.id));
@@ -6210,7 +6294,9 @@ async function startCustomerSession(
 }
 
 // La cuenta dueña de un token de sesión vigente; null si el token
-// no existe o ya venció.
+// no existe o ya venció. Busca primero en la tabla por dispositivo
+// (migración 0044) y después en la columna vieja del cliente, para
+// que las sesiones creadas antes de la migración sigan vivas.
 async function findCustomerBySession(
   ctx: Ctx,
   token: string,
@@ -6218,6 +6304,21 @@ async function findCustomerBySession(
   if (!token || token.length < 16) return null;
   const tokenHash = await hashValue(ctx, token);
   const db = ctx.db<typeof schema>();
+  const sessions = await db
+    .select()
+    .from(schema.customerSessions)
+    .where(eq(schema.customerSessions.tokenHash, tokenHash))
+    .limit(1);
+  const session = sessions[0];
+  if (session) {
+    if (session.expiresAt.getTime() < Date.now()) return null;
+    const owners = await db
+      .select()
+      .from(schema.customers)
+      .where(eq(schema.customers.id, session.customerId))
+      .limit(1);
+    return owners[0] ?? null;
+  }
   const rows = await db
     .select()
     .from(schema.customers)
@@ -7851,6 +7952,16 @@ export const Actions = {
       const menu = await loadMenuEntries(ctx, args.branch);
       const lines = priceOrderLines(args, menu);
       const coupon = await resolveOrderDiscount(ctx, args, lines, menu);
+      // Sin cuenta resuelta, el pedido de invitado queda ligado al
+      // renglón del perfil de ESTE dispositivo (como ya hacían los
+      // caminos de tarjeta): si después se registra EN este
+      // teléfono y el renglón se vuelve su cuenta, sus pedidos de
+      // invitado aparecen en su historial en vez de quedar
+      // huérfanos con customer_id vacío.
+      const deviceCustomer =
+        coupon.accountId == null && args.profileKey
+          ? await ensureCustomerRow(ctx, args.profileKey)
+          : null;
       // Crédito Mariachi: con cuenta y crédito elegido, la pareja
       // comprobar-crear va dentro del candado del cliente (la
       // reserva nace con el pedido). Si el crédito cubre TODO el
@@ -7870,8 +7981,9 @@ export const Actions = {
           couponCode: coupon.couponCode,
           discountSource: coupon.discountSource,
           // Con cuenta, el pedido queda ligado a su historial (y
-          // cuenta para su primer pedido); de invitado, como siempre.
-          customerId: coupon.accountId,
+          // cuenta para su primer pedido); de invitado, al renglón
+          // del perfil del dispositivo (ver deviceCustomer arriba).
+          customerId: coupon.accountId ?? deviceCustomer?.id ?? null,
           creditUsed: priced.totals.creditApplied,
         });
         // Si el pedido trajo un código impreso de un solo uso, queda
@@ -7947,6 +8059,37 @@ export const Actions = {
       return {
         settings: toSmsSettingsView(settings),
         log: logRows.map(toSmsLogEntry),
+      };
+    },
+  }),
+
+  listSmsLog: defineAction({
+    description:
+      "El historial COMPLETO de SMS del Portal, del más reciente al más antiguo, con paginación por desplazamiento: cada intento de envío de la app (avisos de pedido, cambios, códigos, envíos masivos y pruebas) con su estado (enviado, error u omitido y su motivo). Existe porque getSmsSettings solo trae los últimos 30 y con varios SMS por pedido el historial visible cubría apenas unos pedidos: el dueño creía que se perdían SMS que sí se habían enviado.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      limit: z.number().int().positive().max(500).default(100),
+      offset: z.number().int().min(0).default(0),
+    }),
+    response: z.object({
+      entries: z.array(smsLogEntrySchema),
+      total: z.number(),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const totalRows = await db
+        .select({ count: count() })
+        .from(schema.smsLog);
+      const rows = await db
+        .select()
+        .from(schema.smsLog)
+        .orderBy(desc(schema.smsLog.id))
+        .limit(args.limit)
+        .offset(args.offset);
+      return {
+        entries: rows.map(toSmsLogEntry),
+        total: totalRows[0]?.count ?? 0,
       };
     },
   }),
@@ -9820,7 +9963,7 @@ export const Actions = {
     description:
       "Devuelve el historial de pedidos de ESTE dispositivo a partir de las claves de seguimiento que el teléfono guarda (sin cuentas de cliente: solo salen los pedidos cuyas claves viajan en la petición). La respuesta trae los pedidos y, en el mismo orden, la clave de cada uno, para que el cliente pueda repetir un pedido anterior («Volver a pedir») o calificarlo. Las claves que ya no existen simplemente no aparecen.",
     request: z.object({
-      keys: z.array(z.string().min(8).max(80)).max(30),
+      keys: z.array(z.string().min(8).max(80)).max(100),
     }),
     response: z.object({
       orders: z.array(orderSchema),
@@ -9936,27 +10079,29 @@ export const Actions = {
 
   listRecentOrders: defineAction({
     description:
-      "Lista los pedidos más recientes de todas las sucursales, del más nuevo al más antiguo.",
+      "Lista los pedidos más recientes, del más nuevo al más antiguo. Sin sucursal devuelve todas mezcladas (así era antes y el dueño se quejó de que se revuelven); con «branch» devuelve SOLO los de esa sucursal. La sucursal fija de una cuenta de cocina (Etapa 2) manda sobre el filtro pedido.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       limit: z.number().int().positive().max(200).default(50),
+      branch: z.string().min(1).max(120).optional(),
     }),
     response: z.object({ orders: z.array(orderSchema) }),
     async handler(ctx, args) {
       await requireKitchenAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.orders)
+      // El filtro de sucursal va en la consulta, ANTES del tope:
+      // filtrar después del límite hacía desaparecer pedidos de la
+      // sucursal buscada en cuanto las otras tenían 50 más nuevos.
+      const bound = await kitchenBoundBranch(ctx, args.staffToken);
+      const branch = bound ?? args.branch;
+      const base = db.select().from(schema.orders);
+      const rows = await (branch
+        ? base.where(eq(schema.orders.branch, branch))
+        : base
+      )
         .orderBy(desc(schema.orders.id))
         .limit(args.limit);
-      // Sucursal fija (Etapa 2): el historial de una cuenta de
-      // cocina atada solo muestra los pedidos de SU sucursal.
-      const bound = await kitchenBoundBranch(ctx, args.staffToken);
-      const visible = bound
-        ? rows.filter((row) => row.branch === bound)
-        : rows;
-      return { orders: await toOrdersPublic(ctx, visible) };
+      return { orders: await toOrdersPublic(ctx, rows) };
     },
   }),
 
@@ -12895,14 +13040,25 @@ export const Actions = {
       const account = await findCustomerBySession(ctx, args.token);
       if (account) {
         const db = ctx.db<typeof schema>();
+        // Cierra SOLO la sesión de este dispositivo (migración
+        // 0044): las sesiones de la cuenta en otros teléfonos
+        // siguen vivas. La columna vieja solo se limpia si el
+        // hash guardado es el de ESTE token (si es de otro
+        // dispositivo, es su sesión y no se toca).
+        const tokenHash = await hashValue(ctx, args.token);
         await db
-          .update(schema.customers)
-          .set({
-            sessionTokenHash: null,
-            sessionExpiresAt: null,
-            updatedAt: new Date(),
-          })
-          .where(eq(schema.customers.id, account.id));
+          .delete(schema.customerSessions)
+          .where(eq(schema.customerSessions.tokenHash, tokenHash));
+        if (account.sessionTokenHash === tokenHash) {
+          await db
+            .update(schema.customers)
+            .set({
+              sessionTokenHash: null,
+              sessionExpiresAt: null,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.customers.id, account.id));
+        }
         ctx.invalidateQueries();
       }
       return { ok: true };
@@ -13438,7 +13594,7 @@ export const Actions = {
         .from(schema.orders)
         .where(eq(schema.orders.customerId, account.id))
         .orderBy(desc(schema.orders.id))
-        .limit(30);
+        .limit(200);
       return {
         orders: await toOrdersPublic(ctx, rows),
         keys: rows.map((row) => row.orderKey),

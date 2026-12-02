@@ -2967,6 +2967,7 @@ type CardPaymentArgs = {
   couponCode?: string;
   lang: Lang;
   profileKey?: string;
+  accountToken?: string;
 };
 type DeliveryQuote = {
   km: number;
@@ -10657,6 +10658,21 @@ export function App() {
     enabled: accountToken != null,
   });
   const appAccount = appAccountQuery.data?.account ?? null;
+  // Adopción también al RESTAURAR la sesión: si este teléfono trae
+  // una clave de perfil distinta de la de la cuenta (entró en otro
+  // teléfono, la clave se recreó, la sesión sobrevivió a un cambio
+  // de clave), se adopta la de la cuenta apenas la sesión responde.
+  // Sin esto, el teléfono seguía pidiendo con su clave vieja y los
+  // pedidos nuevos no nacían ligados a la cuenta: no aparecían en
+  // su historial. (El servidor además liga por el token de sesión,
+  // así que esto es convergencia, no la única defensa.)
+  useEffect(() => {
+    if (appAccount && appAccount.profileKey !== profileKey) {
+      adoptProfileKey(appAccount.profileKey);
+    }
+    // adoptProfileKey es estable (solo escribe estado y storage).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appAccount?.profileKey, profileKey]);
   // El Crédito Mariachi a nivel App: la MISMA consulta que pintan
   // el bloque del Perfil y la pantalla del crédito (clave
   // compartida), aquí para la pastilla del encabezado. Vive en la
@@ -11831,6 +11847,7 @@ export function App() {
       creditToUse?: number;
       lang: Lang;
       profileKey?: string;
+      accountToken?: string;
     }) => api.createOrder(args),
     onSuccess: (_data, variables) => {
       rememberOrder(variables);
@@ -11882,6 +11899,7 @@ export function App() {
       creditToUse?: number;
       lang: Lang;
       profileKey?: string;
+      accountToken?: string;
     }) => api.startCardPayment(args),
     onSuccess: (data, variables) => {
       // El pedido ya existe en cocina con el pago en proceso. El enlace de
@@ -11944,6 +11962,7 @@ export function App() {
       creditToUse?: number;
       lang: Lang;
       profileKey: string;
+      accountToken?: string;
       paymentMethodId: string;
     }) => api.payWithSavedCard(args),
     onSuccess: (data, variables) => {
@@ -12004,6 +12023,7 @@ export function App() {
       creditToUse?: number;
       lang: Lang;
       profileKey?: string;
+      accountToken?: string;
       saveCard: boolean;
     }) => api.startEmbeddedCardPayment(args),
     onSuccess: (data, variables) => {
@@ -12368,7 +12388,14 @@ export function App() {
     const key =
       requestKey?.signature === signature ? requestKey.key : newKey();
     if (requestKey?.signature !== signature) setRequestKey({ signature, key });
-    const args = { key, ...details };
+    // Con la sesión abierta viaja también su token: el servidor
+    // liga el pedido a la cuenta dueña del token aunque la clave
+    // de perfil de este teléfono sea otra (historial garantizado).
+    const args = {
+      key,
+      ...details,
+      accountToken: accountToken ?? undefined,
+    };
     // Si el crédito cubre todo el pedido, el servidor lo nace
     // «pagado» sin abrir ningún cobro en cualquiera de estos
     // caminos (no hay cargos de $0 en Stripe).
