@@ -8830,24 +8830,28 @@ export function FlyToBagClone({
   );
 }
 
-// Las cuatro columnas del tablero de cocina: las usan el tablero
-// (en ./staff-views) y su esqueleto aquí.
+// Las etapas del tablero de cocina: las tres de trabajo (Nuevos,
+// En preparación, Listos para recoger) forman las columnas y las
+// pestañas del teléfono; «Recogidos» vive aparte, al final del
+// tablero, a un toque. Las usan el tablero (en ./staff-views) y
+// su esqueleto aquí.
 export const KITCHEN_COLUMNS = [
   { stage: 0, title: "Nuevos" },
   { stage: 1, title: "En preparación" },
-  { stage: 2, title: "Listos" },
+  { stage: 2, title: "Listos para recoger" },
   { stage: 3, title: "Recogidos" },
 ] as const;
 
-// Esqueleto del tablero de cocina: las cuatro columnas con sus
-// tarjetas de pedido, en la misma rejilla de la vista real.
+// Esqueleto del tablero de cocina: las tres columnas de trabajo
+// con sus tarjetas de pedido, en la misma rejilla de la vista
+// real.
 export function KitchenSkeleton() {
   return (
     <div
       aria-hidden="true"
-      className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-2 lg:gap-4 xl:grid-cols-4"
+      className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-3 lg:gap-4"
     >
-      {KITCHEN_COLUMNS.map((column) => (
+      {KITCHEN_COLUMNS.slice(0, 3).map((column) => (
         <div key={column.stage}>
           <SkeletonBar className="h-6 w-28" />
           <div className="mt-3 space-y-3">
@@ -13601,6 +13605,17 @@ export function App() {
                               })}
                         </dd>
                       </div>
+                      {trackedOrder.promisedAt &&
+                      trackedOrder.pickupTime === PICKUP_ASAP &&
+                      trackedOrder.deliveryMode !== "expres" &&
+                      !trackedOrder.deliveredAt ? (
+                        <div className="flex justify-between gap-3">
+                          <dt className="text-[var(--dim)]">{t("Comida lista hacia las")}</dt>
+                          <dd className="text-right font-semibold">
+                            {clockTime(trackedOrder.promisedAt, lang)}
+                          </dd>
+                        </div>
+                      ) : null}
                       <div className="flex justify-between gap-3">
                         <dt className="text-[var(--dim)]">{t("Dirección")}</dt>
                         <dd className="text-right font-semibold">
@@ -13693,6 +13708,16 @@ export function App() {
                               })}
                         </dd>
                       </div>
+                      {trackedOrder.promisedAt &&
+                      trackedOrder.pickupTime === PICKUP_ASAP &&
+                      trackedOrder.stage < 2 ? (
+                        <div className="flex justify-between gap-3">
+                          <dt className="text-[var(--dim)]">{t("Listo hacia las")}</dt>
+                          <dd className="text-right font-semibold">
+                            {clockTime(trackedOrder.promisedAt, lang)}
+                          </dd>
+                        </div>
+                      ) : null}
                     </>
                   )}
                   <div className="flex justify-between gap-3">
