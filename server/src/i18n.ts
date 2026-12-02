@@ -5879,6 +5879,17 @@ Object.assign(STRINGS, {
     fr: "Ouvrir le menu du portail",
     en: "Open the portal menu",
   },
+  // Cocina: navegación por secciones (menú lateral como el Portal)
+  "Sonido y avisos": { fr: "Son et avis", en: "Sound & alerts" },
+  "Menú de la cocina": { fr: "Menu de la cuisine", en: "Kitchen menu" },
+  "Cerrar el menú de la cocina": {
+    fr: "Fermer le menu de la cuisine",
+    en: "Close the kitchen menu",
+  },
+  "Abrir el menú de la cocina": {
+    fr: "Ouvrir le menu de la cuisine",
+    en: "Open the kitchen menu",
+  },
   "{branch}. Estado: {state}": {
     fr: "{branch}. État : {state}",
     en: "{branch}. Status: {state}",
