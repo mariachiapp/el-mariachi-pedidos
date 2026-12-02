@@ -6749,6 +6749,42 @@ Object.assign(STRINGS, {
     fr: "Commander à nouveau",
     en: "Order again",
   },
+  // «Pide de nuevo» de Inicio: el saludo personal por hora del día
+  // y la tarjeta con el último pedido terminado del cliente. El
+  // francés usa «Bonjour» mañana y tarde y «Bonsoir» al caer el
+  // día; las claves en español fijan los tres momentos.
+  "Pide de nuevo": {
+    fr: "Commander à nouveau",
+    en: "Order again",
+  },
+  "Pedir de nuevo": {
+    fr: "Commander à nouveau",
+    en: "Order again",
+  },
+  "Buenos días, {name}": {
+    fr: "Bonjour, {name}",
+    en: "Good morning, {name}",
+  },
+  "Buenas tardes, {name}": {
+    fr: "Bonjour, {name}",
+    en: "Good afternoon, {name}",
+  },
+  "Buenas noches, {name}": {
+    fr: "Bonsoir, {name}",
+    en: "Good evening, {name}",
+  },
+  "Tu último pedido": {
+    fr: "Ta dernière commande",
+    en: "Your last order",
+  },
+  "Tu bolsa ya tiene artículos. ¿Reemplazarlos con este pedido?": {
+    fr: "Ton sac contient déjà des articles. Veux-tu le remplacer par cette commande ?",
+    en: "Your bag already has items. Replace them with this order?",
+  },
+  "Sí, reemplazar": {
+    fr: "Oui, remplacer",
+    en: "Yes, replace",
+  },
   "Lo que ya pediste y te gustó, otra vez en un toque: se carga en tu carrito tal como lo pediste.": {
     fr: "Ce que tu as déjà commandé et aimé, encore en un toucher : tout se charge dans ton panier exactement comme tu l'avais commandé.",
     en: "What you already ordered and loved, again in one tap: it loads into your cart exactly as you ordered it.",
