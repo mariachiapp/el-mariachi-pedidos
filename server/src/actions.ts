@@ -12,8 +12,10 @@ import {
   createUberDelivery,
   cancelUberDelivery,
   getUberDelivery,
+  parseUberDelivery,
   quoteUberDelivery,
   uberConfigFromEnv,
+  type UberDeliveryDetail,
 } from "./uber";
 import {
   brevoConfigFromEnv,
@@ -148,6 +150,36 @@ const orderLineSchema = z.object({
     }),
   ),
   swap: lineSwapSchema.nullable(),
+});
+
+// Foto del repartidor exprés para la COCINA (bloque aparte del
+// pedido público a propósito): quién viene por la bolsa, en qué
+// vehículo, dónde está y cuándo llega a la sucursal. Viaja SOLO
+// en la respuesta de listKitchenOrders — el pedido público que
+// ve el cliente no lleva NINGÚN dato personal del repartidor.
+const expressTrackingEntrySchema = z.object({
+  orderId: z.number(),
+  // Id del viaje del socio: la cocina lo usa solo como llave
+  // (el aviso de llegada suena una vez por viaje, no por sondeo).
+  deliveryId: z.string().nullable(),
+  courierName: z.string().nullable(),
+  courierRating: z.string().nullable(),
+  courierImgHref: z.string().nullable(),
+  vehicleType: z.string().nullable(),
+  vehicleMake: z.string().nullable(),
+  vehicleModel: z.string().nullable(),
+  vehicleColor: z.string().nullable(),
+  vehicleLicensePlate: z.string().nullable(),
+  courierPhone: z.string().nullable(),
+  courierPhonePin: z.string().nullable(),
+  pickupCode: z.string().nullable(),
+  lat: z.number().nullable(),
+  lng: z.number().nullable(),
+  locationUpdatedAt: z.string().nullable(),
+  pickupEta: z.string().nullable(),
+  courierImminent: z.boolean(),
+  imminentLeg: z.string().nullable(),
+  arrivedAt: z.string().nullable(),
 });
 
 const orderSchema = z.object({
@@ -8659,6 +8691,12 @@ export async function ensureExpressDelivery(
         expressStatus: "searching",
       })
       .where(eq(schema.orders.id, row.id));
+    // Viaje nuevo: la foto del repartidor del viaje anterior (si
+    // la hubiera) muere aquí; la del viaje nuevo nace con la
+    // primera sincronización.
+    await db
+      .delete(schema.expressCourierTracking)
+      .where(eq(schema.expressCourierTracking.orderId, row.id));
     // El éxito también se anota: hasta hoy crear bien no dejaba
     // rastro y un fallo solo se encontraba por ausencia.
     console.log(
@@ -8784,6 +8822,10 @@ async function redispatchExpressDelivery(
       expressStatus: "canceled",
     })
     .where(eq(schema.orders.id, row.id));
+  // La foto del repartidor era de ESE viaje: muere con él.
+  await db
+    .delete(schema.expressCourierTracking)
+    .where(eq(schema.expressCourierTracking.orderId, row.id));
   const recreations = expressRecreations.get(row.id) ?? 0;
   if (
     row.paymentStatus !== "pagado" ||
@@ -8823,6 +8865,190 @@ async function redispatchExpressDelivery(
   return rows[0] ?? cleared;
 }
 
+// ---------- Foto del repartidor exprés (solo cocina) ----------
+//
+// El objeto «delivery» del socio trae, además del estado, la hora
+// estimada de llegada a la sucursal, la inminencia y el bloque del
+// repartidor (nombre, nota, foto, vehículo, placa parcial,
+// teléfono anonimizado y ubicación). Esa foto se guarda en
+// express_courier_tracking y SOLO viaja al tablero de cocina
+// (listKitchenOrders): el pedido público del cliente no la ve
+// nunca. La alimentan dos caminos con el mismo aplicador:
+//  - el sondeo (GET de la entrega), desde el seguimiento del
+//    cliente (45 s) y desde el tablero de cocina (10 s);
+//  - el webhook oficial del socio (event.courier_update /
+//    event.delivery_status), cuando el dueño lo registre en su
+//    panel: llega solo, cada ~20 s desde que hay repartidor.
+// Si el socio cambia de repartidor, la foto se reemplaza entera;
+// si recrea la entrega, la foto del viaje muerto se borra.
+
+// Tramo en que el socio marca «inminente»: con estado «pickup»
+// el repartidor está a ~1 min / ~80 m de la SUCURSAL; con
+// «dropoff», del domicilio del cliente. Solo el primero le
+// importa a la cocina para empacar.
+function expressImminentLeg(
+  detail: UberDeliveryDetail,
+): "pickup" | "dropoff" | null {
+  if (!detail.courierImminent) return null;
+  if (detail.status === "pickup") return "pickup";
+  if (detail.status === "dropoff") return "dropoff";
+  return null;
+}
+
+// Guarda la foto del viaje en express_courier_tracking. Reemplazo
+// total en cada escritura (así un cambio de repartidor no mezcla
+// datos), con freno: si el socio no ha actualizado nada desde la
+// última foto guardada (mismo «updated», mismo repartidor, misma
+// inminencia), no se reescribe.
+async function upsertExpressCourierTracking(
+  ctx: Ctx,
+  row: OrderRow,
+  detail: UberDeliveryDetail,
+  locationOverride?: { lat: number; lng: number; atMs: number } | null,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const existing = await db
+    .select()
+    .from(schema.expressCourierTracking)
+    .where(eq(schema.expressCourierTracking.orderId, row.id))
+    .limit(1);
+  const prev = existing[0] ?? null;
+  const courier = detail.courier;
+  const lat = locationOverride?.lat ?? courier?.lat ?? null;
+  const lng = locationOverride?.lng ?? courier?.lng ?? null;
+  const updatedMs =
+    locationOverride?.atMs ?? detail.updatedMs ?? Date.now();
+  const leg = expressImminentLeg(detail);
+  if (
+    prev &&
+    prev.uberDeliveryId === detail.deliveryId &&
+    prev.locationUpdatedAt != null &&
+    prev.locationUpdatedAt.getTime() >= updatedMs &&
+    (prev.courierName ?? null) === (courier?.name ?? null) &&
+    (prev.courierImminent === 1) === detail.courierImminent &&
+    (prev.imminentLeg ?? null) === leg &&
+    (prev.pickupEta?.getTime() ?? null) === detail.pickupEtaMs
+  ) {
+    return;
+  }
+  // «Llegó»: la primera vez que el tramo de recogida se marca
+  // inminente en este viaje (señal GPS del socio, ~80 m). Se
+  // conserva mientras el viaje siga vivo con el mismo id.
+  const arrivedAt =
+    leg === "pickup"
+      ? prev && prev.uberDeliveryId === detail.deliveryId && prev.arrivedAt
+        ? prev.arrivedAt
+        : new Date(updatedMs)
+      : prev && prev.uberDeliveryId === detail.deliveryId
+        ? prev.arrivedAt
+        : null;
+  const values = {
+    orderId: row.id,
+    uberDeliveryId: detail.deliveryId,
+    courierName: courier?.name ?? null,
+    courierRating: courier?.rating ?? null,
+    courierImgHref: courier?.imgHref ?? null,
+    vehicleType: courier?.vehicleType ?? null,
+    vehicleMake: courier?.vehicleMake ?? null,
+    vehicleModel: courier?.vehicleModel ?? null,
+    vehicleColor: courier?.vehicleColor ?? null,
+    vehicleLicensePlate: courier?.licensePlate ?? null,
+    courierPhone: courier?.phone ?? null,
+    courierPhonePin: courier?.phonePin ?? null,
+    pickupCode: detail.pickupCode,
+    lat,
+    lng,
+    locationUpdatedAt: new Date(updatedMs),
+    pickupEta: detail.pickupEtaMs ? new Date(detail.pickupEtaMs) : null,
+    dropoffEta: detail.dropoffEtaMs ? new Date(detail.dropoffEtaMs) : null,
+    courierImminent: detail.courierImminent ? 1 : 0,
+    imminentLeg: leg,
+    arrivedAt,
+    syncedAt: new Date(),
+  };
+  await db
+    .insert(schema.expressCourierTracking)
+    .values(values)
+    .onConflictDoUpdate({
+      target: schema.expressCourierTracking.orderId,
+      set: values,
+    });
+}
+
+// Aplica UNA foto del socio (venga del sondeo o del webhook) al
+// pedido: estado normalizado, enlace de seguimiento, recogida y
+// entrega como hacía la sincronización de siempre, más la foto
+// del repartidor para cocina. Devuelve el pedido tal como quedó
+// (si el socio canceló, pasa por la recreación automática).
+async function applyUberDeliveryDetail(
+  ctx: Ctx,
+  row: OrderRow,
+  detail: UberDeliveryDetail,
+  locationOverride?: { lat: number; lng: number; atMs: number } | null,
+): Promise<OrderRow> {
+  // Foto de otro viaje (el pedido ya recreó su entrega): no toca.
+  if (!row.uberDeliveryId || detail.deliveryId !== row.uberDeliveryId) {
+    return row;
+  }
+  const db = ctx.db<typeof schema>();
+  // Si el socio canceló la entrega (o la devolvió sin entregar) y
+  // el pedido sigue activo de este lado, se crea otra sola (la
+  // foto del viaje muerto se borra dentro de la recreación).
+  if (detail.status === "canceled" || detail.status === "returned") {
+    return await redispatchExpressDelivery(ctx, row);
+  }
+  const patch: Partial<OrderRow> = {};
+  // El estado normalizado viaja al cliente y a la cocina: sus
+  // avisos (la mascota ya usa courierPickedUpAt; la cocina anuncia
+  // con voz cuando el repartidor viene) reaccionan a sus cambios.
+  const normalized = normalizeExpressStatus(detail.status);
+  if (normalized && normalized !== row.expressStatus) {
+    patch.expressStatus = normalized;
+  }
+  if (detail.trackingUrl && detail.trackingUrl !== row.uberTrackingUrl) {
+    patch.uberTrackingUrl = detail.trackingUrl;
+  }
+  // La recogida del socio (pickup_complete: ya recogió; dropoff:
+  // va en camino a entregar) se guarda en courierPickedUpAt: en
+  // exprés ese campo no lo usa ningún repartidor propio y ya
+  // viaja en el pedido público, así el seguimiento del cliente
+  // (la animación de la mascota y su escena «En camino») reacciona
+  // a la recogida real del socio igual que a la del repartidor
+  // propio, sin exponer el estado crudo del socio.
+  if (
+    (detail.status === "pickup_complete" ||
+      detail.status === "dropoff") &&
+    !row.courierPickedUpAt
+  ) {
+    patch.courierPickedUpAt = new Date();
+  }
+  if (detail.status === "delivered") {
+    patch.stage = DELIVERY_FINAL_STAGE;
+    patch.deliveredAt = new Date();
+  }
+  let updated = row;
+  if (Object.keys(patch).length > 0) {
+    await db
+      .update(schema.orders)
+      .set(patch)
+      .where(eq(schema.orders.id, row.id));
+    updated = { ...row, ...patch };
+  }
+  // La foto del repartidor se guarda aunque el estado no cambie:
+  // la ubicación y la ETA se mueven sin cambiar el estado.
+  await upsertExpressCourierTracking(ctx, row, detail, locationOverride);
+  if (Object.keys(patch).length > 0) {
+    ctx.invalidateQueries();
+    // Crédito Mariachi: si el socio ya entregó, el pedido se
+    // completó — se asienta su crédito (idempotente: esta
+    // sincronización corre en cada lectura y no duplica nada).
+    if (patch.deliveredAt) {
+      await settleCreditOnCompletion(ctx, updated);
+    }
+  }
+  return updated;
+}
+
 // Última consulta del estado exprés por pedido (en memoria): el
 // seguimiento del cliente se refresca cada pocos segundos y no
 // hay que preguntarle al socio en cada refresco.
@@ -8834,9 +9060,9 @@ const EXPRESS_STATUS_POLL_MS = 45 * 1000;
 // pedido pasa a su etapa final con su hora de entrega (así el
 // seguimiento dice «Entregado» y el recuadro de inicio se cierra,
 // igual que con repartidor propio). También refresca el enlace de
-// seguimiento si el socio lo cambió, y guarda la hora de recogida
-// del socio en courierPickedUpAt (ver abajo). Mejor esfuerzo:
-// cualquier fallo deja el pedido tal como está.
+// seguimiento si el socio lo cambió, guarda la hora de recogida
+// del socio en courierPickedUpAt y la foto del repartidor para la
+// cocina. Mejor esfuerzo: cualquier fallo deja el pedido tal cual.
 async function syncExpressDeliveryStatus(
   ctx: Ctx,
   row: OrderRow,
@@ -8854,57 +9080,98 @@ async function syncExpressDeliveryStatus(
   expressStatusCheckedAt.set(row.id, Date.now());
   const config = uberConfigFromEnv();
   if (!config) return row;
-  const status = await getUberDelivery(config, row.uberDeliveryId);
-  if (!status) return row;
-  // Si el socio canceló la entrega (o la devolvió sin entregar) y
-  // el pedido sigue activo de este lado, se crea otra sola.
-  if (status.status === "canceled" || status.status === "returned") {
-    return await redispatchExpressDelivery(ctx, row);
-  }
-  const patch: Partial<OrderRow> = {};
-  // El estado normalizado viaja al cliente y a la cocina: sus
-  // avisos (la mascota ya usa courierPickedUpAt; la cocina anuncia
-  // con voz cuando el repartidor viene) reaccionan a sus cambios.
-  const normalized = normalizeExpressStatus(status.status);
-  if (normalized && normalized !== row.expressStatus) {
-    patch.expressStatus = normalized;
-  }
-  if (status.trackingUrl && status.trackingUrl !== row.uberTrackingUrl) {
-    patch.uberTrackingUrl = status.trackingUrl;
-  }
-  // La recogida del socio (pickup_complete: ya recogió; dropoff:
-  // va en camino a entregar) se guarda en courierPickedUpAt: en
-  // exprés ese campo no lo usa ningún repartidor propio y ya
-  // viaja en el pedido público, así el seguimiento del cliente
-  // (la animación de la mascota y su escena «En camino») reacciona
-  // a la recogida real del socio igual que a la del repartidor
-  // propio, sin exponer el estado crudo del socio.
+  const detail = await getUberDelivery(config, row.uberDeliveryId);
+  if (!detail) return row;
+  return await applyUberDeliveryDetail(ctx, row, detail);
+}
+
+// Sondeo exprés del TABLERO: el mismo aplicador, con su propio
+// freno más corto (10 s) porque la cocina mira el tablero cada
+// 4 s y la ETA/ubicación deben moverse casi en vivo incluso sin
+// webhook registrado. Devuelve el pedido tal como quedó.
+const expressCourierCheckedAt = new Map<number, number>();
+const EXPRESS_COURIER_POLL_MS = 10 * 1000;
+
+async function syncExpressCourierForKitchen(
+  ctx: Ctx,
+  row: OrderRow,
+): Promise<OrderRow> {
   if (
-    (status.status === "pickup_complete" ||
-      status.status === "dropoff") &&
-    !row.courierPickedUpAt
+    row.cancelledAt ||
+    row.deliveryMode !== DELIVERY_MODE_EXPRESS ||
+    !row.uberDeliveryId ||
+    row.stage >= DELIVERY_FINAL_STAGE
   ) {
-    patch.courierPickedUpAt = new Date();
+    return row;
   }
-  if (status.status === "delivered") {
-    patch.stage = DELIVERY_FINAL_STAGE;
-    patch.deliveredAt = new Date();
+  const last = expressCourierCheckedAt.get(row.id) ?? 0;
+  if (Date.now() - last < EXPRESS_COURIER_POLL_MS) return row;
+  expressCourierCheckedAt.set(row.id, Date.now());
+  const config = uberConfigFromEnv();
+  if (!config) return row;
+  const detail = await getUberDelivery(config, row.uberDeliveryId);
+  if (!detail) return row;
+  return await applyUberDeliveryDetail(ctx, row, detail);
+}
+
+// Webhook oficial del socio (event.courier_update ~cada 20 s y
+// event.delivery_status en cada cambio): el cuerpo trae el id de
+// la entrega, su foto completa en `data` y la ubicación vigente
+// en `location`. Se busca el pedido por su uber_delivery_id y se
+// aplica la foto con el mismo aplicador del sondeo. Devuelve si
+// el evento correspondía a un pedido conocido. Nunca lanza: un
+// evento raro no debe tumbar la respuesta al socio.
+export async function processUberWebhook(
+  ctx: Ctx,
+  payload: unknown,
+): Promise<boolean> {
+  try {
+    if (typeof payload !== "object" || payload === null) return false;
+    const event = payload as Record<string, unknown>;
+    const detail = parseUberDelivery(event.data);
+    const deliveryId =
+      (typeof event.delivery_id === "string" && event.delivery_id) ||
+      detail?.deliveryId ||
+      null;
+    if (!deliveryId || !detail) return false;
+    const db = ctx.db<typeof schema>();
+    const rows = await db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.uberDeliveryId, deliveryId))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return false;
+    if (row.cancelledAt) return true;
+    // La ubicación del nivel superior del evento es la vigente;
+    // la hora del evento manda sobre el «updated» de la foto.
+    let override: { lat: number; lng: number; atMs: number } | null =
+      null;
+    const loc =
+      typeof event.location === "object" && event.location !== null
+        ? (event.location as Record<string, unknown>)
+        : null;
+    const createdMs =
+      typeof event.created === "string"
+        ? Date.parse(event.created)
+        : NaN;
+    if (
+      loc &&
+      typeof loc.lat === "number" &&
+      typeof loc.lng === "number"
+    ) {
+      override = {
+        lat: loc.lat,
+        lng: loc.lng,
+        atMs: Number.isNaN(createdMs) ? Date.now() : createdMs,
+      };
+    }
+    await applyUberDeliveryDetail(ctx, row, detail, override);
+    return true;
+  } catch (error) {
+    console.error("[expres] Error procesando el webhook del socio:", error);
+    return false;
   }
-  if (Object.keys(patch).length === 0) return row;
-  const db = ctx.db<typeof schema>();
-  await db
-    .update(schema.orders)
-    .set(patch)
-    .where(eq(schema.orders.id, row.id));
-  ctx.invalidateQueries();
-  const updated = { ...row, ...patch };
-  // Crédito Mariachi: si el socio ya entregó, el pedido se
-  // completó — se asienta su crédito (idempotente: esta
-  // sincronización corre en cada lectura y no duplica nada).
-  if (patch.deliveredAt) {
-    await settleCreditOnCompletion(ctx, updated);
-  }
-  return updated;
 }
 
 // ---------- Avisos SMS automáticos al cliente (Twilio) ----------
@@ -13710,6 +13977,10 @@ export const Actions = {
     response: z.object({
       orders: z.array(orderSchema),
       cancelled: z.array(orderSchema),
+      // Foto del repartidor exprés por pedido (solo cocina): el
+      // tablero la pinta en la comanda. Vacía para sucursales sin
+      // pedidos exprés activos.
+      expressTracking: z.array(expressTrackingEntrySchema),
     }),
     async handler(ctx, args) {
       await requireKitchenAccess(ctx, args.staffToken);
@@ -13744,6 +14015,63 @@ export const Actions = {
         await maybeSettleCredit(ctx, row);
         healedActive.push(await healExpressDeliveryIfStuck(ctx, row));
       }
+      // Seguimiento exprés de cocina: el tablero refresca la foto
+      // del repartidor (ETA, ubicación, vehículo) con su propio
+      // freno de 10 s por pedido — así la comanda se mueve casi en
+      // vivo aunque el webhook del socio aún no esté registrado.
+      const syncedActive: OrderRow[] = [];
+      for (const row of healedActive) {
+        syncedActive.push(await syncExpressCourierForKitchen(ctx, row));
+      }
+      // La foto viaja SOLO aquí (cocina, ya filtrada por sucursal
+      // y con la cuenta atada a su sucursal): el pedido público
+      // jamás lleva datos del repartidor.
+      const trackingRows =
+        syncedActive.length > 0
+          ? await db
+              .select()
+              .from(schema.expressCourierTracking)
+              .where(
+                inArray(
+                  schema.expressCourierTracking.orderId,
+                  syncedActive.map((row) => row.id),
+                ),
+              )
+          : [];
+      const deliveryIdByOrder = new Map(
+        syncedActive.map((row) => [row.id, row.uberDeliveryId]),
+      );
+      const expressTracking = trackingRows
+        // Una foto de un viaje ya recreado no se muestra: el id
+        // debe ser el viaje vigente del pedido.
+        .filter(
+          (track) =>
+            track.uberDeliveryId != null &&
+            track.uberDeliveryId === deliveryIdByOrder.get(track.orderId),
+        )
+        .map((track) => ({
+          orderId: track.orderId,
+          deliveryId: track.uberDeliveryId,
+          courierName: track.courierName,
+          courierRating: track.courierRating,
+          courierImgHref: track.courierImgHref,
+          vehicleType: track.vehicleType,
+          vehicleMake: track.vehicleMake,
+          vehicleModel: track.vehicleModel,
+          vehicleColor: track.vehicleColor,
+          vehicleLicensePlate: track.vehicleLicensePlate,
+          courierPhone: track.courierPhone,
+          courierPhonePin: track.courierPhonePin,
+          pickupCode: track.pickupCode,
+          lat: track.lat,
+          lng: track.lng,
+          locationUpdatedAt:
+            track.locationUpdatedAt?.toISOString() ?? null,
+          pickupEta: track.pickupEta?.toISOString() ?? null,
+          courierImminent: track.courierImminent === 1,
+          imminentLeg: track.imminentLeg,
+          arrivedAt: track.arrivedAt?.toISOString() ?? null,
+        }));
       // Cancelados de hoy (día de Montréal) en esta sucursal, del
       // más reciente al más antiguo: la cocina los ve para NO
       // prepararlos, con su sello de dinero (reembolsado, cobrado
@@ -13768,8 +14096,9 @@ export const Actions = {
         )
         .orderBy(desc(schema.orders.cancelledAt));
       return {
-        orders: await toOrdersPublic(ctx, healedActive),
+        orders: await toOrdersPublic(ctx, syncedActive),
         cancelled: await toOrdersPublic(ctx, cancelledRows),
+        expressTracking,
       };
     },
   }),

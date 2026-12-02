@@ -20,9 +20,11 @@ import {
   claimUniquePromoCode,
   ensureExpressDelivery,
   notifyOrderSms,
+  processUberWebhook,
   runMonthlyClosingsAutomation,
   runMonthlyStatementsAutomation,
 } from "./actions";
+import { verifyUberWebhookSignature } from "./uber";
 import * as schema from "./schema";
 import { blobs } from "./blobs";
 import { getDb } from "./db";
@@ -231,6 +233,54 @@ async function handleStripeWebhook(request: Request): Promise<Response> {
   return new Response("ok", { status: 200 });
 }
 
+// POST /webhooks/uber — el socio avisa de sus entregas exprés:
+// event.courier_update (~cada 20 s desde que hay repartidor) y
+// event.delivery_status (cada cambio de estado o de inminencia).
+// Alimenta la foto del repartidor que ve la cocina en la comanda.
+//
+// El webhook se REGISTRA a mano en el panel del socio (Developer
+// → Webhooks → Create Webhook, con esta URL y los dos tipos de
+// evento): el socio no ofrece registro por API. Al crearlo, el
+// panel entrega una clave de firma: si está en
+// UBER_DIRECT_WEBHOOK_SIGNING_KEY, la firma «x-uber-signature»
+// (HMAC-SHA256 del cuerpo crudo) se exige; sin clave configurada
+// el evento se procesa igual pero se anota el aviso — el sondeo
+// del tablero cubre la función mientras tanto y la firma es la
+// defensa contra eventos falsos, no un requisito para funcionar.
+async function handleUberWebhook(request: Request): Promise<Response> {
+  const payload = await request.text();
+  const signingKey = (process.env.UBER_DIRECT_WEBHOOK_SIGNING_KEY ?? "").trim();
+  if (signingKey) {
+    const ok = await verifyUberWebhookSignature(
+      signingKey,
+      payload,
+      request.headers.get("x-uber-signature"),
+    );
+    if (!ok) {
+      return new Response("firma inválida", { status: 400 });
+    }
+  } else {
+    console.warn(
+      "[expres] Webhook del socio recibido SIN verificar: falta UBER_DIRECT_WEBHOOK_SIGNING_KEY en el entorno.",
+    );
+  }
+  let event: unknown;
+  try {
+    event = JSON.parse(payload);
+  } catch {
+    return new Response("json inválido", { status: 400 });
+  }
+  const ctx = createCtx(
+    privilegedHandlers as PrivilegedHandlers,
+    "uber-webhook-" + randomUUID(),
+  );
+  // Un evento de un viaje desconocido (o ya recreado) se acepta
+  // igual con 200: el socio reintenta ante errores y no hay nada
+  // que reintentar de este lado.
+  await processUberWebhook(ctx, event);
+  return new Response("ok", { status: 200 });
+}
+
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -327,6 +377,9 @@ const server = Bun.serve({
     }
     if (url.pathname === "/webhooks/stripe" && request.method === "POST") {
       return handleStripeWebhook(request);
+    }
+    if (url.pathname === "/webhooks/uber" && request.method === "POST") {
+      return handleUberWebhook(request);
     }
     if (url.pathname.startsWith("/files/") && request.method === "GET") {
       return handleFiles(url.pathname);

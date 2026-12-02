@@ -7589,6 +7589,70 @@ Object.assign(STRINGS, {
     fr: "Le livreur a annulé la commande {code} : on cherche un autre livreur",
     en: "The courier cancelled order {code}: looking for another courier",
   },
+  // Seguimiento del repartidor exprés dentro de la comanda
+  "Delivery Express · Buscando repartidor": {
+    fr: "Livraison Express · Recherche d'un livreur",
+    en: "Express Delivery · Looking for a courier",
+  },
+  "Llega al restaurante en aproximadamente {n} min": {
+    fr: "Arrive au restaurant dans environ {n} min",
+    en: "Arrives at the restaurant in about {n} min",
+  },
+  "Hora de llegada pendiente": {
+    fr: "Heure d'arrivée en attente",
+    en: "Arrival time pending",
+  },
+  "Llegada estimada ahora": {
+    fr: "Arrivée estimée maintenant",
+    en: "Estimated arrival now",
+  },
+  "El repartidor llegó por el pedido {code}": {
+    fr: "Le livreur est arrivé pour la commande {code}",
+    en: "The courier has arrived for order {code}",
+  },
+  "Prepara la bolsa · El repartidor está cerca": {
+    fr: "Préparez le sac · Le livreur est tout près",
+    en: "Pack the bag · The courier is nearby",
+  },
+  "Ver mapa y repartidor": {
+    fr: "Voir la carte et le livreur",
+    en: "See map and courier",
+  },
+  "Pedido recogido": { fr: "Commande ramassée", en: "Order picked up" },
+  "Última ubicación recibida hace {n} min": {
+    fr: "Dernière position reçue il y a {n} min",
+    en: "Last location received {n} min ago",
+  },
+  "Ubicación recibida hace un momento": {
+    fr: "Position reçue à l'instant",
+    en: "Location received just now",
+  },
+  "Llamar al repartidor": {
+    fr: "Appeler le livreur",
+    en: "Call the courier",
+  },
+  "Código de recogida": {
+    fr: "Code de ramassage",
+    en: "Pickup code",
+  },
+  "PIN al llamar: {pin}": {
+    fr: "NIP à l'appel : {pin}",
+    en: "PIN when calling: {pin}",
+  },
+  "Sin ubicación del repartidor todavía": {
+    fr: "Aucune position du livreur pour l'instant",
+    en: "No courier location yet",
+  },
+  "Repartidor en bicicleta": {
+    fr: "Livreur à vélo",
+    en: "Courier on a bicycle",
+  },
+  bicicleta: { fr: "vélo", en: "bicycle" },
+  automóvil: { fr: "auto", en: "car" },
+  motocicleta: { fr: "moto", en: "motorcycle" },
+  furgoneta: { fr: "fourgonnette", en: "van" },
+  camión: { fr: "camion", en: "truck" },
+  "a pie": { fr: "à pied", en: "on foot" },
   "El cliente aceptó el cambio del pedido {code}": {
     fr: "Le client a accepté le changement de la commande {code}",
     en: "The customer accepted the swap on order {code}",

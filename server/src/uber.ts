@@ -313,12 +313,182 @@ export async function createUberDelivery(
   }
 }
 
-// Estado actual de una entrega exprés ya creada (por si el portal
-// necesita consultarlo en el futuro).
+// ---------- Foto completa de una entrega (sondeo y webhook) ----------
+//
+// El objeto «delivery» del socio trae mucho más que el estado: la
+// hora estimada de llegada a la sucursal (pickup_eta), si el
+// repartidor ya está «inminente» (~1 min / ~80 m del punto, según
+// el estado: recogida o entrega) y el bloque del repartidor
+// (nombre, nota, foto, vehículo, placa parcial, teléfono
+// anonimizado llamable por el restaurante y su ubicación). Es el
+// MISMO objeto en la respuesta del GET, en la creación y en el
+// `data` de los webhooks (event.courier_update cada ~20 s desde
+// que se asigna repartidor, y event.delivery_status en cada
+// cambio de estado o de inminencia), así que UN solo analizador
+// alimenta los dos caminos. Todo campo es opcional en la práctica:
+// el socio manda lo que tiene y lo que falta queda en null — la
+// cocina muestra solo lo que haya, sin inventar nada.
+
+export interface UberCourierInfo {
+  name: string | null;
+  rating: string | null;
+  imgHref: string | null;
+  vehicleType: string | null;
+  vehicleMake: string | null;
+  vehicleModel: string | null;
+  vehicleColor: string | null;
+  // Placa parcial tal como la manda el socio (p. ej. «**E54Q»).
+  licensePlate: string | null;
+  // Teléfono que el restaurante puede llamar: el anonimizado de
+  // public_phone_info; si no viene, el enmascarado del repartidor
+  // (ese solo recibe llamadas del teléfono de destino).
+  phone: string | null;
+  // PIN que el sistema de voz pide al llamar al número anonimizado.
+  phonePin: string | null;
+  lat: number | null;
+  lng: number | null;
+}
+
+export interface UberDeliveryDetail {
+  deliveryId: string;
+  status: string;
+  trackingUrl: string | null;
+  feeCents: number | null;
+  // Épocas en milisegundos, tal como las manda el socio (ISO-8601).
+  pickupEtaMs: number | null;
+  dropoffEtaMs: number | null;
+  // Cuándo el socio actualizó por última vez esta foto («updated»).
+  updatedMs: number | null;
+  courierImminent: boolean;
+  courier: UberCourierInfo | null;
+  // Código de recogida SOLO si la entrega se creó pidiendo
+  // verificación por PIN en la recogida: el socio lo expone en
+  // pickup.verification_requirements.pincode.value. Sin esa
+  // petición, el código que muestra el panel del socio NO viaja
+  // por la API y aquí queda null.
+  pickupCode: string | null;
+}
+
+function textOrNull(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== ""
+    ? value.trim()
+    : null;
+}
+
+function etaMsOrNull(value: unknown): number | null {
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    // Algunas respuestas viejas traen la época en segundos.
+    return value < 1e12 ? value * 1000 : value;
+  }
+  return null;
+}
+
+function coordOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+// Analiza el objeto «delivery» crudo del socio. Devuelve null si
+// no trae ni el id: sin id no hay viaje al que colgar la foto.
+export function parseUberDelivery(
+  data: unknown,
+): UberDeliveryDetail | null {
+  if (typeof data !== "object" || data === null) return null;
+  const d = data as Record<string, unknown>;
+  const deliveryId = textOrNull(d.id);
+  if (!deliveryId) return null;
+  const rawCourier =
+    typeof d.courier === "object" && d.courier !== null
+      ? (d.courier as Record<string, unknown>)
+      : null;
+  let courier: UberCourierInfo | null = null;
+  if (rawCourier) {
+    const loc =
+      typeof rawCourier.location === "object" &&
+      rawCourier.location !== null
+        ? (rawCourier.location as Record<string, unknown>)
+        : null;
+    const pub =
+      typeof rawCourier.public_phone_info === "object" &&
+      rawCourier.public_phone_info !== null
+        ? (rawCourier.public_phone_info as Record<string, unknown>)
+        : null;
+    courier = {
+      name: textOrNull(rawCourier.name),
+      rating:
+        typeof rawCourier.rating === "number"
+          ? String(rawCourier.rating)
+          : textOrNull(rawCourier.rating),
+      imgHref: textOrNull(rawCourier.img_href),
+      vehicleType: textOrNull(rawCourier.vehicle_type),
+      vehicleMake: textOrNull(rawCourier.vehicle_make),
+      vehicleModel: textOrNull(rawCourier.vehicle_model),
+      vehicleColor: textOrNull(rawCourier.vehicle_color),
+      licensePlate: textOrNull(rawCourier.vehicle_license_plate),
+      phone:
+        textOrNull(pub?.phone_number) ??
+        textOrNull(rawCourier.phone_number),
+      phonePin: textOrNull(pub?.pin_code),
+      lat: coordOrNull(loc?.lat),
+      lng: coordOrNull(loc?.lng),
+    };
+    // Un bloque vacío (el socio a veces manda courier sin nada
+    // útil antes de asignar) equivale a «sin repartidor».
+    if (
+      courier.name === null &&
+      courier.lat === null &&
+      courier.lng === null &&
+      courier.vehicleType === null &&
+      courier.phone === null
+    ) {
+      courier = null;
+    }
+  }
+  // Código de recogida: solo si la entrega pidió verificación por
+  // PIN en la recogida al crearse.
+  let pickupCode: string | null = null;
+  const pickup =
+    typeof d.pickup === "object" && d.pickup !== null
+      ? (d.pickup as Record<string, unknown>)
+      : null;
+  const requirements =
+    typeof pickup?.verification_requirements === "object" &&
+    pickup?.verification_requirements !== null
+      ? (pickup.verification_requirements as Record<string, unknown>)
+      : null;
+  const pincode =
+    typeof requirements?.pincode === "object" &&
+    requirements?.pincode !== null
+      ? (requirements.pincode as Record<string, unknown>)
+      : null;
+  if (pincode?.enabled === true) {
+    pickupCode = textOrNull(pincode.value);
+  }
+  return {
+    deliveryId,
+    status: typeof d.status === "string" ? d.status : "",
+    trackingUrl: textOrNull(d.tracking_url),
+    feeCents:
+      typeof d.fee === "number" && Number.isFinite(d.fee) ? d.fee : null,
+    pickupEtaMs: etaMsOrNull(d.pickup_eta),
+    dropoffEtaMs: etaMsOrNull(d.dropoff_eta),
+    updatedMs: etaMsOrNull(d.updated),
+    courierImminent: d.courier_imminent === true,
+    courier,
+    pickupCode,
+  };
+}
+
+// Estado actual de una entrega exprés ya creada, con la foto
+// completa del viaje (repartidor, ETAs, inminencia): lo usa la
+// sincronización que alimenta la comanda de cocina.
 export async function getUberDelivery(
   config: UberConfig,
   deliveryId: string,
-): Promise<{ status: string; trackingUrl: string | null } | null> {
+): Promise<UberDeliveryDetail | null> {
   const response = await uberFetch(
     config,
     "/deliveries/" + encodeURIComponent(deliveryId),
@@ -326,16 +496,48 @@ export async function getUberDelivery(
   );
   if (!response || !response.ok) return null;
   try {
-    const data = (await response.json()) as {
-      status?: string;
-      tracking_url?: string;
-    };
-    return {
-      status: data.status ?? "",
-      trackingUrl: data.tracking_url ?? null,
-    };
+    return parseUberDelivery(await response.json());
   } catch {
     return null;
+  }
+}
+
+// Firma de los webhooks del socio: la cabecera «x-uber-signature»
+// es el HMAC-SHA256 (hex) del cuerpo crudo con la clave de firma
+// que el panel del socio entrega al crear el webhook. Comparación
+// en tiempo constante; sin clave configurada no hay verificación
+// posible y se devuelve false (el servidor decide la política).
+export async function verifyUberWebhookSignature(
+  signingKey: string,
+  rawBody: string,
+  signatureHeader: string | null,
+): Promise<boolean> {
+  if (!signingKey || !signatureHeader) return false;
+  try {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(signingKey),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const mac = await crypto.subtle.sign(
+      "HMAC",
+      key,
+      new TextEncoder().encode(rawBody),
+    );
+    const expected = Array.from(new Uint8Array(mac))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const given = signatureHeader.trim().toLowerCase();
+    if (expected.length !== given.length) return false;
+    let diff = 0;
+    for (let i = 0; i < expected.length; i++) {
+      diff |= expected.charCodeAt(i) ^ given.charCodeAt(i);
+    }
+    return diff === 0;
+  } catch {
+    return false;
   }
 }
 
