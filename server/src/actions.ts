@@ -72,6 +72,7 @@ priceLine,
 promoDiscountCents,
 selectionsForLine,
 tipCentsFor,
+torontoDayIndex,
 validatePickupTimeFor,
 type DayHours,
 type LineInput,
@@ -3341,15 +3342,17 @@ function rowToEntry(row: MenuItemRow): MenuEntry {
   return entry;
 }
 
-// Un apagado sigue vigente salvo que sea «agotado por hoy» y su
-// medianoche de Toronto ya haya pasado (migración 0038): en ese caso
-// la fila queda como historia y el platillo/opción vuelve a venderse
-// solo, sin que nadie tenga que reactivarlo a mano.
+// Un apagado sigue vigente salvo que sea un modo CON vencimiento
+// («today», «hour» o «close», migración 0038 y Etapa 2) y ese
+// vencimiento ya haya pasado: en ese caso la fila queda como
+// historia y el platillo/opción vuelve a venderse solo, sin que
+// nadie tenga que reactivarlo a mano. El modo «until» (y las filas
+// del portal, sin modo ni vencimiento) no vence nunca solo.
 function soldOutStillActive(
   row: { mode: string | null; expiresAt: Date | null },
   nowMs: number,
 ): boolean {
-  if (row.mode === "today" && row.expiresAt) {
+  if (row.expiresAt && row.mode !== "until") {
     return row.expiresAt.getTime() > nowMs;
   }
   return true;
@@ -3361,6 +3364,63 @@ function nextTorontoMidnightMs(now: Date): number {
   return torontoDayStartUtc(
     addDaysToReportDate(torontoDateString(now), 1),
   ).getTime();
+}
+
+// Instante UTC de «hoy a las HH:MM» en hora de Toronto, con la misma
+// doble pasada anti-cambio-de-horario que torontoDayStartUtc.
+function torontoTodayAtMs(hhmm: string, now: Date): number {
+  const parsed = parseReportDate(torontoDateString(now));
+  if (!parsed) return Number.NaN;
+  const minutes = hhmmToMinutes(hhmm);
+  const guess =
+    Date.UTC(parsed.y, parsed.m - 1, parsed.d, 0, 0, 0) + minutes * 60000;
+  const firstPass = guess - torontoOffsetMs(new Date(guess));
+  return guess - torontoOffsetMs(new Date(firstPass));
+}
+
+// Modos de agotado que puede elegir la cocina (Etapa 2): «today»
+// (medianoche de Toronto), «hour» (una hora concreta de hoy),
+// «close» (la hora de cierre de la sucursal hoy) y «until» (a mano).
+type KitchenSoldOutMode = "today" | "hour" | "close" | "until";
+
+// Vencimiento de un apagado según el modo elegido. «close» lee la
+// hora de cierre de HOY en el horario guardado de la sucursal; si
+// hoy la sucursal está cerrada, es 24 horas o ya pasó su cierre, se
+// cae a la medianoche de Toronto (el mismo vencimiento de «today»)
+// para que el platillo nunca quede apagado «para siempre» por un
+// horario raro. «hour» exige una hora de hoy que todavía no pase.
+async function soldOutExpiry(
+  ctx: Ctx,
+  branch: string,
+  mode: KitchenSoldOutMode,
+  untilTime?: string,
+): Promise<Date | null> {
+  const now = new Date();
+  if (mode === "until") return null;
+  if (mode === "today") return new Date(nextTorontoMidnightMs(now));
+  if (mode === "hour") {
+    if (!untilTime || !/^\d{2}:\d{2}$/.test(untilTime)) {
+      throw new Error("Elige la hora a la que se reactiva.");
+    }
+    const ms = torontoTodayAtMs(untilTime, now);
+    if (!Number.isFinite(ms) || ms <= now.getTime()) {
+      throw new Error(
+        "Esa hora ya pasó hoy: elige una hora más tarde o usa «Agotado por hoy».",
+      );
+    }
+    return new Date(ms);
+  }
+  // mode === "close"
+  const settings = await loadBranchSettings(ctx, branch);
+  const today = settings.hours[torontoDayIndex(now)];
+  if (!today || today.closed || today.allDay) {
+    return new Date(nextTorontoMidnightMs(now));
+  }
+  const ms = torontoTodayAtMs(today.close, now);
+  if (!Number.isFinite(ms) || ms <= now.getTime()) {
+    return new Date(nextTorontoMidnightMs(now));
+  }
+  return new Date(ms);
 }
 
 // Disponibilidad por sucursal: mapa clave del platillo → sucursales
@@ -3869,6 +3929,9 @@ const branchSettingsSchema = z.object({
   branch: z.string(),
   active: z.boolean(),
   paused: z.boolean(),
+  // «Modo ocupado» (Etapa 2 de cocina): mientras está activo, la
+  // cocina propone 30 minutos por defecto al aceptar (en vez de 15).
+  busy: z.boolean(),
   // WhatsApp de la sucursal para los avisos (solo dígitos, con
   // código de país); "" cuando el dueño no lo ha configurado.
   whatsappPhone: z.string(),
@@ -3878,6 +3941,7 @@ const branchSettingsSchema = z.object({
 interface BranchSettingsData {
   active: boolean;
   paused: boolean;
+  busy: boolean;
   whatsappPhone: string;
   hours: WeekHours;
 }
@@ -3916,6 +3980,7 @@ function rowToSettings(row: BranchSettingsRow): BranchSettingsData {
   return {
     active: row.active === 1,
     paused: row.paused === 1,
+    busy: row.busy === 1,
     whatsappPhone: row.whatsappPhone ?? "",
     hours: parseWeekHours(row.hoursJson),
   };
@@ -3967,6 +4032,7 @@ async function loadBranchSettings(
     return {
       active: true,
       paused: false,
+      busy: false,
       whatsappPhone: "",
       hours: defaultWeekHours(),
     };
@@ -5983,6 +6049,8 @@ const staffUserViewSchema = z.object({
   id: z.number(),
   username: z.string(),
   role: z.string(),
+  // Sucursal fija del trabajador (Etapa 2): null = todas.
+  branch: z.string().nullable(),
   active: z.boolean(),
   createdAt: z.string(),
 });
@@ -5993,6 +6061,7 @@ function toStaffUserView(row: StaffUserRow): StaffUserView {
     id: row.id,
     username: row.username,
     role: row.role,
+    branch: row.branch ?? null,
     active: row.active === 1,
     createdAt: row.createdAt.toISOString(),
   };
@@ -6345,6 +6414,63 @@ async function requireStaffAccess(
   }
 }
 
+// Sucursal fija del personal (Etapa 2 de cocina): una cuenta de
+// cocina con `branch` solo puede operar sobre ESA sucursal — sus
+// pedidos, su disponibilidad y sus controles. El admin nunca queda
+// atado y las cuentas sin sucursal (todas las anteriores a la
+// migración 0043) operan en todas. En modo de arranque (sin puerta
+// de cocina todavía) no hay sesión que revisar y no se bloquea nada,
+// igual que el resto de los candados.
+async function assertKitchenBranchAccess(
+  ctx: Ctx,
+  token: string | undefined,
+  branch: string,
+): Promise<void> {
+  const gate = await staffGateState(ctx);
+  if (!gate.cocinaRequired) return;
+  const user = token ? await findStaffBySession(ctx, token) : null;
+  if (!user || user.role === "admin") return;
+  if (user.branch && user.branch !== branch) {
+    throw new Error(
+      `Tu cuenta de cocina es de ${user.branch}: no puedes operar en ${branch}. Pide al encargado que te cambie de sucursal si es un error.`,
+    );
+  }
+}
+
+// La sucursal fija del dueño de un token, para filtrar lecturas que
+// abarcan todas las sucursales (el historial reciente): null cuando
+// no aplica (arranque, admin o cuenta sin sucursal).
+async function kitchenBoundBranch(
+  ctx: Ctx,
+  token: string | undefined,
+): Promise<string | null> {
+  const gate = await staffGateState(ctx);
+  if (!gate.cocinaRequired) return null;
+  const user = token ? await findStaffBySession(ctx, token) : null;
+  if (!user || user.role === "admin") return null;
+  return user.branch ?? null;
+}
+
+// Reembolsos reservados al encargado (Etapa 2): reembolsar un
+// artículo — directo o como decisión del tiempo de espera de un
+// cambio — exige sesión de admin en cuanto existe uno (el mismo
+// patrón de arranque que requireAdminAccess). La cocina sigue
+// pudiendo ofrecer cambios, esperar y preparar con la primera
+// alternativa; solo el dinero lo mueve el encargado.
+async function requireRefundManager(
+  ctx: Ctx,
+  token: string | undefined,
+): Promise<void> {
+  const gate = await staffGateState(ctx);
+  if (!gate.portalRequired) return;
+  const user = token ? await findStaffBySession(ctx, token) : null;
+  if (!user || user.role !== "admin") {
+    throw new Error(
+      "Solo el encargado puede reembolsar: pide a un administrador que lo haga.",
+    );
+  }
+}
+
 
 // La audiencia de un envío masivo: cuentas registradas y
 // verificadas que aceptaron recibir promociones y tienen un
@@ -6459,6 +6585,7 @@ export const Actions = {
             : {
                 active: true,
                 paused: false,
+                busy: false,
                 whatsappPhone: "",
                 hours: defaultWeekHours(),
               };
@@ -6555,6 +6682,74 @@ export const Actions = {
       ctx.invalidateQueries();
       const data = await loadBranchSettings(ctx, args.branch);
       return { settings: { branch: args.branch, ...data } };
+    },
+  }),
+
+  // Pausa y reanudación DESDE LA COCINA (Etapa 2): hasta ahora solo
+  // el portal (updateBranchSettings, admin) podía tocar `paused`;
+  // esta acción deja que la cocina pause o reanude SU sucursal sin
+  // entrar al portal. Escribe el mismo campo `paused` de
+  // branch_settings, así que el cliente deja de poder pedir de esa
+  // sucursal al instante y los pedidos ya aceptados siguen su curso
+  // normal (aceptar, listo, recogida) porque la pausa solo bloquea
+  // pedidos NUEVOS en createOrder.
+  setKitchenPaused: defineAction({
+    description:
+      "La cocina pausa o reanuda los pedidos nuevos de una sucursal (el mismo «cerrada por el momento» que el dueño marca en el portal): pausada, los clientes no pueden crear pedidos de esa sucursal, pero los pedidos ya aceptados se siguen preparando y entregando con normalidad. Exige sesión de cocina o de admin y respeta la sucursal fija de la cuenta.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      branch: z.enum(BRANCHES),
+      paused: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      branch: z.string(),
+      paused: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      await assertKitchenBranchAccess(ctx, args.staffToken, args.branch);
+      await loadBranchRows(ctx);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.branchSettings)
+        .set({ paused: args.paused ? 1 : 0 })
+        .where(eq(schema.branchSettings.branch, args.branch));
+      ctx.invalidateQueries();
+      return { ok: true as const, branch: args.branch, paused: args.paused };
+    },
+  }),
+
+  // «Modo ocupado» (Etapa 2): bandera por sucursal en
+  // branch_settings.busy. Mientras está activa, el tablero lo
+  // anuncia y la cocina propone 30 minutos por defecto al aceptar
+  // un pedido cuanto antes (en vez de 15); si el cocinero elige
+  // otra pastilla, manda su elección. No cambia NADA del lado del
+  // cliente: el seguimiento muestra el tiempo prometido de siempre.
+  setKitchenBusy: defineAction({
+    description:
+      "La cocina enciende o apaga el «Modo ocupado» de una sucursal: con el modo activo, al aceptar un pedido cuanto antes la cocina propone 30 minutos por defecto en vez de 15 (el cocinero puede elegir otro tiempo) y el tablero anuncia el modo. Exige sesión de cocina o de admin y respeta la sucursal fija de la cuenta.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      branch: z.enum(BRANCHES),
+      busy: z.boolean(),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      branch: z.string(),
+      busy: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      await assertKitchenBranchAccess(ctx, args.staffToken, args.branch);
+      await loadBranchRows(ctx);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.branchSettings)
+        .set({ busy: args.busy ? 1 : 0 })
+        .where(eq(schema.branchSettings.branch, args.branch));
+      ctx.invalidateQueries();
+      return { ok: true as const, branch: args.branch, busy: args.busy };
     },
   }),
 
@@ -9679,6 +9874,9 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       await requireKitchenAccess(ctx, args.staffToken);
+      // Sucursal fija (Etapa 2): una cuenta de cocina atada a otra
+      // sucursal no ve ni el tablero de esta.
+      await assertKitchenBranchAccess(ctx, args.staffToken, args.branch);
       const db = ctx.db<typeof schema>();
       // Se toman los MÁS RECENTES (id descendente) y se devuelven en
       // orden ascendente: con orden ascendente + límite, en cuanto la
@@ -9752,7 +9950,13 @@ export const Actions = {
         .from(schema.orders)
         .orderBy(desc(schema.orders.id))
         .limit(args.limit);
-      return { orders: await toOrdersPublic(ctx, rows) };
+      // Sucursal fija (Etapa 2): el historial de una cuenta de
+      // cocina atada solo muestra los pedidos de SU sucursal.
+      const bound = await kitchenBoundBranch(ctx, args.staffToken);
+      const visible = bound
+        ? rows.filter((row) => row.branch === bound)
+        : rows;
+      return { orders: await toOrdersPublic(ctx, visible) };
     },
   }),
 
@@ -9775,6 +9979,7 @@ export const Actions = {
         .limit(1);
       const row = rows[0];
       if (!row) throw new Error("El pedido ya no existe.");
+      await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
       if (row.stage !== args.from) {
         throw new Error("La etapa ya cambió. Actualiza la cocina.");
       }
@@ -9811,6 +10016,7 @@ export const Actions = {
         .limit(1);
       const row = rows[0];
       if (!row) throw new Error("El pedido ya no existe.");
+      await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
       if (row.stage !== 0) {
         throw new Error("Este pedido ya fue aceptado. Actualiza la cocina.");
       }
@@ -9865,6 +10071,7 @@ export const Actions = {
         .limit(1);
       const row = rows[0];
       if (!row) throw new Error("El pedido ya no existe.");
+      await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
       if (row.stage !== 1) {
         throw new Error("Este pedido no está en preparación. Actualiza la cocina.");
       }
@@ -9920,6 +10127,7 @@ export const Actions = {
         .limit(1);
       const row = rows[0];
       if (!row) throw new Error("El pedido ya no existe.");
+      await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
       if ((row.fulfillment ?? FULFILLMENT_PICKUP) === FULFILLMENT_DELIVERY) {
         throw new Error(
           "Este pedido es de entrega a domicilio: lo cierra el repartidor al entregarlo.",
@@ -9982,6 +10190,7 @@ export const Actions = {
         .limit(1);
       const row = rows[0];
       if (!row) throw new Error("El pedido ya no existe.");
+      await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
       if (row.stage !== 1) {
         throw new Error(
           "Solo se puede dar más tiempo a un pedido en preparación.",
@@ -10023,6 +10232,15 @@ export const Actions = {
     async handler(ctx, args): Promise<{ ok: true }> {
       await requireKitchenAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (row) {
+        await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
+      }
       await db
         .update(schema.orders)
         .set({ printedAt: new Date() })
@@ -10702,7 +10920,7 @@ export const Actions = {
 
   getKitchenAvailability: defineAction({
     description:
-      "El menú completo con su estado de agotado EN UNA sucursal, para la pestaña «Disponibilidad del menú» de la cocina: cada platillo y cada opción de sus grupos de elección trae si está apagado en esa sucursal y con qué modo ('today' = se reactiva solo mañana, 'until' = hasta reactivarlo). Los apagados «por hoy» ya vencidos ya no cuentan como apagados.",
+      "El menú completo con su estado de agotado EN UNA sucursal, para la pestaña «Disponibilidad del menú» de la cocina: cada platillo y cada opción de sus grupos de elección trae si está apagado en esa sucursal y con qué modo ('today' = se reactiva solo mañana, 'hour' = se reactiva a la hora elegida de hoy, 'close' = se reactiva al cierre de la sucursal hoy, 'until' = hasta reactivarlo). Los apagados con vencimiento ya pasado ya no cuentan como apagados.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
@@ -10722,7 +10940,7 @@ export const Actions = {
           globalAvailable: z.boolean(),
           off: z
             .object({
-              mode: z.enum(["today", "until"]),
+              mode: z.enum(["today", "hour", "close", "until"]),
               expiresAt: z.number().nullable(),
             })
             .nullable(),
@@ -10732,7 +10950,7 @@ export const Actions = {
               option: z.string(),
               off: z
                 .object({
-                  mode: z.enum(["today", "until"]),
+                  mode: z.enum(["today", "hour", "close", "until"]),
                   expiresAt: z.number().nullable(),
                 })
                 .nullable(),
@@ -10743,15 +10961,18 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       await requireKitchenAccess(ctx, args.staffToken);
+      await assertKitchenBranchAccess(ctx, args.staffToken, args.branch);
       const db = ctx.db<typeof schema>();
       const nowMs = Date.now();
+      // Los modos con vencimiento ('today', 'hour', 'close') pasan
+      // su modo y su vencimiento; «until» no vence nunca.
       const stateOf = (row: {
         mode: string | null;
         expiresAt: Date | null;
       }) =>
-        row.mode === "today"
+        row.mode === "today" || row.mode === "hour" || row.mode === "close"
           ? {
-              mode: "today" as const,
+              mode: row.mode as "today" | "hour" | "close",
               expiresAt: row.expiresAt ? row.expiresAt.getTime() : null,
             }
           : { mode: "until" as const, expiresAt: null };
@@ -10818,7 +11039,7 @@ export const Actions = {
 
   setKitchenSoldOut: defineAction({
     description:
-      "La cocina marca un platillo completo o UNA de sus opciones como agotado SOLO en su sucursal, o lo reactiva: mode 'today' = agotado por hoy (se reactiva solo al empezar el día siguiente en Toronto), 'until' = agotado hasta reactivarlo, 'on' = disponible otra vez. Son los mismos datos que edita el portal; el menú del cliente se actualiza al momento y ningún pedido nuevo puede elegir lo agotado.",
+      "La cocina marca un platillo completo o UNA de sus opciones como agotado SOLO en su sucursal, o lo reactiva: mode 'today' = agotado por hoy (se reactiva solo al empezar el día siguiente en Toronto), 'hour' = agotado hasta una hora de hoy (untilTime, se reactiva solo a esa hora), 'close' = agotado hasta el cierre de la sucursal hoy (si hoy está cerrada, es 24 horas o el cierre ya pasó, vence a medianoche), 'until' = agotado hasta reactivarlo, 'on' = disponible otra vez. Son los mismos datos que edita el portal; el menú del cliente se actualiza al momento y ningún pedido nuevo puede elegir lo agotado. Una cuenta de cocina con sucursal fija solo opera en la suya.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
@@ -10826,21 +11047,32 @@ export const Actions = {
       itemKey: z.string().min(1).max(120),
       group: z.string().trim().min(1).max(60).optional(),
       option: z.string().trim().min(1).max(60).optional(),
-      mode: z.enum(["today", "until", "on"]),
+      mode: z.enum(["today", "hour", "close", "until", "on"]),
+      // Hora «HH:MM» de hoy a la que se reactiva, solo con
+      // mode 'hour'.
+      untilTime: z
+        .string()
+        .regex(/^\d{2}:\d{2}$/, "Hora inválida")
+        .optional(),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args) {
       await requireKitchenAccess(ctx, args.staffToken);
+      await assertKitchenBranchAccess(ctx, args.staffToken, args.branch);
       const rows = await loadMenuRows(ctx);
       const row = rows.find((item) => item.itemKey === args.itemKey);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       const db = ctx.db<typeof schema>();
       const turningOff = args.mode !== "on";
       const modeValue = turningOff ? args.mode : null;
-      const expiresAt =
-        args.mode === "today"
-          ? new Date(nextTorontoMidnightMs(new Date()))
-          : null;
+      const expiresAt = turningOff
+        ? await soldOutExpiry(
+            ctx,
+            args.branch,
+            args.mode as KitchenSoldOutMode,
+            args.untilTime,
+          )
+        : null;
       if (args.target === "item") {
         const existing = await db
           .select()
@@ -10949,7 +11181,14 @@ export const Actions = {
       lineIndex: z.number().int().min(0).max(50),
       selectionIndex: z.number().int().min(0).max(20),
       offeredOptions: z.array(z.string().min(1).max(60)).min(1).max(8),
-      soldOutMode: z.enum(["today", "until"]).optional(),
+      // Modo de agotado de la opción que faltó (Etapa 2): los
+      // mismos modos de la pestaña de disponibilidad; 'hour' usa
+      // soldOutUntilTime.
+      soldOutMode: z.enum(["today", "hour", "close", "until"]).optional(),
+      soldOutUntilTime: z
+        .string()
+        .regex(/^\d{2}:\d{2}$/, "Hora inválida")
+        .optional(),
     }),
     response: z.object({ order: orderSchema }),
     async handler(ctx, args) {
@@ -10962,6 +11201,7 @@ export const Actions = {
         .limit(1);
       const row = rows[0];
       if (!row) throw new Error("No encontramos ese pedido.");
+      await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
       if (row.cancelledAt) {
         throw new Error("Ese pedido está cancelado.");
       }
@@ -11020,10 +11260,12 @@ export const Actions = {
       if (args.soldOutMode) {
         const groups = optionGroupsFor(entry);
         if ((groups[selection.group] ?? []).includes(selection.option)) {
-          const expiresAt =
-            args.soldOutMode === "today"
-              ? new Date(nextTorontoMidnightMs(new Date()))
-              : null;
+          const expiresAt = await soldOutExpiry(
+            ctx,
+            row.branch,
+            args.soldOutMode,
+            args.soldOutUntilTime,
+          );
           const existing = await db
             .select()
             .from(schema.menuItemOptionAvailability)
@@ -11190,7 +11432,7 @@ export const Actions = {
 
   refundOrderItem: defineAction({
     description:
-      "La cocina reembolsa UN artículo no disponible de un pedido: devuelve su línea más su parte proporcional de impuestos al método de pago original (reembolso parcial de Stripe), o solo lo marca reembolsado a mano si el pedido no se pagó en línea. Es idempotente: tocarlo dos veces no devuelve dos veces, y el monto nunca pasa de lo cobrado que falta por devolver.",
+      "El ENCARGADO reembolsa UN artículo no disponible de un pedido: devuelve su línea más su parte proporcional de impuestos al método de pago original (reembolso parcial de Stripe), o solo lo marca reembolsado a mano si el pedido no se pagó en línea. Desde la Etapa 2 los reembolsos son solo del encargado (admin): la cocina ofrece cambios, espera y prepara, pero no mueve dinero. Es idempotente: tocarlo dos veces no devuelve dos veces, y el monto nunca pasa de lo cobrado que falta por devolver.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       orderId: z.number().int().positive(),
@@ -11205,7 +11447,7 @@ export const Actions = {
       privileged.stripeRefundPayment,
     ],
     async handler(ctx, args) {
-      await requireKitchenAccess(ctx, args.staffToken);
+      await requireRefundManager(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -11225,7 +11467,7 @@ export const Actions = {
 
   resolveSwapTimeout: defineAction({
     description:
-      "La cocina decide qué hacer con un cambio sin respuesta a los 10 minutos de ofrecido (nada se decide solo): 'wait' sigue esperando (el aviso se pospone otros 10 minutos), 'prepare-first' prepara el artículo con la primera alternativa ofrecida y 'refund' reembolsa el artículo y el pedido se completa sin él.",
+      "La cocina decide qué hacer con un cambio sin respuesta a los 10 minutos de ofrecido (nada se decide solo): 'wait' sigue esperando (el aviso se pospone otros 10 minutos), 'prepare-first' prepara el artículo con la primera alternativa ofrecida y 'refund' reembolsa el artículo y el pedido se completa sin él. Desde la Etapa 2, la decisión 'refund' es solo del encargado (admin): la cocina la pide y un administrador la ejecuta.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       orderId: z.number().int().positive(),
@@ -11247,7 +11489,12 @@ export const Actions = {
         .limit(1);
       const row = rows[0];
       if (!row) throw new Error("No encontramos ese pedido.");
+      await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
       if (args.decision === "refund") {
+        // Reembolsar es del encargado (Etapa 2): la cocina puede
+        // esperar o preparar con la primera alternativa, pero el
+        // dinero solo lo devuelve un administrador.
+        await requireRefundManager(ctx, args.staffToken);
         await executeItemRefund(ctx, row, args.lineIndex);
         const fresh = await findOrderByKey(ctx, row.orderKey);
         return { order: await toOrderPublic(ctx, fresh ?? row) };
@@ -11563,6 +11810,7 @@ export const Actions = {
         .limit(1);
       const existing = rows[0];
       if (!existing) throw new Error("Ese pedido ya no existe.");
+      await assertKitchenBranchAccess(ctx, args.staffToken, existing.branch);
       if (existing.fulfillment !== FULFILLMENT_DELIVERY) {
         throw new Error(
           "Solo los pedidos de entrega a domicilio llevan repartidor.",
@@ -13227,6 +13475,8 @@ export const Actions = {
       token: z.string(),
       username: z.string(),
       role: z.string(),
+      // Sucursal fija de la cuenta (Etapa 2): null = todas.
+      branch: z.string().nullable(),
     }),
     privileged: [
       privileged.authVerifyPassword,
@@ -13236,7 +13486,13 @@ export const Actions = {
     async handler(
       ctx,
       args,
-    ): Promise<{ ok: true; token: string; username: string; role: string }> {
+    ): Promise<{
+      ok: true;
+      token: string;
+      username: string;
+      role: string;
+      branch: string | null;
+    }> {
       const username = args.username.trim().toLowerCase();
       const db = ctx.db<typeof schema>();
       const rows = await db
@@ -13266,28 +13522,44 @@ export const Actions = {
         ),
       });
       ctx.invalidateQueries();
-      return { ok: true, token, username: user.username, role: user.role };
+      return {
+        ok: true,
+        token,
+        username: user.username,
+        role: user.role,
+        branch: user.branch ?? null,
+      };
     },
   }),
 
   getStaffSession: defineAction({
     description:
-      "Devuelve el usuario y el rol de la sesión del personal dueña del token, o null si no hay sesión vigente (para que cada vista sepa si ya entró y con qué cuenta).",
+      "Devuelve el usuario, el rol y la sucursal fija de la sesión del personal dueña del token, o null si no hay sesión vigente (para que cada vista sepa si ya entró, con qué cuenta y — Etapa 2 — a qué sucursal está atada su cocina).",
     request: z.object({ token: z.string().min(1).max(200) }),
     response: z.object({
       session: z
-        .object({ username: z.string(), role: z.string() })
+        .object({
+          username: z.string(),
+          role: z.string(),
+          branch: z.string().nullable(),
+        })
         .nullable(),
     }),
     privileged: [privileged.authHashValue],
     async handler(
       ctx,
       args,
-    ): Promise<{ session: { username: string; role: string } | null }> {
+    ): Promise<{
+      session: { username: string; role: string; branch: string | null } | null;
+    }> {
       const user = await findStaffBySession(ctx, args.token);
       return {
         session: user
-          ? { username: user.username, role: user.role }
+          ? {
+              username: user.username,
+              role: user.role,
+              branch: user.branch ?? null,
+            }
           : null,
       };
     },
@@ -13407,6 +13679,41 @@ export const Actions = {
           .delete(schema.staffSessions)
           .where(eq(schema.staffSessions.staffUserId, args.id));
       }
+      ctx.invalidateQueries();
+      return { user: toStaffUserView(row) };
+    },
+  }),
+
+  // Sucursal fija del trabajador (Etapa 2 de cocina): el portal
+  // ata una cuenta de cocina a UNA sucursal (o la libera con
+  // branch en null = todas). Con sucursal fija, el servidor
+  // rechaza sus acciones de cocina sobre pedidos y disponibilidad
+  // de otras sucursales y su tablero se queda en la suya. El admin
+  // nunca queda atado: aunque la fila trajera valor, los candados
+  // lo ignoran para el rol admin.
+  setStaffUserBranch: defineAction({
+    description:
+      "Fija la sucursal de una cuenta del personal desde el Portal (o la libera con branch en null para que trabaje en todas): una cuenta de cocina con sucursal fija solo opera pedidos y disponibilidad de esa sucursal y su tablero se queda en ella. Exige la sesión de admin en cuanto existe un admin activo.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      branch: z.enum(BRANCHES).nullable(),
+    }),
+    response: z.object({ user: staffUserViewSchema }),
+    privileged: [privileged.authHashValue],
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ user: StaffUserView }> {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const updated = await db
+        .update(schema.staffUsers)
+        .set({ branch: args.branch })
+        .where(eq(schema.staffUsers.id, args.id))
+        .returning();
+      const row = updated[0];
+      if (!row) throw new Error("Ese usuario ya no existe.");
       ctx.invalidateQueries();
       return { user: toStaffUserView(row) };
     },

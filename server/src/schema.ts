@@ -603,6 +603,12 @@ export const branchSettings = sqliteTable("branch_settings", {
   active: integer("active").notNull().default(1),
   // 1 = cerrada por el momento (pausa temporal del dueño).
   paused: integer("paused").notNull().default(0),
+  // «Modo ocupado» de la sucursal (Etapa 2 de cocina, migración
+  // 0043): mientras está activo, la cocina propone por defecto 30
+  // minutos al aceptar un pedido (en vez de 15) y el tablero lo
+  // anuncia. Lo enciende/apaga la cocina o el portal; no cambia
+  // nada del lado del cliente.
+  busy: integer("busy").notNull().default(0),
   // Número de WhatsApp de la sucursal para los avisos (solo dígitos,
   // con código de país): el cliente lo usa desde su seguimiento para
   // avisar al restaurante por WhatsApp con el resumen de su pedido ya
@@ -842,6 +848,13 @@ export const staffUsers = sqliteTable(
     passwordHash: text("password_hash").notNull(),
     // cocina | repartidor | admin
     role: text("role").notNull(),
+    // Sucursal fija del trabajador (Etapa 2 de cocina, migración
+    // 0043): NULL = puede trabajar en todas las sucursales (así
+    // quedan todas las cuentas existentes). Con valor, sus acciones
+    // de cocina solo operan sobre pedidos y disponibilidad de esa
+    // sucursal. El admin nunca queda atado. Lo pone y lo quita el
+    // portal (acción setStaffUserBranch).
+    branch: text("branch"),
     // 1 = puede entrar; 0 = desactivado en el portal (no puede
     // entrar, pero su fila queda para el historial).
     active: integer("active").notNull().default(1),
