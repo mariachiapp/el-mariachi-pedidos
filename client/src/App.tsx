@@ -12129,19 +12129,35 @@ export function App() {
               ) : null}
             </button>
           </div>
-          <div className="mt-3 flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
-            <div className="min-w-0">
+          {/* Sucursal y vitrina del crédito en UN solo renglón:
+              comparten la fila (la sucursal a la izquierda, la
+              pastilla a la derecha) para aprovechar el ancho y que
+              el logotipo no baje tanto. El nombre de la sucursal se
+              lee COMPLETO siempre: si no cabe en un renglón, baja a
+              un segundo renglón dentro de su bloque — jamás se
+              corta con puntos suspensivos. */}
+          <div className="mt-3 flex items-center justify-between gap-x-3">
+            <div className="min-w-0 flex-1">
               <label htmlFor="branch" className="block text-xs font-medium text-[var(--dim)]">
                 {fulfillment === "entrega" ? t("Tu pedido sale de") : t("Recoger en")}
               </label>
-              <div className="relative mt-0.5 inline-flex max-w-full items-center">
+              <div className="relative mt-0.5 max-w-full rounded-md focus-within:ring-2 focus-within:ring-black/30">
+                {/* El nombre visible se pinta aparte porque el texto
+                    de un <select> cerrado no puede envolverse a un
+                    segundo renglón: el navegador lo recorta. El select
+                    nativo va invisible encima de todo el bloque y
+                    sigue siendo el control real (abre el selector del
+                    sistema, conserva su etiqueta y su foco). */}
+                <span aria-hidden="true" className="block pr-6 text-base font-semibold leading-snug">
+                  {branch}
+                </span>
                 <select
                   id="branch"
                   value={branch}
                   onChange={(event) => {
                     changeBranch(event.target.value as Branch);
                   }}
-                  className="max-w-full cursor-pointer appearance-none bg-transparent pr-6 text-base font-semibold"
+                  className="absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0"
                 >
                   {BRANCHES.map((option) => (
                     <option key={option} value={option}>
@@ -12149,7 +12165,7 @@ export function App() {
                     </option>
                   ))}
                 </select>
-                <svg aria-hidden="true" viewBox="0 0 24 24" className="pointer-events-none absolute right-0 h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="pointer-events-none absolute right-0 top-1/2 h-4 w-4 -translate-y-1/2" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M6 9l6 6 6-6" />
                 </svg>
               </div>
@@ -12206,7 +12222,7 @@ export function App() {
                         ?.scrollIntoView({ behavior: "smooth", block: "start" });
                     }, 350);
                   }}
-                  className="ml-auto flex min-w-0 items-center gap-1 rounded-full border border-[var(--accent)] bg-[var(--surface)] px-3 py-2 text-[13px] font-bold text-[var(--accent)]"
+                  className="flex min-w-0 flex-1 items-center gap-1 rounded-full border border-[var(--accent)] bg-[var(--surface)] px-3 py-2 text-[13px] font-bold text-[var(--accent)]"
                 >
                   <span className="min-w-0 text-center leading-snug">
                     {t("Gana 3% en cada pedido")} · {t("Crea tu cuenta")}
