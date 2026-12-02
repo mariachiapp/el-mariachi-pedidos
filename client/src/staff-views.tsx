@@ -2489,12 +2489,30 @@ function KitchenDisplay({
   // y se muestra el aviso a pantalla completa hasta que tocan la
   // pantalla, como en la tablet de Uber Eats.
   const [alertOrders, setAlertOrders] = useState<Order[]>([]);
-  // Las dos pestañas del tablero: «Pedidos» (la comanda de siempre)
-  // y «Disponibilidad del menú» (apagar lo que se acabó en esta
-  // sucursal, por hoy o hasta reactivarlo). `notice` muestra el
-  // resultado de cada cambio de disponibilidad.
-  const [tab, setTab] = useState<"pedidos" | "disponibilidad">("pedidos");
+  // Las secciones de la cocina, con su menú lateral como el del
+  // Portal (tres rayitas en el teléfono, barra fija en la tablet):
+  // «Pedidos» (SOLO el tablero de comandas), «Disponibilidad del
+  // menú» (apagar lo que se acabó en esta sucursal, por hoy o hasta
+  // reactivarlo) y «Sonido y avisos» (el timbre a elegir, el sonido
+  // propio y los avisos con pantalla bloqueada). Cada cosa en su
+  // pantalla: el tablero ya no carga con los ajustes encima. Al
+  // entrar a Cocina se abre siempre en «Pedidos». `notice` muestra
+  // el resultado de cada cambio de disponibilidad.
+  const [section, setSection] = useState<
+    "pedidos" | "disponibilidad" | "sonido"
+  >("pedidos");
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [notice, setNotice] = useState("");
+  // La tecla Escape cierra el cajón lateral del teléfono, como en
+  // el Portal.
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawerOpen]);
   // Estados de cambio de artículo ya vistos por línea (pedido:línea
   // → estado): cuando una línea pasa de «esperando respuesta» a
   // aceptada/rechazada, la cocina se entera con el timbre fuerte y
@@ -2928,37 +2946,74 @@ function KitchenDisplay({
     assign.isPending;
   const alertHeadline = alertOrders[alertOrders.length - 1];
 
-  return (
-    <main className="mt-5" onPointerDown={unlockAudio}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-3xl font-extrabold tracking-tight">{t("Cocina")}</h2>
-          <p className="mt-0.5 text-sm font-medium text-[var(--dim)]">
-            {branch}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={toggleSound}
-          aria-pressed={soundOn}
-          className={
-            "flex min-h-11 items-center gap-2 rounded-full px-4 font-bold " +
-            (soundOn
-              ? "bg-black text-white"
-              : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
-          }
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M11 5L6.5 9H3v6h3.5L11 19z" />
-            {soundOn ? (
+  // ---------- Navegación por secciones, como la del Portal ----------
+  const goSection = (next: "pedidos" | "disponibilidad" | "sonido") => {
+    setSection(next);
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const sectionTitle =
+    section === "pedidos"
+      ? "Pedidos"
+      : section === "disponibilidad"
+        ? "Disponibilidad del menú"
+        : "Sonido y avisos";
+  const navItemClass = (isActive: boolean) =>
+    "flex min-h-12 w-full items-center gap-4 rounded-lg px-3 text-left text-[15px] " +
+    (isActive
+      ? "bg-[#ededed] font-semibold text-[var(--text)]"
+      : "text-[#4d4d4d] hover:bg-[#f6f6f6]");
+  // La misma lista de secciones sirve para la barra lateral de la
+  // tablet y para el cajón del teléfono.
+  const renderKitchenNav = () => (
+    <nav aria-label={t("Secciones de la cocina")}>
+      <ul className="space-y-1">
+        <li>
+          <button
+            type="button"
+            onClick={() => goSection("pedidos")}
+            aria-current={section === "pedidos" ? "page" : undefined}
+            className={navItemClass(section === "pedidos")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_RECEIPT}</PortalNavIcon>
+            {t("Pedidos")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={() => goSection("disponibilidad")}
+            aria-current={section === "disponibilidad" ? "page" : undefined}
+            className={navItemClass(section === "disponibilidad")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_UTENSILS}</PortalNavIcon>
+            {t("Disponibilidad del menú")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={() => goSection("sonido")}
+            aria-current={section === "sonido" ? "page" : undefined}
+            className={navItemClass(section === "sonido")}
+          >
+            <PortalNavIcon>
+              <path d="M11 5L6.5 9H3v6h3.5L11 19z" />
               <path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" />
-            ) : (
-              <path d="M15 9l6 6M21 9l-6 6" />
-            )}
-          </svg>
-          {soundOn ? t("Sonido activado") : t("Sonido silenciado")}
-        </button>
-      </div>
+            </PortalNavIcon>
+            {t("Sonido y avisos")}
+          </button>
+        </li>
+      </ul>
+    </nav>
+  );
+  // El estado del sonido (el puntito con su texto) y la banda roja
+  // de activación. Viven en «Pedidos» SIEMPRE — la activación nunca
+  // queda escondida dentro del menú — y también en «Sonido y
+  // avisos», como parte del estado de esa pantalla. Como solo una
+  // sección se pinta a la vez, nunca hay dos copias en el DOM.
+  const soundStateBlock = (
+    <>
       {soundOn ? (
         <p
           data-testid="kitchen-sound-chip"
@@ -2993,7 +3048,118 @@ function KitchenDisplay({
           {t("Toca aquí para activar el sonido")}
         </button>
       ) : null}
-      {wakeLockOn ? (
+    </>
+  );
+
+  return (
+    <div
+      className="mt-5 md:flex md:items-start md:gap-8"
+      onPointerDown={unlockAudio}
+    >
+      {/* Barra lateral fija en pantallas anchas (la tablet), como
+          la del Portal. */}
+      <aside className="sticky top-4 hidden w-60 shrink-0 md:block">
+        {renderKitchenNav()}
+      </aside>
+
+      {/* Cajón lateral en el teléfono, como el del Portal. */}
+      {drawerOpen ? (
+        <div
+          className="fixed inset-0 z-50 md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("Menú de la cocina")}
+        >
+          <button
+            type="button"
+            aria-label={t("Cerrar el menú de la cocina")}
+            onClick={() => setDrawerOpen(false)}
+            className="absolute inset-0 h-full w-full cursor-default bg-black/40"
+          />
+          <div className="absolute inset-y-0 left-0 w-[86%] max-w-xs overflow-y-auto bg-white px-3 pb-6 pt-3 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              aria-label={t("Cerrar el menú de la cocina")}
+              className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--text)]"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className="h-6 w-6"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
+            <div className="mt-2">{renderKitchenNav()}</div>
+          </div>
+        </div>
+      ) : null}
+
+      <main className="min-w-0 flex-1">
+      {/* Barra superior del teléfono: abre el cajón lateral. */}
+      <div className="flex items-center gap-2 md:hidden">
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          aria-label={t("Abrir el menú de la cocina")}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            className="h-6 w-6"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M4 7h16M4 12h16M4 17h16" />
+          </svg>
+        </button>
+        <h2 className="min-w-0 text-xl font-bold leading-snug">
+          {t(sectionTitle)}
+        </h2>
+      </div>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 md:mt-0">
+        <div>
+          <h2 className="text-3xl font-extrabold tracking-tight">{t("Cocina")}</h2>
+          <p className="mt-0.5 text-sm font-medium text-[var(--dim)]">
+            {branch}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={toggleSound}
+          aria-pressed={soundOn}
+          className={
+            "flex min-h-11 items-center gap-2 rounded-full px-4 font-bold " +
+            (soundOn
+              ? "bg-black text-white"
+              : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+          }
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M11 5L6.5 9H3v6h3.5L11 19z" />
+            {soundOn ? (
+              <path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" />
+            ) : (
+              <path d="M15 9l6 6M21 9l-6 6" />
+            )}
+          </svg>
+          {soundOn ? t("Sonido activado") : t("Sonido silenciado")}
+        </button>
+      </div>
+      {section === "pedidos" || section === "sonido"
+        ? soundStateBlock
+        : null}
+      {section === "pedidos" && wakeLockOn ? (
         <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-[var(--dim)]">
           <span
             className="h-2 w-2 shrink-0 rounded-full bg-[#06c167]"
@@ -3002,21 +3168,25 @@ function KitchenDisplay({
           {t("Pantalla siempre encendida mientras Cocina está abierta")}
         </p>
       ) : null}
-      <StaffPushControl area="cocina" branch={branch} />
-      <KitchenSoundSettings staffToken={staffToken} />
-      {branchNotice ? (
+      {section === "sonido" ? (
+        <>
+          <StaffPushControl area="cocina" branch={branch} />
+          <KitchenSoundSettings staffToken={staffToken} />
+        </>
+      ) : null}
+      {section === "pedidos" && branchNotice ? (
         <p className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
           {t("{notice} Los pedidos nuevos quedan rechazados hasta que la sucursal vuelva a estar abierta en el portal.", {
             notice: terr(branchNotice),
           })}
         </p>
       ) : null}
-      {error ? (
+      {section === "pedidos" && error ? (
         <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]" role="alert">
           {terr(error)}
         </p>
       ) : null}
-      {notice ? (
+      {section === "disponibilidad" && notice ? (
         <p
           aria-live="polite"
           className="mt-3 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]"
@@ -3038,47 +3208,10 @@ function KitchenDisplay({
           {expressBanner.text}
         </p>
       ) : null}
-      {/* Las dos pestañas de la cocina: la comanda de siempre y la
-          disponibilidad del menú en esta sucursal. Botones grandes,
-          de toque fácil con las manos ocupadas. */}
-      <div
-        className="mt-4 grid grid-cols-2 gap-2"
-        role="tablist"
-        aria-label={t("Secciones de la cocina")}
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "pedidos"}
-          onClick={() => setTab("pedidos")}
-          className={
-            "min-h-14 rounded-2xl px-4 text-lg font-extrabold " +
-            (tab === "pedidos"
-              ? "bg-[#a31621] text-white"
-              : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
-          }
-        >
-          {t("Pedidos")}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "disponibilidad"}
-          onClick={() => setTab("disponibilidad")}
-          className={
-            "min-h-14 rounded-2xl px-4 text-lg font-extrabold " +
-            (tab === "disponibilidad"
-              ? "bg-[#a31621] text-white"
-              : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
-          }
-        >
-          {t("Disponibilidad del menú")}
-        </button>
-      </div>
-      {tab === "disponibilidad" ? (
+      {section === "disponibilidad" ? (
         <KitchenAvailability branch={branch} onNotice={setNotice} />
       ) : null}
-      {tab === "pedidos" ? (
+      {section === "pedidos" ? (
         <>
       {kitchen.isPending ? (
         <KitchenSkeleton />
@@ -3310,7 +3443,8 @@ function KitchenDisplay({
           onClose={() => setPrintTarget(null)}
         />
       ) : null}
-    </main>
+      </main>
+    </div>
   );
 }
 
