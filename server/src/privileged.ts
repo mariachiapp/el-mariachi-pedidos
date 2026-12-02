@@ -502,11 +502,13 @@ export const privileged = definePrivilegedContracts({
     response: z.object({ base64: z.string() }),
     timeoutMs: 30000,
   },
-  // Comisión REAL de Stripe de un cobro, para el relevé mensual:
-  // PaymentIntent (o sesión de Checkout, de la que sale el intento)
-  // → cargo → transacción de balance → su `fee`. Devuelve null si
-  // Stripe no está conectado o la comisión no se puede recuperar:
-  // el relevé nunca inventa una cifra.
+  // Comisión REAL de Stripe de un cobro: PaymentIntent (o sesión
+  // de Checkout, de la que sale el intento) → cargo → transacción
+  // de balance → su `fee`. Devuelve null si Stripe no está
+  // conectado o la comisión no se puede recuperar. Desde el
+  // formato v2 del relevé mensual (2026-12-02) el relevé ya NO la
+  // usa (el dueño pidió la comisión fuera del documento); el
+  // handler queda disponible, sin llamadores por ahora.
   stripeGetChargeFee: {
     request: z.object({
       paymentIntentId: z.string().min(1).max(200).nullable(),
@@ -521,10 +523,13 @@ export const privileged = definePrivilegedContracts({
   // como PDF en francés, estilo el relevé de Uber Eats y la misma
   // familia visual del reporte de ventas: encabezado con el número
   // de relevé y el periodo, las líneas del mes (ventes brutes,
-  // ventes, TPS y TVQ por separado, remises, remboursements, coût
-  // Exprés, commission Stripe, total net), la tabla día por día y
-  // las notas de definición. Todas las cifras llegan ya sumadas
-  // desde la acción (centavos CAD); aquí solo se dibuja.
+  // ventes, TPS y TVQ por separado, remises, remboursements, la
+  // livraison Exprés facturée a título informativo y el total net),
+  // la tabla día por día y las notas de definición. Formato v2:
+  // sin comisión de Stripe y sin costo Exprés deducido (la entrega
+  // Exprés la paga el cliente y Uber Direct factura aparte). Todas
+  // las cifras llegan ya sumadas desde la acción (centavos CAD);
+  // aquí solo se dibuja.
   renderMonthlyStatementPdf: {
     request: z.object({
       restaurantName: z.string().min(1).max(120),
@@ -551,10 +556,8 @@ export const privileged = definePrivilegedContracts({
         remboursementsComplets: z.number().int(),
         remboursementsCompletsCount: z.number().int().nonnegative(),
         differencesAbsorbees: z.number().int(),
-        coutExpres: z.number().int().nullable(),
-        coutExpresManquant: z.number().int().nonnegative(),
-        commissionStripe: z.number().int(),
-        commissionInconnueCount: z.number().int().nonnegative(),
+        livraisonExpresFacturee: z.number().int(),
+        livraisonExpresCommandes: z.number().int().nonnegative(),
         totalNet: z.number().int(),
       }),
       days: z.array(
@@ -2488,16 +2491,20 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         { indent: true, dim: true },
       );
     }
-    y -= 4;
-    section("Frais");
-    if (figures.coutExpres !== null) {
-      row("Coût des livraisons Exprés", money(-figures.coutExpres), {
-        indent: true,
-      });
+    // Traspaso informativo (formato v2): lo que los clientes
+    // pagaron de entrega Exprés — ya está dentro de la livraison
+    // facturée — se muestra solo para cruzarlo con la factura que
+    // Uber Direct le expide a la casa. No se deduce de nada y la
+    // comisión de Stripe ya no aparece en el documento.
+    if (figures.livraisonExpresFacturee > 0) {
+      y -= 4;
+      section("Informations");
+      row(
+        "Livraison Exprés refacturée par Uber Direct (facture distincte)",
+        money(figures.livraisonExpresFacturee),
+        { indent: true, dim: true },
+      );
     }
-    row("Commission Stripe", money(-figures.commissionStripe), {
-      indent: true,
-    });
     ensure(22);
     drawRule(y + 11);
     drawText("TOTAL NET", MARGIN, 11.5, bold, INK);

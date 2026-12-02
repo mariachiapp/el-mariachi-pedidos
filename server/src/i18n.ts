@@ -740,7 +740,11 @@ export type SmsEvent =
 // cliente eligió al pedir. En español reproduce palabra por palabra
 // los mensajes que ya salían; en francés e inglés dice lo mismo.
 export interface SmsBodyData {
-  id: number;
+  // Identificador del pedido que lee el cliente: su código
+  // público («C9D8E») — los textos lo imprimen como «pedido
+  // #C9D8E» — o el número consecutivo si el pedido aún no tiene
+  // código asignado.
+  id: string;
   firstName: string;
   branch: string;
   total: string;
@@ -1948,13 +1952,13 @@ Object.assign(STRINGS, {
     en: " · Difference absorbed by the house {amount}",
   },
   // SMS del cambio de artículo
-  "El Mariachi: nos falta un ingrediente de tu pedido #{id} ({dish}). Te ofrecemos un cambio sin costo: elige tu alternativa aquí: {link}": {
-    fr: "El Mariachi : il nous manque un ingrédient de votre commande #{id} ({dish}). Nous vous offrons un changement sans frais : choisissez votre alternative ici : {link}",
-    en: "El Mariachi: we're missing an ingredient for your order #{id} ({dish}). We offer you a free swap: choose your alternative here: {link}",
+  "El Mariachi: nos falta un ingrediente de tu pedido {code} ({dish}). Te ofrecemos un cambio sin costo: elige tu alternativa aquí: {link}": {
+    fr: "El Mariachi : il nous manque un ingrédient de votre commande {code} ({dish}). Nous vous offrons un changement sans frais : choisissez votre alternative ici : {link}",
+    en: "El Mariachi: we're missing an ingredient for your order {code} ({dish}). We offer you a free swap: choose your alternative here: {link}",
   },
-  "El Mariachi: seguimos esperando tu elección para el cambio de tu pedido #{id}. Elige tu alternativa aquí: {link}": {
-    fr: "El Mariachi : nous attendons toujours votre choix pour le changement de votre commande #{id}. Choisissez votre alternative ici : {link}",
-    en: "El Mariachi: we're still waiting for your choice for the swap on your order #{id}. Choose your alternative here: {link}",
+  "El Mariachi: seguimos esperando tu elección para el cambio de tu pedido {code}. Elige tu alternativa aquí: {link}": {
+    fr: "El Mariachi : nous attendons toujours votre choix pour le changement de votre commande {code}. Choisissez votre alternative ici : {link}",
+    en: "El Mariachi: we're still waiting for your choice for the swap on your order {code}. Choose your alternative here: {link}",
   },
   "Esa opción ya no está disponible. Elige otra de las ofrecidas.": {
     fr: "Cette option n'est plus disponible. Choisissez-en une autre parmi celles offertes.",
@@ -3442,10 +3446,10 @@ Object.assign(STRINGS, {
     fr: "Le prévenir que c'est prêt à récupérer",
     en: "Let them know it's ready for pickup",
   },
-  "Hola{first}, te escribimos de Pozolería El Mariachi ({branch}) por tu pedido #{id}: ":
+  "Hola{first}, te escribimos de Pozolería El Mariachi ({branch}) por tu pedido {code}: ":
     {
-      fr: "Bonjour{first}, on t'écrit de Pozolería El Mariachi ({branch}) pour ta commande #{id} : ",
-      en: "Hi{first}, we're writing from Pozolería El Mariachi ({branch}) about your order #{id}: ",
+      fr: "Bonjour{first}, on t'écrit de Pozolería El Mariachi ({branch}) pour ta commande {code} : ",
+      en: "Hi{first}, we're writing from Pozolería El Mariachi ({branch}) about your order {code}: ",
     },
   "tu pedido ya fue entregado. ¡Gracias por tu compra! Esperamos que lo disfrutes.":
     {
@@ -3497,10 +3501,10 @@ Object.assign(STRINGS, {
     en: " (pay at pickup)",
   },
   // Aviso de WhatsApp (cliente → restaurante)
-  "Hola, soy {name}. Hice el pedido #{id} en la app de Pozolería El Mariachi ({branch}):\n{lines}\nTotal: {total}":
+  "Hola, soy {name}. Hice el pedido {code} en la app de Pozolería El Mariachi ({branch}):\n{lines}\nTotal: {total}":
     {
-      fr: "Bonjour, je suis {name}. J'ai fait la commande #{id} dans l'app de Pozolería El Mariachi ({branch}) :\n{lines}\nTotal : {total}",
-      en: "Hi, I'm {name}. I placed order #{id} in the Pozolería El Mariachi app ({branch}):\n{lines}\nTotal: {total}",
+      fr: "Bonjour, je suis {name}. J'ai fait la commande {code} dans l'app de Pozolería El Mariachi ({branch}) :\n{lines}\nTotal : {total}",
+      en: "Hi, I'm {name}. I placed order {code} in the Pozolería El Mariachi app ({branch}):\n{lines}\nTotal: {total}",
     },
   "\nEntrega a domicilio: {address}": {
     fr: "\nLivraison : {address}",
@@ -4915,11 +4919,12 @@ Object.assign(STRINGS, {
 Object.assign(STRINGS, {
   // Portal: relevé mensual (estado de cuenta por restaurante)
   "Relevé mensual": { fr: "Relevé mensuel", en: "Monthly statement" },
-  "El estado de cuenta de cada restaurante para tu contadora, estilo el relevé de Uber Eats: ventas brutas, TPS y TVQ por separado, reembolsos, costo de las entregas Exprés y comisión de Stripe, con el total neto y el detalle día por día. El documento sale en francés.":
+  "El estado de cuenta de cada restaurante para tu contadora, estilo el relevé de Uber Eats: ventas brutas, TPS y TVQ por separado, remises, reembolsos y el total neto (ventas brutas menos los reembolsos), con el detalle día por día. La entrega Exprés que pagan los clientes sale solo como dato informativo: Uber Direct te expide su propia factura por ella. El documento sale en francés.":
     {
-      fr: "L'état de compte de chaque restaurant pour ta comptable, dans le style du relevé Uber Eats : ventes brutes, TPS et TVQ séparées, remboursements, coût des livraisons Exprés et commission Stripe, avec le total net et le détail jour par jour. Le document est en français.",
-      en: "Each restaurant's statement for your accountant, Uber Eats statement style: gross sales, GST and QST listed separately, refunds, Exprés delivery cost and Stripe fees, with the net total and the day-by-day detail. The document is in French.",
+      fr: "L'état de compte de chaque restaurant pour ta comptable, dans le style du relevé Uber Eats : ventes brutes, TPS et TVQ séparées, remises, remboursements et le total net (ventes brutes moins les remboursements), avec le détail jour par jour. La livraison Exprés payée par les clients n'y figure qu'à titre informatif : Uber Direct t'émet sa propre facture pour elle. Le document est en français.",
+      en: "Each restaurant's statement for your accountant, Uber Eats statement style: gross sales, GST and QST listed separately, discounts, refunds and the net total (gross sales minus refunds), with the day-by-day detail. The Exprés delivery customers pay appears only as information: Uber Direct issues you its own invoice for it. The document is in French.",
     },
+  "Formato": { fr: "Format", en: "Format" },
   "Mes del relevé": { fr: "Mois du relevé", en: "Statement month" },
   "Consolidado (las tres sucursales)": {
     fr: "Consolidé (les trois succursales)",
@@ -4949,9 +4954,9 @@ Object.assign(STRINGS, {
     fr: "Générer les relevés du mois choisi",
     en: "Generate the selected month's statements",
   },
-  "Se generaron {n} relevés nuevos.": {
-    fr: "{n} nouveaux relevés générés.",
-    en: "{n} new statements generated.",
+  "Se generaron o reemitieron {n} relevés.": {
+    fr: "{n} relevés générés ou réémis.",
+    en: "{n} statements generated or re-issued.",
   },
   "Ese mes ya tenía sus relevés: no se duplicó nada.": {
     fr: "Ce mois avait déjà ses relevés : rien n'a été dupliqué.",
@@ -7467,6 +7472,172 @@ Object.assign(STRINGS, {
   "Cancelar el pedido #{id}": {
     fr: "Annuler la commande n° {id}",
     en: "Cancel order #{id}",
+  },
+  // Referencias al pedido por su código público («C9D8E»): el
+  // identificador principal en pantalla desde la migración 0047.
+  "Pedido {code}": { fr: "Commande {code}", en: "Order {code}" },
+  " · Pedido {code}": { fr: " · Commande {code}", en: " · Order {code}" },
+  "Cancelar el pedido {code}": {
+    fr: "Annuler la commande {code}",
+    en: "Cancel order {code}",
+  },
+  "Llamar a El Mariachi al {phone} por tu pedido {code}": {
+    fr: "Appeler El Mariachi au {phone} pour ta commande {code}",
+    en: "Call El Mariachi at {phone} about your order {code}",
+  },
+  "Enviar mi queja al restaurante por mi pedido {code}": {
+    fr: "Envoyer ma plainte au restaurant pour ma commande {code}",
+    en: "Send my complaint to the restaurant about my order {code}",
+  },
+  "Avisar al restaurante por WhatsApp de tu pedido {code}: se abre WhatsApp con el resumen ya escrito":
+    {
+      fr: "Prévenir le restaurant par WhatsApp de ta commande {code} : WhatsApp s'ouvre avec le résumé déjà écrit",
+      en: "Message the restaurant on WhatsApp about your order {code}: WhatsApp opens with the summary already written",
+    },
+  "Volver a pedir el pedido {code}: se carga en tu carrito tal como lo pediste": {
+    fr: "Commander à nouveau la commande {code} : elle se charge dans ton panier exactement comme tu l'avais commandée",
+    en: "Order order {code} again: it loads into your cart exactly as you ordered it",
+  },
+  "Ver los detalles del pedido {code}": {
+    fr: "Voir les détails de la commande {code}",
+    en: "See the details of order {code}",
+  },
+  "Ocultar los detalles del pedido {code}": {
+    fr: "Masquer les détails de la commande {code}",
+    en: "Hide the details of order {code}",
+  },
+  // Historial de crédito agrupado por mes
+  "1 movimiento": { fr: "1 mouvement", en: "1 movement" },
+  "{n} movimientos": { fr: "{n} mouvements", en: "{n} movements" },
+  " · Saldo al cierre {amount}": {
+    fr: " · Solde à la fin {amount}",
+    en: " · Closing balance {amount}",
+  },
+  // Referencias del personal al pedido por su código público
+  "Ya viene el repartidor del pedido {code}": {
+    fr: "Le livreur de la commande {code} est en route",
+    en: "The courier for order {code} is on the way",
+  },
+  "Ya viene otro repartidor del pedido {code}": {
+    fr: "Un autre livreur est en route pour la commande {code}",
+    en: "Another courier is on the way for order {code}",
+  },
+  "El repartidor canceló el pedido {code}, buscando otro repartidor": {
+    fr: "Le livreur a annulé la commande {code} : on cherche un autre livreur",
+    en: "The courier cancelled order {code}: looking for another courier",
+  },
+  "El cliente aceptó el cambio del pedido {code}": {
+    fr: "Le client a accepté le changement de la commande {code}",
+    en: "The customer accepted the swap on order {code}",
+  },
+  "El cliente pidió ayuda o reembolso en el pedido {code}": {
+    fr: "Le client a demandé de l'aide ou un remboursement pour la commande {code}",
+    en: "The customer asked for help or a refund on order {code}",
+  },
+  "Agregar {n} minutos al pedido {code}": {
+    fr: "Ajouter {n} minutes à la commande {code}",
+    en: "Add {n} minutes to order {code}",
+  },
+  "Repartidor para el pedido {code}": {
+    fr: "Livreur pour la commande {code}",
+    en: "Courier for order {code}",
+  },
+  "Foto de confirmación de la entrega del pedido {code}": {
+    fr: "Photo de confirmation de la livraison de la commande {code}",
+    en: "Delivery confirmation photo for order {code}",
+  },
+  "Ver toda la información del pedido {code}": {
+    fr: "Voir toutes les informations de la commande {code}",
+    en: "View all information for order {code}",
+  },
+  "Ocultar la información del pedido {code}": {
+    fr: "Masquer les informations de la commande {code}",
+    en: "Hide information for order {code}",
+  },
+  "Avisar por WhatsApp a {name} (pedido {code}): {hint}. Se abre WhatsApp con el mensaje ya escrito.":
+    {
+      fr: "Prévenir par WhatsApp {name} (commande {code}) : {hint}. WhatsApp s'ouvre avec le message déjà écrit.",
+      en: "Notify {name} on WhatsApp (order {code}): {hint}. WhatsApp opens with the message already written.",
+    },
+  "Llamar al repartidor {name} al {phone} por el pedido {code}": {
+    fr: "Appeler le livreur {name} au {phone} pour la commande {code}",
+    en: "Call courier {name} at {phone} about order {code}",
+  },
+  "Escribir por WhatsApp al repartidor {name} por el pedido {code}: se abre WhatsApp con el mensaje ya escrito.":
+    {
+      fr: "Écrire sur WhatsApp au livreur {name} pour la commande {code} : WhatsApp s'ouvre avec le message déjà écrit.",
+      en: "Message courier {name} on WhatsApp about order {code}: WhatsApp opens with the message already written.",
+    },
+  "Hola {name}, te escribo de la cocina de Pozolería El Mariachi ({branch}): el pedido {code} ya está listo y te está esperando en la sucursal para entregarlo en {address}. ¿Ya vienes en camino?":
+    {
+      fr: "Bonjour {name}, je t'écris de la cuisine de Pozolería El Mariachi ({branch}) : la commande {code} est prête et t'attend à la succursale pour la livrer à {address}. Es-tu déjà en route ?",
+      en: "Hi {name}, this is the kitchen at Pozolería El Mariachi ({branch}): order {code} is ready and waiting for you at the branch to deliver it to {address}. Are you on your way?",
+    },
+  "Avisar por SMS que ya llegué al domicilio del pedido {code}": {
+    fr: "Prévenir par SMS que je suis arrivé au domicile de la commande {code}",
+    en: "Text the customer that I've arrived at the home for order {code}",
+  },
+  "Elegir la foto de confirmación de la entrega del pedido {code}": {
+    fr: "Choisir la photo de confirmation de la livraison de la commande {code}",
+    en: "Choose the delivery confirmation photo for order {code}",
+  },
+  "{action} de confirmación de la entrega del pedido {code}": {
+    fr: "{action} de confirmation de la livraison de la commande {code}",
+    en: "{action} of delivery confirmation for order {code}",
+  },
+  "Abrir en Google Maps la ruta a la dirección del pedido {code}": {
+    fr: "Ouvrir dans Google Maps l'itinéraire vers l'adresse de la commande {code}",
+    en: "Open the route to order {code}'s address in Google Maps",
+  },
+  // Historial de pedidos del Portal: grupos por día, búsqueda y detalle
+  "{n} pedidos": { fr: "{n} commandes", en: "{n} orders" },
+  "Estado": { fr: "État", en: "Status" },
+  "Detalle del pedido": {
+    fr: "Détail de la commande",
+    en: "Order details",
+  },
+  "Completado": { fr: "Terminé", en: "Completed" },
+  "Buscar pedido": { fr: "Rechercher une commande", en: "Search orders" },
+  "Código del pedido (ej. C9D8E) o su número": {
+    fr: "Code de la commande (ex. C9D8E) ou son numéro",
+    en: "Order code (e.g. C9D8E) or its number",
+  },
+  "Resultados de la búsqueda": {
+    fr: "Résultats de la recherche",
+    en: "Search results",
+  },
+  "Limpiar búsqueda": {
+    fr: "Effacer la recherche",
+    en: "Clear search",
+  },
+  "Buscando…": { fr: "Recherche…", en: "Searching…" },
+  "Ver el detalle del pedido {code}": {
+    fr: "Voir le détail de la commande {code}",
+    en: "View details for order {code}",
+  },
+  "Fecha y hora": { fr: "Date et heure", en: "Date and time" },
+  "Reembolsos de artículos: {amount}": {
+    fr: "Remboursements d'articles : {amount}",
+    en: "Item refunds: {amount}",
+  },
+  "Reembolsos por diferencias de cambio: {amount}": {
+    fr: "Remboursements de différences d'échange : {amount}",
+    en: "Swap difference refunds: {amount}",
+  },
+  "Diferencias absorbidas por la casa: {amount}": {
+    fr: "Différences absorbées par la maison : {amount}",
+    en: "Differences absorbed by the house: {amount}",
+  },
+  "1 pedido": { fr: "1 commande", en: "1 order" },
+  "Hora elegida: {time}": {
+    fr: "Heure choisie : {time}",
+    en: "Chosen time: {time}",
+  },
+  "Cambio aceptado": { fr: "Échange accepté", en: "Swap accepted" },
+  "Cambio rechazado": { fr: "Échange refusé", en: "Swap declined" },
+  "Cambio ofrecido, esperando respuesta": {
+    fr: "Échange offert, en attente de réponse",
+    en: "Swap offered, awaiting a reply",
   },
   "Pedido cancelado": {
     fr: "Commande annulée",

@@ -26,7 +26,7 @@ import {
   notifyKitchenSwapPush,
   vapidPublicKey,
 } from "./push";
-import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, like, lt, ne, or } from "drizzle-orm";
 import * as schema from "./schema";
 import {
 MONTH_NAMES_I18N,
@@ -152,6 +152,10 @@ const orderLineSchema = z.object({
 
 const orderSchema = z.object({
   id: z.number(),
+  // Código público del pedido («C9D8E»): el identificador que ven
+  // cliente, cocina y Portal. Null solo mientras el relleno del
+  // arranque no le ha asignado el suyo a un pedido viejo.
+  code: z.string().nullable(),
   branch: z.string(),
   name: z.string(),
   phone: z.string(),
@@ -1074,13 +1078,13 @@ async function notifySwapSms(
       kind === "cambio"
         ? translate(
             lang,
-            "El Mariachi: nos falta un ingrediente de tu pedido #{id} ({dish}). Te ofrecemos un cambio sin costo: elige tu alternativa aquí: {link}",
-            { id: row.id, dish: dishName, link },
+            "El Mariachi: nos falta un ingrediente de tu pedido {code} ({dish}). Te ofrecemos un cambio sin costo: elige tu alternativa aquí: {link}",
+            { code: row.code ?? "#" + row.id, dish: dishName, link },
           )
         : translate(
             lang,
-            "El Mariachi: seguimos esperando tu elección para el cambio de tu pedido #{id}. Elige tu alternativa aquí: {link}",
-            { id: row.id, link },
+            "El Mariachi: seguimos esperando tu elección para el cambio de tu pedido {code}. Elige tu alternativa aquí: {link}",
+            { code: row.code ?? "#" + row.id, link },
           );
     if (!settings.enabled) {
       // Antes este regreso era silencioso y el SMS de cambio no
@@ -1484,6 +1488,7 @@ function toOrder(
   const itemRemovals = orderItemRemovalsCents(row);
   return {
     id: row.id,
+    code: row.code ?? null,
     branch: row.branch,
     name: row.customerName,
     phone: row.phone,
@@ -1800,6 +1805,9 @@ const feedbackEntrySchema = feedbackSchema.extend({
   fulfillment: z.string(),
   orderTotal: z.number(),
   orderCreatedAt: z.string(),
+  // Código público del pedido: el Portal lo muestra en vez del
+  // número consecutivo.
+  orderCode: z.string().nullable(),
 });
 
 const feedbackSummarySchema = z.object({
@@ -1877,6 +1885,9 @@ const complaintEntrySchema = complaintSchema.extend({
   fulfillment: z.string(),
   orderTotal: z.number(),
   orderCreatedAt: z.string(),
+  // Código público del pedido: el Portal lo muestra en vez del
+  // número consecutivo.
+  orderCode: z.string().nullable(),
 });
 
 const listComplaintsResponse = z.object({
@@ -2139,6 +2150,11 @@ const salesReportSchema = z.object({
   orders: z.array(
     z.object({
       id: z.number(),
+      // Código público del pedido y nombre del cliente: la lista
+      // del Portal los muestra como identificación principal de la
+      // fila (el id queda como referencia interna).
+      code: z.string().nullable(),
+      name: z.string(),
       date: z.string(),
       time: z.string(),
       branch: z.string(),
@@ -2300,6 +2316,8 @@ async function buildSalesReport(
     else pickupCount += 1;
     reportOrders.push({
       id: row.id,
+      code: row.code ?? null,
+      name: row.customerName,
       date: torontoDateString(row.createdAt),
       time: torontoTimeString(row.createdAt),
       branch: row.branch,
@@ -2568,9 +2586,8 @@ function salesReportFileName(
 // para SU app: un estado de cuenta por restaurante y mes, en
 // francés (es para su contadora de Québec), con las ventas brutas,
 // las ventas, TPS y TVQ POR SEPARADO, propinas, remises (cupones,
-// bienvenida 30 %, Crédito Mariachi), reembolsos, el costo de las
-// entregas Exprés, la comisión real de Stripe y el total neto, más
-// la tabla día por día.
+// bienvenida 30 %, Crédito Mariachi), reembolsos y el total neto,
+// más la tabla día por día.
 //
 // Definiciones (las mismas del reporte de ventas, ni una nueva):
 // - El conjunto de pedidos es EXACTAMENTE el de buildSalesReport
@@ -2584,20 +2601,32 @@ function salesReportFileName(
 // - Ventes = Σ (subtotal - descuento): productos tras remises,
 //   antes de impuestos y sin el crédito (que va en su línea).
 // - Total net = ventes brutes - reembolsos de artículos -
-//   reembolsos de diferencias - commission Stripe (la conocida) -
-//   coût des livraisons Exprés. Los reembolsos COMPLETOS no se
-//   restan: sus pedidos nunca entraron a las ventas brutas (están
-//   excluidos) y su línea es de rapprochement para la contadora.
-// - Coût des livraisons Exprés = Σ uber_fee_cents de los pedidos
-//   exprés contados: el tarif du partenaire SIN impuestos, tal como
-//   quedó guardado al despachar la entrega (la cotización fresca
-//   con la que se creó). Es lo que la casa paga por la entrega; el
-//   cliente pagó ese mismo tarif como livraison (más sus taxes).
-// - Commission Stripe = Σ stripe_fee_cents cacheada; la primera
-//   vez se recupera de Stripe (PaymentIntent → cargo →
-//   transacción de balance) y queda guardada en el pedido. La que
-//   no se puede recuperar NO se estima: se cuenta aparte
-//   (commissionInconnueCount) y el documento lo dice en una nota.
+//   reembolsos de diferencias. NADA más se deduce (formato v2,
+//   corrección del dueño del 2026-12-02). Los reembolsos COMPLETOS
+//   no se restan: sus pedidos nunca entraron a las ventas brutas
+//   (están excluidos) y su línea es de rapprochement para la
+//   contadora.
+// - La comisión de Stripe NO aparece en el documento (formato
+//   v2): ni línea, ni deducción, ni nota. (La columna
+//   orders.stripe_fee_cents y el handler stripeGetChargeFee
+//   quedan en el código, sin uso por el relevé.)
+// - La entrega Exprés la paga el CLIENTE y Uber Direct le expide
+//   su propia factura al restaurante: su costo NO es un gasto del
+//   relevé ni se deduce. Lo cobrado a los clientes por entrega
+//   Exprés ya vive dentro de «Livraison facturée aux clients» y,
+//   además, se muestra como línea INFORMATIVA de traspaso
+//   (livraisonExpresFacturee: Σ delivery_fee de los pedidos exprés
+//   contados, la tarifa del socio sin impuestos que el cliente
+//   pagó) para que la contadora lo cruce con la factura de Uber
+//   Direct. La entrega básica es propia: su tarifa también es
+//   ingreso dentro de la misma línea de livraison facturée.
+
+// Versión vigente del FORMATO del relevé (migración 0046): cada
+// relevé emitido guarda la suya y el barrido REEMITE los de una
+// versión anterior (reemplaza cifras y PDF y reenvía el correo).
+// v1 = el formato original (con comisión de Stripe y costo Exprés
+// deducidos); v2 = la corrección del dueño del 2026-12-02.
+const STATEMENT_FORMAT_VERSION = 2;
 
 const STATEMENT_CONSOLIDATED_BRANCH = "Consolidado";
 
@@ -2619,10 +2648,9 @@ const monthlyStatementFiguresSchema = z.object({
   remboursementsComplets: z.number(),
   remboursementsCompletsCount: z.number(),
   differencesAbsorbees: z.number(),
-  coutExpres: z.number().nullable(),
-  coutExpresManquant: z.number(),
-  commissionStripe: z.number(),
-  commissionInconnueCount: z.number(),
+  livraisonExpresFacturee: z.number(),
+  livraisonExpresCommandes: z.number(),
+  formatVersion: z.number(),
   totalNet: z.number(),
   days: z.array(
     z.object({
@@ -2659,10 +2687,9 @@ function emptyStatementFigures(): MonthlyStatementFigures {
     remboursementsComplets: 0,
     remboursementsCompletsCount: 0,
     differencesAbsorbees: 0,
-    coutExpres: null,
-    coutExpresManquant: 0,
-    commissionStripe: 0,
-    commissionInconnueCount: 0,
+    livraisonExpresFacturee: 0,
+    livraisonExpresCommandes: 0,
+    formatVersion: STATEMENT_FORMAT_VERSION,
     totalNet: 0,
     days: [],
   };
@@ -2713,15 +2740,12 @@ function statementShortBranchName(branch: string): string {
 // consolidado) desde el reporte de ventas del mes: el conjunto de
 // pedidos ES el del reporte (se filtra por sucursal sobre sus
 // filas) y los datos que el reporte no expone (cupón, modo de
-// entrega, costo exprés, comisión de Stripe) se leen de los mismos
-// pedidos por id. Con cacheFees, primero recupera de Stripe las
-// comisiones que falten y las cachea en el pedido.
+// entrega) se leen de los mismos pedidos por id.
 async function buildMonthlyStatementFigures(
   ctx: Ctx,
   year: number,
   month: number,
   branch: string,
-  cacheFees: boolean,
 ): Promise<MonthlyStatementFigures> {
   const anchor = reportDateString(year, month, 1);
   const report = await buildSalesReport(ctx, "mes", anchor, "fr");
@@ -2734,11 +2758,6 @@ async function buildMonthlyStatementFigures(
   interface StatementOrderExtra {
     couponCode: string | null;
     deliveryMode: string;
-    uberFeeCents: number | null;
-    stripeFeeCents: number | null;
-    paymentStatus: string;
-    stripePaymentIntentId: string | null;
-    stripeSessionId: string | null;
   }
   const extras = new Map<number, StatementOrderExtra>();
   if (orders.length > 0) {
@@ -2747,11 +2766,6 @@ async function buildMonthlyStatementFigures(
         id: schema.orders.id,
         couponCode: schema.orders.couponCode,
         deliveryMode: schema.orders.deliveryMode,
-        uberFeeCents: schema.orders.uberFeeCents,
-        stripeFeeCents: schema.orders.stripeFeeCents,
-        paymentStatus: schema.orders.paymentStatus,
-        stripePaymentIntentId: schema.orders.stripePaymentIntentId,
-        stripeSessionId: schema.orders.stripeSessionId,
       })
       .from(schema.orders)
       .where(
@@ -2761,44 +2775,6 @@ async function buildMonthlyStatementFigures(
         ),
       );
     for (const row of rows) extras.set(row.id, row);
-  }
-
-  // Comisión real de Stripe, una sola vez por pedido: se recupera
-  // (intento o sesión → cargo → transacción de balance) y queda
-  // cacheada en el pedido para siempre. Si Stripe no responde o el
-  // cobro no tiene transacción, la comisión queda desconocida y el
-  // relevé lo dice en una nota: nunca se estima.
-  if (cacheFees) {
-    let attempts = 0;
-    for (const order of orders) {
-      const extra = extras.get(order.id);
-      if (!extra) continue;
-      if (extra.paymentStatus !== "pagado") continue;
-      if (extra.stripeFeeCents != null) continue;
-      if (!extra.stripePaymentIntentId && !extra.stripeSessionId) {
-        continue;
-      }
-      if (attempts >= 200) break;
-      attempts += 1;
-      try {
-        const result = await ctx.executePrivileged(
-          privileged.stripeGetChargeFee,
-          {
-            paymentIntentId: extra.stripePaymentIntentId ?? null,
-            sessionId: extra.stripeSessionId ?? null,
-          },
-        );
-        if (result.feeCents != null) {
-          extra.stripeFeeCents = result.feeCents;
-          await db
-            .update(schema.orders)
-            .set({ stripeFeeCents: result.feeCents })
-            .where(eq(schema.orders.id, order.id));
-        }
-      } catch {
-        // Sin comisión recuperada: queda desconocida, sin inventar.
-      }
-    }
   }
 
   // Reembolsos completos del mes: pedidos cancelados cuyo cobro se
@@ -2836,10 +2812,6 @@ async function buildMonthlyStatementFigures(
     dayMap.set(day.date, { commandes: 0, brutes: 0, net: 0 });
   }
 
-  let expressOrders = 0;
-  let expressCost = 0;
-  let expressMissing = 0;
-
   for (const order of orders) {
     const extra = extras.get(order.id);
     figures.orderCount += 1;
@@ -2861,45 +2833,27 @@ async function buildMonthlyStatementFigures(
     figures.remboursementsArticles += order.itemRefunds;
     figures.remboursementsDifferences += order.swapDiffRefunds;
     figures.differencesAbsorbees += order.swapAbsorbed;
-    const stripeFee = extra?.stripeFeeCents ?? null;
-    if (stripeFee != null) {
-      figures.commissionStripe += stripeFee;
-    } else if (extra?.paymentStatus === "pagado") {
-      figures.commissionInconnueCount += 1;
-    }
-    let expressCostOfOrder = 0;
+    // Traspaso Exprés (informatif, jamais déduit) : ce que les
+    // clients ont payé de livraison Exprés — la tarifa del socio
+    // sin impuestos, que ya vive dentro de livraisonFacturee — para
+    // cruzarlo con la factura que Uber Direct le expide a la casa.
     if (extra?.deliveryMode === "expres") {
-      expressOrders += 1;
-      if (extra.uberFeeCents != null) {
-        expressCost += extra.uberFeeCents;
-        expressCostOfOrder = extra.uberFeeCents;
-      } else {
-        expressMissing += 1;
-      }
+      figures.livraisonExpresFacturee += order.deliveryFee;
+      figures.livraisonExpresCommandes += 1;
     }
     const day = dayMap.get(order.date);
     if (day) {
       day.commandes += 1;
       day.brutes += order.total;
       day.net +=
-        order.total -
-        order.itemRefunds -
-        order.swapDiffRefunds -
-        (stripeFee ?? 0) -
-        expressCostOfOrder;
+        order.total - order.itemRefunds - order.swapDiffRefunds;
     }
   }
 
-  if (expressOrders > 0) {
-    figures.coutExpres = expressCost;
-    figures.coutExpresManquant = expressMissing;
-  }
   figures.totalNet =
     figures.ventesBrutes -
     figures.remboursementsArticles -
-    figures.remboursementsDifferences -
-    figures.commissionStripe -
-    (figures.coutExpres ?? 0);
+    figures.remboursementsDifferences;
   figures.days = report.days.map((day) => ({
     date: day.date,
     ...(dayMap.get(day.date) ?? { commandes: 0, brutes: 0, net: 0 }),
@@ -2908,31 +2862,21 @@ async function buildMonthlyStatementFigures(
 }
 
 // Las notas de definición del documento, en francés (el relevé es
-// para la contadora): qué cuenta, qué no, y los avisos honestos de
-// las cifras que no se pudieron recuperar.
+// para la contadora): qué cuenta, qué no, y el aviso del traspaso
+// Exprés que se cruza con la factura de Uber Direct.
 function monthlyStatementNotes(figures: MonthlyStatementFigures): string[] {
   const notes = [
-    "Définitions : les ventes brutes sont le total facturé aux clients pour les commandes comptées du mois (produits après remises, plus TPS, TVQ, pourboires et livraison facturée, moins le Crédit Mariachi utilisé). Le total net = ventes brutes - remboursements d'articles et de différences - commission Stripe - coût des livraisons Exprés.",
+    "Définitions : les ventes brutes sont le total facturé aux clients pour les commandes comptées du mois (produits après remises, plus TPS, TVQ, pourboires et livraison facturée, moins le Crédit Mariachi utilisé). Le total net = ventes brutes - remboursements d'articles - remboursements de différences.",
     "Sont comptées les commandes du mois selon les mêmes règles que le rapport de ventes : les commandes terminées comptent même si la confirmation du paiement en ligne n'est jamais arrivée dans l'application ; les commandes annulées et remboursées sont exclues des ventes et leurs remboursements complets figurent ci-dessus à titre de rapprochement ; une commande Exprés annulée mais facturée compte comme vente, selon la politique de la maison.",
     "Le total net peut changer légèrement en raison d'événements survenant après la date de génération de ce relevé, comme des remboursements ou des litiges.",
   ];
-  if (figures.coutExpres !== null) {
+  if (figures.livraisonExpresFacturee > 0) {
     notes.push(
-      "Le coût des livraisons Exprés est le tarif du partenaire tel qu'enregistré au moment de l'envoi de chaque livraison, hors taxes.",
-    );
-    if (figures.coutExpresManquant > 0) {
-      notes.push(
-        "Le coût de " +
-          figures.coutExpresManquant +
-          " livraison(s) Exprés n'a pas été enregistré ; il n'est pas inclus dans le total net.",
-      );
-    }
-  }
-  if (figures.commissionInconnueCount > 0) {
-    notes.push(
-      "La commission Stripe de " +
-        figures.commissionInconnueCount +
-        " commande(s) payée(s) en ligne n'a pas pu être récupérée au moment de la génération ; le total net ne la déduit pas. La commission affichée est la somme des commissions réelles récupérées, jamais une estimation.",
+      "Livraison Exprés : les clients ont payé " +
+        (figures.livraisonExpresFacturee / 100).toFixed(2).replace(".", ",") +
+        " $ de livraison Exprés ce mois-ci (" +
+        figures.livraisonExpresCommandes +
+        " commandes). Ce montant, déjà inclus dans la livraison facturée aux clients, est refacturé par Uber Direct, qui émet sa propre facture au restaurant (facture distincte) ; il n'est pas déduit du total net.",
     );
   }
   return notes;
@@ -3000,10 +2944,8 @@ async function renderMonthlyStatementPdfBase64(
         remboursementsComplets: figures.remboursementsComplets,
         remboursementsCompletsCount: figures.remboursementsCompletsCount,
         differencesAbsorbees: figures.differencesAbsorbees,
-        coutExpres: figures.coutExpres,
-        coutExpresManquant: figures.coutExpresManquant,
-        commissionStripe: figures.commissionStripe,
-        commissionInconnueCount: figures.commissionInconnueCount,
+        livraisonExpresFacturee: figures.livraisonExpresFacturee,
+        livraisonExpresCommandes: figures.livraisonExpresCommandes,
         totalNet: figures.totalNet,
       },
       days: figures.days.map((day) => ({
@@ -3060,14 +3002,20 @@ async function loadStatementRecipients(ctx: Ctx): Promise<string[]> {
 
 // Genera y GUARDA el relevé emitido de un mes y una sucursal: la
 // foto de las cifras y el PDF quedan tal como se emitieron, aunque
-// después se editen pedidos. Si ya existe, lo devuelve sin tocarlo
-// (idempotente: la generación automática nunca duplica).
+// después se editen pedidos. Si ya existe CON LA VERSIÓN VIGENTE
+// del formato, lo devuelve sin tocarlo (idempotente: la generación
+// automática nunca duplica). Si existe con una versión ANTERIOR
+// del formato (p. ej. los de noviembre 2026, emitidos en v1 antes
+// de la corrección del dueño), lo REEMITE: recalcula las cifras,
+// redibuja el PDF (mismo almacén y misma clave), actualiza la fila
+// con la versión vigente y lo deja «pending» de correo para que la
+// corrida lo reenvíe junto con los nuevos.
 async function generateMonthlyStatement(
   ctx: Ctx,
   year: number,
   month: number,
   branch: string,
-): Promise<{ row: MonthlyStatementRow; created: boolean }> {
+): Promise<{ row: MonthlyStatementRow; created: boolean; reissued: boolean }> {
   const db = ctx.db<typeof schema>();
   const existing = await db
     .select()
@@ -3080,14 +3028,16 @@ async function generateMonthlyStatement(
       ),
     )
     .limit(1);
-  if (existing[0]) return { row: existing[0], created: false };
+  const prior = existing[0];
+  if (prior && prior.formatVersion >= STATEMENT_FORMAT_VERSION) {
+    return { row: prior, created: false, reissued: false };
+  }
 
   const figures = await buildMonthlyStatementFigures(
     ctx,
     year,
     month,
     branch,
-    true,
   );
   const base64 = await renderMonthlyStatementPdfBase64(
     ctx,
@@ -3118,6 +3068,23 @@ async function generateMonthlyStatement(
     month,
     new Date(Date.UTC(year, month, 0)).getUTCDate(),
   );
+  if (prior) {
+    // Reemisión por cambio de formato: se reemplaza la foto y el
+    // PDF del relevé guardado; el correo se reenvía en esta corrida.
+    const updated = await db
+      .update(schema.monthlyStatements)
+      .set({
+        figuresJson: JSON.stringify(figures),
+        pdfBlobKey: blobKey,
+        formatVersion: STATEMENT_FORMAT_VERSION,
+        emailStatus: "pending",
+        emailDetail: "",
+        generatedAt: new Date(),
+      })
+      .where(eq(schema.monthlyStatements.id, prior.id))
+      .returning();
+    return { row: updated[0]!, created: false, reissued: true };
+  }
   try {
     const inserted = await db
       .insert(schema.monthlyStatements)
@@ -3130,11 +3097,12 @@ async function generateMonthlyStatement(
         periodEnd,
         figuresJson: JSON.stringify(figures),
         pdfBlobKey: blobKey,
+        formatVersion: STATEMENT_FORMAT_VERSION,
         emailStatus: "pending",
         emailDetail: "",
       })
       .returning();
-    return { row: inserted[0]!, created: true };
+    return { row: inserted[0]!, created: true, reissued: false };
   } catch {
     // Otro proceso emitió el mismo relevé al mismo tiempo: manda
     // el que quedó guardado.
@@ -3149,7 +3117,7 @@ async function generateMonthlyStatement(
         ),
       )
       .limit(1);
-    if (again[0]) return { row: again[0], created: false };
+    if (again[0]) return { row: again[0], created: false, reissued: false };
     throw new Error("No se pudo guardar el relevé mensual.");
   }
 }
@@ -3234,35 +3202,39 @@ async function emailMonthlyStatements(
 }
 
 // Emite los cuatro documentos de un mes (las tres sucursales y el
-// consolidado) y manda el correo con los recién creados. Devuelve
-// los números de los relevés creados en esta corrida.
+// consolidado) y manda el correo con los recién creados Y con los
+// reemitidos por cambio de formato en esta corrida. Devuelve los
+// números de los relevés creados o reemitidos en esta corrida.
 async function generateStatementsForMonth(
   ctx: Ctx,
   year: number,
   month: number,
 ): Promise<string[]> {
-  const created: MonthlyStatementRow[] = [];
+  const fresh: MonthlyStatementRow[] = [];
   for (const branch of [
     ...BRANCHES,
     STATEMENT_CONSOLIDATED_BRANCH,
   ]) {
     const result = await generateMonthlyStatement(ctx, year, month, branch);
-    if (result.created) created.push(result.row);
+    if (result.created || result.reissued) fresh.push(result.row);
   }
-  if (created.length > 0) {
-    await emailMonthlyStatements(ctx, year, month, created);
+  if (fresh.length > 0) {
+    await emailMonthlyStatements(ctx, year, month, fresh);
   }
-  return created.map((row) => row.statementNumber);
+  return fresh.map((row) => row.statementNumber);
 }
 
 // Barrido automático de relevés: emite los de TODOS los meses ya
-// terminados que tengan pedidos y aún no tengan relevé. Corre al
-// arrancar (con retraso) y cada hora desde server.ts: el día 1 el
-// mes anterior aparece solo, y la primera vez rellena los meses
-// pasados con pedidos (hoy, solo noviembre 2026, del 28 al 30: la
-// muestra de formato para la contadora). Nunca lanza: un fallo se
-// anota en el registro y se reintenta en la siguiente pasada.
-// Devuelve los números de relevé creados en esta pasada.
+// terminados que tengan pedidos y aún no tengan relevé, y REEMITE
+// los emitidos con una versión anterior del formato (los de
+// noviembre 2026 salieron en v1 y se reemplazan solos por la v2 en
+// la primera pasada tras el despliegue). Corre al arrancar (con
+// retraso) y cada hora desde server.ts: el día 1 el mes anterior
+// aparece solo, y la primera vez rellena los meses pasados con
+// pedidos (hoy, solo noviembre 2026, del 28 al 30: la muestra de
+// formato para la contadora). Nunca lanza: un fallo se anota en
+// el registro y se reintenta en la siguiente pasada.
+// Devuelve los números de relevé creados o reemitidos en esta pasada.
 export async function runMonthlyStatementsAutomation(
   ctx: Ctx,
 ): Promise<string[]> {
@@ -5570,6 +5542,118 @@ async function resolveOrderDiscount(
   };
 }
 
+// ---------- Código público del pedido ----------
+//
+// Cada pedido lleva un código de 5 caracteres («C9D8E», «4120D»,
+// «80E39») que es como el cliente, la cocina y el dueño se refieren
+// a él, en vez del número consecutivo. El alfabeto excluye 0/O y
+// 1/I a propósito: el código se lee en voz alta por teléfono y
+// esas parejas se confunden. 32 símbolos ^ 5 = ~33 millones de
+// códigos: la colisión es rarísima, y aun así la generación
+// comprueba que el código no exista y el índice único de la base
+// es la garantía final (si dos creaciones chocaran, la perdedora
+// reintenta con otro código).
+const ORDER_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const ORDER_CODE_LENGTH = 5;
+
+function randomOrderCode(): string {
+  let code = "";
+  for (let i = 0; i < ORDER_CODE_LENGTH; i += 1) {
+    code += ORDER_CODE_ALPHABET[randomInt(ORDER_CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
+// Un código que ningún pedido tiene todavía: sortea y comprueba,
+// con tope de intentos (con millones de códigos libres, agotar los
+// intentos significaría que algo más está mal).
+async function generateOrderCode(ctx: Ctx): Promise<string> {
+  const db = ctx.db<typeof schema>();
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const candidate = randomOrderCode();
+    const clash = await db
+      .select({ id: schema.orders.id })
+      .from(schema.orders)
+      .where(eq(schema.orders.code, candidate))
+      .limit(1);
+    if (!clash[0]) return candidate;
+  }
+  throw new Error("No se pudo generar un código de pedido único.");
+}
+
+// ¿El error es el índice único del código? Solo ese se reintenta
+// con otro código; cualquier otro error (incluido el de la clave
+// de idempotencia del cliente) sube tal cual.
+function isOrderCodeClash(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message.includes("UNIQUE constraint failed") &&
+    error.message.includes("orders.code")
+  );
+}
+
+// Relleno de códigos para los pedidos anteriores a la función
+// (migración 0047): les asigna el suyo, en tandas, sin tocar los
+// que ya lo tienen. Idempotente: sin pedidos sin código no hace
+// nada. Lo llama el barrido del arranque y, por si el proceso
+// arrancó antes de la migración, las lecturas de pedidos lo
+// aseguran una vez por proceso.
+export async function backfillOrderCodes(ctx: Ctx): Promise<number> {
+  const db = ctx.db<typeof schema>();
+  let assigned = 0;
+  for (;;) {
+    const pending = await db
+      .select({ id: schema.orders.id })
+      .from(schema.orders)
+      .where(isNull(schema.orders.code))
+      .orderBy(asc(schema.orders.id))
+      .limit(500);
+    if (pending.length === 0) return assigned;
+    for (const row of pending) {
+      // Reintento por fila: si otra pasada asignó el código
+      // sorteado primero, se sortea otro. La actualización solo
+      // toca la fila si sigue sin código.
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const candidate = randomOrderCode();
+        try {
+          const updated = await db
+            .update(schema.orders)
+            .set({ code: candidate })
+            .where(
+              and(
+                eq(schema.orders.id, row.id),
+                isNull(schema.orders.code),
+              ),
+            )
+            .returning({ id: schema.orders.id });
+          if (updated[0]) assigned += 1;
+          break;
+        } catch (error) {
+          if (!isOrderCodeClash(error)) throw error;
+        }
+      }
+    }
+  }
+}
+
+let orderCodesEnsured: Promise<void> | null = null;
+
+// Asegura el relleno una sola vez por proceso: las lecturas de
+// pedidos lo llaman y, tras la primera pasada completa, es un
+// no-op (los pedidos nuevos ya nacen con código).
+function ensureOrderCodesBackfilled(ctx: Ctx): Promise<void> {
+  if (!orderCodesEnsured) {
+    orderCodesEnsured = backfillOrderCodes(ctx)
+      .then(() => undefined)
+      .catch(() => {
+        // Si el relleno falla (p. ej. la migración aún no corre),
+        // no se marca como hecho: la siguiente lectura reintenta.
+        orderCodesEnsured = null;
+      });
+  }
+  return orderCodesEnsured;
+}
+
 async function insertOrder(
   ctx: Ctx,
   args: OrderRequest,
@@ -5600,46 +5684,59 @@ async function insertOrder(
   },
 ): Promise<OrderRow> {
   const db = ctx.db<typeof schema>();
-  const inserted = await db
-    .insert(schema.orders)
-    .values({
-      orderKey: args.key,
-      branch: args.branch,
-      customerName: args.name,
-      phone,
-      linesJson: JSON.stringify(priced.lines),
-      subtotal: priced.totals.subtotal,
-      discount: priced.totals.discount,
-      couponCode: payment.couponCode ?? null,
-      discountSource: payment.discountSource ?? null,
-      tps: priced.totals.tps,
-      tvq: priced.totals.tvq,
-      tip: priced.totals.tip,
-      total: priced.totals.total,
-      stage: 0,
-      pickupTime,
-      fulfillment: delivery ? FULFILLMENT_DELIVERY : FULFILLMENT_PICKUP,
-      deliveryAddress: delivery?.address ?? null,
-      deliveryKm: delivery?.km ?? null,
-      deliveryFee: delivery?.fee ?? 0,
-      deliveryMode: delivery?.mode ?? DELIVERY_MODE_BASIC,
-      uberQuoteId: delivery?.uberQuoteId ?? null,
-      uberFeeCents: delivery?.uberFeeCents ?? null,
-      deliveryUnit: details?.unit ?? null,
-      deliveryHandoff: details?.handoff ?? null,
-      deliveryAccessCode: details?.accessCode ?? null,
-      deliveryNotes: details?.notes ?? null,
-      lang: args.lang,
-      paymentStatus: payment.paymentStatus,
-      stripeSessionId: payment.stripeSessionId ?? null,
-      stripeCheckoutUrl: payment.stripeCheckoutUrl ?? null,
-      stripeLivemode: payment.stripeLivemode ?? null,
-      customerId: payment.customerId ?? null,
-      stripePaymentIntentId: payment.stripePaymentIntentId ?? null,
-      creditUsed: payment.creditUsed ?? 0,
-    })
-    .returning();
-  const row = inserted[0];
+  // El pedido nace con su código público: se sortea uno libre y,
+  // si dos creaciones simultáneas chocaran contra el índice único,
+  // se reintenta con otro código (la clave de idempotencia del
+  // cliente no se toca: su error sigue subiendo tal cual).
+  let row: OrderRow | undefined;
+  for (let attempt = 0; attempt < 10 && !row; attempt += 1) {
+    const code = await generateOrderCode(ctx);
+    try {
+      const inserted = await db
+        .insert(schema.orders)
+        .values({
+          code,
+          orderKey: args.key,
+          branch: args.branch,
+          customerName: args.name,
+          phone,
+          linesJson: JSON.stringify(priced.lines),
+          subtotal: priced.totals.subtotal,
+          discount: priced.totals.discount,
+          couponCode: payment.couponCode ?? null,
+          discountSource: payment.discountSource ?? null,
+          tps: priced.totals.tps,
+          tvq: priced.totals.tvq,
+          tip: priced.totals.tip,
+          total: priced.totals.total,
+          stage: 0,
+          pickupTime,
+          fulfillment: delivery ? FULFILLMENT_DELIVERY : FULFILLMENT_PICKUP,
+          deliveryAddress: delivery?.address ?? null,
+          deliveryKm: delivery?.km ?? null,
+          deliveryFee: delivery?.fee ?? 0,
+          deliveryMode: delivery?.mode ?? DELIVERY_MODE_BASIC,
+          uberQuoteId: delivery?.uberQuoteId ?? null,
+          uberFeeCents: delivery?.uberFeeCents ?? null,
+          deliveryUnit: details?.unit ?? null,
+          deliveryHandoff: details?.handoff ?? null,
+          deliveryAccessCode: details?.accessCode ?? null,
+          deliveryNotes: details?.notes ?? null,
+          lang: args.lang,
+          paymentStatus: payment.paymentStatus,
+          stripeSessionId: payment.stripeSessionId ?? null,
+          stripeCheckoutUrl: payment.stripeCheckoutUrl ?? null,
+          stripeLivemode: payment.stripeLivemode ?? null,
+          customerId: payment.customerId ?? null,
+          stripePaymentIntentId: payment.stripePaymentIntentId ?? null,
+          creditUsed: payment.creditUsed ?? 0,
+        })
+        .returning();
+      row = inserted[0];
+    } catch (error) {
+      if (!isOrderCodeClash(error)) throw error;
+    }
+  }
   if (!row) throw new Error("No se pudo guardar el pedido.");
   ctx.invalidateQueries();
   return row;
@@ -6214,7 +6311,7 @@ function smsBodyFor(
 ): string {
   const lang: Lang = isLang(order.lang) ? order.lang : "fr";
   return smsBodyForLang(lang, event, {
-    id: order.id,
+    id: order.code ?? String(order.id),
     firstName: order.customerName.trim().split(/\s+/)[0] ?? "",
     branch: order.branch,
     total: moneyText(order.total),
@@ -6405,6 +6502,9 @@ function toSmsSettingsView(
 const smsLogEntrySchema = z.object({
   id: z.number(),
   orderId: z.number().nullable(),
+  // Código público del pedido del SMS (cuando el SMS es de un
+  // pedido): el historial del Portal lo muestra en vez del número.
+  orderCode: z.string().nullable(),
   toPhone: z.string(),
   event: z.string(),
   body: z.string(),
@@ -6415,10 +6515,14 @@ const smsLogEntrySchema = z.object({
 
 type SmsLogRow = typeof schema.smsLog.$inferSelect;
 
-function toSmsLogEntry(row: SmsLogRow): z.infer<typeof smsLogEntrySchema> {
+function toSmsLogEntry(
+  row: SmsLogRow,
+  orderCode: string | null = null,
+): z.infer<typeof smsLogEntrySchema> {
   return {
     id: row.id,
     orderId: row.orderId ?? null,
+    orderCode,
     toPhone: row.toPhone,
     event: row.event,
     body: row.body,
@@ -6426,6 +6530,40 @@ function toSmsLogEntry(row: SmsLogRow): z.infer<typeof smsLogEntrySchema> {
     detail: row.detail,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+// Las entradas del registro de SMS con el código público de su
+// pedido resuelto en una sola lectura extra.
+async function smsLogEntriesWithCodes(
+  ctx: Ctx,
+  rows: SmsLogRow[],
+): Promise<z.infer<typeof smsLogEntrySchema>[]> {
+  const orderIds = [
+    ...new Set(
+      rows
+        .map((row) => row.orderId)
+        .filter((id): id is number => id != null),
+    ),
+  ];
+  const codeByOrderId = new Map<number, string | null>();
+  if (orderIds.length > 0) {
+    const db = ctx.db<typeof schema>();
+    const orderRows = await db
+      .select({ id: schema.orders.id, code: schema.orders.code })
+      .from(schema.orders)
+      .where(inArray(schema.orders.id, orderIds));
+    for (const order of orderRows) {
+      codeByOrderId.set(order.id, order.code ?? null);
+    }
+  }
+  return rows.map((row) =>
+    toSmsLogEntry(
+      row,
+      row.orderId != null
+        ? (codeByOrderId.get(row.orderId) ?? null)
+        : null,
+    ),
+  );
 }
 
 // ---------- Perfil del cliente y su billetera ----------
@@ -6832,6 +6970,9 @@ const creditMovementViewSchema = z.object({
   type: z.enum(["earn", "spend", "spend_return", "earn_clawback", "manual"]),
   amount: z.number(),
   orderId: z.number().nullable(),
+  // Código público del pedido que originó el movimiento: el
+  // historial lo muestra en vez del número consecutivo.
+  orderCode: z.string().nullable(),
   reason: z.string().nullable(),
   actor: z.string().nullable(),
   createdAt: z.string(),
@@ -6840,12 +6981,14 @@ type CreditMovementView = z.infer<typeof creditMovementViewSchema>;
 
 function toCreditMovementView(
   row: CreditMovementRow,
+  orderCode: string | null = null,
 ): CreditMovementView {
   return {
     id: row.id,
     type: row.type as CreditMovementView["type"],
     amount: row.amount,
     orderId: row.orderId ?? null,
+    orderCode,
     reason: row.reason ?? null,
     actor: row.actor ?? null,
     createdAt: row.createdAt.toISOString(),
@@ -6864,7 +7007,32 @@ async function creditHistoryFor(
     .where(eq(schema.creditMovements.customerId, customerId))
     .orderBy(desc(schema.creditMovements.id))
     .limit(200);
-  return rows.map(toCreditMovementView);
+  // Los códigos de los pedidos referenciados, en una sola lectura.
+  const orderIds = [
+    ...new Set(
+      rows
+        .map((row) => row.orderId)
+        .filter((id): id is number => id != null),
+    ),
+  ];
+  const codeByOrderId = new Map<number, string | null>();
+  if (orderIds.length > 0) {
+    const orderRows = await db
+      .select({ id: schema.orders.id, code: schema.orders.code })
+      .from(schema.orders)
+      .where(inArray(schema.orders.id, orderIds));
+    for (const order of orderRows) {
+      codeByOrderId.set(order.id, order.code ?? null);
+    }
+  }
+  return rows.map((row) =>
+    toCreditMovementView(
+      row,
+      row.orderId != null
+        ? (codeByOrderId.get(row.orderId) ?? null)
+        : null,
+    ),
+  );
 }
 
 const staffUserViewSchema = z.object({
@@ -8817,7 +8985,7 @@ export const Actions = {
         .limit(30);
       return {
         settings: toSmsSettingsView(settings),
-        log: logRows.map(toSmsLogEntry),
+        log: await smsLogEntriesWithCodes(ctx, logRows),
       };
     },
   }),
@@ -8847,7 +9015,7 @@ export const Actions = {
         .limit(args.limit)
         .offset(args.offset);
       return {
-        entries: rows.map(toSmsLogEntry),
+        entries: await smsLogEntriesWithCodes(ctx, rows),
         total: totalRows[0]?.count ?? 0,
       };
     },
@@ -10729,6 +10897,7 @@ export const Actions = {
       keys: z.array(z.string()),
     }),
     async handler(ctx, args) {
+      await ensureOrderCodesBackfilled(ctx);
       const db = ctx.db<typeof schema>();
       const keys = [...new Set(args.keys)];
       if (keys.length === 0) return { orders: [], keys: [] };
@@ -10779,6 +10948,7 @@ export const Actions = {
       // Sucursal fija (Etapa 2): una cuenta de cocina atada a otra
       // sucursal no ve ni el tablero de esta.
       await assertKitchenBranchAccess(ctx, args.staffToken, args.branch);
+      await ensureOrderCodesBackfilled(ctx);
       const db = ctx.db<typeof schema>();
       // Se toman los MÁS RECENTES (id descendente) y se devuelven en
       // orden ascendente: con orden ascendente + límite, en cuanto la
@@ -10847,6 +11017,7 @@ export const Actions = {
     response: z.object({ orders: z.array(orderSchema) }),
     async handler(ctx, args) {
       await requireKitchenAccess(ctx, args.staffToken);
+      await ensureOrderCodesBackfilled(ctx);
       const db = ctx.db<typeof schema>();
       // El filtro de sucursal va en la consulta, ANTES del tope:
       // filtrar después del límite hacía desaparecer pedidos de la
@@ -10861,6 +11032,69 @@ export const Actions = {
         .orderBy(desc(schema.orders.id))
         .limit(args.limit);
       return { orders: await toOrdersPublic(ctx, rows) };
+    },
+  }),
+
+  searchOrders: defineAction({
+    description:
+      "Busca pedidos en TODO el historial (sin el tope de los recientes) por su código público («C9D8E», sin importar mayúsculas y aceptando parte del código) o por su número consecutivo (con o sin «#»). Es la herramienta del Portal para aclarar una compra o un problema: el cliente dicta su código y el dueño llega directo a ese pedido, aunque sea viejo. Una cuenta de cocina con sucursal fija solo encuentra pedidos de su sucursal.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      query: z.string().min(1).max(40),
+    }),
+    response: z.object({ orders: z.array(orderSchema) }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      await ensureOrderCodesBackfilled(ctx);
+      const db = ctx.db<typeof schema>();
+      const raw = args.query.trim().replace(/^#/, "").trim();
+      if (!raw) return { orders: [] };
+      const bound = await kitchenBoundBranch(ctx, args.staffToken);
+      const filters = [];
+      if (bound) filters.push(eq(schema.orders.branch, bound));
+      // Número consecutivo: coincidencia exacta de id. Código:
+      // LIKE sobre el código (SQLite lo compara sin distinguir
+      // mayúsculas en ASCII), aceptando el código completo o un
+      // pedazo. Un texto de solo dígitos busca por las dos vías.
+      const byNumber = /^\d+$/.test(raw)
+        ? eq(schema.orders.id, Number(raw))
+        : null;
+      const byCode = like(
+        schema.orders.code,
+        "%" + raw.toUpperCase() + "%",
+      );
+      filters.push(byNumber ? or(byNumber, byCode) : byCode);
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(and(...filters))
+        .orderBy(desc(schema.orders.id))
+        .limit(25);
+      return { orders: await toOrdersPublic(ctx, rows) };
+    },
+  }),
+
+  getAdminOrderDetail: defineAction({
+    description:
+      "El pedido completo de un id para el detalle del Portal (líneas con sus opciones, totales con TPS/TVQ, pagos, reembolsos, cambios, crédito y entrega): lo abre el dueño al tocar una fila del historial o un resultado de la búsqueda por código. Una cuenta de cocina con sucursal fija solo abre pedidos de su sucursal.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ order: orderSchema }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      await ensureOrderCodesBackfilled(ctx);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("El pedido ya no existe.");
+      await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
+      return { order: await toOrderPublic(ctx, row) };
     },
   }),
 
@@ -13182,7 +13416,7 @@ export const Actions = {
 
   downloadMonthlyStatementPdf: defineAction({
     description:
-      "Genera el relevé mensual (estilo Uber Eats, en francés, para la contadora) de UNA sucursal o del consolidado para el mes elegido, calculado en vivo desde los pedidos guardados con las mismas reglas del reporte de ventas: ventas brutas, ventas, TPS y TVQ por separado, propinas, remises por origen, reembolsos, costo de entregas Exprés, comisión real de Stripe (se recupera y se cachea en el pedido la primera vez) y total neto, con la tabla día por día. Devuelve el nombre del archivo, los bytes en base64 y las cifras.",
+      "Genera el relevé mensual (estilo Uber Eats, en francés, para la contadora) de UNA sucursal o del consolidado para el mes elegido, calculado en vivo desde los pedidos guardados con las mismas reglas del reporte de ventas: ventas brutas, ventas, TPS y TVQ por separado, propinas, remises por origen, reembolsos, la entrega Exprés cobrada a los clientes como dato informativo de traspaso (la factura Uber Direct, aparte) y total neto = ventas brutas menos reembolsos de artículos y de diferencias, con la tabla día por día. Sin comisión de Stripe: no aparece ni se deduce (corrección del dueño, formato v2). Devuelve el nombre del archivo, los bytes en base64 y las cifras.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       year: z.number().int().min(2020).max(2100),
@@ -13195,10 +13429,7 @@ export const Actions = {
       statementNumber: z.string(),
       figures: monthlyStatementFiguresSchema,
     }),
-    privileged: [
-      privileged.renderMonthlyStatementPdf,
-      privileged.stripeGetChargeFee,
-    ],
+    privileged: [privileged.renderMonthlyStatementPdf],
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
       const figures = await buildMonthlyStatementFigures(
@@ -13206,7 +13437,6 @@ export const Actions = {
         args.year,
         args.month,
         args.branch,
-        true,
       );
       const pdfBase64 = await renderMonthlyStatementPdfBase64(
         ctx,
@@ -13249,6 +13479,7 @@ export const Actions = {
           branch: z.string(),
           statementNumber: z.string(),
           generatedAt: z.string(),
+          formatVersion: z.number(),
           emailStatus: z.string(),
           emailDetail: z.string(),
           figures: monthlyStatementFiguresSchema,
@@ -13272,9 +13503,22 @@ export const Actions = {
         statements: rows.map((row) => {
           let figures = emptyStatementFigures();
           try {
-            const parsed = monthlyStatementFiguresSchema.safeParse(
-              JSON.parse(row.figuresJson),
-            );
+            const raw = JSON.parse(row.figuresJson) as Record<
+              string,
+              unknown
+            >;
+            // Foto de una versión anterior del formato (v1: traía
+            // comisión de Stripe y costo Exprés): se lee con los
+            // campos nuevos en cero para no romper la lista; el
+            // barrido la reemite en la versión vigente.
+            const parsed = monthlyStatementFiguresSchema.safeParse({
+              ...raw,
+              livraisonExpresFacturee:
+                raw.livraisonExpresFacturee ?? 0,
+              livraisonExpresCommandes:
+                raw.livraisonExpresCommandes ?? 0,
+              formatVersion: raw.formatVersion ?? row.formatVersion,
+            });
             if (parsed.success) figures = parsed.data;
           } catch {
             // Foto ilegible: se muestran ceros, sin romper la lista.
@@ -13286,6 +13530,7 @@ export const Actions = {
             branch: row.branch,
             statementNumber: row.statementNumber,
             generatedAt: row.generatedAt.toISOString(),
+            formatVersion: row.formatVersion,
             emailStatus: row.emailStatus,
             emailDetail: row.emailDetail,
             figures,
@@ -13327,7 +13572,7 @@ export const Actions = {
 
   generateMonthlyStatements: defineAction({
     description:
-      "Emite los relevés de un mes (las tres sucursales y el consolidado) y los manda por correo a los destinatarios configurados; sin mes, corre el barrido completo: emite los de todos los meses ya terminados que tengan pedidos y aún no tengan relevé (así corre también la rutina automática del día 1). Lo ya emitido no se duplica ni se toca: devuelve los números creados en esta corrida y el total de relevés guardados.",
+      "Emite los relevés de un mes (las tres sucursales y el consolidado) y los manda por correo a los destinatarios configurados; sin mes, corre el barrido completo: emite los de todos los meses ya terminados que tengan pedidos y aún no tengan relevé (así corre también la rutina automática del día 1). Lo ya emitido con la versión vigente del formato no se duplica ni se toca; lo emitido con una versión ANTERIOR del formato se REEMITE (cifras y PDF reemplazados, correo reenviado). Devuelve los números creados o reemitidos en esta corrida y el total de relevés guardados.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       year: z.number().int().min(2020).max(2100).optional(),
@@ -13337,10 +13582,7 @@ export const Actions = {
       generated: z.array(z.string()),
       total: z.number(),
     }),
-    privileged: [
-      privileged.renderMonthlyStatementPdf,
-      privileged.stripeGetChargeFee,
-    ],
+    privileged: [privileged.renderMonthlyStatementPdf],
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
       let generated: string[] = [];
@@ -13529,6 +13771,7 @@ export const Actions = {
           phone: order?.phone ?? "",
           fulfillment: order?.fulfillment ?? FULFILLMENT_PICKUP,
           orderTotal: order?.total ?? 0,
+          orderCode: order?.code ?? null,
           orderCreatedAt: order
             ? order.createdAt.toISOString()
             : feedback.createdAt,
@@ -13699,6 +13942,7 @@ export const Actions = {
           phone: order?.phone ?? "",
           fulfillment: order?.fulfillment ?? FULFILLMENT_PICKUP,
           orderTotal: order?.total ?? 0,
+          orderCode: order?.code ?? null,
           orderCreatedAt: order
             ? order.createdAt.toISOString()
             : complaint.createdAt,
@@ -14563,6 +14807,7 @@ export const Actions = {
     async handler(ctx, args) {
       const account = await findCustomerBySession(ctx, args.token);
       if (!account) return { orders: [], keys: [] };
+      await ensureOrderCodesBackfilled(ctx);
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
