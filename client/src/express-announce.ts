@@ -57,3 +57,42 @@ export class ExpressAnnouncementTracker {
     return null;
   }
 }
+
+// Aviso de llegada del repartidor exprés A LA SUCURSAL: el socio
+// marca «inminente» cuando el repartidor está a ~1 min / ~80 m
+// del punto de recogida (señal GPS suya; no expone un estado
+// «llegó» separado). El tablero observa, en cada sondeo, si el
+// tramo inminente del viaje es el de recogida y este rastreador
+// devuelve true UNA sola vez por viaje (por id de entrega):
+// - La primera vez que el tablero ve el viaje no avisa: si al
+//   abrir la cocina el repartidor ya estaba llegando, no suena
+//   un aviso «nuevo» por algo que ya pasó.
+// - La inminencia del tramo de ENTREGA (dropoff) nunca avisa:
+//   eso es el cliente, no la sucursal.
+// - Un cambio de repartidor o una entrega recreada trae un id
+//   de viaje nuevo: si ese viaje también se marca inminente en
+//   recogida, avisa de nuevo — es otra llegada.
+export class ExpressImminentTracker {
+  private seen = new Set<string>();
+  private alerted = new Set<string>();
+
+  // Devuelve true solo en la transición a «inminente en
+  // recogida» de un viaje ya conocido y aún no avisado.
+  observe(
+    deliveryId: string | null,
+    imminentLeg: string | null,
+  ): boolean {
+    if (!deliveryId) return false;
+    const firstSeen = !this.seen.has(deliveryId);
+    this.seen.add(deliveryId);
+    if (firstSeen) {
+      if (imminentLeg === "pickup") this.alerted.add(deliveryId);
+      return false;
+    }
+    if (imminentLeg === "pickup" && !this.alerted.has(deliveryId)) {
+      this.alerted.add(deliveryId);
+      return true;
+    }
+    return false;
+  }
+}

@@ -21,12 +21,17 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { fileToBase64 } from "./sdk-client";
+import type { TrackingMapHandle } from "./map";
 import { FIELDS } from "./fields";
 import { mapsDirectionsUrl } from "./map-lite";
 import { api, type ApiRequest, type ApiResponse } from "./api";
-import { ExpressAnnouncementTracker } from "./express-announce";
+import {
+  ExpressAnnouncementTracker,
+  ExpressImminentTracker,
+} from "./express-announce";
 import {
   BRANCHES,
+  BRANCH_COORDS,
   CATEGORIES,
   COURIER_STATUS,
   HANDOFF_DOOR,
@@ -79,11 +84,13 @@ import {
   kitchenWhatsAppNotice,
   loadSavedCourierId,
   loadStaffToken,
+  loadTrackingMapModule,
   minutesSince,
   money,
   optionGroupsForItem,
   orderCodeLabel,
   playCourierChime,
+  playExpressImminentChime,
   playKitchenAlertSound,
   playKitchenChime,
   productPhoto,
@@ -251,10 +258,449 @@ function TicketValue({
 // detalle: «Marcar listo» y «Confirmar recogida» son de un toque;
 // «Aceptar y preparar» abre el detalle, porque ahí viven las
 // pastillas de minutos a prometer.
+// ---------- Repartidor exprés dentro de la comanda ----------
+//
+// La foto del viaje del socio (quién viene por la bolsa, en qué
+// vehículo, dónde está y cuándo llega a la sucursal) llega SOLO
+// al tablero, en el bloque `expressTracking` de listKitchenOrders:
+// el pedido público del cliente no lleva ninguno de estos datos.
+// Aquí se pinta en la tarjeta resumen (líneas cortas) y en la
+// comanda completa (bloque entero + mapa). Todo lo que el socio
+// no manda simplemente no se pinta: sin foto no hay foto, sin
+// teléfono no hay botón de llamada, sin ubicación no hay mapa —
+// jamás se inventa un dato.
+
+type ExpressTrackingData =
+  ApiResponse<typeof api, "listKitchenOrders">["expressTracking"][number];
+
+// Estado de llegada del repartidor A LA SUCURSAL, derivado del
+// pedido y su foto: «llegó» SOLO con la señal GPS del socio
+// (inminente en el tramo de recogida o su sello arrivedAt) —
+// nunca porque la ETA haya llegado a cero sin confirmación.
+type ExpressArrival =
+  | { kind: "searching" }
+  | { kind: "pending" }
+  | { kind: "enroute"; minutes: number }
+  | { kind: "arriving" }
+  | { kind: "arrived" }
+  | { kind: "pickedup" };
+
+function expressArrival(
+  order: Order,
+  tracking: ExpressTrackingData | null | undefined,
+  now: number,
+): ExpressArrival {
+  if (order.expressStatus === "picked_up" || order.courierPickedUpAt) {
+    return { kind: "pickedup" };
+  }
+  if (!tracking) return { kind: "searching" };
+  if (
+    tracking.arrivedAt ||
+    (tracking.courierImminent && tracking.imminentLeg === "pickup")
+  ) {
+    return { kind: "arrived" };
+  }
+  const assigned =
+    tracking.courierName != null ||
+    tracking.lat != null ||
+    order.expressStatus === "courier_coming";
+  if (!assigned) return { kind: "searching" };
+  if (!tracking.pickupEta) return { kind: "pending" };
+  const etaMs = new Date(tracking.pickupEta).getTime();
+  if (Number.isNaN(etaMs)) return { kind: "pending" };
+  if (etaMs <= now) return { kind: "arriving" };
+  return {
+    kind: "enroute",
+    minutes: Math.max(1, Math.ceil((etaMs - now) / 60000)),
+  };
+}
+
+// Nombre corto de la sucursal para la línea resumen («Frontenac»
+// de «2021 rue Frontenac»): se quita el número y la vía.
+function expressBranchShort(branch: string): string {
+  return branch.replace(/^\d+\s+(boulevard|boul\.?|rue|avenue|av\.?)\s+/i, "");
+}
+
+// Tipo de vehículo del socio → palabra de la app.
+const EXPRESS_VEHICLE_WORDS: Record<string, string> = {
+  bicycle: "bicicleta",
+  car: "automóvil",
+  motorcycle: "motocicleta",
+  van: "furgoneta",
+  truck: "camión",
+  walker: "a pie",
+  scooter: "scooter",
+};
+
+// «Toyota Corolla gris»: marca, modelo y color tal como los
+// manda el socio; sin ninguno, el tipo («bicicleta»…).
+function expressVehicleLabel(
+  tracking: ExpressTrackingData,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string {
+  const parts = [
+    tracking.vehicleMake,
+    tracking.vehicleModel,
+    tracking.vehicleColor,
+  ].filter((part): part is string => !!part);
+  if (parts.length > 0) return parts.join(" ");
+  if (tracking.vehicleType) {
+    return t(EXPRESS_VEHICLE_WORDS[tracking.vehicleType] ?? tracking.vehicleType);
+  }
+  return "";
+}
+
+// Glifo de bicicleta en línea (SVG propio, sin emojis): se usa
+// cuando el socio dice que el repartidor viene en bici.
+function BicycleGlyph({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <circle cx="5.5" cy="17" r="3.5" />
+      <circle cx="18.5" cy="17" r="3.5" />
+      <path d="M5.5 17 9 9h6l3.5 8" />
+      <path d="M9 9 8 5.5H6" />
+      <path d="M15 9l-1.5-3.5h-2" />
+    </svg>
+  );
+}
+
+// Panel de seguimiento dentro de la comanda: mapa con la
+// sucursal y la última ubicación del repartidor (zoom que
+// encuadra ambos puntos), la ETA y la antigüedad de la
+// ubicación. Sin ubicación del socio no hay mapa: se dice y ya.
+function ExpressTrackingPanel({
+  order,
+  tracking,
+  now,
+}: {
+  order: Order;
+  tracking: ExpressTrackingData;
+  now: number;
+}) {
+  const L = useLang();
+  const { t, lang } = L;
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const handleRef = useRef<TrackingMapHandle | null>(null);
+  const hasLocation = tracking.lat != null && tracking.lng != null;
+  const branchCoords = BRANCH_COORDS[order.branch as Branch];
+
+  // El mapa se monta una vez (módulo perezoso, el mismo del
+  // seguimiento del cliente) con la ruta recta sucursal →
+  // repartidor; los refrescos del tablero solo mueven el punto.
+  useEffect(() => {
+    if (!hasLocation || !containerRef.current || !branchCoords) return;
+    let cancelled = false;
+    void loadTrackingMapModule()
+      .then(({ mountTrackingMap }) => {
+        if (cancelled || !containerRef.current) return;
+        const restaurant = { lat: branchCoords.lat, lng: branchCoords.lon };
+        const courier = { lat: tracking.lat!, lng: tracking.lng! };
+        handleRef.current = mountTrackingMap(
+          containerRef.current,
+          {
+            restaurant,
+            home: courier,
+            route: [restaurant, courier],
+            courier,
+          },
+          () => undefined,
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      handleRef.current?.destroy();
+      handleRef.current = null;
+    };
+    // Solo al montar: las posiciones nuevas entran por setCourier.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order.id]);
+
+  useEffect(() => {
+    if (
+      handleRef.current &&
+      tracking.lat != null &&
+      tracking.lng != null
+    ) {
+      handleRef.current.setCourier({
+        lat: tracking.lat,
+        lng: tracking.lng,
+      });
+    }
+  }, [tracking.lat, tracking.lng]);
+
+  const updatedMs = tracking.locationUpdatedAt
+    ? new Date(tracking.locationUpdatedAt).getTime()
+    : null;
+  const ageMinutes =
+    updatedMs != null
+      ? Math.max(0, Math.floor((now - updatedMs) / 60000))
+      : null;
+  const stale = ageMinutes != null && ageMinutes >= 2;
+  const etaMs = tracking.pickupEta
+    ? new Date(tracking.pickupEta).getTime()
+    : null;
+
+  return (
+    <div
+      data-testid={"express-panel-" + order.id}
+      className="mt-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3"
+    >
+      {hasLocation ? (
+        <div
+          ref={containerRef}
+          data-testid={"express-map-" + order.id}
+          className="h-56 w-full overflow-hidden rounded-lg"
+        />
+      ) : (
+        <p
+          data-testid={"express-nolocation-" + order.id}
+          className="rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm font-medium text-[var(--dim)]"
+        >
+          {t("Sin ubicación del repartidor todavía")}
+        </p>
+      )}
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        {etaMs != null && !Number.isNaN(etaMs) ? (
+          <span className="font-bold">
+            {t("Llega al restaurante en aproximadamente {n} min", {
+              n: Math.max(0, Math.ceil((etaMs - now) / 60000)),
+            })}{" "}
+            · {clockTime(new Date(etaMs).toISOString(), lang)}
+          </span>
+        ) : (
+          <span className="font-bold">{t("Hora de llegada pendiente")}</span>
+        )}
+        {ageMinutes != null ? (
+          <span
+            data-testid={"express-loc-age-" + order.id}
+            className={
+              stale
+                ? "font-bold text-[#b02a12]"
+                : "font-medium text-[var(--dim)]"
+            }
+          >
+            {ageMinutes <= 0
+              ? t("Ubicación recibida hace un momento")
+              : t("Última ubicación recibida hace {n} min", {
+                  n: ageMinutes,
+                })}
+          </span>
+        ) : null}
+      </div>
+      <div className="mt-2 flex items-start gap-3">
+        {tracking.courierImgHref ? (
+          <img
+            src={tracking.courierImgHref}
+            alt=""
+            className="h-14 w-14 shrink-0 rounded-full border border-[var(--border)] object-cover"
+          />
+        ) : tracking.courierName ? (
+          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-xl font-extrabold">
+            {tracking.courierName.charAt(0).toUpperCase()}
+          </span>
+        ) : null}
+        <div className="min-w-0 text-sm">
+          {tracking.courierName ? (
+            <p className="text-base font-bold leading-tight">
+              {tracking.courierName}
+              {tracking.courierRating ? (
+                <span className="ml-2 font-semibold text-[var(--dim)]">
+                  ★ {tracking.courierRating}
+                </span>
+              ) : null}
+            </p>
+          ) : null}
+          {expressVehicleLabel(tracking, t) ? (
+            <p className="mt-0.5 flex items-center gap-1.5 font-medium text-[var(--dim)]">
+              {tracking.vehicleType === "bicycle" ? (
+                <BicycleGlyph className="h-5 w-5 shrink-0" />
+              ) : null}
+              {expressVehicleLabel(tracking, t)}
+              {tracking.vehicleLicensePlate ? (
+                <span className="rounded bg-[var(--space-surface-alt)] px-1.5 py-0.5 font-bold text-[var(--text)]">
+                  {tracking.vehicleLicensePlate}
+                </span>
+              ) : null}
+            </p>
+          ) : null}
+          {tracking.pickupCode ? (
+            <p className="mt-0.5 font-medium">
+              {t("Código de recogida")}:{" "}
+              <b className="tabular-nums">{tracking.pickupCode}</b>
+            </p>
+          ) : null}
+        </div>
+      </div>
+      {tracking.courierPhone ? (
+        <div className="mt-2">
+          <a
+            href={"tel:" + tracking.courierPhone.replace(/[^+\d]/g, "")}
+            data-testid={"express-call-" + order.id}
+            className="inline-flex min-h-11 items-center rounded-xl bg-[var(--accent)] px-4 text-sm font-bold text-white"
+          >
+            {t("Llamar al repartidor")}
+          </a>
+          {tracking.courierPhonePin ? (
+            <p className="mt-1 text-xs font-medium text-[var(--dim)]">
+              {t("PIN al llamar: {pin}", { pin: tracking.courierPhonePin })}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// El bloque exprés de la comanda: en la tarjeta (variant «card»)
+// van solo las líneas resumen; en la comanda completa (variant
+// «ticket») van además los datos del repartidor y el botón que
+// abre el panel con el mapa, sin salir del detalle del pedido.
+function ExpressCourierBlock({
+  order,
+  tracking,
+  now,
+  variant,
+}: {
+  order: Order;
+  tracking: ExpressTrackingData | null;
+  now: number;
+  variant: "card" | "ticket";
+}) {
+  const L = useLang();
+  const { t } = L;
+  const [mapOpen, setMapOpen] = useState(false);
+  if (order.fulfillment !== "entrega" || order.deliveryMode !== "expres") {
+    return null;
+  }
+  const arrival = expressArrival(order, tracking, now);
+  if (arrival.kind === "pickedup") {
+    // Recogido: el seguimiento de cocina se cierra aquí.
+    return (
+      <p
+        data-testid={"express-pickedup-" + order.id}
+        className="mt-2 inline-block rounded-full bg-[#e6f4ea] px-3 py-1.5 text-sm font-bold text-[#137333]"
+      >
+        {t("Pedido recogido")}
+      </p>
+    );
+  }
+  const packAlert = arrival.kind === "enroute" && arrival.minutes <= 3;
+  const courierLine =
+    tracking && (tracking.courierName || expressVehicleLabel(tracking, t))
+      ? [tracking.courierName, expressVehicleLabel(tracking, t)]
+          .filter((part) => !!part)
+          .join(" · ")
+      : null;
+  return (
+    <div data-testid={"express-block-" + order.id} className="mt-2">
+      {packAlert ? (
+        <p
+          data-testid={"express-pack-" + order.id}
+          className="mb-1.5 rounded-lg bg-[#b02a12] px-3 py-2 text-sm font-extrabold text-white"
+        >
+          {t("Prepara la bolsa · El repartidor está cerca")}
+        </p>
+      ) : null}
+      {arrival.kind === "searching" ? (
+        <p
+          data-testid={"express-searching-" + order.id}
+          className="text-sm font-semibold text-[var(--dim)]"
+        >
+          {t("Delivery Express · Buscando repartidor")}
+        </p>
+      ) : (
+        <>
+          <p className="text-sm font-bold">
+            {"Delivery Express · " +
+              orderCodeLabel(order) +
+              " · " +
+              expressBranchShort(order.branch)}
+          </p>
+          {arrival.kind === "arrived" ? (
+            <p
+              data-testid={"express-arrived-" + order.id}
+              className="mt-0.5 inline-block rounded-full bg-[#b02a12] px-2.5 py-1 text-sm font-extrabold text-white"
+            >
+              {t("El repartidor llegó")}
+            </p>
+          ) : arrival.kind === "arriving" ? (
+            <p
+              data-testid={"express-eta-" + order.id}
+              className="mt-0.5 text-sm font-bold"
+            >
+              {t("Llegada estimada ahora")}
+            </p>
+          ) : arrival.kind === "enroute" ? (
+            <p
+              data-testid={"express-eta-" + order.id}
+              className="mt-0.5 text-sm font-semibold text-[var(--dim)]"
+            >
+              {t("Llega al restaurante en aproximadamente {n} min", {
+                n: arrival.minutes,
+              })}
+            </p>
+          ) : (
+            <p
+              data-testid={"express-eta-" + order.id}
+              className="mt-0.5 text-sm font-semibold text-[var(--dim)]"
+            >
+              {t("Hora de llegada pendiente")}
+            </p>
+          )}
+          {courierLine ? (
+            <p
+              data-testid={"express-courier-" + order.id}
+              className="mt-0.5 flex items-center gap-1.5 text-sm font-medium text-[var(--dim)]"
+            >
+              {tracking?.vehicleType === "bicycle" ? (
+                <BicycleGlyph className="h-5 w-5 shrink-0" />
+              ) : null}
+              {courierLine}
+            </p>
+          ) : null}
+        </>
+      )}
+      {variant === "ticket" && tracking ? (
+        <>
+          <button
+            type="button"
+            data-testid={"express-map-btn-" + order.id}
+            onClick={(event) => {
+              event.stopPropagation();
+              setMapOpen((open) => !open);
+            }}
+            className="mt-2 min-h-11 rounded-xl bg-black px-4 text-sm font-bold text-white"
+          >
+            {t("Ver mapa y repartidor")}
+          </button>
+          {mapOpen ? (
+            <ExpressTrackingPanel
+              order={order}
+              tracking={tracking}
+              now={now}
+            />
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function KitchenCard({
   order,
   now,
   busy,
+  tracking,
   onOpen,
   onReady,
   onPickedUp,
@@ -262,6 +708,8 @@ function KitchenCard({
   order: Order;
   now: number;
   busy: boolean;
+  // Foto del repartidor exprés (solo cocina); null sin viaje aún.
+  tracking?: ExpressTrackingData | null;
   onOpen: (order: Order) => void;
   onReady: (order: Order) => void;
   onPickedUp: (order: Order) => void;
@@ -449,6 +897,12 @@ function KitchenCard({
         </p>
       ) : null}
       {statusLine}
+      <ExpressCourierBlock
+        order={order}
+        tracking={tracking ?? null}
+        now={now}
+        variant="card"
+      />
       {order.stage === 0 ? (
         <button
           type="button"
@@ -496,6 +950,7 @@ function KitchenTicket({
   busy,
   busyMode,
   couriers,
+  tracking,
   onAccept,
   onReady,
   onPickedUp,
@@ -510,6 +965,8 @@ function KitchenTicket({
   // destacada al aceptar pasa de 15 a 30.
   busyMode?: boolean;
   couriers: CourierData[];
+  // Foto del repartidor exprés (solo cocina); null sin viaje aún.
+  tracking?: ExpressTrackingData | null;
   onAccept: (order: Order, minutes?: number) => void;
   onReady: (order: Order) => void;
   onPickedUp: (order: Order) => void;
@@ -1016,9 +1473,12 @@ function KitchenTicket({
         </figure>
       ) : null}
       {isDelivery && order.deliveryMode === "expres" ? (
-        <p className="mt-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm font-medium text-[var(--dim)]">
-          {t("Entrega exprés: la recoge un repartidor externo en cuanto el pedido esté listo. No se asigna repartidor propio.")}
-        </p>
+        <ExpressCourierBlock
+          order={order}
+          tracking={tracking ?? null}
+          now={now}
+          variant="ticket"
+        />
       ) : null}
       {isDelivery &&
       order.deliveryMode === "expres" &&
@@ -3493,6 +3953,9 @@ function KitchenDisplay({
   // se dice en voz alta y queda unos segundos en una banda
   // visible (`expressBanner`).
   const expressTrackerRef = useRef<ExpressAnnouncementTracker | null>(null);
+  // Llegada del repartidor exprés a la sucursal: suena UNA vez
+  // por viaje (timbre corto propio, sin voz) y la banda lo dice.
+  const expressImminentRef = useRef<ExpressImminentTracker | null>(null);
   const [expressBanner, setExpressBanner] = useState<{
     text: string;
     warn: boolean;
@@ -3545,6 +4008,15 @@ function KitchenDisplay({
     () => kitchen.data?.orders ?? [],
     [kitchen.data],
   );
+  // Foto del repartidor exprés por pedido (solo cocina): la
+  // tarjeta y la comanda la pintan; el aviso de llegada la observa.
+  const expressTrackingByOrder = useMemo(() => {
+    const map = new Map<number, ExpressTrackingData>();
+    for (const entry of kitchen.data?.expressTracking ?? []) {
+      map.set(entry.orderId, entry);
+    }
+    return map;
+  }, [kitchen.data]);
   // La conexión está viva si el navegador dice que hay red y el
   // último sondeo de cocina no terminó en error: cada sondeo
   // exitoso mueve dataUpdatedAt por encima de errorUpdatedAt y
@@ -3661,6 +4133,44 @@ function KitchenDisplay({
       }
     }
   }, [kitchen.data, orders, soundOn, t, lang]);
+
+  // Llegada del repartidor exprés a la sucursal: cuando el socio
+  // marca el viaje «inminente» en el tramo de RECOGIDA (su señal
+  // GPS de ~80 m; no expone un «llegó» separado), la banda avisa
+  // con el código del pedido y suena el timbre corto de llegada,
+  // una sola vez por viaje. La inminencia del tramo de entrega
+  // (hacia el cliente) NO avisa aquí. Sin voz: es un aviso de
+  // empacar y entregar la bolsa, no un anuncio hablado.
+  useEffect(() => {
+    if (!kitchen.data) return;
+    if (!expressImminentRef.current) {
+      expressImminentRef.current = new ExpressImminentTracker();
+    }
+    const tracker = expressImminentRef.current;
+    for (const entry of kitchen.data.expressTracking ?? []) {
+      const fired = tracker.observe(entry.deliveryId, entry.imminentLeg);
+      if (!fired) continue;
+      const order = orders.find((o) => o.id === entry.orderId);
+      if (!order) continue;
+      setExpressBanner({
+        text: t("El repartidor llegó por el pedido {code}", {
+          code: orderCodeLabel(order),
+        }),
+        warn: false,
+      });
+      if (expressBannerTimerRef.current) {
+        clearTimeout(expressBannerTimerRef.current);
+      }
+      expressBannerTimerRef.current = setTimeout(
+        () => setExpressBanner(null),
+        12000,
+      );
+      if (soundOn) {
+        const audio = unlockKitchenAudio();
+        if (audio) playExpressImminentChime(audio);
+      }
+    }
+  }, [kitchen.data, orders, soundOn, t]);
 
   // Respuestas del cliente a los cambios de artículo: cuando una
   // línea en espera pasa a aceptada o rechazada entre un refresco y
@@ -4380,6 +4890,7 @@ function KitchenDisplay({
       busy={actionBusy}
       busyMode={branchBusy}
       couriers={couriers}
+      tracking={expressTrackingByOrder.get(order.id) ?? null}
       onAccept={(o, minutes) => accept.mutate({ order: o, minutes })}
       onReady={(o) => markReady.mutate(o)}
       onPickedUp={(o) => markPickedUp.mutate(o)}
@@ -4397,6 +4908,7 @@ function KitchenDisplay({
       order={order}
       now={now}
       busy={actionBusy}
+      tracking={expressTrackingByOrder.get(order.id) ?? null}
       onOpen={(o) => setDetailOrderId(o.id)}
       onReady={(o) => markReady.mutate(o)}
       onPickedUp={(o) => markPickedUp.mutate(o)}

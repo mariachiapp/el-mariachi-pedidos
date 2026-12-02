@@ -32,7 +32,7 @@ import type { TrackingMapHandle } from "./map";
 // promesa se comparte para que la precarga al abrir el seguimiento
 // y el montaje al hacerse visible la tarjeta usen la misma descarga.
 let trackingMapModulePromise: Promise<typeof import("./map")> | null = null;
-function loadTrackingMapModule(): Promise<typeof import("./map")> {
+export function loadTrackingMapModule(): Promise<typeof import("./map")> {
   trackingMapModulePromise ??= import("./map");
   return trackingMapModulePromise;
 }
@@ -8139,6 +8139,26 @@ export function playCourierChime(audio: AudioContext) {
     });
   } catch {
     // Sin sonido disponible: el aviso visual verde sigue funcionando.
+  }
+}
+
+// Timbre de «el repartidor exprés ya llegó a la sucursal»: UN
+// aviso corto (dos pitidos altos y rápidos, una sola pasada),
+// distinto del motivo de pedido nuevo de cocina y del de
+// repartidor propio, por la MISMA cadena fuerte. Suena una sola
+// vez por viaje: el tablero lo dispara solo en la transición a
+// «inminente» del tramo de recogida.
+export function playExpressImminentChime(audio: AudioContext) {
+  try {
+    if (audio.state !== "running") void audio.resume();
+    if (audio.state !== "running") return;
+    const output = alertOutputChain(audio);
+    const start = audio.currentTime;
+    [2093, 2093].forEach((frequency, index) => {
+      scheduleAlertBeep(audio, output, frequency, start + index * 0.16, 0.13);
+    });
+  } catch {
+    // Sin sonido disponible: el aviso visual sigue funcionando.
   }
 }
 
