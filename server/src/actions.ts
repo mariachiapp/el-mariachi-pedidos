@@ -5181,6 +5181,72 @@ async function loadSmsSettings(ctx: Ctx): Promise<SmsSettingsRow> {
   return row;
 }
 
+type KitchenSoundRow = typeof schema.kitchenSoundSettings.$inferSelect;
+
+// Los timbres que la propia app genera con WebAudio (sin archivos):
+// el de siempre y cuatro más que el dueño puede elegir en Cocina.
+// «propio» no es un timbre generado: es el archivo que él subió.
+const KITCHEN_BUILTIN_SOUNDS = [
+  "fuerte",
+  "campana",
+  "alarma",
+  "melodia",
+  "timbre",
+] as const;
+type KitchenBuiltinSound = (typeof KITCHEN_BUILTIN_SOUNDS)[number];
+type KitchenSoundChoice = KitchenBuiltinSound | "propio";
+
+const kitchenSoundViewSchema = z.object({
+  sound: z.enum(["fuerte", "campana", "alarma", "melodia", "timbre", "propio"]),
+  customUrl: z.string().nullable(),
+  customName: z.string(),
+});
+
+// La fila del sonido de cocina nace la primera vez que se lee, con
+// el timbre de siempre («fuerte»): el mismo patrón que la conexión
+// de SMS. Una sola fila para todos los aparatos de cocina.
+async function loadKitchenSoundSettings(
+  ctx: Ctx,
+): Promise<KitchenSoundRow> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.kitchenSoundSettings).limit(1);
+  const existing = rows[0];
+  if (existing) return existing;
+  try {
+    const inserted = await db
+      .insert(schema.kitchenSoundSettings)
+      .values({ updatedAt: new Date() })
+      .returning();
+    if (inserted[0]) return inserted[0];
+  } catch {
+    // Otra petición la creó al mismo tiempo: se lee la que haya.
+  }
+  const again = await db.select().from(schema.kitchenSoundSettings).limit(1);
+  const row = again[0];
+  if (!row) throw new Error("No se pudo cargar el sonido de cocina.");
+  return row;
+}
+
+async function toKitchenSoundView(
+  ctx: Ctx,
+  row: KitchenSoundRow,
+): Promise<z.infer<typeof kitchenSoundViewSchema>> {
+  const sound: KitchenSoundChoice = (
+    KITCHEN_BUILTIN_SOUNDS as readonly string[]
+  ).includes(row.sound)
+    ? (row.sound as KitchenBuiltinSound)
+    : row.sound === "propio" && row.customBlobKey
+      ? "propio"
+      : "fuerte";
+  return {
+    sound,
+    customUrl: row.customBlobKey
+      ? await ctx.blobs.getUrl(row.customBlobKey)
+      : null,
+    customName: row.customName,
+  };
+}
+
 // La conexión está completa cuando están el Account SID, el Auth
 // Token y el número de Twilio que envía.
 function smsConfigured(row: SmsSettingsRow): boolean {
@@ -7761,6 +7827,183 @@ export const Actions = {
         .where(eq(schema.smsSettings.id, current.id));
       ctx.invalidateQueries();
       return { settings: toSmsSettingsView(next) };
+    },
+  }),
+
+  getKitchenSound: defineAction({
+    description:
+      "Devuelve el sonido de aviso de comanda nueva tal como lo dejó el dueño en Cocina: cuál de los timbres de la app está elegido (fuerte, campana, alarma, melodia o timbre) o «propio» si suena el archivo que él subió, con la dirección de ese archivo y su nombre. Es un ajuste del servidor: todos los aparatos de cocina usan el mismo sonido. La primera vez crea el ajuste con el timbre de siempre («fuerte»). Solo personal de cocina o el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ sound: kitchenSoundViewSchema }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      const row = await loadKitchenSoundSettings(ctx);
+      return { sound: await toKitchenSoundView(ctx, row) };
+    },
+  }),
+
+  setKitchenSound: defineAction({
+    description:
+      "Elige el sonido de aviso de comanda nueva desde Cocina: uno de los timbres de la app (fuerte, campana, alarma, melodia, timbre) o «propio» para que suene el archivo que el dueño subió (exige que ya haya uno subido). El cambio vale al momento para todos los aparatos de cocina. Solo personal de cocina o el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      sound: z.enum([
+        "fuerte",
+        "campana",
+        "alarma",
+        "melodia",
+        "timbre",
+        "propio",
+      ]),
+    }),
+    response: z.object({ sound: kitchenSoundViewSchema }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      const row = await loadKitchenSoundSettings(ctx);
+      if (args.sound === "propio" && !row.customBlobKey) {
+        throw new Error(
+          "Primero sube tu sonido propio para poder elegirlo.",
+        );
+      }
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.kitchenSoundSettings)
+        .set({ sound: args.sound, updatedAt: new Date() })
+        .where(eq(schema.kitchenSoundSettings.id, row.id));
+      ctx.invalidateQueries();
+      const updated = await loadKitchenSoundSettings(ctx);
+      return { sound: await toKitchenSoundView(ctx, updated) };
+    },
+  }),
+
+  uploadKitchenSound: defineAction({
+    description:
+      "Sube el sonido propio del dueño para el aviso de comanda nueva: recibe el audio en base64 (MP3, WAV, M4A u OGG, hasta 2 MB), comprueba en el servidor que el archivo es de verdad ese audio (tipo y firma del contenido) y lo guarda en el almacén de archivos del restaurante. Subirlo NO cambia el sonido que suena: queda como la opción «Sonido propio» para elegirla en Cocina. Solo personal de cocina o el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      audio: z.object({
+        dataBase64: z.string().min(1),
+        mimeType: z.string(),
+        fileName: z.string().max(120).default(""),
+      }),
+    }),
+    response: z.object({ sound: kitchenSoundViewSchema }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      // Formato declarado → extensión y familia que debe cumplir la
+      // firma del contenido (los primeros bytes del archivo): el
+      // tipo que manda el navegador no basta, un archivo disfrazado
+      // no pasa.
+      const formats: Record<
+        string,
+        { extension: string; family: "mp3" | "wav" | "m4a" | "ogg" }
+      > = {
+        "audio/mpeg": { extension: "mp3", family: "mp3" },
+        "audio/mp3": { extension: "mp3", family: "mp3" },
+        "audio/wav": { extension: "wav", family: "wav" },
+        "audio/x-wav": { extension: "wav", family: "wav" },
+        "audio/wave": { extension: "wav", family: "wav" },
+        "audio/vnd.wave": { extension: "wav", family: "wav" },
+        "audio/mp4": { extension: "m4a", family: "m4a" },
+        "audio/x-m4a": { extension: "m4a", family: "m4a" },
+        "audio/m4a": { extension: "m4a", family: "m4a" },
+        "audio/ogg": { extension: "ogg", family: "ogg" },
+      };
+      const format = formats[args.audio.mimeType];
+      if (!format) {
+        throw new Error(
+          "Ese archivo no sirve: sube un audio MP3, WAV, M4A u OGG.",
+        );
+      }
+      const base64 = args.audio.dataBase64.replace(
+        /^data:[^;]+;base64,/,
+        "",
+      );
+      let bytes: Uint8Array;
+      try {
+        const binary = atob(base64);
+        bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+      } catch {
+        throw new Error("No se pudo leer ese archivo de audio. Elige otro.");
+      }
+      if (bytes.length === 0) {
+        throw new Error("No se pudo leer ese archivo de audio. Elige otro.");
+      }
+      if (bytes.length > 2 * 1024 * 1024) {
+        throw new Error(
+          "El audio es demasiado grande: usa uno de menos de 2 MB.",
+        );
+      }
+      const ascii = (from: number, to: number) =>
+        String.fromCharCode(...bytes.slice(from, to));
+      const signatureOk =
+        format.family === "mp3"
+          ? ascii(0, 3) === "ID3" ||
+            (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0)
+          : format.family === "wav"
+            ? ascii(0, 4) === "RIFF" && ascii(8, 12) === "WAVE"
+            : format.family === "m4a"
+              ? ascii(4, 8) === "ftyp"
+              : ascii(0, 4) === "OggS";
+      if (!signatureOk) {
+        throw new Error(
+          "Ese archivo no sirve: sube un audio MP3, WAV, M4A u OGG.",
+        );
+      }
+      const row = await loadKitchenSoundSettings(ctx);
+      const blobKey =
+        "kitchen-sound/custom-" +
+        Date.now().toString(36) +
+        "." +
+        format.extension;
+      await ctx.blobs.put(blobKey, bytes, {
+        contentType: args.audio.mimeType,
+      });
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.kitchenSoundSettings)
+        .set({
+          customBlobKey: blobKey,
+          customMime: args.audio.mimeType,
+          customName: args.audio.fileName.trim().slice(0, 120),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.kitchenSoundSettings.id, row.id));
+      ctx.invalidateQueries();
+      const updated = await loadKitchenSoundSettings(ctx);
+      return { sound: await toKitchenSoundView(ctx, updated) };
+    },
+  }),
+
+  removeKitchenSound: defineAction({
+    description:
+      "Quita el sonido propio que el dueño subió para el aviso de comanda nueva: la opción «Sonido propio» desaparece de Cocina y, si era el sonido elegido, el aviso vuelve al timbre de siempre («fuerte»). Solo personal de cocina o el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ sound: kitchenSoundViewSchema }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      const row = await loadKitchenSoundSettings(ctx);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.kitchenSoundSettings)
+        .set({
+          customBlobKey: null,
+          customMime: "",
+          customName: "",
+          sound: row.sound === "propio" ? "fuerte" : row.sound,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.kitchenSoundSettings.id, row.id));
+      ctx.invalidateQueries();
+      const updated = await loadKitchenSoundSettings(ctx);
+      return { sound: await toKitchenSoundView(ctx, updated) };
     },
   }),
 

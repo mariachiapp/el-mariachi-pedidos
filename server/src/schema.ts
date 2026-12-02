@@ -794,6 +794,26 @@ export const smsSettings = sqliteTable("sms_settings", {
     .$defaultFn(() => new Date()),
 });
 
+// Sonido de aviso de comanda nueva de la cocina (migración 0041):
+// una sola fila (id = 1) con la elección del dueño, compartida por
+// TODOS los aparatos de cocina (es un ajuste del servidor, no del
+// aparato): la clave del sonido elegido — uno de los cinco timbres
+// generados por la propia app («fuerte», «campana», «alarma»,
+// «melodia», «timbre») o «propio» cuando suena el archivo que el
+// dueño subió — y la clave de ese archivo en el almacén de blobs,
+// con su tipo y el nombre con el que lo subió. La fila nace la
+// primera vez que se lee, con «fuerte» (el timbre de siempre).
+export const kitchenSoundSettings = sqliteTable("kitchen_sound_settings", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  sound: text("sound").notNull().default("fuerte"),
+  customBlobKey: text("custom_blob_key"),
+  customMime: text("custom_mime").notNull().default(""),
+  customName: text("custom_name").notNull().default(""),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // Usuarios del personal con usuario y contraseña, para que cada
 // área entre solo a lo suyo: la tablet de cocina (rol «cocina»), los
 // repartidores (rol «repartidor») y el dueño (rol «admin»: entra a

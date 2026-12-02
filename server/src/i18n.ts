@@ -7521,3 +7521,97 @@ Object.assign(STRINGS, {
     en: "Pay on Stripe's secure page",
   },
 });
+
+// Sonido de aviso de comanda nueva (Cocina, migración 0041): el
+// dueño elige entre los timbres de la app o su propio archivo, y la
+// cocina se arma con un toque cuando el navegador aún no deja sonar.
+Object.assign(STRINGS, {
+  "Sonido de aviso de comanda nueva": {
+    fr: "Son de l'alerte de nouvelle commande",
+    en: "New-order alert sound",
+  },
+  "El cambio vale para todos los aparatos de cocina.": {
+    fr: "Le changement vaut pour tous les appareils de cuisine.",
+    en: "The change applies to every kitchen device.",
+  },
+  "Fuerte (actual)": {
+    fr: "Fort (actuel)",
+    en: "Loud (current)",
+  },
+  "Campana": {
+    fr: "Cloche",
+    en: "Bell",
+  },
+  "Alarma": {
+    fr: "Alarme",
+    en: "Alarm",
+  },
+  "Melodía": {
+    fr: "Mélodie",
+    en: "Melody",
+  },
+  "Timbre": {
+    fr: "Sonnette",
+    en: "Doorbell",
+  },
+  "Sonido propio": {
+    fr: "Son personnalisé",
+    en: "Custom sound",
+  },
+  "Escuchar": {
+    fr: "Écouter",
+    en: "Listen",
+  },
+  "Elegido": {
+    fr: "Choisi",
+    en: "Selected",
+  },
+  "Subir un sonido propio": {
+    fr: "Ajouter un son personnalisé",
+    en: "Upload a custom sound",
+  },
+  "Cambiar el archivo": {
+    fr: "Changer le fichier",
+    en: "Replace the file",
+  },
+  "Quitar": {
+    fr: "Retirer",
+    en: "Remove",
+  },
+  "Audio MP3, WAV, M4A u OGG, hasta 2 MB.": {
+    fr: "Audio MP3, WAV, M4A ou OGG, jusqu'à 2 Mo.",
+    en: "MP3, WAV, M4A or OGG audio, up to 2 MB.",
+  },
+  "Tu sonido se subió: ya puedes elegirlo en la lista.": {
+    fr: "Ton son a été ajouté : tu peux maintenant le choisir dans la liste.",
+    en: "Your sound was uploaded: you can now pick it from the list.",
+  },
+  "Toca aquí para activar el sonido": {
+    fr: "Touche ici pour activer le son",
+    en: "Tap here to turn on the sound",
+  },
+  "Sonido sin activar": {
+    fr: "Son non activé",
+    en: "Sound not activated",
+  },
+  "Primero sube tu sonido propio para poder elegirlo.": {
+    fr: "Ajoute d'abord ton son personnalisé pour pouvoir le choisir.",
+    en: "Upload your custom sound first so you can pick it.",
+  },
+  "Ese archivo no sirve: sube un audio MP3, WAV, M4A u OGG.": {
+    fr: "Ce fichier ne convient pas : ajoute un audio MP3, WAV, M4A ou OGG.",
+    en: "That file won't work: upload MP3, WAV, M4A or OGG audio.",
+  },
+  "No se pudo leer ese archivo de audio. Elige otro.": {
+    fr: "Impossible de lire ce fichier audio. Choisis-en un autre.",
+    en: "That audio file couldn't be read. Pick another one.",
+  },
+  "El audio es demasiado grande: usa uno de menos de 2 MB.": {
+    fr: "L'audio est trop lourd : utilises-en un de moins de 2 Mo.",
+    en: "The audio is too large: use one under 2 MB.",
+  },
+  "No se pudo cargar el sonido de cocina.": {
+    fr: "Impossible de charger le son de la cuisine.",
+    en: "The kitchen sound couldn't be loaded.",
+  },
+});
