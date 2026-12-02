@@ -15,7 +15,11 @@ import {
   quoteUberDelivery,
   uberConfigFromEnv,
 } from "./uber";
-import { brevoConfigFromEnv, sendLoginCodeEmail } from "./email";
+import {
+  brevoConfigFromEnv,
+  sendBrevoEmailWithAttachments,
+  sendLoginCodeEmail,
+} from "./email";
 import {
   notifyCouriersDeliveryPush,
   notifyKitchenNewOrderPush,
@@ -398,7 +402,7 @@ function orderSwapAbsorbedCents(row: OrderRow): number {
 // espejo de orderItemRefundsCents para el camino manual: ahí el
 // dinero no vuelve por Stripe, simplemente se deja de cobrar, y
 // la comanda y el resumen del cliente muestran el por cobrar ya
-// corregido (total − retiros).
+// corregido (total - retiros).
 function orderItemRemovalsCents(row: OrderRow): number {
   return parseOrderLines(row).reduce(
     (sum, line) => sum + lineSwapMoney(line).removed,
@@ -544,7 +548,7 @@ function proratedLineValueCents(row: OrderRow, line: PricedLine): number {
 // Cuánto se devuelve por UN artículo no disponible, SIN tope: su
 // línea (precio × cantidad) con el descuento del pedido repartido,
 // más su parte proporcional de los impuestos del pedido (TPS+TVQ se
-// calcularon sobre subtotal − descuento − crédito en productos +
+// calcularon sobre subtotal - descuento - crédito en productos +
 // envío, por eso esa es la base del reparto).
 function itemRefundGrossCents(row: OrderRow, line: PricedLine): number {
   const lineTotal = line.cents * line.count;
@@ -618,12 +622,12 @@ function swapDifferenceCents(
 // - GASTAR: al pagar, el cliente elige cuánto usar (0..disponible,
 //   topado a lo útil del pedido). El crédito es un descuento sobre
 //   los PRODUCTOS para los impuestos (orderTotals): la base
-//   gravable de productos es max(0, productos − crédito); si el
+//   gravable de productos es max(0, productos - crédito); si el
 //   crédito supera los productos, el excedente paga envío,
 //   impuestos y propina sin cambiar ya ningún impuesto. Si el monto
 //   a pagar queda en $0, el pedido nace «pagado» SIN tocar Stripe.
 // - RESERVA: el crédito elegido queda apartado al crear el pedido
-//   (orders.credit_used): disponible = saldo − reservas vivas de
+//   (orders.credit_used): disponible = saldo - reservas vivas de
 //   los pedidos activos del cliente. La comprobación y la creación
 //   van dentro de un candado por cliente (withCustomerCreditLock),
 //   así dos pedidos simultáneos no gastan el mismo saldo dos veces.
@@ -2103,7 +2107,7 @@ const reportTotalsSchema = z.object({
   subtotal: z.number(),
   // Descuentos de cupones de Marketing: el subtotal de arriba es el
   // bruto (antes del descuento) y la base de impuestos de cada
-  // pedido fue (subtotal − descuento + envío).
+  // pedido fue (subtotal - descuento + envío).
   discounts: z.number(),
   deliveryFees: z.number(),
   tps: z.number(),
@@ -2556,6 +2560,761 @@ function salesReportFileName(
     return "reporte-ventas-semana-" + report.startDate + ".pdf";
   }
   return "reporte-ventas-" + report.startDate.slice(0, 7) + ".pdf";
+}
+
+// ---------- Relevé mensual por restaurante (migración 0045) ----------
+//
+// El dueño pidió el equivalente del relevé mensual de Uber Eats
+// para SU app: un estado de cuenta por restaurante y mes, en
+// francés (es para su contadora de Québec), con las ventas brutas,
+// las ventas, TPS y TVQ POR SEPARADO, propinas, remises (cupones,
+// bienvenida 30 %, Crédito Mariachi), reembolsos, el costo de las
+// entregas Exprés, la comisión real de Stripe y el total neto, más
+// la tabla día por día.
+//
+// Definiciones (las mismas del reporte de ventas, ni una nueva):
+// - El conjunto de pedidos es EXACTAMENTE el de buildSalesReport
+//   para el mes: completados cuentan (incluido el «procesando»
+//   completado, el de «Pago en línea sin confirmar»), cancelados
+//   reembolsados y nunca cobrados quedan fuera, y el exprés
+//   cancelado pero cobrado SÍ cuenta (regla del dueño).
+// - Ventes brutes = Σ total de esos pedidos (lo facturado al
+//   cliente: productos tras remises + TPS + TVQ + propinas +
+//   livraison facturée - Crédito Mariachi utilizado).
+// - Ventes = Σ (subtotal - descuento): productos tras remises,
+//   antes de impuestos y sin el crédito (que va en su línea).
+// - Total net = ventes brutes - reembolsos de artículos -
+//   reembolsos de diferencias - commission Stripe (la conocida) -
+//   coût des livraisons Exprés. Los reembolsos COMPLETOS no se
+//   restan: sus pedidos nunca entraron a las ventas brutas (están
+//   excluidos) y su línea es de rapprochement para la contadora.
+// - Coût des livraisons Exprés = Σ uber_fee_cents de los pedidos
+//   exprés contados: el tarif du partenaire SIN impuestos, tal como
+//   quedó guardado al despachar la entrega (la cotización fresca
+//   con la que se creó). Es lo que la casa paga por la entrega; el
+//   cliente pagó ese mismo tarif como livraison (más sus taxes).
+// - Commission Stripe = Σ stripe_fee_cents cacheada; la primera
+//   vez se recupera de Stripe (PaymentIntent → cargo →
+//   transacción de balance) y queda guardada en el pedido. La que
+//   no se puede recuperar NO se estima: se cuenta aparte
+//   (commissionInconnueCount) y el documento lo dice en una nota.
+
+const STATEMENT_CONSOLIDATED_BRANCH = "Consolidado";
+
+const monthlyStatementFiguresSchema = z.object({
+  orderCount: z.number(),
+  ventesBrutes: z.number(),
+  ventes: z.number(),
+  tps: z.number(),
+  tvq: z.number(),
+  pourboires: z.number(),
+  livraisonFacturee: z.number(),
+  remisesCoupons: z.number(),
+  remisesBienvenue: z.number(),
+  remisesAutres: z.number(),
+  creditUtilise: z.number(),
+  creditGagne: z.number(),
+  remboursementsArticles: z.number(),
+  remboursementsDifferences: z.number(),
+  remboursementsComplets: z.number(),
+  remboursementsCompletsCount: z.number(),
+  differencesAbsorbees: z.number(),
+  coutExpres: z.number().nullable(),
+  coutExpresManquant: z.number(),
+  commissionStripe: z.number(),
+  commissionInconnueCount: z.number(),
+  totalNet: z.number(),
+  days: z.array(
+    z.object({
+      date: z.string(),
+      commandes: z.number(),
+      brutes: z.number(),
+      net: z.number(),
+    }),
+  ),
+});
+
+type MonthlyStatementFigures = z.infer<
+  typeof monthlyStatementFiguresSchema
+>;
+
+type MonthlyStatementRow = typeof schema.monthlyStatements.$inferSelect;
+
+function emptyStatementFigures(): MonthlyStatementFigures {
+  return {
+    orderCount: 0,
+    ventesBrutes: 0,
+    ventes: 0,
+    tps: 0,
+    tvq: 0,
+    pourboires: 0,
+    livraisonFacturee: 0,
+    remisesCoupons: 0,
+    remisesBienvenue: 0,
+    remisesAutres: 0,
+    creditUtilise: 0,
+    creditGagne: 0,
+    remboursementsArticles: 0,
+    remboursementsDifferences: 0,
+    remboursementsComplets: 0,
+    remboursementsCompletsCount: 0,
+    differencesAbsorbees: 0,
+    coutExpres: null,
+    coutExpresManquant: 0,
+    commissionStripe: 0,
+    commissionInconnueCount: 0,
+    totalNet: 0,
+    days: [],
+  };
+}
+
+// Código corto y estable de cada documento para el número de
+// relevé y el nombre del archivo: STM / FRO / BEL / CONSO.
+function statementBranchCode(branch: string): string {
+  if (branch === STATEMENT_CONSOLIDATED_BRANCH) return "CONSO";
+  if (branch.includes("Michel")) return "STM";
+  if (branch.includes("Frontenac")) return "FRO";
+  if (branch.includes("Bélanger") || branch.includes("Belanger")) {
+    return "BEL";
+  }
+  const initials = branch
+    .replace(/[^A-Za-zÀ-ÿ ]/g, "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => word[0] ?? "")
+    .join("")
+    .slice(0, 4)
+    .toUpperCase();
+  return initials || "SUC";
+}
+
+function statementNumberFor(
+  year: number,
+  month: number,
+  branch: string,
+): string {
+  return (
+    "RLV-" +
+    year +
+    "-" +
+    String(month).padStart(2, "0") +
+    "-" +
+    statementBranchCode(branch)
+  );
+}
+
+// Nombre corto de la sucursal para el encabezado («St Michel»),
+// la misma regla del PDF del reporte de ventas.
+function statementShortBranchName(branch: string): string {
+  return branch.replace(/^\d+\s+(boulevard|rue|avenue|chemin)\s+/i, "");
+}
+
+// Arma las cifras del relevé de un mes y una sucursal (o el
+// consolidado) desde el reporte de ventas del mes: el conjunto de
+// pedidos ES el del reporte (se filtra por sucursal sobre sus
+// filas) y los datos que el reporte no expone (cupón, modo de
+// entrega, costo exprés, comisión de Stripe) se leen de los mismos
+// pedidos por id. Con cacheFees, primero recupera de Stripe las
+// comisiones que falten y las cachea en el pedido.
+async function buildMonthlyStatementFigures(
+  ctx: Ctx,
+  year: number,
+  month: number,
+  branch: string,
+  cacheFees: boolean,
+): Promise<MonthlyStatementFigures> {
+  const anchor = reportDateString(year, month, 1);
+  const report = await buildSalesReport(ctx, "mes", anchor, "fr");
+  const orders =
+    branch === STATEMENT_CONSOLIDATED_BRANCH
+      ? report.orders
+      : report.orders.filter((order) => order.branch === branch);
+  const db = ctx.db<typeof schema>();
+
+  interface StatementOrderExtra {
+    couponCode: string | null;
+    deliveryMode: string;
+    uberFeeCents: number | null;
+    stripeFeeCents: number | null;
+    paymentStatus: string;
+    stripePaymentIntentId: string | null;
+    stripeSessionId: string | null;
+  }
+  const extras = new Map<number, StatementOrderExtra>();
+  if (orders.length > 0) {
+    const rows = await db
+      .select({
+        id: schema.orders.id,
+        couponCode: schema.orders.couponCode,
+        deliveryMode: schema.orders.deliveryMode,
+        uberFeeCents: schema.orders.uberFeeCents,
+        stripeFeeCents: schema.orders.stripeFeeCents,
+        paymentStatus: schema.orders.paymentStatus,
+        stripePaymentIntentId: schema.orders.stripePaymentIntentId,
+        stripeSessionId: schema.orders.stripeSessionId,
+      })
+      .from(schema.orders)
+      .where(
+        inArray(
+          schema.orders.id,
+          orders.map((order) => order.id),
+        ),
+      );
+    for (const row of rows) extras.set(row.id, row);
+  }
+
+  // Comisión real de Stripe, una sola vez por pedido: se recupera
+  // (intento o sesión → cargo → transacción de balance) y queda
+  // cacheada en el pedido para siempre. Si Stripe no responde o el
+  // cobro no tiene transacción, la comisión queda desconocida y el
+  // relevé lo dice en una nota: nunca se estima.
+  if (cacheFees) {
+    let attempts = 0;
+    for (const order of orders) {
+      const extra = extras.get(order.id);
+      if (!extra) continue;
+      if (extra.paymentStatus !== "pagado") continue;
+      if (extra.stripeFeeCents != null) continue;
+      if (!extra.stripePaymentIntentId && !extra.stripeSessionId) {
+        continue;
+      }
+      if (attempts >= 200) break;
+      attempts += 1;
+      try {
+        const result = await ctx.executePrivileged(
+          privileged.stripeGetChargeFee,
+          {
+            paymentIntentId: extra.stripePaymentIntentId ?? null,
+            sessionId: extra.stripeSessionId ?? null,
+          },
+        );
+        if (result.feeCents != null) {
+          extra.stripeFeeCents = result.feeCents;
+          await db
+            .update(schema.orders)
+            .set({ stripeFeeCents: result.feeCents })
+            .where(eq(schema.orders.id, order.id));
+        }
+      } catch {
+        // Sin comisión recuperada: queda desconocida, sin inventar.
+      }
+    }
+  }
+
+  // Reembolsos completos del mes: pedidos cancelados cuyo cobro se
+  // devolvió entero (payment_status «reembolsado»). Están FUERA de
+  // las ventas por definición del reporte; aquí solo se suman como
+  // línea de rapprochement, con su conteo.
+  const startUtc = torontoDayStartUtc(report.startDate);
+  const endUtc = torontoDayStartUtc(addDaysToReportDate(report.endDate, 1));
+  const refundConditions = [
+    gte(schema.orders.createdAt, startUtc),
+    lt(schema.orders.createdAt, endUtc),
+    eq(schema.orders.paymentStatus, "reembolsado"),
+    isNotNull(schema.orders.cancelledAt),
+  ];
+  if (branch !== STATEMENT_CONSOLIDATED_BRANCH) {
+    refundConditions.push(eq(schema.orders.branch, branch));
+  }
+  const refundRows = await db
+    .select({ total: schema.orders.total })
+    .from(schema.orders)
+    .where(and(...refundConditions));
+
+  const figures = emptyStatementFigures();
+  figures.remboursementsComplets = refundRows.reduce(
+    (sum, row) => sum + row.total,
+    0,
+  );
+  figures.remboursementsCompletsCount = refundRows.length;
+
+  const dayMap = new Map<
+    string,
+    { commandes: number; brutes: number; net: number }
+  >();
+  for (const day of report.days) {
+    dayMap.set(day.date, { commandes: 0, brutes: 0, net: 0 });
+  }
+
+  let expressOrders = 0;
+  let expressCost = 0;
+  let expressMissing = 0;
+
+  for (const order of orders) {
+    const extra = extras.get(order.id);
+    figures.orderCount += 1;
+    figures.ventesBrutes += order.total;
+    figures.ventes += order.subtotal - order.discount;
+    figures.tps += order.tps;
+    figures.tvq += order.tvq;
+    figures.pourboires += order.tip;
+    figures.livraisonFacturee += order.deliveryFee;
+    if (extra?.couponCode) {
+      figures.remisesCoupons += order.discount;
+    } else if (order.discountSource === "welcome") {
+      figures.remisesBienvenue += order.discount;
+    } else {
+      figures.remisesAutres += order.discount;
+    }
+    figures.creditUtilise += order.creditUsed;
+    figures.creditGagne += order.creditEarned;
+    figures.remboursementsArticles += order.itemRefunds;
+    figures.remboursementsDifferences += order.swapDiffRefunds;
+    figures.differencesAbsorbees += order.swapAbsorbed;
+    const stripeFee = extra?.stripeFeeCents ?? null;
+    if (stripeFee != null) {
+      figures.commissionStripe += stripeFee;
+    } else if (extra?.paymentStatus === "pagado") {
+      figures.commissionInconnueCount += 1;
+    }
+    let expressCostOfOrder = 0;
+    if (extra?.deliveryMode === "expres") {
+      expressOrders += 1;
+      if (extra.uberFeeCents != null) {
+        expressCost += extra.uberFeeCents;
+        expressCostOfOrder = extra.uberFeeCents;
+      } else {
+        expressMissing += 1;
+      }
+    }
+    const day = dayMap.get(order.date);
+    if (day) {
+      day.commandes += 1;
+      day.brutes += order.total;
+      day.net +=
+        order.total -
+        order.itemRefunds -
+        order.swapDiffRefunds -
+        (stripeFee ?? 0) -
+        expressCostOfOrder;
+    }
+  }
+
+  if (expressOrders > 0) {
+    figures.coutExpres = expressCost;
+    figures.coutExpresManquant = expressMissing;
+  }
+  figures.totalNet =
+    figures.ventesBrutes -
+    figures.remboursementsArticles -
+    figures.remboursementsDifferences -
+    figures.commissionStripe -
+    (figures.coutExpres ?? 0);
+  figures.days = report.days.map((day) => ({
+    date: day.date,
+    ...(dayMap.get(day.date) ?? { commandes: 0, brutes: 0, net: 0 }),
+  }));
+  return figures;
+}
+
+// Las notas de definición del documento, en francés (el relevé es
+// para la contadora): qué cuenta, qué no, y los avisos honestos de
+// las cifras que no se pudieron recuperar.
+function monthlyStatementNotes(figures: MonthlyStatementFigures): string[] {
+  const notes = [
+    "Définitions : les ventes brutes sont le total facturé aux clients pour les commandes comptées du mois (produits après remises, plus TPS, TVQ, pourboires et livraison facturée, moins le Crédit Mariachi utilisé). Le total net = ventes brutes - remboursements d'articles et de différences - commission Stripe - coût des livraisons Exprés.",
+    "Sont comptées les commandes du mois selon les mêmes règles que le rapport de ventes : les commandes terminées comptent même si la confirmation du paiement en ligne n'est jamais arrivée dans l'application ; les commandes annulées et remboursées sont exclues des ventes et leurs remboursements complets figurent ci-dessus à titre de rapprochement ; une commande Exprés annulée mais facturée compte comme vente, selon la politique de la maison.",
+    "Le total net peut changer légèrement en raison d'événements survenant après la date de génération de ce relevé, comme des remboursements ou des litiges.",
+  ];
+  if (figures.coutExpres !== null) {
+    notes.push(
+      "Le coût des livraisons Exprés est le tarif du partenaire tel qu'enregistré au moment de l'envoi de chaque livraison, hors taxes.",
+    );
+    if (figures.coutExpresManquant > 0) {
+      notes.push(
+        "Le coût de " +
+          figures.coutExpresManquant +
+          " livraison(s) Exprés n'a pas été enregistré ; il n'est pas inclus dans le total net.",
+      );
+    }
+  }
+  if (figures.commissionInconnueCount > 0) {
+    notes.push(
+      "La commission Stripe de " +
+        figures.commissionInconnueCount +
+        " commande(s) payée(s) en ligne n'a pas pu être récupérée au moment de la génération ; le total net ne la déduit pas. La commission affichée est la somme des commissions réelles récupérées, jamais une estimation.",
+    );
+  }
+  return notes;
+}
+
+// Dibuja el PDF del relevé con las cifras ya armadas y devuelve el
+// base64. Lo usan la descarga en vivo del Portal y la generación
+// automática (que guarda exactamente estos bytes como emitido).
+async function renderMonthlyStatementPdfBase64(
+  ctx: Ctx,
+  year: number,
+  month: number,
+  branch: string,
+  figures: MonthlyStatementFigures,
+): Promise<string> {
+  const monthFr = MONTH_NAMES_I18N.fr[month - 1] ?? "";
+  const endDate = reportDateString(
+    year,
+    month,
+    new Date(Date.UTC(year, month, 0)).getUTCDate(),
+  );
+  const endParts = parseReportDate(endDate);
+  const periodLabel =
+    "Du 1er au " +
+    (endParts?.d ?? 31) +
+    " " +
+    monthFr +
+    " " +
+    year +
+    " · Heure de Montréal";
+  const now = new Date();
+  const generatedLabel =
+    longDate("fr", torontoDateString(now)) +
+    " à " +
+    torontoTimeString(now);
+  const isConsolidated = branch === STATEMENT_CONSOLIDATED_BRANCH;
+  const pdf = await ctx.executePrivileged(
+    privileged.renderMonthlyStatementPdf,
+    {
+      restaurantName: "Pozoleria El Mariachi",
+      branchTitle: isConsolidated
+        ? "Pozoleria El Mariachi — Toutes les succursales"
+        : "Pozoleria El Mariachi — " + statementShortBranchName(branch),
+      branchAddressLine: isConsolidated
+        ? "8390 boulevard St Michel · 2021 rue Frontenac · 4565 rue Bélanger, Montréal, Québec"
+        : branch + ", Montréal, Québec, Canada",
+      statementNumber: statementNumberFor(year, month, branch),
+      periodLabel,
+      generatedLabel,
+      figures: {
+        orderCount: figures.orderCount,
+        ventesBrutes: figures.ventesBrutes,
+        ventes: figures.ventes,
+        tps: figures.tps,
+        tvq: figures.tvq,
+        pourboires: figures.pourboires,
+        livraisonFacturee: figures.livraisonFacturee,
+        remisesCoupons: figures.remisesCoupons,
+        remisesBienvenue: figures.remisesBienvenue,
+        remisesAutres: figures.remisesAutres,
+        creditUtilise: figures.creditUtilise,
+        creditGagne: figures.creditGagne,
+        remboursementsArticles: figures.remboursementsArticles,
+        remboursementsDifferences: figures.remboursementsDifferences,
+        remboursementsComplets: figures.remboursementsComplets,
+        remboursementsCompletsCount: figures.remboursementsCompletsCount,
+        differencesAbsorbees: figures.differencesAbsorbees,
+        coutExpres: figures.coutExpres,
+        coutExpresManquant: figures.coutExpresManquant,
+        commissionStripe: figures.commissionStripe,
+        commissionInconnueCount: figures.commissionInconnueCount,
+        totalNet: figures.totalNet,
+      },
+      days: figures.days.map((day) => ({
+        date: day.date,
+        label: longDate("fr", day.date),
+        commandes: day.commandes,
+        brutes: day.brutes,
+        net: day.net,
+      })),
+      notes: monthlyStatementNotes(figures),
+    },
+  );
+  return pdf.base64;
+}
+
+function base64ToBytes(base64: string): Uint8Array | null {
+  try {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+// La fila de ajustes del relevé (nace con el correo del restaurante
+// la primera vez que se lee).
+async function loadStatementSettings(
+  ctx: Ctx,
+): Promise<typeof schema.statementSettings.$inferSelect> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.statementSettings)
+    .limit(1);
+  if (rows[0]) return rows[0];
+  const inserted = await db
+    .insert(schema.statementSettings)
+    .values({ recipients: "pozoleriaelmariachi@gmail.com" })
+    .returning();
+  return inserted[0]!;
+}
+
+async function loadStatementRecipients(ctx: Ctx): Promise<string[]> {
+  const settings = await loadStatementSettings(ctx);
+  return settings.recipients
+    .split(/[,;\n]/)
+    .map((email) => email.trim())
+    .filter((email) => email.length > 0);
+}
+
+// Genera y GUARDA el relevé emitido de un mes y una sucursal: la
+// foto de las cifras y el PDF quedan tal como se emitieron, aunque
+// después se editen pedidos. Si ya existe, lo devuelve sin tocarlo
+// (idempotente: la generación automática nunca duplica).
+async function generateMonthlyStatement(
+  ctx: Ctx,
+  year: number,
+  month: number,
+  branch: string,
+): Promise<{ row: MonthlyStatementRow; created: boolean }> {
+  const db = ctx.db<typeof schema>();
+  const existing = await db
+    .select()
+    .from(schema.monthlyStatements)
+    .where(
+      and(
+        eq(schema.monthlyStatements.year, year),
+        eq(schema.monthlyStatements.month, month),
+        eq(schema.monthlyStatements.branch, branch),
+      ),
+    )
+    .limit(1);
+  if (existing[0]) return { row: existing[0], created: false };
+
+  const figures = await buildMonthlyStatementFigures(
+    ctx,
+    year,
+    month,
+    branch,
+    true,
+  );
+  const base64 = await renderMonthlyStatementPdfBase64(
+    ctx,
+    year,
+    month,
+    branch,
+    figures,
+  );
+  const bytes = base64ToBytes(base64);
+  if (!bytes || bytes.length === 0) {
+    throw new Error("No se pudo generar el PDF del relevé mensual.");
+  }
+  const statementNumber = statementNumberFor(year, month, branch);
+  const blobKey =
+    "releves/" +
+    year +
+    "-" +
+    String(month).padStart(2, "0") +
+    "/" +
+    statementNumber +
+    ".pdf";
+  await ctx.blobs.put(blobKey, bytes, {
+    contentType: "application/pdf",
+  });
+  const periodStart = reportDateString(year, month, 1);
+  const periodEnd = reportDateString(
+    year,
+    month,
+    new Date(Date.UTC(year, month, 0)).getUTCDate(),
+  );
+  try {
+    const inserted = await db
+      .insert(schema.monthlyStatements)
+      .values({
+        year,
+        month,
+        branch,
+        statementNumber,
+        periodStart,
+        periodEnd,
+        figuresJson: JSON.stringify(figures),
+        pdfBlobKey: blobKey,
+        emailStatus: "pending",
+        emailDetail: "",
+      })
+      .returning();
+    return { row: inserted[0]!, created: true };
+  } catch {
+    // Otro proceso emitió el mismo relevé al mismo tiempo: manda
+    // el que quedó guardado.
+    const again = await db
+      .select()
+      .from(schema.monthlyStatements)
+      .where(
+        and(
+          eq(schema.monthlyStatements.year, year),
+          eq(schema.monthlyStatements.month, month),
+          eq(schema.monthlyStatements.branch, branch),
+        ),
+      )
+      .limit(1);
+    if (again[0]) return { row: again[0], created: false };
+    throw new Error("No se pudo guardar el relevé mensual.");
+  }
+}
+
+// Manda por correo (Brevo) los relevés recién emitidos de un mes,
+// en UN solo correo con todos los PDF adjuntos, a los destinatarios
+// de los ajustes. El estado queda anotado en cada relevé. Un fallo
+// de correo nunca bloquea la generación: los relevés viven en el
+// Portal y el estado dice qué pasó.
+async function emailMonthlyStatements(
+  ctx: Ctx,
+  year: number,
+  month: number,
+  rows: MonthlyStatementRow[],
+): Promise<void> {
+  if (rows.length === 0) return;
+  const db = ctx.db<typeof schema>();
+  const mark = async (status: string, detail: string) => {
+    for (const row of rows) {
+      await db
+        .update(schema.monthlyStatements)
+        .set({ emailStatus: status, emailDetail: detail })
+        .where(eq(schema.monthlyStatements.id, row.id));
+    }
+  };
+  const config = brevoConfigFromEnv();
+  if (!config) {
+    await mark("skipped", "Brevo no está configurado en el servidor.");
+    return;
+  }
+  const recipients = await loadStatementRecipients(ctx);
+  if (recipients.length === 0) {
+    await mark("skipped", "No hay destinatarios configurados.");
+    return;
+  }
+  const attachments: { name: string; contentBase64: string }[] = [];
+  for (const row of rows) {
+    const stored = await ctx.blobs.read(row.pdfBlobKey);
+    if (stored) {
+      attachments.push({
+        name: row.statementNumber + ".pdf",
+        contentBase64: Buffer.from(stored.bytes).toString("base64"),
+      });
+    }
+  }
+  if (attachments.length === 0) {
+    await mark("failed", "Los PDF no se encontraron en el almacén.");
+    return;
+  }
+  const monthFr = MONTH_NAMES_I18N.fr[month - 1] ?? "";
+  const ok = await sendBrevoEmailWithAttachments({
+    config,
+    to: recipients,
+    subject:
+      "Relevés mensuels — " +
+      monthFr +
+      " " +
+      year +
+      " · Pozoleria El Mariachi",
+    textContent:
+      "Bonjour,\n\n" +
+      "Voici les relevés mensuels de " +
+      monthFr +
+      " " +
+      year +
+      " de Pozoleria El Mariachi : un relevé par restaurant (St Michel, Frontenac, Bélanger) et le consolidé, en pièces jointes. " +
+      "Ils sont aussi disponibles dans le Portal → Reportes → Relevé mensual.\n\n" +
+      "— El Mariachi Pedidos\n\n" +
+      "Hola: adjuntos van los relevés mensuales de " +
+      monthFr +
+      " " +
+      year +
+      " (uno por restaurante y el consolidado), listos para la contadora.",
+    attachments,
+  });
+  await mark(
+    ok ? "sent" : "failed",
+    ok
+      ? recipients.join(", ")
+      : "Brevo rechazó el envío; los relevés están en el Portal.",
+  );
+}
+
+// Emite los cuatro documentos de un mes (las tres sucursales y el
+// consolidado) y manda el correo con los recién creados. Devuelve
+// los números de los relevés creados en esta corrida.
+async function generateStatementsForMonth(
+  ctx: Ctx,
+  year: number,
+  month: number,
+): Promise<string[]> {
+  const created: MonthlyStatementRow[] = [];
+  for (const branch of [
+    ...BRANCHES,
+    STATEMENT_CONSOLIDATED_BRANCH,
+  ]) {
+    const result = await generateMonthlyStatement(ctx, year, month, branch);
+    if (result.created) created.push(result.row);
+  }
+  if (created.length > 0) {
+    await emailMonthlyStatements(ctx, year, month, created);
+  }
+  return created.map((row) => row.statementNumber);
+}
+
+// Barrido automático de relevés: emite los de TODOS los meses ya
+// terminados que tengan pedidos y aún no tengan relevé. Corre al
+// arrancar (con retraso) y cada hora desde server.ts: el día 1 el
+// mes anterior aparece solo, y la primera vez rellena los meses
+// pasados con pedidos (hoy, solo noviembre 2026, del 28 al 30: la
+// muestra de formato para la contadora). Nunca lanza: un fallo se
+// anota en el registro y se reintenta en la siguiente pasada.
+// Devuelve los números de relevé creados en esta pasada.
+export async function runMonthlyStatementsAutomation(
+  ctx: Ctx,
+): Promise<string[]> {
+  const createdNumbers: string[] = [];
+  try {
+    const db = ctx.db<typeof schema>();
+    const first = await db
+      .select({ createdAt: schema.orders.createdAt })
+      .from(schema.orders)
+      .orderBy(asc(schema.orders.createdAt))
+      .limit(1);
+    if (!first[0]) return createdNumbers;
+    const nowParts = parseReportDate(torontoDateString(new Date()));
+    if (!nowParts) return createdNumbers;
+    const firstParts = parseReportDate(
+      torontoDateString(first[0].createdAt),
+    );
+    if (!firstParts) return createdNumbers;
+    let y = firstParts.y;
+    let m = firstParts.m;
+    // Solo meses ya terminados: el mes en curso aún va a medias.
+    while (y < nowParts.y || (y === nowParts.y && m < nowParts.m)) {
+      const startUtc = torontoDayStartUtc(reportDateString(y, m, 1));
+      const nextY = m === 12 ? y + 1 : y;
+      const nextM = m === 12 ? 1 : m + 1;
+      const endUtc = torontoDayStartUtc(
+        reportDateString(nextY, nextM, 1),
+      );
+      const found = await db
+        .select({ id: schema.orders.id })
+        .from(schema.orders)
+        .where(
+          and(
+            gte(schema.orders.createdAt, startUtc),
+            lt(schema.orders.createdAt, endUtc),
+          ),
+        )
+        .limit(1);
+      if (found[0]) {
+        const numbers = await generateStatementsForMonth(ctx, y, m);
+        createdNumbers.push(...numbers);
+      }
+      y = nextY;
+      m = nextM;
+    }
+  } catch (error) {
+    console.error(
+      "[releve] La generación automática de relevés falló:",
+      error,
+    );
+  }
+  return createdNumbers;
 }
 
 // ---------- Marketing: portada de Inicio y promociones ----------
@@ -8680,7 +9439,7 @@ export const Actions = {
             coupon.discountSource === DISCOUNT_SOURCE_WELCOME
               ? translate(
                   args.lang,
-                  "Descuento de bienvenida · Primer pedido −30%",
+                  "Descuento de bienvenida · Primer pedido -30%",
                 )
               : coupon.couponCode
                 ? translate(args.lang, "Cupón {code}", {
@@ -12418,6 +13177,222 @@ export const Actions = {
       // sandbox y una ruta sin nombre de archivo, así que el teléfono
       // guardaba algo que la app de Archivos no podía abrir.
       return { fileName, pdfBase64: pdf.base64 };
+    },
+  }),
+
+  downloadMonthlyStatementPdf: defineAction({
+    description:
+      "Genera el relevé mensual (estilo Uber Eats, en francés, para la contadora) de UNA sucursal o del consolidado para el mes elegido, calculado en vivo desde los pedidos guardados con las mismas reglas del reporte de ventas: ventas brutas, ventas, TPS y TVQ por separado, propinas, remises por origen, reembolsos, costo de entregas Exprés, comisión real de Stripe (se recupera y se cachea en el pedido la primera vez) y total neto, con la tabla día por día. Devuelve el nombre del archivo, los bytes en base64 y las cifras.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      year: z.number().int().min(2020).max(2100),
+      month: z.number().int().min(1).max(12),
+      branch: z.enum([...BRANCHES, STATEMENT_CONSOLIDATED_BRANCH]),
+    }),
+    response: z.object({
+      fileName: z.string(),
+      pdfBase64: z.string(),
+      statementNumber: z.string(),
+      figures: monthlyStatementFiguresSchema,
+    }),
+    privileged: [
+      privileged.renderMonthlyStatementPdf,
+      privileged.stripeGetChargeFee,
+    ],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const figures = await buildMonthlyStatementFigures(
+        ctx,
+        args.year,
+        args.month,
+        args.branch,
+        true,
+      );
+      const pdfBase64 = await renderMonthlyStatementPdfBase64(
+        ctx,
+        args.year,
+        args.month,
+        args.branch,
+        figures,
+      );
+      const bytes = base64ToBytes(pdfBase64);
+      if (!bytes || bytes.length === 0) {
+        throw new Error(
+          "No se pudo generar el PDF del relevé. Inténtalo de nuevo.",
+        );
+      }
+      const statementNumber = statementNumberFor(
+        args.year,
+        args.month,
+        args.branch,
+      );
+      const fileName = statementNumber + ".pdf";
+      await ctx.blobs.put("releves/descargas/" + fileName, bytes, {
+        contentType: "application/pdf",
+      });
+      return { fileName, pdfBase64, statementNumber, figures };
+    },
+  }),
+
+  listMonthlyStatements: defineAction({
+    description:
+      "Lista los relevés mensuales YA EMITIDOS (los que generó la rutina automática del día 1 o el botón de generar): mes, sucursal, número, cuándo se generó, el estado del correo y la foto de sus cifras, tal como se emitieron. También devuelve los destinatarios configurados para el correo mensual.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      statements: z.array(
+        z.object({
+          id: z.number(),
+          year: z.number(),
+          month: z.number(),
+          branch: z.string(),
+          statementNumber: z.string(),
+          generatedAt: z.string(),
+          emailStatus: z.string(),
+          emailDetail: z.string(),
+          figures: monthlyStatementFiguresSchema,
+        }),
+      ),
+      recipients: z.string(),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.monthlyStatements)
+        .orderBy(
+          desc(schema.monthlyStatements.year),
+          desc(schema.monthlyStatements.month),
+          asc(schema.monthlyStatements.branch),
+        );
+      const settings = await loadStatementSettings(ctx);
+      return {
+        statements: rows.map((row) => {
+          let figures = emptyStatementFigures();
+          try {
+            const parsed = monthlyStatementFiguresSchema.safeParse(
+              JSON.parse(row.figuresJson),
+            );
+            if (parsed.success) figures = parsed.data;
+          } catch {
+            // Foto ilegible: se muestran ceros, sin romper la lista.
+          }
+          return {
+            id: row.id,
+            year: row.year,
+            month: row.month,
+            branch: row.branch,
+            statementNumber: row.statementNumber,
+            generatedAt: row.generatedAt.toISOString(),
+            emailStatus: row.emailStatus,
+            emailDetail: row.emailDetail,
+            figures,
+          };
+        }),
+        recipients: settings.recipients,
+      };
+    },
+  }),
+
+  downloadStoredStatementPdf: defineAction({
+    description:
+      "Descarga el PDF de un relevé mensual YA EMITIDO, byte por byte como se generó: aunque después se editen pedidos, el documento emitido no cambia. Devuelve el nombre del archivo y los bytes en base64.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      statementId: z.number().int().positive(),
+    }),
+    response: z.object({ fileName: z.string(), pdfBase64: z.string() }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.monthlyStatements)
+        .where(eq(schema.monthlyStatements.id, args.statementId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("No encontramos ese relevé.");
+      const stored = await ctx.blobs.read(row.pdfBlobKey);
+      if (!stored) {
+        throw new Error("El PDF de ese relevé no está en el almacén.");
+      }
+      return {
+        fileName: row.statementNumber + ".pdf",
+        pdfBase64: Buffer.from(stored.bytes).toString("base64"),
+      };
+    },
+  }),
+
+  generateMonthlyStatements: defineAction({
+    description:
+      "Emite los relevés de un mes (las tres sucursales y el consolidado) y los manda por correo a los destinatarios configurados; sin mes, corre el barrido completo: emite los de todos los meses ya terminados que tengan pedidos y aún no tengan relevé (así corre también la rutina automática del día 1). Lo ya emitido no se duplica ni se toca: devuelve los números creados en esta corrida y el total de relevés guardados.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      year: z.number().int().min(2020).max(2100).optional(),
+      month: z.number().int().min(1).max(12).optional(),
+    }),
+    response: z.object({
+      generated: z.array(z.string()),
+      total: z.number(),
+    }),
+    privileged: [
+      privileged.renderMonthlyStatementPdf,
+      privileged.stripeGetChargeFee,
+    ],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      let generated: string[] = [];
+      if (args.year != null && args.month != null) {
+        generated = await generateStatementsForMonth(
+          ctx,
+          args.year,
+          args.month,
+        );
+      } else {
+        generated = await runMonthlyStatementsAutomation(ctx);
+      }
+      const db = ctx.db<typeof schema>();
+      const all = await db
+        .select({ id: schema.monthlyStatements.id })
+        .from(schema.monthlyStatements);
+      return { generated, total: all.length };
+    },
+  }),
+
+  setStatementEmailRecipients: defineAction({
+    description:
+      "Guarda los correos que reciben los relevés mensuales automáticos (separados por comas; por defecto el del restaurante). Cada correo se valida antes de guardar.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      recipients: z.string().min(1).max(600),
+    }),
+    response: z.object({ recipients: z.string() }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const emails = args.recipients
+        .split(/[,;\n]/)
+        .map((email) => email.trim())
+        .filter((email) => email.length > 0);
+      if (emails.length === 0) {
+        throw new Error("Escribe al menos un correo.");
+      }
+      for (const email of emails) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          throw new Error(
+            "Hay un correo que no se ve válido: " + email,
+          );
+        }
+      }
+      const joined = emails.join(", ");
+      const db = ctx.db<typeof schema>();
+      const settings = await loadStatementSettings(ctx);
+      await db
+        .update(schema.statementSettings)
+        .set({ recipients: joined, updatedAt: new Date() })
+        .where(eq(schema.statementSettings.id, settings.id));
+      return { recipients: joined };
     },
   }),
 

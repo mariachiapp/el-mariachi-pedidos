@@ -502,6 +502,75 @@ export const privileged = definePrivilegedContracts({
     response: z.object({ base64: z.string() }),
     timeoutMs: 30000,
   },
+  // Comisión REAL de Stripe de un cobro, para el relevé mensual:
+  // PaymentIntent (o sesión de Checkout, de la que sale el intento)
+  // → cargo → transacción de balance → su `fee`. Devuelve null si
+  // Stripe no está conectado o la comisión no se puede recuperar:
+  // el relevé nunca inventa una cifra.
+  stripeGetChargeFee: {
+    request: z.object({
+      paymentIntentId: z.string().min(1).max(200).nullable(),
+      sessionId: z.string().min(1).max(200).nullable(),
+    }),
+    response: z.object({
+      feeCents: z.number().int().nonnegative().nullable(),
+    }),
+    timeoutMs: 20000,
+  },
+  // Dibuja el relevé mensual de UNA sucursal (o el consolidado)
+  // como PDF en francés, estilo el relevé de Uber Eats y la misma
+  // familia visual del reporte de ventas: encabezado con el número
+  // de relevé y el periodo, las líneas del mes (ventes brutes,
+  // ventes, TPS y TVQ por separado, remises, remboursements, coût
+  // Exprés, commission Stripe, total net), la tabla día por día y
+  // las notas de definición. Todas las cifras llegan ya sumadas
+  // desde la acción (centavos CAD); aquí solo se dibuja.
+  renderMonthlyStatementPdf: {
+    request: z.object({
+      restaurantName: z.string().min(1).max(120),
+      branchTitle: z.string().min(1).max(160),
+      branchAddressLine: z.string().min(1).max(200),
+      statementNumber: z.string().min(1).max(40),
+      periodLabel: z.string().min(1).max(120),
+      generatedLabel: z.string().min(1).max(120),
+      figures: z.object({
+        orderCount: z.number().int().nonnegative(),
+        ventesBrutes: z.number().int(),
+        ventes: z.number().int(),
+        tps: z.number().int(),
+        tvq: z.number().int(),
+        pourboires: z.number().int(),
+        livraisonFacturee: z.number().int(),
+        remisesCoupons: z.number().int(),
+        remisesBienvenue: z.number().int(),
+        remisesAutres: z.number().int(),
+        creditUtilise: z.number().int(),
+        creditGagne: z.number().int(),
+        remboursementsArticles: z.number().int(),
+        remboursementsDifferences: z.number().int(),
+        remboursementsComplets: z.number().int(),
+        remboursementsCompletsCount: z.number().int().nonnegative(),
+        differencesAbsorbees: z.number().int(),
+        coutExpres: z.number().int().nullable(),
+        coutExpresManquant: z.number().int().nonnegative(),
+        commissionStripe: z.number().int(),
+        commissionInconnueCount: z.number().int().nonnegative(),
+        totalNet: z.number().int(),
+      }),
+      days: z.array(
+        z.object({
+          date: z.string().max(10),
+          label: z.string().max(80),
+          commandes: z.number().int().nonnegative(),
+          brutes: z.number().int(),
+          net: z.number().int(),
+        }),
+      ),
+      notes: z.array(z.string().min(1).max(600)).max(8),
+    }),
+    response: z.object({ base64: z.string() }),
+    timeoutMs: 30000,
+  },
 });
 
 type StripeAccount = { context: string; livemode: boolean; name: string };
@@ -2187,6 +2256,341 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         ty -= 14;
         centered(page, args.validUntil, cx, ty, 9, font, DIM);
       }
+    });
+
+    const bytes = await doc.save();
+    return { base64: Buffer.from(bytes).toString("base64") };
+  },
+
+  // Comisión real de Stripe de un cobro (relevé mensual): del
+  // PaymentIntent (directo o a través de su sesión de Checkout) se
+  // llega al cargo y a su transacción de balance, cuyo `fee` es la
+  // comisión que Stripe cobró. Cualquier problema (sin clave, cobro
+  // sin transacción, error de red) devuelve null: el relevé muestra
+  // la comisión solo cuando es real, nunca una estimación.
+  async stripeGetChargeFee(args) {
+    const stripe = getStripeOrNull();
+    if (!stripe) return { feeCents: null };
+    try {
+      let paymentIntentId = args.paymentIntentId;
+      if (!paymentIntentId && args.sessionId) {
+        const session = await stripe.checkout.sessions.retrieve(
+          args.sessionId,
+        );
+        const raw = session.payment_intent;
+        paymentIntentId =
+          typeof raw === "string"
+            ? raw
+            : raw && typeof raw === "object"
+              ? (raw as { id?: string }).id ?? null
+              : null;
+      }
+      if (!paymentIntentId) return { feeCents: null };
+      const intent = await stripe.paymentIntents.retrieve(
+        paymentIntentId,
+        { expand: ["latest_charge.balance_transaction"] },
+      );
+      const charge = intent.latest_charge;
+      if (!charge || typeof charge === "string") return { feeCents: null };
+      const balanceTransaction = charge.balance_transaction;
+      if (!balanceTransaction || typeof balanceTransaction === "string") {
+        return { feeCents: null };
+      }
+      const fee = (balanceTransaction as { fee?: unknown }).fee;
+      return {
+        feeCents:
+          typeof fee === "number" && Number.isFinite(fee) && fee >= 0
+            ? Math.round(fee)
+            : null,
+      };
+    } catch (error) {
+      console.error(
+        "[releve] No se pudo recuperar la comisión de Stripe:",
+        error instanceof Error ? error.message : error,
+      );
+      return { feeCents: null };
+    }
+  },
+
+  // Dibuja el relevé mensual (en francés) de una sucursal o del
+  // consolidado: misma familia visual que el reporte de ventas
+  // (carta horizontal, Helvetica, regla verde de marca), con las
+  // líneas estilo Uber Eats y la tabla día por día. Las cifras
+  // llegan sumadas desde la acción; aquí solo se dibuja.
+  async renderMonthlyStatementPdf(args) {
+    const figures = args.figures;
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const PAGE_W = 792;
+    const PAGE_H = 612;
+    const MARGIN = 44;
+    const RIGHT = PAGE_W - MARGIN;
+    const BOTTOM = MARGIN + 30;
+    const INK: PdfColor = rgb(0.08, 0.08, 0.08);
+    const DIM: PdfColor = rgb(0.4, 0.4, 0.4);
+    const LINE: PdfColor = rgb(0.82, 0.82, 0.82);
+    const GREEN: PdfColor = rgb(0.024, 0.757, 0.404);
+
+    const pages: ReturnType<typeof doc.addPage>[] = [];
+    let page = doc.addPage([PAGE_W, PAGE_H]);
+    pages.push(page);
+    let y = PAGE_H - MARGIN;
+
+    const addPage = () => {
+      page = doc.addPage([PAGE_W, PAGE_H]);
+      pages.push(page);
+      y = PAGE_H - MARGIN;
+    };
+    const ensure = (space: number) => {
+      if (y - space < BOTTOM) addPage();
+    };
+    const drawText = (
+      value: string,
+      x: number,
+      size: number,
+      f: PDFFont,
+      color: PdfColor,
+    ) => {
+      page.drawText(value, { x, y, size, font: f, color });
+    };
+    const drawRight = (
+      value: string,
+      rightX: number,
+      size: number,
+      f: PDFFont,
+      color: PdfColor,
+    ) => {
+      page.drawText(value, {
+        x: rightX - f.widthOfTextAtSize(value, size),
+        y,
+        size,
+        font: f,
+        color,
+      });
+    };
+    const drawRule = (atY: number, color: PdfColor = LINE) => {
+      page.drawLine({
+        start: { x: MARGIN, y: atY },
+        end: { x: RIGHT, y: atY },
+        thickness: 0.7,
+        color,
+      });
+    };
+    const section = (title: string) => {
+      ensure(36);
+      drawText(title, MARGIN, 13, bold, INK);
+      y -= 8;
+      drawRule(y);
+      y -= 17;
+    };
+    const row = (
+      label: string,
+      value: string,
+      opts: { dim?: boolean; bold?: boolean; indent?: boolean } = {},
+    ) => {
+      ensure(15);
+      drawText(
+        label,
+        MARGIN + (opts.indent ? 16 : 0),
+        9.5,
+        opts.bold ? bold : font,
+        opts.dim ? DIM : INK,
+      );
+      drawRight(value, RIGHT, 9.5, opts.bold ? bold : font, INK);
+      y -= 15;
+    };
+    const money = (cents: number) => formatPdfMoney(cents);
+
+    // Encabezado del documento, como el relevé de Uber: comercio,
+    // dirección, número de relevé y periodo.
+    drawText("Récapitulatif mensuel", MARGIN, 21, bold, INK);
+    y -= 18;
+    drawText(args.branchTitle, MARGIN, 11.5, bold, INK);
+    y -= 14;
+    drawText(args.branchAddressLine, MARGIN, 10, font, DIM);
+    y -= 14;
+    drawText(
+      "Numéro de relevé : " + args.statementNumber,
+      MARGIN,
+      10,
+      font,
+      DIM,
+    );
+    y -= 14;
+    drawText("Période : " + args.periodLabel, MARGIN, 10, font, DIM);
+    y -= 14;
+    drawText("Généré le " + args.generatedLabel, MARGIN, 10, font, DIM);
+    y -= 10;
+    drawRule(y, GREEN);
+    y -= 24;
+
+    // Las líneas del mes.
+    section("Résumé du mois");
+    row("Ventes brutes", money(figures.ventesBrutes), { bold: true });
+    row(
+      "Ventes (" + figures.orderCount + " commandes)",
+      money(figures.ventes),
+      { indent: true },
+    );
+    row("TPS (5 %)", money(figures.tps), { indent: true });
+    row("TVQ (9,975 %)", money(figures.tvq), { indent: true });
+    row("Pourboires", money(figures.pourboires), { indent: true });
+    row(
+      "Livraison facturée aux clients",
+      money(figures.livraisonFacturee),
+      { indent: true },
+    );
+    if (figures.creditUtilise > 0) {
+      row(
+        "Crédit Mariachi utilisé",
+        money(-figures.creditUtilise),
+        { indent: true },
+      );
+    }
+    y -= 4;
+    section("Remises");
+    row("Codes promotionnels", money(-figures.remisesCoupons), {
+      indent: true,
+    });
+    row("Bienvenue 30 % (premier achat)", money(-figures.remisesBienvenue), {
+      indent: true,
+    });
+    if (figures.remisesAutres > 0) {
+      row("Autres remises", money(-figures.remisesAutres), { indent: true });
+    }
+    if (figures.creditGagne > 0) {
+      row(
+        "Crédit Mariachi gagné par les clients (informatif)",
+        money(figures.creditGagne),
+        { indent: true, dim: true },
+      );
+    }
+    y -= 4;
+    section("Remboursements");
+    row("Remboursements pour article non disponible", money(-figures.remboursementsArticles), {
+      indent: true,
+    });
+    row("Remboursements de différence (changements)", money(-figures.remboursementsDifferences), {
+      indent: true,
+    });
+    row(
+      "Remboursements complets (" +
+        figures.remboursementsCompletsCount +
+        " commandes annulées)",
+      money(-figures.remboursementsComplets),
+      { indent: true },
+    );
+    if (figures.differencesAbsorbees > 0) {
+      row(
+        "Différences absorbées par la maison (informatif)",
+        money(figures.differencesAbsorbees),
+        { indent: true, dim: true },
+      );
+    }
+    y -= 4;
+    section("Frais");
+    if (figures.coutExpres !== null) {
+      row("Coût des livraisons Exprés", money(-figures.coutExpres), {
+        indent: true,
+      });
+    }
+    row("Commission Stripe", money(-figures.commissionStripe), {
+      indent: true,
+    });
+    ensure(22);
+    drawRule(y + 11);
+    drawText("TOTAL NET", MARGIN, 11.5, bold, INK);
+    drawRight(money(figures.totalNet), RIGHT, 11.5, bold, INK);
+    y -= 26;
+
+    // Tabla día por día: fecha, commandes, ventes brutes, total net.
+    section("Détail par jour");
+    const colDate = MARGIN;
+    const colCommandes = MARGIN + 300;
+    const colBrutes = MARGIN + 470;
+    const tableHeader = () => {
+      ensure(30);
+      drawText("Date", colDate, 9, bold, DIM);
+      drawRight("Commandes", colCommandes + 70, 9, bold, DIM);
+      drawRight("Ventes brutes", colBrutes + 110, 9, bold, DIM);
+      drawRight("Total net", RIGHT, 9, bold, DIM);
+      y -= 7;
+      drawRule(y);
+      y -= 15;
+    };
+    tableHeader();
+    for (const day of args.days) {
+      if (y - 15 < BOTTOM) {
+        addPage();
+        tableHeader();
+      }
+      drawText(day.label, colDate, 9.5, font, INK);
+      drawRight(String(day.commandes), colCommandes + 70, 9.5, font, INK);
+      drawRight(money(day.brutes), colBrutes + 110, 9.5, font, INK);
+      drawRight(money(day.net), RIGHT, 9.5, font, INK);
+      y -= 15;
+    }
+    ensure(19);
+    drawRule(y + 11);
+    drawText("Total du mois", MARGIN, 10, bold, INK);
+    drawRight(String(figures.orderCount), colCommandes + 70, 10, bold, INK);
+    drawRight(money(figures.ventesBrutes), colBrutes + 110, 10, bold, INK);
+    drawRight(money(figures.totalNet), RIGHT, 10, bold, INK);
+    y -= 24;
+
+    // Notas de definición (llegan formadas desde la acción).
+    if (args.notes.length > 0) {
+      section("Notes");
+      const wrapNote = (value: string): string[] => {
+        const words = value.split(/\s+/);
+        const lines: string[] = [];
+        let current = "";
+        for (const word of words) {
+          const next = current ? current + " " + word : word;
+          if (font.widthOfTextAtSize(next, 9) > RIGHT - MARGIN) {
+            if (current) lines.push(current);
+            current = word;
+          } else {
+            current = next;
+          }
+        }
+        if (current) lines.push(current);
+        return lines;
+      };
+      for (const note of args.notes) {
+        for (const line of wrapNote(note)) {
+          ensure(13);
+          drawText(line, MARGIN, 9, font, DIM);
+          y -= 13;
+        }
+        y -= 5;
+      }
+    }
+
+    // Pie de página en todas las páginas.
+    const footer =
+      args.restaurantName +
+      " · Relevé mensuel " +
+      args.statementNumber +
+      " · Montants en dollars canadiens (CAD)";
+    pages.forEach((pg, index) => {
+      pg.drawText(footer, {
+        x: MARGIN,
+        y: 20,
+        size: 8,
+        font,
+        color: DIM,
+      });
+      const pageLabel =
+        "Page " + (index + 1) + " sur " + pages.length;
+      pg.drawText(pageLabel, {
+        x: RIGHT - font.widthOfTextAtSize(pageLabel, 8),
+        y: 20,
+        size: 8,
+        font,
+        color: DIM,
+      });
     });
 
     const bytes = await doc.save();
