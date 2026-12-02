@@ -1123,6 +1123,11 @@ export const FIELDS = {
       "required": true,
       "type": "number",
       "step": "any"
+    },
+    "minutes": {
+      "name": "minutes",
+      "type": "number",
+      "step": "any"
     }
   },
   "markOrderReady": {
@@ -1145,6 +1150,25 @@ export const FIELDS = {
       "required": true,
       "type": "number",
       "step": "any"
+    },
+    "confirmNumber": {
+      "name": "confirmNumber",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "extendOrderTime": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "minutes": {
+      "name": "minutes"
     }
   },
   "markOrderPrinted": {
