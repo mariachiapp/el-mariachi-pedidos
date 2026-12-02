@@ -6691,6 +6691,9 @@ function CartPanel({
                                   km: deliveryQuote.km.toFixed(1),
                                 })}
                               </span>
+                              <span className="block text-xs text-[var(--dim)]">
+                                {t("El tiempo puede ser de 45 a 80 minutos")}
+                              </span>
                             </span>
                             <b className="ml-auto shrink-0">
                               {money(shippingAllIn(deliveryQuote.fee))}
