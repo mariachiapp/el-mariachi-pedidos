@@ -156,6 +156,14 @@ const orderSchema = z.object({
   // cliente, cocina y Portal. Null solo mientras el relleno del
   // arranque no le ha asignado el suyo a un pedido viejo.
   code: z.string().nullable(),
+  // Marca manual de prueba (migración 0048): el dueño la pone
+  // desde este mismo detalle («Marcar como prueba») y el cierre
+  // mensual excluye el pedido de las ventas, contándolo en
+  // «À réviser». Falso en los pedidos reales.
+  isTest: z.boolean(),
+  // Marca manual «también registrado en Clover» (sin conexión
+  // con Clover): el cierre mensual cuenta la venta una sola vez.
+  alsoInClover: z.boolean(),
   branch: z.string(),
   name: z.string(),
   phone: z.string(),
@@ -1489,6 +1497,8 @@ function toOrder(
   return {
     id: row.id,
     code: row.code ?? null,
+    isTest: row.isTest === 1,
+    alsoInClover: row.alsoInClover === 1,
     branch: row.branch,
     name: row.customerName,
     phone: row.phone,
@@ -3287,6 +3297,2764 @@ export async function runMonthlyStatementsAutomation(
     );
   }
   return createdNumbers;
+}
+
+// ---------- Cierre mensual (migración 0048) ----------
+//
+// El cierre mensual de la contadora, construido SOBRE el relevé
+// (0045/0046): el relevé sigue como está y el cierre lo extiende
+// para responder, por razón social y sucursal, las cinco
+// preguntas de la contadora: (1) cuánto se vendió de comida y
+// cuánto se facturó por envío; (2) cuánto se cobró de verdad y
+// cuánto se devolvió; (3) cuánto costó entregar con Uber Direct
+// y con repartidores propios; (4) cuánto llegó al banco y cuánto
+// sigue pendiente; (5) qué pedidos, pagos o gastos necesitan
+// revisión.
+//
+// Reglas de fondo (spec del dueño, 2026-12-02):
+// - El cierre se genera desde TODOS los registros del período en
+//   la base, no desde la ventana de pedidos recientes de ninguna
+//   pantalla. Cada pedido conserva su código y su número, y la
+//   sucursal que lo atendió; la razón social NO la guarda el
+//   pedido: se le asigna la de la configuración vigente al
+//   cerrar, y el cierre guarda la foto de esa configuración.
+// - Estado del pedido, del pago y de la entrega van SIEMPRE por
+//   separado. Un pedido completado con pago sin verificar sale
+//   como «paiement en attente de confirmation» (el mismo
+//   conjunto «procesando completado» del reporte de ventas).
+// - Los pedidos marcados como prueba (orders.is_test) se
+//   EXCLUYEN de las ventas y se cuentan en «À réviser»; nunca
+//   se borran. Los datos dudosos se marcan, no se corrigen por
+//   suposición.
+// - El gran total se llama «Total facturé aux clients» (comida
+//   + envío + impuestos + propinas, tal como se facturó). El
+//   rótulo ambiguo TOTAL NET no existe en este documento.
+// - Criterio de reconocimiento de las ventas: la fecha del
+//   pedido (constante con nombre, a validar por la contadora).
+//   Los MOVIMIENTOS (reembolsos emitidos, transferencias,
+//   depósitos confirmados) se reconocen en el mes en que
+//   ocurren, vinculados al pedido original sin repetir la venta.
+
+const CLOSING_CRITERION = "date_commande";
+const CLOSING_CRITERION_LABEL_FR =
+  "Critère : date de la commande (à valider par la comptable)";
+const CLOSING_CONSOLIDATED_BRANCH = STATEMENT_CONSOLIDATED_BRANCH;
+
+type CompanyRow = typeof schema.companies.$inferSelect;
+type UberInvoiceRow = typeof schema.uberInvoices.$inferSelect;
+type UberChargeRow = typeof schema.uberInvoiceCharges.$inferSelect;
+
+interface ClosingCompanySnapshot {
+  companyId: number;
+  legalName: string;
+  neq: string;
+  tpsNumber: string;
+  tvqNumber: string;
+  address: string;
+  branches: string[];
+  scopeBranches: string[];
+  // Hoy siempre true: los pedidos no guardan la empresa y el
+  // cierre la asigna desde la configuración vigente, dejándolo
+  // dicho en el documento.
+  assignedByConfig: boolean;
+}
+
+const closingReviewItemSchema = z.object({
+  kind: z.string(),
+  ref: z.string(),
+  orderId: z.number().nullable(),
+  detail: z.string(),
+  needed: z.string(),
+  amountCents: z.number().nullable(),
+});
+type ClosingReviewItem = z.infer<typeof closingReviewItemSchema>;
+
+const closingFiguresSchema = z.object({
+  orderCount: z.number(),
+  totalFacture: z.number(),
+  nourriture: z.object({
+    avantRemises: z.number(),
+    remises: z.number(),
+    remisesCoupons: z.number(),
+    remisesBienvenue: z.number(),
+    remisesAutres: z.number(),
+    remboursementsProduits: z.number(),
+    remboursementsProduitsHorsTaxes: z.number(),
+    nettesAvantTaxes: z.number(),
+  }),
+  livraison: z.object({
+    facturee: z.number(),
+    fraisService: z.number(),
+  }),
+  taxes: z.object({
+    tpsFacturee: z.number(),
+    tpsRetournee: z.number(),
+    tpsNette: z.number(),
+    tvqFacturee: z.number(),
+    tvqRetournee: z.number(),
+    tvqNette: z.number(),
+  }),
+  pourboires: z.number(),
+  creditUtilise: z.number(),
+  credits: z.object({
+    soldeInitial: z.number(),
+    accordes: z.number(),
+    utilises: z.number(),
+    renverses: z.number(),
+    ajustementsManuels: z.number(),
+    soldeFinal: z.number(),
+  }),
+  encaissements: z.object({
+    carteEnLigne: z.number(),
+    carteEnLigneCommandes: z.number(),
+    cueilletteEncaisse: z.number(),
+    cueilletteAEncaisser: z.number(),
+    cueilletteCommandes: z.number(),
+    enAttenteConfirmation: z.number(),
+    enAttenteCommandes: z.number(),
+    creditMariachi: z.number(),
+    remboursementsEmis: z.number(),
+    remboursementsArticles: z.number(),
+    remboursementsDifferences: z.number(),
+    remboursementsComplets: z.number(),
+    encaissementNet: z.number(),
+  }),
+  fraisLivraison: z.object({
+    uber: z.object({
+      livraisons: z.number(),
+      facturee: z.number(),
+      coutConfirme: z.number(),
+      factureeAvecCout: z.number(),
+      difference: z.number(),
+      coutsEnAttente: z.number(),
+      annulations: z.number(),
+      fraisAnnulation: z.number(),
+    }),
+    propre: z.object({
+      livraisons: z.number(),
+      facturee: z.number(),
+      coutConfirme: z.number(),
+      difference: z.number(),
+      paieEnregistree: z.boolean(),
+    }),
+  }),
+  stripeBanque: z.object({
+    disponible: z.boolean(),
+    commissionsVerifiees: z.number(),
+    commissionsEnAttente: z.number(),
+    commissionsEnAttenteCommandes: z.number(),
+    ajustements: z.number(),
+    transfertsEnvoyes: z.number(),
+    depotsConfirmes: z.number(),
+    soldeEnAttente: z.number(),
+    transfertsNonConfirmes: z.number(),
+    encaisseNonTransfere: z.number(),
+  }),
+  pendings: z.object({
+    paiementsNonConfirmes: z.number(),
+    commissionsManquantes: z.number(),
+    coutsManquants: z.number(),
+    facturesAReviser: z.number(),
+    chargesNonLiees: z.number(),
+    transfertsNonConfirmes: z.number(),
+    testsExclus: z.number(),
+    configIncomplete: z.boolean(),
+    paieManquante: z.boolean(),
+  }),
+  provisoire: z.boolean(),
+  days: z.array(
+    z.object({
+      date: z.string(),
+      commandes: z.number(),
+      facture: z.number(),
+      remboursements: z.number(),
+      net: z.number(),
+    }),
+  ),
+});
+type ClosingFigures = z.infer<typeof closingFiguresSchema>;
+
+// La empresa por defecto: nace la primera vez que se lee la
+// configuración, con las tres sucursales de siempre y los
+// números de impuestos VACÍOS (el dueño los escribe en el
+// Portal; la app nunca inventa un NEQ ni un número de TPS/TVQ).
+async function ensureClosingCompanies(
+  ctx: Ctx,
+): Promise<{ companies: CompanyRow[]; branchesByCompany: Map<number, string[]> }> {
+  const db = ctx.db<typeof schema>();
+  let companies = await db.select().from(schema.companies);
+  if (companies.length === 0) {
+    const inserted = await db
+      .insert(schema.companies)
+      .values({ legalName: "Pozoleria El Mariachi" })
+      .returning();
+    const company = inserted[0]!;
+    for (const branch of BRANCHES) {
+      await db
+        .insert(schema.companyBranches)
+        .values({ companyId: company.id, branch });
+    }
+    companies = [company];
+  }
+  const links = await db.select().from(schema.companyBranches);
+  const branchesByCompany = new Map<number, string[]>();
+  for (const company of companies) branchesByCompany.set(company.id, []);
+  for (const link of links) {
+    const list = branchesByCompany.get(link.companyId);
+    if (list) list.push(link.branch);
+  }
+  // Orden estable: el de BRANCHES primero, luego las futuras.
+  for (const [id, list] of branchesByCompany) {
+    branchesByCompany.set(
+      id,
+      [...list].sort((a, b) => {
+        const ia = (BRANCHES as readonly string[]).indexOf(a);
+        const ib = (BRANCHES as readonly string[]).indexOf(b);
+        return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+      }),
+    );
+  }
+  return { companies, branchesByCompany };
+}
+
+// Clase de un pedido para el cierre, con EXACTAMENTE el mismo
+// criterio de venta del reporte de ventas (y del relevé): el
+// cancelado reembolsado no es venta (es un reembolso completo);
+// el cancelado sin cobrar y el pago en línea abandonado quedan
+// fuera; el exprés cancelado pero cobrado SÍ es venta; el
+// «procesando» completado es venta con pago por confirmar.
+function closingOrderClass(
+  row: OrderRow,
+): "vente" | "remboursement_complet" | "exclue" {
+  if (row.paymentStatus === "reembolsado") {
+    return "remboursement_complet";
+  }
+  if (row.cancelledAt != null && row.paymentStatus !== "pagado") {
+    return "exclue";
+  }
+  if (
+    row.paymentStatus === "procesando" &&
+    row.pickedUpAt == null &&
+    row.deliveredAt == null &&
+    row.stage < DELIVERY_FINAL_STAGE
+  ) {
+    return "exclue";
+  }
+  return "vente";
+}
+
+// Parte de impuestos de un reembolso de productos, al prorata
+// de los impuestos facturados en el propio pedido (el mismo
+// prorata con el que la app construyó el reembolso): sirve para
+// las líneas «taxes retournées» y para las ventas netas antes
+// de impuestos, sin descontar dos veces.
+function refundTaxShare(
+  row: OrderRow,
+  refundCents: number,
+): { total: number; tps: number; tvq: number } {
+  const taxes = (row.tps ?? 0) + (row.tvq ?? 0);
+  const denom = row.total - (row.tip ?? 0);
+  if (refundCents <= 0 || taxes <= 0 || denom <= 0) {
+    return { total: 0, tps: 0, tvq: 0 };
+  }
+  const total = Math.round((refundCents * taxes) / denom);
+  const tps =
+    taxes > 0 ? Math.round((total * (row.tps ?? 0)) / taxes) : 0;
+  return { total, tps, tvq: total - tps };
+}
+
+// Huella corta y estable (FNV-1a) para la idempotencia de la
+// importación de cargos de Uber y de los ajustes de Stripe.
+function closingFingerprint(parts: (string | number)[]): string {
+  const text = parts.join("|");
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function closingNumberFor(
+  year: number,
+  month: number,
+  branch: string,
+): string {
+  return (
+    "CLM-" +
+    year +
+    "-" +
+    String(month).padStart(2, "0") +
+    "-" +
+    statementBranchCode(branch)
+  );
+}
+
+function normalizeLegalName(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+interface ClosingData {
+  figures: ClosingFigures;
+  reviewItems: ClosingReviewItem[];
+  snapshot: ClosingCompanySnapshot;
+  sheets: {
+    resume: (string | number | null)[][];
+    commandes: (string | number | null)[][];
+    livraisons: (string | number | null)[][];
+    remboursements: (string | number | null)[][];
+    encaissements: (string | number | null)[][];
+    credits: (string | number | null)[][];
+    aReviser: (string | number | null)[][];
+  };
+  periodStart: string;
+  periodEnd: string;
+}
+
+const dollars = (cents: number): number => Math.round(cents) / 100;
+
+// Arma el cierre completo de un mes para una empresa y un
+// alcance (una sucursal o el consolidado de la empresa) SOLO
+// leyendo la base: todos los pedidos del período en las
+// sucursales del alcance, los cargos de Uber vinculados, la
+// nómina de reparto propio, el libro de movimientos de Stripe
+// y los movimientos de Crédito Mariachi. La sincronización con
+// Stripe (comisiones y transferencias) corre ANTES, en las
+// acciones que generan o descargan, y deja su rastro en la
+// base; esta función nunca llama a Stripe.
+async function buildClosingData(
+  ctx: Ctx,
+  args: {
+    year: number;
+    month: number;
+    company: CompanyRow;
+    companyBranches: string[];
+    branch: string; // sucursal o «Consolidado»
+    stripeAvailable: boolean;
+  },
+): Promise<ClosingData> {
+  const { year, month, company } = args;
+  const scopeBranches =
+    args.branch === CLOSING_CONSOLIDATED_BRANCH
+      ? args.companyBranches
+      : [args.branch];
+  const snapshot: ClosingCompanySnapshot = {
+    companyId: company.id,
+    legalName: company.legalName,
+    neq: company.neq,
+    tpsNumber: company.tpsNumber,
+    tvqNumber: company.tvqNumber,
+    address: company.address,
+    branches: args.companyBranches,
+    scopeBranches,
+    assignedByConfig: true,
+  };
+  const periodStart = reportDateString(year, month, 1);
+  const periodEnd = reportDateString(
+    year,
+    month,
+    new Date(Date.UTC(year, month, 0)).getUTCDate(),
+  );
+  const startUtc = torontoDayStartUtc(periodStart);
+  const nextY = month === 12 ? year + 1 : year;
+  const nextM = month === 12 ? 1 : month + 1;
+  const endUtc = torontoDayStartUtc(reportDateString(nextY, nextM, 1));
+  const db = ctx.db<typeof schema>();
+
+  // TODOS los pedidos del período en el alcance (sin ventana de
+  // recientes): ventas, reembolsos completos, excluidos y tests.
+  const periodOrders = await db
+    .select()
+    .from(schema.orders)
+    .where(
+      and(
+        gte(schema.orders.createdAt, startUtc),
+        lt(schema.orders.createdAt, endUtc),
+        inArray(schema.orders.branch, scopeBranches),
+      ),
+    )
+    .orderBy(asc(schema.orders.createdAt), asc(schema.orders.id));
+  const orderById = new Map(periodOrders.map((row) => [row.id, row]));
+
+  // Nombres de repartidores propios para la hoja de entregas.
+  const driverRows = await db.select().from(schema.drivers);
+  const driverName = new Map(driverRows.map((d) => [d.id, d.name]));
+
+  // Cargos de Uber: los vinculados a pedidos del alcance (de
+  // cualquier factura) y los NO vinculados de facturas cuyo
+  // período toca el mes (para listarlos en «À réviser»).
+  const allInvoices = await db.select().from(schema.uberInvoices);
+  const invoiceById = new Map(allInvoices.map((inv) => [inv.id, inv]));
+  const invoiceTouchesPeriod = (inv: UberInvoiceRow): boolean => {
+    if (inv.periodStart && inv.periodEnd) {
+      return inv.periodStart <= periodEnd && inv.periodEnd >= periodStart;
+    }
+    const created = torontoDateString(inv.createdAt);
+    return created >= periodStart && created <= periodEnd;
+  };
+  const chargeRows = await db.select().from(schema.uberInvoiceCharges);
+  const chargesByOrder = new Map<number, UberChargeRow[]>();
+  const unlinkedCharges: UberChargeRow[] = [];
+  for (const charge of chargeRows) {
+    if (charge.orderId != null && orderById.has(charge.orderId)) {
+      const list = chargesByOrder.get(charge.orderId) ?? [];
+      list.push(charge);
+      chargesByOrder.set(charge.orderId, list);
+    } else if (charge.orderId == null) {
+      const inv = invoiceById.get(charge.invoiceId);
+      if (inv && invoiceTouchesPeriod(inv)) unlinkedCharges.push(charge);
+    }
+  }
+
+  // Nómina y pagos por entrega del reparto propio que tocan el
+  // período (su período se cruza con el mes) en el alcance.
+  const expenseRows = await db
+    .select()
+    .from(schema.deliveryExpenses)
+    .where(inArray(schema.deliveryExpenses.branch, scopeBranches));
+  const periodExpenses = expenseRows.filter(
+    (entry) =>
+      entry.periodStart <= periodEnd && entry.periodEnd >= periodStart,
+  );
+  const payrollByBranch = new Map<string, number>();
+  const perOrderExpenses = new Map<number, typeof periodExpenses>();
+  let payrollTotal = 0;
+  for (const entry of periodExpenses) {
+    if (entry.orderId != null && orderById.has(entry.orderId)) {
+      const list = perOrderExpenses.get(entry.orderId) ?? [];
+      list.push(entry);
+      perOrderExpenses.set(entry.orderId, list);
+    } else if (entry.orderId == null) {
+      payrollByBranch.set(
+        entry.branch,
+        (payrollByBranch.get(entry.branch) ?? 0) + entry.amountCents,
+      );
+      payrollTotal += entry.amountCents;
+    }
+  }
+
+  // Libro de movimientos de Stripe completo (la tabla es chica):
+  // los reembolsos se filtran por SU fecha, vengan del mes que
+  // vengan, y las transferencias por la suya.
+  const ledgerRows = await db.select().from(schema.paymentLedger);
+  // Pedidos de otros meses con reembolsos en este período: se
+  // cargan para atribuir el movimiento a su sucursal sin
+  // repetir la venta.
+  const crossMonthOrderIds = new Set<number>();
+  for (const row of ledgerRows) {
+    if (row.orderId == null || orderById.has(row.orderId)) continue;
+    if (
+      row.kind === "remboursement" &&
+      row.refundAt &&
+      row.refundAt >= startUtc &&
+      row.refundAt < endUtc
+    ) {
+      crossMonthOrderIds.add(row.orderId);
+    }
+  }
+  const crossMonthOrders = new Map<number, OrderRow>();
+  if (crossMonthOrderIds.size > 0) {
+    const rows = await db
+      .select()
+      .from(schema.orders)
+      .where(inArray(schema.orders.id, [...crossMonthOrderIds]));
+    for (const row of rows) {
+      if (scopeBranches.includes(row.branch)) {
+        crossMonthOrders.set(row.id, row);
+      }
+    }
+  }
+  const ledgerRefundsPeriod = ledgerRows.filter((row) => {
+    if (row.kind !== "remboursement" || !row.refundAt) return false;
+    if (row.refundAt < startUtc || row.refundAt >= endUtc) return false;
+    if (row.orderId == null) return true;
+    return orderById.has(row.orderId) || crossMonthOrders.has(row.orderId);
+  });
+  const ledgerRefundedOrderIds = new Set(
+    ledgerRefundsPeriod
+      .map((row) => row.orderId)
+      .filter((id): id is number => id != null),
+  );
+
+  // Créditos Mariachi: movimientos hasta el fin del período,
+  // atribuidos por la sucursal del pedido que los originó; los
+  // ajustes manuales (sin pedido) solo cuentan a nivel empresa
+  // (alcance consolidado).
+  const allMovements = await db
+    .select()
+    .from(schema.creditMovements)
+    .where(lt(schema.creditMovements.createdAt, endUtc))
+    .orderBy(
+      asc(schema.creditMovements.createdAt),
+      asc(schema.creditMovements.id),
+    );
+  const movementOrderIds = [
+    ...new Set(
+      allMovements
+        .map((m) => m.orderId)
+        .filter((id): id is number => id != null && !orderById.has(id)),
+    ),
+  ];
+  const movementOrders = new Map<number, OrderRow>();
+  if (movementOrderIds.length > 0) {
+    const rows = await db
+      .select()
+      .from(schema.orders)
+      .where(inArray(schema.orders.id, movementOrderIds));
+    for (const row of rows) movementOrders.set(row.id, row);
+  }
+  const customerRows = await db
+    .select({
+      id: schema.customers.id,
+      name: schema.customers.name,
+      email: schema.customers.email,
+    })
+    .from(schema.customers);
+  const customerLabel = new Map(
+    customerRows.map((c) => [c.id, c.name || c.email || "Cliente " + c.id]),
+  );
+  const isConsolidated = args.branch === CLOSING_CONSOLIDATED_BRANCH;
+  const attributedMovements = allMovements.filter((m) => {
+    if (m.orderId != null) {
+      const order =
+        orderById.get(m.orderId) ?? movementOrders.get(m.orderId);
+      return order != null && scopeBranches.includes(order.branch);
+    }
+    return isConsolidated;
+  });
+
+  // ---------- Clasificación y sumas por pedido ----------
+  interface OrderCalc {
+    row: OrderRow;
+    cls: "vente" | "remboursement_complet" | "exclue" | "test";
+    itemRefunds: number;
+    swapDiffRefunds: number;
+    absorbed: number;
+    refundsTotal: number;
+    refundTax: { total: number; tps: number; tvq: number };
+    identityOk: boolean;
+  }
+  const calcs: OrderCalc[] = periodOrders.map((row) => {
+    const itemRefunds = orderItemRefundsCents(row);
+    const swapDiffRefunds = orderSwapDiffRefundsCents(row);
+    const absorbed = orderSwapAbsorbedCents(row);
+    const refundsTotal = itemRefunds + swapDiffRefunds;
+    const expected =
+      row.subtotal -
+      (row.discount ?? 0) +
+      row.tps +
+      row.tvq +
+      row.tip +
+      row.deliveryFee -
+      (row.creditUsed ?? 0);
+    return {
+      row,
+      cls: row.isTest === 1 ? "test" : closingOrderClass(row),
+      itemRefunds,
+      swapDiffRefunds,
+      absorbed,
+      refundsTotal,
+      refundTax: refundTaxShare(row, refundsTotal),
+      identityOk: expected === row.total,
+    };
+  });
+  const sales = calcs.filter((c) => c.cls === "vente");
+  const fullRefunds = calcs.filter((c) => c.cls === "remboursement_complet");
+  const tests = calcs.filter((c) => c.cls === "test");
+
+  const sum = (list: OrderCalc[], pick: (c: OrderCalc) => number) =>
+    list.reduce((acc, c) => acc + pick(c), 0);
+
+  // Ventas de comida e impuestos.
+  const avantRemises = sum(sales, (c) => c.row.subtotal);
+  let remisesCoupons = 0;
+  let remisesBienvenue = 0;
+  let remisesAutres = 0;
+  for (const c of sales) {
+    const discount = c.row.discount ?? 0;
+    if (c.row.couponCode) remisesCoupons += discount;
+    else if (c.row.discountSource === "welcome") remisesBienvenue += discount;
+    else remisesAutres += discount;
+  }
+  const remises = remisesCoupons + remisesBienvenue + remisesAutres;
+  const remboursementsProduits = sum(sales, (c) => c.refundsTotal);
+  const refundTaxTotal = sum(sales, (c) => c.refundTax.total);
+  const refundTps = sum(sales, (c) => c.refundTax.tps);
+  const refundTvq = sum(sales, (c) => c.refundTax.tvq);
+  const remboursementsProduitsHorsTaxes =
+    remboursementsProduits - refundTaxTotal;
+  const tpsFacturee = sum(sales, (c) => c.row.tps);
+  const tvqFacturee = sum(sales, (c) => c.row.tvq);
+  const livraisonFacturee = sum(sales, (c) => c.row.deliveryFee);
+  const pourboires = sum(sales, (c) => c.row.tip);
+  const creditUtilise = sum(sales, (c) => c.row.creditUsed ?? 0);
+  const totalFacture = sum(sales, (c) => c.row.total);
+
+  // Créditos del período y saldos en los bordes del mes.
+  const credit = {
+    soldeInitial: 0,
+    accordes: 0,
+    utilises: 0,
+    renverses: 0,
+    ajustementsManuels: 0,
+    soldeFinal: 0,
+  };
+  const periodMovements: typeof attributedMovements = [];
+  for (const m of attributedMovements) {
+    if (m.createdAt < startUtc) {
+      credit.soldeInitial += m.amount;
+    } else {
+      periodMovements.push(m);
+      if (m.type === "earn") credit.accordes += m.amount;
+      else if (m.type === "spend") credit.utilises += -m.amount;
+      else if (m.type === "spend_return" || m.type === "earn_clawback") {
+        credit.renverses += m.amount;
+      } else if (m.type === "manual") credit.ajustementsManuels += m.amount;
+    }
+  }
+  credit.soldeFinal =
+    credit.soldeInitial +
+    periodMovements.reduce((acc, m) => acc + m.amount, 0);
+
+  // Entregas: facturado contra costo, antes de impuestos.
+  const deliveryCalcs = calcs.filter(
+    (c) =>
+      (c.row.fulfillment ?? FULFILLMENT_PICKUP) === FULFILLMENT_DELIVERY &&
+      c.cls !== "test",
+  );
+  const expresSales = deliveryCalcs.filter(
+    (c) => c.cls === "vente" && c.row.deliveryMode === "expres",
+  );
+  const expresWithActivity = deliveryCalcs.filter(
+    (c) =>
+      c.row.deliveryMode === "expres" &&
+      (c.cls === "vente" ||
+        (chargesByOrder.get(c.row.id) ?? []).length > 0 ||
+        c.row.uberDeliveryId != null),
+  );
+  let uberCoutConfirme = 0;
+  let uberFactureeAvecCout = 0;
+  let uberCoutsEnAttente = 0;
+  let uberAnnulations = 0;
+  let uberFraisAnnulation = 0;
+  const uberCostByOrder = new Map<number, number>();
+  for (const c of expresWithActivity) {
+    const charges = chargesByOrder.get(c.row.id) ?? [];
+    const livraisonCharges = charges.filter(
+      (ch) => ch.chargeType === "livraison",
+    );
+    const cost = livraisonCharges.reduce((acc, ch) => acc + ch.amountCents, 0);
+    uberCostByOrder.set(c.row.id, cost);
+    for (const ch of charges) {
+      if (ch.chargeType === "annulation") {
+        uberAnnulations += 1;
+        uberFraisAnnulation += ch.amountCents;
+      }
+    }
+    const hasAnnulation = charges.some(
+      (ch) => ch.chargeType === "annulation",
+    );
+    if (livraisonCharges.length > 0) {
+      uberCoutConfirme += cost;
+      if (c.cls === "vente") uberFactureeAvecCout += c.row.deliveryFee;
+    } else if (
+      (c.row.uberDeliveryId != null || c.cls === "vente") &&
+      // Una entrega cancelada cuya factura trae su cargo de
+      // anulación no tiene «costo de entrega» pendiente: su
+      // costo ES el cargo de anulación, contado aparte.
+      !(c.row.cancelledAt != null && hasAnnulation)
+    ) {
+      uberCoutsEnAttente += 1;
+    }
+  }
+  const uberFacturee = sum(expresSales, (c) => c.row.deliveryFee);
+  const propreSales = deliveryCalcs.filter(
+    (c) => c.cls === "vente" && c.row.deliveryMode !== "expres",
+  );
+  const propreFacturee = sum(propreSales, (c) => c.row.deliveryFee);
+  const perOrderExpenseTotal = [...perOrderExpenses.values()]
+    .flat()
+    .reduce((acc, entry) => acc + entry.amountCents, 0);
+  const propreCout = payrollTotal + perOrderExpenseTotal;
+
+  // Cobros por método y reembolsos EMITIDOS en el período.
+  let carteEnLigne = 0;
+  let carteEnLigneCommandes = 0;
+  let cueilletteEncaisse = 0;
+  let cueilletteAEncaisser = 0;
+  let cueilletteCommandes = 0;
+  let enAttenteConfirmation = 0;
+  let enAttenteCommandes = 0;
+  for (const c of sales) {
+    if (c.row.paymentStatus === "pagado") {
+      carteEnLigne += c.row.total;
+      carteEnLigneCommandes += 1;
+    } else if (c.row.paymentStatus === "procesando") {
+      enAttenteConfirmation += c.row.total;
+      enAttenteCommandes += 1;
+    } else {
+      cueilletteCommandes += 1;
+      if (
+        c.row.pickedUpAt != null ||
+        c.row.deliveredAt != null ||
+        c.row.stage >= DELIVERY_FINAL_STAGE
+      ) {
+        cueilletteEncaisse += c.row.total;
+      } else {
+        cueilletteAEncaisser += c.row.total;
+      }
+    }
+  }
+  // Reembolsos del período: los del libro (con su fecha real,
+  // vengan del mes que vengan) y los que no están en el libro
+  // (artículos/diferencias de pedidos del mes y reembolsos
+  // completos del mes), sin contar dos veces un mismo pedido.
+  let rembArticles = 0;
+  let rembDifferences = 0;
+  let rembComplets = 0;
+  const refundSheetRows: (string | number | null)[][] = [];
+  for (const row of ledgerRefundsPeriod) {
+    const order =
+      row.orderId != null
+        ? (orderById.get(row.orderId) ?? crossMonthOrders.get(row.orderId))
+        : undefined;
+    const amount = Math.abs(row.amountCents);
+    if (order && order.paymentStatus === "reembolsado") {
+      rembComplets += amount;
+    } else {
+      rembArticles += amount;
+    }
+    refundSheetRows.push([
+      row.refundAt ? torontoDateString(row.refundAt) : "",
+      order ? (order.code ?? "#" + order.id) : "—",
+      order && order.paymentStatus === "reembolsado"
+        ? "Remboursement complet"
+        : "Remboursement (Stripe)",
+      dollars(amount),
+      null,
+      "Carte en ligne",
+      row.stripeRefundId ?? "",
+      order && torontoDateString(order.createdAt) < periodStart
+        ? "Vente de " + torontoDateString(order.createdAt).slice(0, 7)
+        : "",
+    ]);
+  }
+  for (const c of sales) {
+    if (ledgerRefundedOrderIds.has(c.row.id)) continue;
+    if (c.itemRefunds > 0) {
+      rembArticles += c.itemRefunds;
+      refundSheetRows.push([
+        torontoDateString(c.row.createdAt),
+        c.row.code ?? "#" + c.row.id,
+        "Article non disponible",
+        dollars(c.itemRefunds),
+        dollars(c.refundTax.total),
+        c.row.paymentStatus === "pagado" ? "Carte en ligne" : "À la cueillette",
+        "",
+        "Date de la commande (pas de registre Stripe)",
+      ]);
+    }
+    if (c.swapDiffRefunds > 0) {
+      rembDifferences += c.swapDiffRefunds;
+      refundSheetRows.push([
+        torontoDateString(c.row.createdAt),
+        c.row.code ?? "#" + c.row.id,
+        "Différence de changement",
+        dollars(c.swapDiffRefunds),
+        null,
+        c.row.paymentStatus === "pagado" ? "Carte en ligne" : "À la cueillette",
+        "",
+        "Date de la commande (pas de registre Stripe)",
+      ]);
+    }
+  }
+  for (const c of fullRefunds) {
+    if (ledgerRefundedOrderIds.has(c.row.id)) continue;
+    rembComplets += c.row.total;
+    refundSheetRows.push([
+      c.row.cancelledAt
+        ? torontoDateString(c.row.cancelledAt)
+        : torontoDateString(c.row.createdAt),
+      c.row.code ?? "#" + c.row.id,
+      "Remboursement complet",
+      dollars(c.row.total),
+      dollars((c.row.tps ?? 0) + (c.row.tvq ?? 0)),
+      "Carte en ligne",
+      "",
+      "Commande annulée et remboursée",
+    ]);
+  }
+  const remboursementsEmis = rembArticles + rembDifferences + rembComplets;
+  const encaissementNet =
+    carteEnLigne + cueilletteEncaisse + creditUtilise - remboursementsEmis;
+
+  // Stripe y banco, desde el libro.
+  const paidOnlineSales = sales.filter(
+    (c) => c.row.paymentStatus === "pagado",
+  );
+  const commissionsVerifiees = paidOnlineSales.reduce(
+    (acc, c) => acc + (c.row.stripeFeeCents ?? 0),
+    0,
+  );
+  const missingFeeOrders = paidOnlineSales.filter(
+    (c) => c.row.stripeFeeCents == null,
+  );
+  const transferts = ledgerRows.filter((row) => row.kind === "transfert");
+  const transfertsPeriode = transferts.filter(
+    (row) =>
+      row.transferAt != null &&
+      row.transferAt >= startUtc &&
+      row.transferAt < endUtc,
+  );
+  const transfertsEnvoyes = transfertsPeriode.reduce(
+    (acc, row) => acc + row.amountCents,
+    0,
+  );
+  const depotsConfirmes = transfertsPeriode
+    .filter((row) => row.bankConfirmedAt != null)
+    .reduce((acc, row) => acc + row.amountCents, 0);
+  const ajustementsStripe = ledgerRows
+    .filter(
+      (row) =>
+        row.kind === "ajustement" &&
+        row.collectedAt != null &&
+        row.collectedAt >= startUtc &&
+        row.collectedAt < endUtc,
+    )
+    .reduce((acc, row) => acc + row.amountCents, 0);
+  const encaisseNonTransfere = ledgerRows
+    .filter(
+      (row) =>
+        row.kind === "paiement" &&
+        row.stripePayoutId == null &&
+        row.orderId != null &&
+        orderById.has(row.orderId),
+    )
+    .reduce((acc, row) => acc + row.amountCents - row.feeCents, 0);
+
+  // Días del mes (vista de ventas, como el relevé).
+  const days: ClosingFigures["days"] = [];
+  const dayMap = new Map<
+    string,
+    { commandes: number; facture: number; remboursements: number }
+  >();
+  for (let date = periodStart; ; date = addDaysToReportDate(date, 1)) {
+    dayMap.set(date, { commandes: 0, facture: 0, remboursements: 0 });
+    if (date === periodEnd) break;
+  }
+  for (const c of sales) {
+    const day = dayMap.get(torontoDateString(c.row.createdAt));
+    if (day) {
+      day.commandes += 1;
+      day.facture += c.row.total;
+      day.remboursements += c.refundsTotal;
+    }
+  }
+  for (const [date, day] of dayMap) {
+    days.push({
+      date,
+      commandes: day.commandes,
+      facture: day.facture,
+      remboursements: day.remboursements,
+      net: day.facture - day.remboursements,
+    });
+  }
+
+  // ---------- «À réviser»: cada pendiente con su motivo ----------
+  const reviewItems: ClosingReviewItem[] = [];
+  const pushReview = (item: ClosingReviewItem) => reviewItems.push(item);
+  for (const c of sales) {
+    if (c.row.paymentStatus === "procesando") {
+      pushReview({
+        kind: "paiement_non_confirme",
+        ref: c.row.code ?? "#" + c.row.id,
+        orderId: c.row.id,
+        detail:
+          "Commande terminée dont le paiement en ligne n'a jamais été confirmé dans l'application (paiement en attente de confirmation).",
+        needed:
+          "Vérifier le paiement dans Stripe et confirmer s'il a été encaissé.",
+        amountCents: c.row.total,
+      });
+    }
+    if (!c.identityOk) {
+      pushReview({
+        kind: "donnees_a_verifier",
+        ref: c.row.code ?? "#" + c.row.id,
+        orderId: c.row.id,
+        detail:
+          "Le total enregistré ne correspond pas à la somme de ses lignes (sous-total - remises + TPS + TVQ + pourboires + livraison - crédit).",
+        needed: "Vérifier la commande dans le système avant de l'approuver.",
+        amountCents: c.row.total,
+      });
+    }
+  }
+  for (const c of missingFeeOrders) {
+    pushReview({
+      kind: "commission_manquante",
+      ref: c.row.code ?? "#" + c.row.id,
+      orderId: c.row.id,
+      detail:
+        "Commission Stripe non vérifiée : le frais réel du paiement n'a pas pu être récupéré.",
+      needed:
+        "Récupérer la commission depuis Stripe (connexion requise) ou la saisir depuis le relevé Stripe.",
+      amountCents: c.row.total,
+    });
+  }
+  for (const c of expresWithActivity) {
+    const charges = chargesByOrder.get(c.row.id) ?? [];
+    const hasCost = charges.some((ch) => ch.chargeType === "livraison");
+    const hasAnnulation = charges.some(
+      (ch) => ch.chargeType === "annulation",
+    );
+    if (!hasCost && !(c.row.cancelledAt != null && hasAnnulation)) {
+      pushReview({
+        kind: "cout_expres_manquant",
+        ref: c.row.code ?? "#" + c.row.id,
+        orderId: c.row.id,
+        detail:
+          "Livraison Exprés sans coût final : seule la cotisation est connue (" +
+          (c.row.uberFeeCents != null
+            ? (c.row.uberFeeCents / 100).toFixed(2) + " $"
+            : "inconnue") +
+          ") ; la facture Uber Direct n'a pas encore été liée.",
+        needed: "Importer ou lier la facture Uber Direct de la période.",
+        amountCents: c.row.uberFeeCents ?? null,
+      });
+    } else {
+      const cost = uberCostByOrder.get(c.row.id) ?? 0;
+      if (c.row.uberFeeCents != null && cost !== c.row.uberFeeCents) {
+        pushReview({
+          kind: "cout_expres_different",
+          ref: c.row.code ?? "#" + c.row.id,
+          orderId: c.row.id,
+          detail:
+            "Le coût final Uber (" +
+            (cost / 100).toFixed(2) +
+            " $) diffère de la cotisation (" +
+            (c.row.uberFeeCents / 100).toFixed(2) +
+            " $) ; le coût final est celui qui compte.",
+          needed: "Aucune action : écart constaté et documenté.",
+          amountCents: cost - c.row.uberFeeCents,
+        });
+      }
+    }
+  }
+  // Facturas de Uber con problema que tocan el alcance: cargos
+  // que no suman el total declarado, o factura dirigida a otra
+  // razón social que la configurada para este cierre.
+  const flaggedInvoices = new Map<number, string>();
+  for (const inv of allInvoices) {
+    const charges = chargeRows.filter((ch) => ch.invoiceId === inv.id);
+    const touchesScope =
+      charges.some(
+        (ch) => ch.orderId != null && orderById.has(ch.orderId),
+      ) ||
+      (inv.companyId === company.id && invoiceTouchesPeriod(inv)) ||
+      (inv.companyId == null && invoiceTouchesPeriod(inv));
+    if (!touchesScope) continue;
+    const reasons: string[] = [];
+    if (inv.status === "a_reviser" && inv.reviewReason) {
+      reasons.push(inv.reviewReason);
+    }
+    const chargeSum = charges.reduce(
+      (acc, ch) => acc + ch.amountCents + ch.taxCents,
+      0,
+    );
+    if (
+      charges.length > 0 &&
+      inv.totalCents > 0 &&
+      chargeSum !== inv.totalCents
+    ) {
+      reasons.push(
+        "Les charges totalisent " +
+          (chargeSum / 100).toFixed(2) +
+          " $ mais la facture déclare " +
+          (inv.totalCents / 100).toFixed(2) +
+          " $.",
+      );
+    }
+    if (
+      inv.issuerName &&
+      (inv.companyId == null || inv.companyId === company.id) &&
+      normalizeLegalName(inv.issuerName) !== normalizeLegalName(company.legalName)
+    ) {
+      reasons.push(
+        "Facture adressée à un autre nom («" +
+          inv.issuerName +
+          "») que la raison sociale configurée («" +
+          company.legalName +
+          "»).",
+      );
+    }
+    // Una misma factura con cargos de pedidos de varias
+    // empresas no se puede cerrar por empresa: queda marcada.
+    const linkedBranches = new Set<string>();
+    for (const ch of charges) {
+      if (ch.orderId == null) continue;
+      const order =
+        orderById.get(ch.orderId) ?? crossMonthOrders.get(ch.orderId);
+      if (order) linkedBranches.add(order.branch);
+    }
+    if (
+      linkedBranches.size > 0 &&
+      [...linkedBranches].some((b) => !args.companyBranches.includes(b))
+    ) {
+      reasons.push(
+        "La facture couvre aussi des livraisons d'une autre entreprise.",
+      );
+    }
+    if (reasons.length > 0) {
+      flaggedInvoices.set(inv.id, reasons.join(" "));
+      pushReview({
+        kind: "facture_a_reviser",
+        ref: inv.reference,
+        orderId: null,
+        detail: "Facture Uber Direct à réviser : " + reasons.join(" "),
+        needed:
+          "Vérifier la facture originale et corriger le lien ou le total.",
+        amountCents: inv.totalCents,
+      });
+    }
+  }
+  for (const charge of unlinkedCharges) {
+    const inv = invoiceById.get(charge.invoiceId);
+    pushReview({
+      kind: "charge_non_liee",
+      ref: inv ? inv.reference : "Facture " + charge.invoiceId,
+      orderId: null,
+      detail:
+        "Charge Uber sans commande liée (" +
+        charge.chargeType +
+        ", " +
+        (charge.amountCents / 100).toFixed(2) +
+        " $) : " +
+        (charge.description || "sans description") +
+        ".",
+      needed:
+        "Lier la charge à sa commande dans le Portal, ou la laisser hors clôture en le sachant.",
+      amountCents: charge.amountCents,
+    });
+  }
+  const unconfirmedTransfers = transfertsPeriode.filter(
+    (row) => row.bankConfirmedAt == null,
+  );
+  for (const row of unconfirmedTransfers) {
+    pushReview({
+      kind: "transfert_non_confirme",
+      ref: row.stripePayoutId ?? "Transfert " + row.id,
+      orderId: null,
+      detail:
+        "Transfert Stripe envoyé le " +
+        (row.transferAt ? torontoDateString(row.transferAt) : "?") +
+        " sans confirmation bancaire : «transfert envoyé» n'est pas «dépôt confirmé».",
+      needed:
+        "Confirmer le dépôt dans le Portal quand il apparaît au compte bancaire.",
+      amountCents: row.amountCents,
+    });
+  }
+  const configIncomplete =
+    !company.neq.trim() ||
+    !company.tpsNumber.trim() ||
+    !company.tvqNumber.trim();
+  if (configIncomplete) {
+    pushReview({
+      kind: "configuration",
+      ref: company.legalName,
+      orderId: null,
+      detail:
+        "Numéros d'entreprise incomplets dans la configuration (NEQ, TPS ou TVQ «Non configuré») : le document les montre tels quels, sans inventer de numéro.",
+      needed:
+        "Saisir les numéros officiels dans Portal → Reportes → Cierre mensual.",
+      amountCents: null,
+    });
+  }
+  const paieManquante = propreSales.length > 0 && propreCout <= 0;
+  if (paieManquante) {
+    pushReview({
+      kind: "paie_manquante",
+      ref: args.branch,
+      orderId: null,
+      detail:
+        "Livraisons par les livreurs propres sans paie enregistrée pour le période : le coût du reparto propio est «En attente».",
+      needed: "Enregistrer la paie des livreurs du période dans le Portal.",
+      amountCents: null,
+    });
+  }
+  if (tests.length > 0) {
+    pushReview({
+      kind: "commandes_test",
+      ref: tests.length + " commandes",
+      orderId: null,
+      detail:
+        "Commandes marquées comme test et EXCLUES des ventes : " +
+        tests
+          .slice(0, 12)
+          .map((c) => c.row.code ?? "#" + c.row.id)
+          .join(", ") +
+        (tests.length > 12 ? "…" : "") +
+        ". Elles ne sont ni comptées ni supprimées.",
+      needed: "Aucune action : exclusion volontaire, documentée.",
+      amountCents: sum(tests, (c) => c.row.total),
+    });
+  }
+
+  const pendings: ClosingFigures["pendings"] = {
+    paiementsNonConfirmes: enAttenteCommandes,
+    commissionsManquantes: missingFeeOrders.length,
+    coutsManquants: uberCoutsEnAttente,
+    facturesAReviser: flaggedInvoices.size,
+    chargesNonLiees: unlinkedCharges.length,
+    transfertsNonConfirmes: unconfirmedTransfers.length,
+    testsExclus: tests.length,
+    configIncomplete,
+    paieManquante,
+  };
+  const provisoire =
+    pendings.paiementsNonConfirmes > 0 ||
+    pendings.commissionsManquantes > 0 ||
+    pendings.coutsManquants > 0 ||
+    pendings.facturesAReviser > 0 ||
+    pendings.chargesNonLiees > 0 ||
+    pendings.transfertsNonConfirmes > 0 ||
+    pendings.configIncomplete ||
+    pendings.paieManquante;
+
+  const figures: ClosingFigures = {
+    orderCount: sales.length,
+    totalFacture,
+    nourriture: {
+      avantRemises,
+      remises,
+      remisesCoupons,
+      remisesBienvenue,
+      remisesAutres,
+      remboursementsProduits,
+      remboursementsProduitsHorsTaxes,
+      nettesAvantTaxes:
+        avantRemises - remises - remboursementsProduitsHorsTaxes,
+    },
+    livraison: { facturee: livraisonFacturee, fraisService: 0 },
+    taxes: {
+      tpsFacturee,
+      tpsRetournee: refundTps,
+      tpsNette: tpsFacturee - refundTps,
+      tvqFacturee,
+      tvqRetournee: refundTvq,
+      tvqNette: tvqFacturee - refundTvq,
+    },
+    pourboires,
+    creditUtilise,
+    credits: credit,
+    encaissements: {
+      carteEnLigne,
+      carteEnLigneCommandes,
+      cueilletteEncaisse,
+      cueilletteAEncaisser,
+      cueilletteCommandes,
+      enAttenteConfirmation,
+      enAttenteCommandes,
+      creditMariachi: creditUtilise,
+      remboursementsEmis,
+      remboursementsArticles: rembArticles,
+      remboursementsDifferences: rembDifferences,
+      remboursementsComplets: rembComplets,
+      encaissementNet,
+    },
+    fraisLivraison: {
+      uber: {
+        livraisons: expresWithActivity.length,
+        facturee: uberFacturee,
+        coutConfirme: uberCoutConfirme,
+        factureeAvecCout: uberFactureeAvecCout,
+        difference: uberFactureeAvecCout - uberCoutConfirme,
+        coutsEnAttente: uberCoutsEnAttente,
+        annulations: uberAnnulations,
+        fraisAnnulation: uberFraisAnnulation,
+      },
+      propre: {
+        livraisons: propreSales.length,
+        facturee: propreFacturee,
+        coutConfirme: propreCout,
+        difference: propreFacturee - propreCout,
+        paieEnregistree: propreCout > 0,
+      },
+    },
+    stripeBanque: {
+      disponible: args.stripeAvailable,
+      commissionsVerifiees,
+      commissionsEnAttente: missingFeeOrders.reduce(
+        (acc, c) => acc + c.row.total,
+        0,
+      ),
+      commissionsEnAttenteCommandes: missingFeeOrders.length,
+      ajustements: ajustementsStripe,
+      transfertsEnvoyes,
+      depotsConfirmes,
+      soldeEnAttente: transfertsEnvoyes - depotsConfirmes,
+      transfertsNonConfirmes: unconfirmedTransfers.length,
+      encaisseNonTransfere,
+    },
+    pendings,
+    provisoire,
+    days,
+  };
+
+  // ---------- Hojas del Excel ----------
+  const etatCommande = (c: OrderCalc): string =>
+    c.row.cancelledAt != null
+      ? "Annulée"
+      : c.row.stage >= DELIVERY_FINAL_STAGE
+        ? "Terminée"
+        : c.row.stage === 2
+          ? "Prête"
+          : c.row.stage === 1
+            ? "En préparation"
+            : "Reçue";
+  const etatLivraison = (c: OrderCalc): string => {
+    if ((c.row.fulfillment ?? FULFILLMENT_PICKUP) !== FULFILLMENT_DELIVERY) {
+      return c.row.pickedUpAt != null ? "Récupérée" : "Cueillette";
+    }
+    if (c.row.deliveredAt != null) return "Livrée";
+    if (c.row.expressStatus === "canceled") return "Annulée (Uber)";
+    return "En cours";
+  };
+  const commandesSheet: (string | number | null)[][] = [
+    [
+      "Code", "Numéro", "Date", "Heure", "Succursale", "Client",
+      "Mode", "Service", "État de la commande", "État du paiement",
+      "État de la livraison", "Sous-total", "Remises", "Livraison",
+      "TPS", "TVQ", "Pourboires", "Crédit utilisé", "Total facturé",
+      "Incluse aux ventes", "Motif", "Test", "Aussi dans Clover",
+    ],
+  ];
+  for (const c of calcs) {
+    const isDelivery =
+      (c.row.fulfillment ?? FULFILLMENT_PICKUP) === FULFILLMENT_DELIVERY;
+    commandesSheet.push([
+      c.row.code ?? "",
+      c.row.id,
+      torontoDateString(c.row.createdAt),
+      torontoTimeString(c.row.createdAt),
+      statementShortBranchName(c.row.branch),
+      c.row.customerName,
+      isDelivery ? "Livraison" : "Cueillette",
+      isDelivery
+        ? c.row.deliveryMode === "expres"
+          ? "Uber Direct"
+          : "Livreurs propres"
+        : "—",
+      etatCommande(c),
+      c.row.paymentStatus === "pagado"
+        ? "Payé"
+        : c.row.paymentStatus === "procesando"
+          ? c.cls === "vente"
+            ? "Paiement en attente de confirmation"
+            : "Non confirmé (abandonné)"
+          : c.row.paymentStatus === "reembolsado"
+            ? "Remboursé"
+            : "À la cueillette",
+      etatLivraison(c),
+      dollars(c.row.subtotal),
+      dollars(c.row.discount ?? 0),
+      dollars(c.row.deliveryFee),
+      dollars(c.row.tps),
+      dollars(c.row.tvq),
+      dollars(c.row.tip),
+      dollars(c.row.creditUsed ?? 0),
+      dollars(c.row.total),
+      c.cls === "vente" ? "Oui" : "Non",
+      c.cls === "test"
+        ? "Commande de test (marquée)"
+        : c.cls === "remboursement_complet"
+          ? "Annulée et remboursée"
+          : c.cls === "exclue"
+            ? "Annulée sans encaissement ou paiement abandonné"
+            : "",
+      c.row.isTest === 1 ? "Oui" : "Non",
+      c.row.alsoInClover === 1 ? "Oui" : "Non",
+    ]);
+  }
+
+  const livraisonsSheet: (string | number | null)[][] = [
+    [
+      "Code", "Succursale", "Service", "Livreur", "Facturé au client",
+      "Cotisation Uber", "Coût confirmé", "Coût estimé (répartition)",
+      "Écart confirmé", "Preuve",
+    ],
+  ];
+  const propreShare =
+    propreSales.length > 0 && payrollTotal > 0
+      ? Math.round(payrollTotal / propreSales.length)
+      : 0;
+  for (const c of deliveryCalcs) {
+    if (
+      c.cls === "exclue" &&
+      (chargesByOrder.get(c.row.id) ?? []).length === 0
+    ) {
+      continue;
+    }
+    const charges = chargesByOrder.get(c.row.id) ?? [];
+    if (c.row.deliveryMode === "expres") {
+      const cost = uberCostByOrder.get(c.row.id) ?? 0;
+      const hasCost = charges.some((ch) => ch.chargeType === "livraison");
+      const invoiceRefs = [
+        ...new Set(
+          charges
+            .map((ch) => invoiceById.get(ch.invoiceId)?.reference)
+            .filter((ref): ref is string => !!ref),
+        ),
+      ];
+      livraisonsSheet.push([
+        c.row.code ?? "",
+        statementShortBranchName(c.row.branch),
+        "Uber Direct",
+        "Uber Direct",
+        dollars(c.row.deliveryFee),
+        c.row.uberFeeCents != null ? dollars(c.row.uberFeeCents) : null,
+        hasCost ? dollars(cost) : "En attente",
+        null,
+        hasCost ? dollars(c.row.deliveryFee - cost) : null,
+        invoiceRefs.length > 0
+          ? "Facture " + invoiceRefs.join(", ")
+          : "Sans facture liée",
+      ]);
+    } else {
+      const own = perOrderExpenses.get(c.row.id) ?? [];
+      const ownTotal = own.reduce((acc, e) => acc + e.amountCents, 0);
+      livraisonsSheet.push([
+        c.row.code ?? "",
+        statementShortBranchName(c.row.branch),
+        "Livreurs propres",
+        c.row.courierId != null
+          ? (driverName.get(c.row.courierId) ?? "Livreur " + c.row.courierId)
+          : "—",
+        dollars(c.row.deliveryFee),
+        null,
+        own.length > 0 ? dollars(ownTotal) : null,
+        payrollTotal > 0 ? dollars(propreShare) + " (estimé)" : null,
+        null,
+        own.length > 0
+          ? "Paiement par livraison #" + own.map((e) => e.id).join(", ")
+          : payrollTotal > 0
+            ? "Paie du période (voir Résumé)"
+            : "En attente",
+      ]);
+    }
+  }
+
+  refundSheetRows.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  const remboursementsSheet: (string | number | null)[][] = [
+    [
+      "Date", "Code", "Type", "Montant", "Dont taxes (part)",
+      "Méthode", "Référence Stripe", "Note",
+    ],
+    ...refundSheetRows,
+  ];
+
+  const encaissementsSheet: (string | number | null)[][] = [
+    [
+      "Type", "Code / Payout", "Méthode", "Montant", "Commission",
+      "Date de la vente", "Date d'encaissement", "Date du transfert",
+      "Date de dépôt (arrivée)", "Confirmation bancaire", "Statut",
+    ],
+  ];
+  for (const row of transfertsPeriode) {
+    encaissementsSheet.push([
+      "Transfert",
+      row.stripePayoutId ?? "Transfert " + row.id,
+      "Stripe",
+      dollars(row.amountCents),
+      null,
+      "",
+      "",
+      row.transferAt ? torontoDateString(row.transferAt) : "",
+      row.depositAt ? torontoDateString(row.depositAt) : "",
+      row.bankConfirmedAt
+        ? torontoDateString(row.bankConfirmedAt) +
+          (row.bankConfirmedBy ? " par " + row.bankConfirmedBy : "")
+        : "Non confirmée",
+      row.bankConfirmedAt ? "Dépôt confirmé" : "Transfert envoyé",
+    ]);
+  }
+  const paiementRows = ledgerRows
+    .filter(
+      (row) =>
+        row.kind === "paiement" &&
+        row.orderId != null &&
+        orderById.has(row.orderId),
+    )
+    .sort((a, b) => a.id - b.id);
+  for (const row of paiementRows) {
+    const order = orderById.get(row.orderId!)!;
+    encaissementsSheet.push([
+      "Paiement",
+      order.code ?? "#" + order.id,
+      "Carte en ligne",
+      dollars(row.amountCents),
+      dollars(row.feeCents),
+      torontoDateString(order.createdAt),
+      row.collectedAt ? torontoDateString(row.collectedAt) : "",
+      row.transferAt ? torontoDateString(row.transferAt) : "",
+      row.depositAt ? torontoDateString(row.depositAt) : "",
+      row.bankConfirmedAt ? torontoDateString(row.bankConfirmedAt) : "",
+      row.stripePayoutId
+        ? "Dans le transfert " + row.stripePayoutId
+        : "Encaissé, non transféré",
+    ]);
+  }
+
+  const creditsSheet: (string | number | null)[][] = [
+    ["Date", "Client", "Type", "Montant", "Commande", "Solde après"],
+    [
+      periodStart,
+      "—",
+      "Solde initial",
+      dollars(credit.soldeInitial),
+      "",
+      dollars(credit.soldeInitial),
+    ],
+  ];
+  let running = credit.soldeInitial;
+  for (const m of periodMovements) {
+    running += m.amount;
+    const order =
+      m.orderId != null
+        ? (orderById.get(m.orderId) ?? movementOrders.get(m.orderId))
+        : undefined;
+    creditsSheet.push([
+      torontoDateString(m.createdAt),
+      customerLabel.get(m.customerId) ?? "Cliente " + m.customerId,
+      m.type,
+      dollars(m.amount),
+      order ? (order.code ?? "#" + order.id) : "",
+      dollars(running),
+    ]);
+  }
+  creditsSheet.push([
+    periodEnd,
+    "—",
+    "Solde final",
+    dollars(credit.soldeFinal),
+    "",
+    dollars(credit.soldeFinal),
+  ]);
+
+  const aReviserSheet: (string | number | null)[][] = [
+    ["Type", "Référence", "Détail", "Ce qu'il faut pour résoudre", "Montant"],
+    ...reviewItems.map((item) => [
+      item.kind,
+      item.ref,
+      item.detail,
+      item.needed,
+      item.amountCents != null ? dollars(item.amountCents) : null,
+    ]),
+  ];
+
+  const resumeSheet: (string | number | null)[][] = [
+    ["Clôture mensuelle", closingNumberFor(year, month, args.branch)],
+    ["Entreprise (raison sociale)", company.legalName],
+    ["NEQ", company.neq || "Non configuré"],
+    ["Numéro TPS", company.tpsNumber || "Non configuré"],
+    ["Numéro TVQ", company.tvqNumber || "Non configuré"],
+    ["Succursale", args.branch],
+    ["Période", periodStart + " au " + periodEnd],
+    ["Critère", CLOSING_CRITERION_LABEL_FR],
+    ["Statut", provisoire ? "Provisoire (éléments en attente)" : "Complet"],
+    ["Commandes comptées", sales.length],
+    ["Total facturé aux clients", dollars(totalFacture)],
+    ["Ventes de nourriture avant remises", dollars(avantRemises)],
+    ["Remises", dollars(-remises)],
+    [
+      "Remboursements de produits (taxes incluses)",
+      dollars(-remboursementsProduits),
+    ],
+    [
+      "Ventes nettes avant taxes",
+      dollars(avantRemises - remises - remboursementsProduitsHorsTaxes),
+    ],
+    ["Livraison facturée aux clients", dollars(livraisonFacturee)],
+    ["TPS facturée", dollars(tpsFacturee)],
+    ["TPS retournée", dollars(-refundTps)],
+    ["TPS nette", dollars(tpsFacturee - refundTps)],
+    ["TVQ facturée", dollars(tvqFacturee)],
+    ["TVQ retournée", dollars(-refundTvq)],
+    ["TVQ nette", dollars(tvqFacturee - refundTvq)],
+    ["Pourboires", dollars(pourboires)],
+    ["Crédit Mariachi utilisé (paiement)", dollars(-creditUtilise)],
+    ["Crédits — solde initial", dollars(credit.soldeInitial)],
+    ["Crédits — accordés", dollars(credit.accordes)],
+    ["Crédits — utilisés", dollars(-credit.utilises)],
+    ["Crédits — renversés (net)", dollars(credit.renverses)],
+    ["Crédits — ajustements manuels", dollars(credit.ajustementsManuels)],
+    ["Crédits — solde final", dollars(credit.soldeFinal)],
+    ["Encaissements — carte en ligne confirmée", dollars(carteEnLigne)],
+    ["Encaissements — cueillette encaissée", dollars(cueilletteEncaisse)],
+    ["Encaissements — remboursements émis", dollars(-remboursementsEmis)],
+    ["Encaissement net", dollars(encaissementNet)],
+    [
+      "Frais de livraison Uber Direct (coût confirmé)",
+      dollars(-uberCoutConfirme),
+    ],
+    ["Frais d'annulation Uber", dollars(-uberFraisAnnulation)],
+    ["Frais de livraison propres (paie confirmée)", dollars(-propreCout)],
+    ["Commissions Stripe vérifiées", dollars(-commissionsVerifiees)],
+    ["Transferts envoyés", dollars(transfertsEnvoyes)],
+    ["Dépôts confirmés", dollars(depotsConfirmes)],
+    [
+      "Solde en attente (banque)",
+      dollars(transfertsEnvoyes - depotsConfirmes),
+    ],
+    ["Paiements en attente de confirmation", pendings.paiementsNonConfirmes],
+    ["Commissions manquantes", pendings.commissionsManquantes],
+    ["Coûts de livraison en attente", pendings.coutsManquants],
+    ["Commandes de test exclues", pendings.testsExclus],
+  ];
+
+  return {
+    figures,
+    reviewItems,
+    snapshot,
+    sheets: {
+      resume: resumeSheet,
+      commandes: commandesSheet,
+      livraisons: livraisonsSheet,
+      remboursements: remboursementsSheet,
+      encaissements: encaissementsSheet,
+      credits: creditsSheet,
+      aReviser: aReviserSheet,
+    },
+    periodStart,
+    periodEnd,
+  };
+}
+
+// Puentes a los handlers privilegiados del cierre (mismo
+// patrón que el relevé: ctx.executePrivileged; la respuesta
+// {base64} se normaliza a {dataBase64} para los llamadores).
+interface ClosingPdfRow {
+  label: string;
+  cents: number | null;
+  text: string | null;
+  bold: boolean;
+  dim: boolean;
+  indent: boolean;
+}
+interface ClosingPdfArgs {
+  companyName: string;
+  branchTitle: string;
+  branchAddressLine: string;
+  taxLines: string[];
+  closingNumber: string;
+  versionLabel: string;
+  statusLabel: string;
+  periodLabel: string;
+  generatedLabel: string;
+  criterionLabel: string;
+  provisional: boolean;
+  pendingLines: string[];
+  sections: { title: string; rows: ClosingPdfRow[] }[];
+  totalFactureCents: number;
+  days: {
+    label: string;
+    commandes: number;
+    facture: number;
+    remboursements: number;
+    net: number;
+  }[];
+  notes: string[];
+}
+
+async function stripeGetChargeSettlement(
+  ctx: Ctx,
+  args: { paymentIntentId: string | null; sessionId: string | null },
+): Promise<{
+  feeCents: number | null;
+  chargeId: string | null;
+  chargeCreatedTs: number | null;
+}> {
+  return ctx.executePrivileged(privileged.stripeGetChargeSettlement, args);
+}
+
+async function stripeListPayouts(
+  ctx: Ctx,
+  args: { startTs: number; endTs: number },
+): Promise<{
+  available: boolean;
+  payouts: {
+    id: string;
+    amountCents: number;
+    status: string;
+    createdTs: number;
+    arrivalTs: number;
+    transactions: {
+      id: string;
+      type: string;
+      sourceId: string | null;
+      chargeId: string | null;
+      amountCents: number;
+      feeCents: number;
+      netCents: number;
+      createdTs: number;
+    }[];
+  }[];
+}> {
+  return ctx.executePrivileged(privileged.stripeListPayouts, args);
+}
+
+async function renderClosingPdf(
+  ctx: Ctx,
+  args: ClosingPdfArgs,
+): Promise<{ dataBase64: string }> {
+  const res = await ctx.executePrivileged(privileged.renderClosingPdf, args);
+  return { dataBase64: res.base64 };
+}
+
+async function renderClosingWorkbook(
+  ctx: Ctx,
+  args: { sheets: { name: string; rows: (string | number | null)[][] }[] },
+): Promise<{ dataBase64: string }> {
+  const res = await ctx.executePrivileged(
+    privileged.renderClosingWorkbook,
+    args,
+  );
+  return { dataBase64: res.base64 };
+}
+
+// Recalcula el estado «à réviser» de una factura de Uber a
+// partir de sus cargos: suma distinta del total declarado o
+// nombre de destinatario distinto del de su empresa.
+async function refreshUberInvoiceStatus(
+  ctx: Ctx,
+  invoiceId: number,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const invoice = await db
+    .select()
+    .from(schema.uberInvoices)
+    .where(eq(schema.uberInvoices.id, invoiceId))
+    .get();
+  if (!invoice) return;
+  const charges = await db
+    .select()
+    .from(schema.uberInvoiceCharges)
+    .where(eq(schema.uberInvoiceCharges.invoiceId, invoiceId));
+  const reasons: string[] = [];
+  const chargeSum = charges.reduce(
+    (acc, ch) => acc + ch.amountCents + ch.taxCents,
+    0,
+  );
+  if (
+    charges.length > 0 &&
+    invoice.totalCents > 0 &&
+    chargeSum !== invoice.totalCents
+  ) {
+    reasons.push(
+      "Les charges totalisent " +
+        (chargeSum / 100).toFixed(2) +
+        " $ mais la facture déclare " +
+        (invoice.totalCents / 100).toFixed(2) +
+        " $.",
+    );
+  }
+  if (invoice.issuerName && invoice.companyId != null) {
+    const companyRow = await db
+      .select()
+      .from(schema.companies)
+      .where(eq(schema.companies.id, invoice.companyId))
+      .get();
+    if (
+      companyRow &&
+      normalizeLegalName(invoice.issuerName) !==
+        normalizeLegalName(companyRow.legalName)
+    ) {
+      reasons.push(
+        "Facture adressée à «" +
+          invoice.issuerName +
+          "» plutôt qu'à «" +
+          companyRow.legalName +
+          "».",
+      );
+    }
+  }
+  await db
+    .update(schema.uberInvoices)
+    .set({
+      status: reasons.length > 0 ? "a_reviser" : "ok",
+      reviewReason: reasons.join(" "),
+    })
+    .where(eq(schema.uberInvoices.id, invoiceId));
+}
+
+// Sincroniza con Stripe lo que el cierre necesita ANTES de
+// armarlo: (1) la comisión real de los pedidos pagados del
+// alcance que aún no la tienen (tope por corrida para no
+// tardar), guardada en la orden y en el libro como «paiement»;
+// (2) las transferencias (payouts) que tocan la ventana del
+// período, con sus movimientos, para saber qué cargo pertenece
+// a qué transferencia y crear los reembolsos con su fecha real.
+// Sin conexión a Stripe no inventa nada: devuelve disponible
+// false y el cierre marca «Non disponible» + pendiente.
+async function syncClosingStripeData(
+  ctx: Ctx,
+  args: { year: number; month: number; branches: string[] },
+): Promise<{ available: boolean; feesUpdated: number; payoutsSeen: number }> {
+  const db = ctx.db<typeof schema>();
+  const periodStart = reportDateString(args.year, args.month, 1);
+  const startUtc = torontoDayStartUtc(periodStart);
+  const nextY = args.month === 12 ? args.year + 1 : args.year;
+  const nextM = args.month === 12 ? 1 : args.month + 1;
+  const endUtc = torontoDayStartUtc(reportDateString(nextY, nextM, 1));
+  const missingFee = await db
+    .select()
+    .from(schema.orders)
+    .where(
+      and(
+        eq(schema.orders.paymentStatus, "pagado"),
+        isNull(schema.orders.stripeFeeCents),
+        inArray(schema.orders.branch, args.branches),
+        gte(schema.orders.createdAt, startUtc),
+        lt(schema.orders.createdAt, endUtc),
+      ),
+    )
+    .limit(60);
+  let available = false;
+  let feesUpdated = 0;
+  for (const order of missingFee) {
+    if (!order.stripeSessionId && !order.stripePaymentIntentId) continue;
+    const settlement = await stripeGetChargeSettlement(ctx, {
+      paymentIntentId: order.stripePaymentIntentId ?? null,
+      sessionId: order.stripeSessionId ?? null,
+    });
+    if (settlement.feeCents != null || settlement.chargeId != null) {
+      available = true;
+    }
+    if (settlement.feeCents == null) continue;
+    await db
+      .update(schema.orders)
+      .set({ stripeFeeCents: settlement.feeCents })
+      .where(eq(schema.orders.id, order.id));
+    feesUpdated += 1;
+    const existing = await db
+      .select()
+      .from(schema.paymentLedger)
+      .where(
+        and(
+          eq(schema.paymentLedger.orderId, order.id),
+          eq(schema.paymentLedger.kind, "paiement"),
+        ),
+      )
+      .get();
+    const values = {
+      orderId: order.id,
+      kind: "paiement",
+      stripePaymentIntentId: order.stripePaymentIntentId ?? null,
+      stripeChargeId: settlement.chargeId,
+      stripeRefundId: null,
+      stripePayoutId: existing?.stripePayoutId ?? null,
+      amountCents: order.total,
+      feeCents: settlement.feeCents,
+      saleAt: order.createdAt,
+      collectedAt: settlement.chargeCreatedTs
+        ? new Date(settlement.chargeCreatedTs * 1000)
+        : order.createdAt,
+      refundAt: null,
+      transferAt: existing?.transferAt ?? null,
+      depositAt: existing?.depositAt ?? null,
+      bankConfirmedAt: existing?.bankConfirmedAt ?? null,
+      bankConfirmedBy: existing?.bankConfirmedBy ?? null,
+      note: "",
+    };
+    if (existing) {
+      await db
+        .update(schema.paymentLedger)
+        .set(values)
+        .where(eq(schema.paymentLedger.id, existing.id));
+    } else {
+      await db.insert(schema.paymentLedger).values(values);
+    }
+  }
+
+  // Transferencias: ventana amplia (los depósitos caen días
+  // después de la venta y un reembolso puede llegar al mes
+  // siguiente).
+  const windowStart = Math.floor((startUtc.getTime() - 45 * 86400000) / 1000);
+  const windowEnd = Math.floor((endUtc.getTime() + 40 * 86400000) / 1000);
+  const payoutsResult = await stripeListPayouts(ctx, {
+    startTs: windowStart,
+    endTs: windowEnd,
+  });
+  let payoutsSeen = 0;
+  if (payoutsResult.available) {
+    available = true;
+    for (const payout of payoutsResult.payouts) {
+      payoutsSeen += 1;
+      const existingTransfer = await db
+        .select()
+        .from(schema.paymentLedger)
+        .where(
+          and(
+            eq(schema.paymentLedger.kind, "transfert"),
+            eq(schema.paymentLedger.stripePayoutId, payout.id),
+          ),
+        )
+        .get();
+      const transferValues = {
+        orderId: null,
+        kind: "transfert",
+        stripePaymentIntentId: null,
+        stripeChargeId: null,
+        stripeRefundId: null,
+        stripePayoutId: payout.id,
+        amountCents: payout.amountCents,
+        feeCents: 0,
+        saleAt: null,
+        collectedAt: null,
+        refundAt: null,
+        transferAt: new Date(payout.createdTs * 1000),
+        depositAt: payout.arrivalTs
+          ? new Date(payout.arrivalTs * 1000)
+          : null,
+        bankConfirmedAt: existingTransfer?.bankConfirmedAt ?? null,
+        bankConfirmedBy: existingTransfer?.bankConfirmedBy ?? null,
+        note: "Payout Stripe " + payout.status,
+      };
+      if (existingTransfer) {
+        await db
+          .update(schema.paymentLedger)
+          .set(transferValues)
+          .where(eq(schema.paymentLedger.id, existingTransfer.id));
+      } else {
+        await db.insert(schema.paymentLedger).values(transferValues);
+      }
+      for (const tx of payout.transactions) {
+        if ((tx.type === "charge" || tx.type === "payment") && tx.chargeId) {
+          const paiement = await db
+            .select()
+            .from(schema.paymentLedger)
+            .where(
+              and(
+                eq(schema.paymentLedger.kind, "paiement"),
+                eq(schema.paymentLedger.stripeChargeId, tx.chargeId),
+              ),
+            )
+            .get();
+          if (paiement) {
+            await db
+              .update(schema.paymentLedger)
+              .set({
+                stripePayoutId: payout.id,
+                transferAt: new Date(payout.createdTs * 1000),
+                depositAt: payout.arrivalTs
+                  ? new Date(payout.arrivalTs * 1000)
+                  : null,
+              })
+              .where(eq(schema.paymentLedger.id, paiement.id));
+          }
+        } else if (tx.type === "refund" && tx.sourceId) {
+          const already = await db
+            .select()
+            .from(schema.paymentLedger)
+            .where(
+              and(
+                eq(schema.paymentLedger.kind, "remboursement"),
+                eq(schema.paymentLedger.stripeRefundId, tx.sourceId),
+              ),
+            )
+            .get();
+          if (!already) {
+            let orderId: number | null = null;
+            if (tx.chargeId) {
+              const paiement = await db
+                .select()
+                .from(schema.paymentLedger)
+                .where(
+                  and(
+                    eq(schema.paymentLedger.kind, "paiement"),
+                    eq(schema.paymentLedger.stripeChargeId, tx.chargeId),
+                  ),
+                )
+                .get();
+              orderId = paiement?.orderId ?? null;
+            }
+            await db.insert(schema.paymentLedger).values({
+              orderId,
+              kind: "remboursement",
+              stripePaymentIntentId: null,
+              stripeChargeId: tx.chargeId,
+              stripeRefundId: tx.sourceId,
+              stripePayoutId: payout.id,
+              amountCents: -Math.abs(tx.amountCents),
+              feeCents: 0,
+              saleAt: null,
+              collectedAt: null,
+              refundAt: new Date(tx.createdTs * 1000),
+              transferAt: new Date(payout.createdTs * 1000),
+              depositAt: payout.arrivalTs
+                ? new Date(payout.arrivalTs * 1000)
+                : null,
+              bankConfirmedAt: null,
+              bankConfirmedBy: null,
+              note: "Remboursement Stripe",
+            });
+          }
+        } else if (
+          tx.type === "adjustment" ||
+          tx.type === "stripe_fee" ||
+          tx.type === "payout_failure"
+        ) {
+          const fingerprint = closingFingerprint([
+            payout.id,
+            tx.id,
+            tx.type,
+            String(tx.amountCents),
+          ]);
+          const already = await db
+            .select()
+            .from(schema.paymentLedger)
+            .where(
+              and(
+                eq(schema.paymentLedger.kind, "ajustement"),
+                eq(schema.paymentLedger.note, "Stripe:" + fingerprint),
+              ),
+            )
+            .get();
+          if (!already) {
+            await db.insert(schema.paymentLedger).values({
+              orderId: null,
+              kind: "ajustement",
+              stripePaymentIntentId: null,
+              stripeChargeId: null,
+              stripeRefundId: null,
+              stripePayoutId: payout.id,
+              amountCents: tx.amountCents,
+              feeCents: 0,
+              saleAt: null,
+              collectedAt: new Date(tx.createdTs * 1000),
+              refundAt: null,
+              transferAt: new Date(payout.createdTs * 1000),
+              depositAt: null,
+              bankConfirmedAt: null,
+              bankConfirmedBy: null,
+              note: "Stripe:" + fingerprint,
+            });
+          }
+        }
+      }
+    }
+  }
+  return { available, feesUpdated, payoutsSeen };
+}
+
+// Traduce las cifras del cierre a los argumentos del PDF
+// genérico (privileged.renderClosingPdf): mismas definiciones
+// que el Excel, en francés, sin «TOTAL NET».
+function closingPdfArgs(
+  data: ClosingData,
+  meta: {
+    closingNumber: string;
+    version: number;
+    statusLabel: string;
+    generatedAt: number;
+    company: CompanyRow;
+    branch: string;
+  },
+): ClosingPdfArgs {
+  const f = data.figures;
+  const row = (
+    label: string,
+    cents: number | null,
+    opts: { bold?: boolean; text?: string; dim?: boolean } = {},
+  ): ClosingPdfRow => ({
+    label,
+    cents,
+    text: opts.text ?? null,
+    bold: opts.bold ?? false,
+    dim: opts.dim ?? false,
+    indent: false,
+  });
+  const pendingLines: string[] = [];
+  if (f.pendings.paiementsNonConfirmes > 0) {
+    pendingLines.push(
+      f.pendings.paiementsNonConfirmes +
+        " paiement(s) en attente de confirmation",
+    );
+  }
+  if (f.pendings.commissionsManquantes > 0) {
+    pendingLines.push(
+      f.pendings.commissionsManquantes + " commission(s) Stripe manquante(s)",
+    );
+  }
+  if (f.pendings.coutsManquants > 0) {
+    pendingLines.push(
+      f.pendings.coutsManquants + " coût(s) de livraison Exprés en attente",
+    );
+  }
+  if (f.pendings.facturesAReviser > 0) {
+    pendingLines.push(f.pendings.facturesAReviser + " facture(s) à réviser");
+  }
+  if (f.pendings.chargesNonLiees > 0) {
+    pendingLines.push(
+      f.pendings.chargesNonLiees + " charge(s) Uber sans commande liée",
+    );
+  }
+  if (f.pendings.transfertsNonConfirmes > 0) {
+    pendingLines.push(
+      f.pendings.transfertsNonConfirmes +
+        " transfert(s) sans confirmation bancaire",
+    );
+  }
+  if (f.pendings.configIncomplete) {
+    pendingLines.push("Numéros d'entreprise incomplets (Non configuré)");
+  }
+  if (f.pendings.paieManquante) {
+    pendingLines.push("Paie des livreurs propres non enregistrée");
+  }
+  const sections: ClosingPdfArgs["sections"] = [
+    {
+      title: "Ventes de nourriture",
+      rows: [
+        row("Ventes avant remises", f.nourriture.avantRemises),
+        row("Remises — coupons", -f.nourriture.remisesCoupons),
+        row("Remises — bienvenue 30 %", -f.nourriture.remisesBienvenue),
+        row("Remises — autres", -f.nourriture.remisesAutres),
+        row(
+          "Retours de produits (taxes incluses)",
+          -f.nourriture.remboursementsProduits,
+        ),
+        row("Ventes nettes avant taxes", f.nourriture.nettesAvantTaxes, {
+          bold: true,
+        }),
+      ],
+    },
+    {
+      title: "Livraison et autres frais",
+      rows: [
+        row("Livraison facturée aux clients", f.livraison.facturee),
+        row("Frais de service", f.livraison.fraisService),
+      ],
+    },
+    {
+      title: "Taxes",
+      rows: [
+        row("TPS facturée", f.taxes.tpsFacturee),
+        row("TPS retournée", -f.taxes.tpsRetournee),
+        row("TPS nette", f.taxes.tpsNette, { bold: true }),
+        row("TVQ facturée", f.taxes.tvqFacturee),
+        row("TVQ retournée", -f.taxes.tvqRetournee),
+        row("TVQ nette", f.taxes.tvqNette, { bold: true }),
+      ],
+    },
+    {
+      title: "Pourboires",
+      rows: [row("Pourboires reçus", f.pourboires)],
+    },
+    {
+      title: "Crédits Mariachi 3 %",
+      rows: [
+        row("Solde initial", f.credits.soldeInitial),
+        row("Crédits accordés", f.credits.accordes),
+        row("Crédits utilisés", -f.credits.utilises),
+        row("Crédits renversés (retours et reprises)", f.credits.renverses),
+        row("Ajustements manuels", f.credits.ajustementsManuels),
+        row("Solde final", f.credits.soldeFinal, { bold: true }),
+      ],
+    },
+    {
+      title: "Encaissements",
+      rows: [
+        row(
+          "Carte en ligne confirmée (" +
+            f.encaissements.carteEnLigneCommandes +
+            " commandes)",
+          f.encaissements.carteEnLigne,
+        ),
+        row(
+          "Cueillette encaissée (espèces/carte au comptoir)",
+          f.encaissements.cueilletteEncaisse,
+        ),
+        row(
+          "Cueillette à encaisser (" +
+            f.encaissements.cueilletteCommandes +
+            " commandes)",
+          f.encaissements.cueilletteAEncaisser,
+        ),
+        row(
+          "Paiement en attente de confirmation (" +
+            f.encaissements.enAttenteCommandes +
+            " commandes)",
+          f.encaissements.enAttenteConfirmation,
+        ),
+        row("Payé avec le Crédit Mariachi", f.encaissements.creditMariachi),
+        row(
+          "Remboursements — articles",
+          -f.encaissements.remboursementsArticles,
+        ),
+        row(
+          "Remboursements — différences de changement",
+          -f.encaissements.remboursementsDifferences,
+        ),
+        row(
+          "Remboursements — complets",
+          -f.encaissements.remboursementsComplets,
+        ),
+        row("Encaissement net", f.encaissements.encaissementNet, {
+          bold: true,
+        }),
+      ],
+    },
+    {
+      title: "Frais de livraison",
+      rows: [
+        row(
+          "Uber Direct — livraisons (" + f.fraisLivraison.uber.livraisons + ")",
+          null,
+        ),
+        row("Uber Direct — facturé aux clients", f.fraisLivraison.uber.facturee),
+        row("Uber Direct — coût confirmé", -f.fraisLivraison.uber.coutConfirme),
+        row(
+          "Uber Direct — différence (livraisons avec coût confirmé seulement)",
+          f.fraisLivraison.uber.difference,
+          { bold: true },
+        ),
+        row(
+          "Uber Direct — coûts en attente (" +
+            f.fraisLivraison.uber.coutsEnAttente +
+            ")",
+          null,
+          { text: "En attente" },
+        ),
+        row(
+          "Uber Direct — frais d'annulation (" +
+            f.fraisLivraison.uber.annulations +
+            ")",
+          -f.fraisLivraison.uber.fraisAnnulation,
+        ),
+        row(
+          "Reparto propio — livraisons (" +
+            f.fraisLivraison.propre.livraisons +
+            ")",
+          null,
+        ),
+        row(
+          "Reparto propio — facturé aux clients",
+          f.fraisLivraison.propre.facturee,
+        ),
+        f.fraisLivraison.propre.paieEnregistree
+          ? row(
+              "Reparto propio — paie enregistrée",
+              -f.fraisLivraison.propre.coutConfirme,
+            )
+          : row("Reparto propio — paie", null, { text: "En attente" }),
+        row(
+          "Reparto propio — différence",
+          f.fraisLivraison.propre.paieEnregistree
+            ? f.fraisLivraison.propre.difference
+            : null,
+          { bold: true },
+        ),
+      ],
+    },
+    {
+      title: "Stripe et banque",
+      rows: f.stripeBanque.disponible
+        ? [
+            row("Commissions vérifiées", -f.stripeBanque.commissionsVerifiees),
+            row(
+              "Commissions en attente (" +
+                f.stripeBanque.commissionsEnAttenteCommandes +
+                " commandes)",
+              null,
+              { text: "En attente" },
+            ),
+            row("Ajustements Stripe", f.stripeBanque.ajustements),
+            row("Transferts envoyés (payouts)", f.stripeBanque.transfertsEnvoyes),
+            row("Dépôts confirmés (banque)", f.stripeBanque.depotsConfirmes),
+            row("Solde en attente de dépôt", f.stripeBanque.soldeEnAttente, {
+              bold: true,
+            }),
+            row(
+              "Encaissé non encore transféré",
+              f.stripeBanque.encaisseNonTransfere,
+            ),
+          ]
+        : [
+            row(
+              "Données Stripe (connexion requise au moment de la génération)",
+              null,
+              { text: "Non disponible" },
+            ),
+            row(
+              "Commissions déjà connues : voir le détail Excel",
+              -f.stripeBanque.commissionsVerifiees,
+            ),
+          ],
+    },
+  ];
+  const year = Number(data.periodStart.slice(0, 4));
+  const month = Number(data.periodStart.slice(5, 7));
+  const isConsolidated = meta.branch === CLOSING_CONSOLIDATED_BRANCH;
+  return {
+    companyName: meta.company.legalName,
+    branchTitle: isConsolidated
+      ? "Toutes les succursales"
+      : statementShortBranchName(meta.branch),
+    branchAddressLine:
+      meta.company.address ||
+      (isConsolidated
+        ? data.snapshot.scopeBranches.join(" · ")
+        : meta.branch + ", Montréal, Québec, Canada"),
+    taxLines: [
+      "NEQ : " + (meta.company.neq || "Non configuré"),
+      "TPS : " + (meta.company.tpsNumber || "Non configuré"),
+      "TVQ : " + (meta.company.tvqNumber || "Non configuré"),
+    ],
+    closingNumber: meta.closingNumber,
+    versionLabel: "Version " + meta.version,
+    statusLabel: meta.statusLabel,
+    periodLabel:
+      (MONTH_NAMES_I18N.fr[month - 1] ?? "") +
+      " " +
+      year +
+      " (" +
+      data.periodStart +
+      " au " +
+      data.periodEnd +
+      ")",
+    generatedLabel:
+      torontoDateString(new Date(meta.generatedAt)) +
+      " à " +
+      torontoTimeString(new Date(meta.generatedAt)),
+    criterionLabel: CLOSING_CRITERION_LABEL_FR,
+    provisional: data.figures.provisoire,
+    pendingLines,
+    sections,
+    totalFactureCents: data.figures.totalFacture,
+    days: data.figures.days.map((day) => ({
+      label: day.date,
+      commandes: day.commandes,
+      facture: day.facture,
+      remboursements: day.remboursements,
+      net: day.net,
+    })),
+    notes: [
+      "Les commandes ne conservent pas la raison sociale : celle-ci est assignée par la configuration en vigueur au moment de la clôture (Portal, section Reportes, Cierre mensual).",
+      "Aucune connexion Clover : une vente marquée «aussi dans Clover» est comptée une seule fois, ici.",
+      "«Transfert envoyé» (Stripe) ne veut pas dire «dépôt confirmé» (banque) : seuls les transferts confirmés manuellement comptent comme dépôts.",
+      "Les remboursements et dépôts d'autres mois liés à des commandes de ce période apparaissent comme mouvements du mois où ils ont lieu, sans répéter la vente.",
+    ],
+  };
+}
+
+
+// Genera y guarda una versión NUEVA e inmutable del cierre de
+// un alcance (sucursal o consolidado): foto de cifras, PDF y
+// Excel quedan guardados como blobs; ninguna versión se
+// sobrescribe. Si ya existe una versión APROBADA para el
+// alcance, la regeneración exige un motivo y queda registrada
+// en el diario de ajustes de la versión aprobada.
+async function generateClosingVersion(
+  ctx: Ctx,
+  args: {
+    year: number;
+    month: number;
+    companyId: number;
+    branch: string;
+    actor: string;
+    reason?: string;
+  },
+): Promise<{
+  closingId: number;
+  version: number;
+  provisoire: boolean;
+  closingNumber: string;
+}> {
+  const db = ctx.db<typeof schema>();
+  const { companies, branchesByCompany } = await ensureClosingCompanies(ctx);
+  const company = companies.find((c) => c.id === args.companyId);
+  if (!company) throw new Error("Empresa no encontrada.");
+  const companyBranches = branchesByCompany.get(company.id) ?? [];
+  const scopeBranches =
+    args.branch === CLOSING_CONSOLIDATED_BRANCH
+      ? companyBranches
+      : [args.branch];
+  if (
+    args.branch !== CLOSING_CONSOLIDATED_BRANCH &&
+    !companyBranches.includes(args.branch)
+  ) {
+    throw new Error("Esa sucursal no pertenece a la empresa elegida.");
+  }
+  const existing = await db
+    .select()
+    .from(schema.monthlyClosings)
+    .where(
+      and(
+        eq(schema.monthlyClosings.year, args.year),
+        eq(schema.monthlyClosings.month, args.month),
+        eq(schema.monthlyClosings.companyId, company.id),
+        eq(schema.monthlyClosings.branch, args.branch),
+      ),
+    );
+  const approved = existing.find((row) => row.status === "approuve");
+  const reason = (args.reason ?? "").trim();
+  if (approved && !reason) {
+    throw new Error(
+      "Ya existe una versión aprobada de este cierre: indica el motivo del ajuste para generar una nueva versión.",
+    );
+  }
+  const version = existing.reduce((max, row) => Math.max(max, row.version), 0) + 1;
+  const sync = await syncClosingStripeData(ctx, {
+    year: args.year,
+    month: args.month,
+    branches: scopeBranches,
+  });
+  const data = await buildClosingData(ctx, {
+    year: args.year,
+    month: args.month,
+    company,
+    companyBranches,
+    branch: args.branch,
+    stripeAvailable: sync.available,
+  });
+  const closingNumber = closingNumberFor(args.year, args.month, args.branch);
+  const now = Date.now();
+  const pdfArgs = closingPdfArgs(data, {
+    closingNumber,
+    version,
+    statusLabel: "Brouillon",
+    generatedAt: now,
+    company,
+    branch: args.branch,
+  });
+  const pdf = await renderClosingPdf(ctx, pdfArgs);
+  const workbook = await renderClosingWorkbook(ctx, {
+    sheets: [
+      { name: "Résumé", rows: data.sheets.resume },
+      { name: "Commandes", rows: data.sheets.commandes },
+      { name: "Livraisons", rows: data.sheets.livraisons },
+      {
+        name: "Remboursements et ajustements",
+        rows: data.sheets.remboursements,
+      },
+      { name: "Encaissements et dépôts", rows: data.sheets.encaissements },
+      { name: "Crédits Mariachi", rows: data.sheets.credits },
+      { name: "À réviser", rows: data.sheets.aReviser },
+    ],
+  });
+  const suffix =
+    args.branch === CLOSING_CONSOLIDATED_BRANCH
+      ? "conso"
+      : statementBranchCode(args.branch).toLowerCase();
+  const pdfKey =
+    "closings/" + closingNumber + "-" + suffix + "-v" + version + ".pdf";
+  await ctx.blobs.put(pdfKey, Buffer.from(pdf.dataBase64, "base64"), {
+    contentType: "application/pdf",
+  });
+  const xlsxKey =
+    "closings/" + closingNumber + "-" + suffix + "-v" + version + ".xlsx";
+  await ctx.blobs.put(xlsxKey, Buffer.from(workbook.dataBase64, "base64"), {
+    contentType:
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const inserted = await db
+    .insert(schema.monthlyClosings)
+    .values({
+      year: args.year,
+      month: args.month,
+      companyId: company.id,
+      branch: args.branch,
+      version,
+      status: "brouillon",
+      provisional: data.figures.provisoire ? 1 : 0,
+      closingNumber,
+      criterion: CLOSING_CRITERION,
+      companySnapshotJson: JSON.stringify(data.snapshot),
+      figuresJson: JSON.stringify(data.figures),
+      pdfBlobKey: pdfKey,
+      xlsxBlobKey: xlsxKey,
+      generatedAt: new Date(now),
+      approvedAt: null,
+      approvedBy: null,
+    })
+    .returning({ id: schema.monthlyClosings.id });
+  const closingId = inserted[0]?.id;
+  if (closingId == null) throw new Error("No se pudo guardar el cierre.");
+  if (approved && reason) {
+    await db.insert(schema.closingAdjustments).values({
+      closingId: approved.id,
+      reason,
+      actor: args.actor,
+      createdAt: new Date(now),
+    });
+  }
+  return {
+    closingId,
+    version,
+    provisoire: data.figures.provisoire,
+    closingNumber,
+  };
+}
+
+// Automatización mensual: para cada mes terminado con pedidos,
+// genera el borrador del cierre (v1) de cada empresa y alcance
+// que aún no tenga NINGUNA versión, junto al relevé (que sigue
+// igual). Nunca regenera ni aprueba sola.
+export async function runMonthlyClosingsAutomation(ctx: Ctx): Promise<void> {
+  try {
+    const db = ctx.db<typeof schema>();
+    const nowParts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Toronto",
+      year: "numeric",
+      month: "2-digit",
+    }).formatToParts(new Date());
+    const nowYear = Number(
+      nowParts.find((part) => part.type === "year")?.value ?? "0",
+    );
+    const nowMonth = Number(
+      nowParts.find((part) => part.type === "month")?.value ?? "0",
+    );
+    const earliestRow = await db
+      .select({ createdAt: schema.orders.createdAt })
+      .from(schema.orders)
+      .orderBy(asc(schema.orders.createdAt))
+      .limit(1)
+      .get();
+    if (!earliestRow) return;
+    const firstParts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Toronto",
+      year: "numeric",
+      month: "2-digit",
+    }).formatToParts(new Date(earliestRow.createdAt));
+    let year = Number(
+      firstParts.find((part) => part.type === "year")?.value ?? "0",
+    );
+    let month = Number(
+      firstParts.find((part) => part.type === "month")?.value ?? "0",
+    );
+    const { companies, branchesByCompany } = await ensureClosingCompanies(ctx);
+    while (year < nowYear || (year === nowYear && month < nowMonth)) {
+      const monthOrders = await db
+        .select({ id: schema.orders.id })
+        .from(schema.orders)
+        .where(
+          and(
+            gte(
+              schema.orders.createdAt,
+              torontoDayStartUtc(reportDateString(year, month, 1)),
+            ),
+            lt(
+              schema.orders.createdAt,
+              torontoDayStartUtc(
+                reportDateString(
+                  month === 12 ? year + 1 : year,
+                  month === 12 ? 1 : month + 1,
+                  1,
+                ),
+              ),
+            ),
+          ),
+        )
+        .limit(1);
+      if (monthOrders.length > 0) {
+        for (const company of companies) {
+          const companyBranches = branchesByCompany.get(company.id) ?? [];
+          for (const branch of [
+            ...companyBranches,
+            CLOSING_CONSOLIDATED_BRANCH,
+          ]) {
+            const existing = await db
+              .select({ id: schema.monthlyClosings.id })
+              .from(schema.monthlyClosings)
+              .where(
+                and(
+                  eq(schema.monthlyClosings.year, year),
+                  eq(schema.monthlyClosings.month, month),
+                  eq(schema.monthlyClosings.companyId, company.id),
+                  eq(schema.monthlyClosings.branch, branch),
+                ),
+              )
+              .limit(1);
+            if (existing.length === 0) {
+              await generateClosingVersion(ctx, {
+                year,
+                month,
+                companyId: company.id,
+                branch,
+                actor: "automatique",
+              });
+            }
+          }
+        }
+      }
+      if (month === 12) {
+        month = 1;
+        year += 1;
+      } else {
+        month += 1;
+      }
+    }
+  } catch (error) {
+    console.error("[closings] automation failed", error);
+  }
+}
+
+// ---------- Importación CSV de Uber Direct ----------
+// Parser tolerante: comillas, separador coma/punto y coma/
+// tabulador, saltos CRLF. Las columnas se detectan por el
+// encabezado en tiempo de corrida (delivery id, monto, taxes,
+// tipo, descripción); lo que no se puede ligar con certeza
+// queda sin pedido y cae en la lista de enlace manual.
+function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  const src = text.replace(/^﻿/, "");
+  // El separador se decide por la primera línea fuera de comillas.
+  const firstLine = src.split(/\r?\n/, 1)[0] ?? "";
+  const delimiter = firstLine.includes(";")
+    ? ";"
+    : firstLine.includes("\t")
+      ? "\t"
+      : ",";
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && src[i + 1] === "\n") i++;
+      row.push(cell);
+      cell = "";
+      if (row.some((value) => value.trim() !== "")) rows.push(row);
+      row = [];
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell);
+  if (row.some((value) => value.trim() !== "")) rows.push(row);
+  return rows;
+}
+
+function parseCsvAmountCents(raw: string): number | null {
+  let value = raw.trim().replace(/[$\s]/g, "");
+  if (!value) return null;
+  let negative = false;
+  if (value.startsWith("(") && value.endsWith(")")) {
+    negative = true;
+    value = value.slice(1, -1);
+  }
+  if (value.startsWith("-")) {
+    negative = true;
+    value = value.slice(1);
+  }
+  // «1 234,56» (fr) o «1,234.56» (en): si hay coma y punto, el
+  // último es el decimal; si solo hay coma, es el decimal.
+  if (value.includes(",") && value.includes(".")) {
+    if (value.lastIndexOf(",") > value.lastIndexOf(".")) {
+      value = value.replace(/\./g, "").replace(",", ".");
+    } else {
+      value = value.replace(/,/g, "");
+    }
+  } else if (value.includes(",")) {
+    value = value.replace(",", ".");
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num)) return null;
+  return Math.round(num * 100) * (negative ? -1 : 1);
+}
+
+interface ParsedUberCharge {
+  deliveryId: string;
+  description: string;
+  amountCents: number;
+  taxCents: number;
+  chargeType: "livraison" | "annulation" | "ajustement";
+  fingerprint: string;
+}
+
+function parseUberCsvCharges(csvText: string): ParsedUberCharge[] {
+  const rows = parseCsvRows(csvText);
+  if (rows.length < 2) return [];
+  const header = rows[0]!.map((cell) => cell.trim().toLowerCase());
+  const findCol = (needles: string[]): number =>
+    header.findIndex((cell) =>
+      needles.some((needle) => cell.includes(needle)),
+    );
+  const deliveryCol = findCol(["delivery id", "delivery_id", "deliveryid", "id de livraison", "uuid"]);
+  const amountCol = findCol(["amount", "fee", "cost", "montant", "coût", "cout", "total"]);
+  const taxCol = findCol(["tax", "tps", "tvq", "taxe"]);
+  const typeCol = findCol(["type", "category", "catégorie"]);
+  const descCol = findCol(["description", "detail", "détail", "note"]);
+  const idCol = deliveryCol >= 0 ? deliveryCol : 0;
+  const parsed: ParsedUberCharge[] = [];
+  for (const row of rows.slice(1)) {
+    const deliveryId = (row[idCol] ?? "").trim();
+    const description = descCol >= 0 ? (row[descCol] ?? "").trim() : "";
+    if (!deliveryId && /total/i.test(description)) continue; // fila resumen
+    if (!deliveryId && !description) continue;
+    const amount =
+      amountCol >= 0 ? parseCsvAmountCents(row[amountCol] ?? "") : null;
+    if (amount == null) continue;
+    const tax =
+      taxCol >= 0 ? (parseCsvAmountCents(row[taxCol] ?? "") ?? 0) : 0;
+    const typeText = (
+      (typeCol >= 0 ? (row[typeCol] ?? "") : "") +
+      " " +
+      description
+    ).toLowerCase();
+    const chargeType: ParsedUberCharge["chargeType"] =
+      typeText.includes("cancel") || typeText.includes("annul")
+        ? "annulation"
+        : typeText.includes("adjust") || typeText.includes("ajust")
+          ? "ajustement"
+          : "livraison";
+    parsed.push({
+      deliveryId,
+      description,
+      amountCents: amount,
+      taxCents: tax,
+      chargeType,
+      fingerprint: closingFingerprint([
+        deliveryId,
+        chargeType,
+        String(amount),
+        String(tax),
+        description,
+      ]),
+    });
+  }
+  return parsed;
+}
+
+// Importa los cargos parseados a una factura (creada por
+// referencia si no existe): idempotente por (factura,
+// huella) — reimportar el mismo archivo no duplica nada.
+async function importUberCharges(
+  ctx: Ctx,
+  args: {
+    reference: string;
+    issuerName: string;
+    companyId: number | null;
+    charges: ParsedUberCharge[];
+    declaredTotalCents?: number;
+  },
+): Promise<{
+  invoiceId: number;
+  created: number;
+  duplicates: number;
+  linked: number;
+  unlinked: number;
+  status: string;
+}> {
+  const db = ctx.db<typeof schema>();
+  let invoice = await db
+    .select()
+    .from(schema.uberInvoices)
+    .where(eq(schema.uberInvoices.reference, args.reference))
+    .get();
+  if (!invoice) {
+    const total =
+      args.declaredTotalCents ??
+      args.charges.reduce(
+        (acc, ch) => acc + ch.amountCents + ch.taxCents,
+        0,
+      );
+    const inserted = await db
+      .insert(schema.uberInvoices)
+      .values({
+        reference: args.reference,
+        issuerName: args.issuerName,
+        companyId: args.companyId,
+        periodStart: "",
+        periodEnd: "",
+        totalCents: total,
+        taxCents: args.charges.reduce((acc, ch) => acc + ch.taxCents, 0),
+        fileBlobKey: null,
+        fileName: "",
+        source: "csv",
+        status: "ok",
+        reviewReason: "",
+      })
+      .returning();
+    invoice = inserted[0]!;
+  }
+  let created = 0;
+  let duplicates = 0;
+  let linked = 0;
+  for (const charge of args.charges) {
+    const existing = await db
+      .select()
+      .from(schema.uberInvoiceCharges)
+      .where(
+        and(
+          eq(schema.uberInvoiceCharges.invoiceId, invoice.id),
+          eq(schema.uberInvoiceCharges.fingerprint, charge.fingerprint),
+        ),
+      )
+      .get();
+    if (existing) {
+      duplicates += 1;
+      continue;
+    }
+    let orderId: number | null = null;
+    if (charge.deliveryId) {
+      const order = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.uberDeliveryId, charge.deliveryId))
+        .get();
+      orderId = order?.id ?? null;
+    }
+    if (orderId != null) linked += 1;
+    await db.insert(schema.uberInvoiceCharges).values({
+      invoiceId: invoice.id,
+      fingerprint: charge.fingerprint,
+      uberDeliveryId: charge.deliveryId,
+      description: charge.description,
+      chargeType: charge.chargeType,
+      amountCents: charge.amountCents,
+      taxCents: charge.taxCents,
+      orderId,
+    });
+    created += 1;
+  }
+  await refreshUberInvoiceStatus(ctx, invoice.id);
+  const refreshed = await db
+    .select()
+    .from(schema.uberInvoices)
+    .where(eq(schema.uberInvoices.id, invoice.id))
+    .get();
+  const totalCharges = await db
+    .select()
+    .from(schema.uberInvoiceCharges)
+    .where(eq(schema.uberInvoiceCharges.invoiceId, invoice.id));
+  return {
+    invoiceId: invoice.id,
+    created,
+    duplicates,
+    linked,
+    unlinked: totalCharges.filter((ch) => ch.orderId == null).length,
+    status: refreshed?.status ?? "ok",
+  };
 }
 
 // ---------- Marketing: portada de Inicio y promociones ----------
@@ -13635,6 +16403,1255 @@ export const Actions = {
         .set({ recipients: joined, updatedAt: new Date() })
         .where(eq(schema.statementSettings.id, settings.id));
       return { recipients: joined };
+    },
+  }),
+
+  setOrderAdminFlags: defineAction({
+    description:
+      "Marca o desmarca un pedido como PRUEBA (orders.is_test: el cierre mensual lo excluye de las ventas y lo cuenta como excluido, sin borrarlo) y/o como «también registrado en Clover» (orders.also_in_clover: no hay conexión con Clover; la marca es manual y el cierre cuenta la venta una sola vez). Solo administración.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      orderId: z.number().int().positive(),
+      isTest: z.boolean().optional(),
+      alsoInClover: z.boolean().optional(),
+    }),
+    response: z.object({
+      orderId: z.number(),
+      isTest: z.boolean(),
+      alsoInClover: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const order = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId))
+        .get();
+      if (!order) throw new Error("No encontramos ese pedido.");
+      const patch: { isTest?: number; alsoInClover?: number } = {};
+      if (args.isTest !== undefined) patch.isTest = args.isTest ? 1 : 0;
+      if (args.alsoInClover !== undefined) {
+        patch.alsoInClover = args.alsoInClover ? 1 : 0;
+      }
+      if (Object.keys(patch).length > 0) {
+        await db
+          .update(schema.orders)
+          .set(patch)
+          .where(eq(schema.orders.id, args.orderId));
+      }
+      const updated = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId))
+        .get();
+      return {
+        orderId: args.orderId,
+        isTest: updated?.isTest === 1,
+        alsoInClover: updated?.alsoInClover === 1,
+      };
+    },
+  }),
+
+  getClosingConfig: defineAction({
+    description:
+      "Lee la configuración de empresas (razones sociales) del cierre mensual: nombre legal, NEQ, números TPS/TVQ, dirección y las sucursales asignadas a cada una. Si aún no existe ninguna, crea la empresa por defecto con las tres sucursales actuales y los números VACÍOS (se muestran «Non configuré»; nunca se inventan).",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      companies: z.array(
+        z.object({
+          id: z.number(),
+          legalName: z.string(),
+          neq: z.string(),
+          tpsNumber: z.string(),
+          tvqNumber: z.string(),
+          address: z.string(),
+          branches: z.array(z.string()),
+        }),
+      ),
+      allBranches: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const { companies, branchesByCompany } =
+        await ensureClosingCompanies(ctx);
+      return {
+        companies: companies.map((company) => ({
+          id: company.id,
+          legalName: company.legalName,
+          neq: company.neq,
+          tpsNumber: company.tpsNumber,
+          tvqNumber: company.tvqNumber,
+          address: company.address,
+          branches: branchesByCompany.get(company.id) ?? [],
+        })),
+        allBranches: [...BRANCHES],
+      };
+    },
+  }),
+
+  saveClosingCompany: defineAction({
+    description:
+      "Crea o actualiza una empresa del cierre mensual (razón social, NEQ, TPS, TVQ, dirección) y le asigna sus sucursales: cada sucursal pertenece a UNA sola empresa, así que asignarla aquí la quita de la empresa anterior.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      companyId: z.number().int().positive().optional(),
+      legalName: z.string().trim().min(1).max(200),
+      neq: z.string().trim().max(40).default(""),
+      tpsNumber: z.string().trim().max(40).default(""),
+      tvqNumber: z.string().trim().max(40).default(""),
+      address: z.string().trim().max(300).default(""),
+      branches: z.array(z.string().min(1).max(120)).max(20).default([]),
+    }),
+    response: z.object({ companyId: z.number() }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const branches = [...new Set(args.branches)].filter((branch) =>
+        (BRANCHES as readonly string[]).includes(branch),
+      );
+      let companyId = args.companyId ?? null;
+      if (companyId != null) {
+        const existing = await db
+          .select()
+          .from(schema.companies)
+          .where(eq(schema.companies.id, companyId))
+          .get();
+        if (!existing) throw new Error("Empresa no encontrada.");
+        await db
+          .update(schema.companies)
+          .set({
+            legalName: args.legalName,
+            neq: args.neq,
+            tpsNumber: args.tpsNumber,
+            tvqNumber: args.tvqNumber,
+            address: args.address,
+          })
+          .where(eq(schema.companies.id, companyId));
+      } else {
+        const inserted = await db
+          .insert(schema.companies)
+          .values({
+            legalName: args.legalName,
+            neq: args.neq,
+            tpsNumber: args.tpsNumber,
+            tvqNumber: args.tvqNumber,
+            address: args.address,
+          })
+          .returning({ id: schema.companies.id });
+        companyId = inserted[0]!.id;
+      }
+      // Reasignación: la sucursal queda solo en esta empresa.
+      await db
+        .delete(schema.companyBranches)
+        .where(eq(schema.companyBranches.companyId, companyId));
+      for (const branch of branches) {
+        await db
+          .delete(schema.companyBranches)
+          .where(eq(schema.companyBranches.branch, branch));
+        await db
+          .insert(schema.companyBranches)
+          .values({ companyId, branch });
+      }
+      return { companyId };
+    },
+  }),
+
+  deleteClosingCompany: defineAction({
+    description:
+      "Borra una empresa del cierre mensual que aún no tenga cierres generados (si los tiene, se niega: los documentos emitidos no se tocan). Sus sucursales quedan sin asignar hasta que otra empresa las tome.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      companyId: z.number().int().positive(),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const closings = await db
+        .select({ id: schema.monthlyClosings.id })
+        .from(schema.monthlyClosings)
+        .where(eq(schema.monthlyClosings.companyId, args.companyId))
+        .limit(1);
+      if (closings.length > 0) {
+        throw new Error(
+          "Esa empresa ya tiene cierres generados: no se puede borrar.",
+        );
+      }
+      await db
+        .delete(schema.companyBranches)
+        .where(eq(schema.companyBranches.companyId, args.companyId));
+      await db
+        .delete(schema.companies)
+        .where(eq(schema.companies.id, args.companyId));
+      return { ok: true as const };
+    },
+  }),
+
+  getClosingPreview: defineAction({
+    description:
+      "Arma la VISTA PREVIA del cierre mensual de una empresa y un alcance (sucursal o «Consolidado»): sincroniza primero las comisiones y transferencias de Stripe que falten y devuelve las cifras completas, la lista «À réviser» con cada pendiente y su motivo, y la foto de la empresa aplicada (los pedidos no guardan la razón social: se asigna por la configuración vigente y así se declara). No guarda nada.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      year: z.number().int().min(2020).max(2100),
+      month: z.number().int().min(1).max(12),
+      companyId: z.number().int().positive(),
+      branch: z.string().min(1).max(120),
+    }),
+    response: z.object({
+      closingNumber: z.string(),
+      periodStart: z.string(),
+      periodEnd: z.string(),
+      provisional: z.boolean(),
+      figures: closingFiguresSchema,
+      reviewItems: z.array(closingReviewItemSchema),
+      snapshot: z.object({
+        companyId: z.number(),
+        legalName: z.string(),
+        neq: z.string(),
+        tpsNumber: z.string(),
+        tvqNumber: z.string(),
+        address: z.string(),
+        branches: z.array(z.string()),
+        scopeBranches: z.array(z.string()),
+        assignedByConfig: z.boolean(),
+      }),
+    }),
+    privileged: [privileged.stripeGetChargeSettlement, privileged.stripeListPayouts],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const { companies, branchesByCompany } =
+        await ensureClosingCompanies(ctx);
+      const company = companies.find((c) => c.id === args.companyId);
+      if (!company) throw new Error("Empresa no encontrada.");
+      const companyBranches = branchesByCompany.get(company.id) ?? [];
+      const scopeBranches =
+        args.branch === CLOSING_CONSOLIDATED_BRANCH
+          ? companyBranches
+          : [args.branch];
+      const sync = await syncClosingStripeData(ctx, {
+        year: args.year,
+        month: args.month,
+        branches: scopeBranches,
+      });
+      const data = await buildClosingData(ctx, {
+        year: args.year,
+        month: args.month,
+        company,
+        companyBranches,
+        branch: args.branch,
+        stripeAvailable: sync.available,
+      });
+      return {
+        closingNumber: closingNumberFor(args.year, args.month, args.branch),
+        periodStart: data.periodStart,
+        periodEnd: data.periodEnd,
+        provisional: data.figures.provisoire,
+        figures: data.figures,
+        reviewItems: data.reviewItems,
+        snapshot: data.snapshot,
+      };
+    },
+  }),
+
+  downloadClosingPdf: defineAction({
+    description:
+      "Descarga el PDF resumen del cierre mensual (vista en vivo, sin guardar versión): primera página con las 8 secciones, el conteo de pendientes y el gran total «Total facturé aux clients»; si falta algo, el documento sale marcado «Provisoire».",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      year: z.number().int().min(2020).max(2100),
+      month: z.number().int().min(1).max(12),
+      companyId: z.number().int().positive(),
+      branch: z.string().min(1).max(120),
+    }),
+    response: z.object({ fileName: z.string(), pdfBase64: z.string() }),
+    privileged: [
+      privileged.renderClosingPdf,
+      privileged.stripeGetChargeSettlement,
+      privileged.stripeListPayouts,
+    ],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const { companies, branchesByCompany } =
+        await ensureClosingCompanies(ctx);
+      const company = companies.find((c) => c.id === args.companyId);
+      if (!company) throw new Error("Empresa no encontrada.");
+      const companyBranches = branchesByCompany.get(company.id) ?? [];
+      const scopeBranches =
+        args.branch === CLOSING_CONSOLIDATED_BRANCH
+          ? companyBranches
+          : [args.branch];
+      const sync = await syncClosingStripeData(ctx, {
+        year: args.year,
+        month: args.month,
+        branches: scopeBranches,
+      });
+      const data = await buildClosingData(ctx, {
+        year: args.year,
+        month: args.month,
+        company,
+        companyBranches,
+        branch: args.branch,
+        stripeAvailable: sync.available,
+      });
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select({ version: schema.monthlyClosings.version })
+        .from(schema.monthlyClosings)
+        .where(
+          and(
+            eq(schema.monthlyClosings.year, args.year),
+            eq(schema.monthlyClosings.month, args.month),
+            eq(schema.monthlyClosings.companyId, company.id),
+            eq(schema.monthlyClosings.branch, args.branch),
+          ),
+        );
+      const version =
+        existing.reduce((max, row) => Math.max(max, row.version), 0) + 1;
+      const closingNumber = closingNumberFor(
+        args.year,
+        args.month,
+        args.branch,
+      );
+      const pdf = await renderClosingPdf(
+        ctx,
+        closingPdfArgs(data, {
+          closingNumber,
+          version,
+          statusLabel: "Brouillon",
+          generatedAt: Date.now(),
+          company,
+          branch: args.branch,
+        }),
+      );
+      return { fileName: closingNumber + ".pdf", pdfBase64: pdf.dataBase64 };
+    },
+  }),
+
+  downloadClosingExcel: defineAction({
+    description:
+      "Descarga el Excel del detalle del cierre mensual (vista en vivo, sin guardar versión): hojas Résumé, Commandes, Livraisons, Remboursements et ajustements, Encaissements et dépôts, Crédits Mariachi y À réviser, con las mismas cifras del PDF.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      year: z.number().int().min(2020).max(2100),
+      month: z.number().int().min(1).max(12),
+      companyId: z.number().int().positive(),
+      branch: z.string().min(1).max(120),
+    }),
+    response: z.object({ fileName: z.string(), xlsxBase64: z.string() }),
+    privileged: [
+      privileged.renderClosingWorkbook,
+      privileged.stripeGetChargeSettlement,
+      privileged.stripeListPayouts,
+    ],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const { companies, branchesByCompany } =
+        await ensureClosingCompanies(ctx);
+      const company = companies.find((c) => c.id === args.companyId);
+      if (!company) throw new Error("Empresa no encontrada.");
+      const companyBranches = branchesByCompany.get(company.id) ?? [];
+      const scopeBranches =
+        args.branch === CLOSING_CONSOLIDATED_BRANCH
+          ? companyBranches
+          : [args.branch];
+      const sync = await syncClosingStripeData(ctx, {
+        year: args.year,
+        month: args.month,
+        branches: scopeBranches,
+      });
+      const data = await buildClosingData(ctx, {
+        year: args.year,
+        month: args.month,
+        company,
+        companyBranches,
+        branch: args.branch,
+        stripeAvailable: sync.available,
+      });
+      const workbook = await renderClosingWorkbook(ctx, {
+        sheets: [
+          { name: "Résumé", rows: data.sheets.resume },
+          { name: "Commandes", rows: data.sheets.commandes },
+          { name: "Livraisons", rows: data.sheets.livraisons },
+          {
+            name: "Remboursements et ajustements",
+            rows: data.sheets.remboursements,
+          },
+          {
+            name: "Encaissements et dépôts",
+            rows: data.sheets.encaissements,
+          },
+          { name: "Crédits Mariachi", rows: data.sheets.credits },
+          { name: "À réviser", rows: data.sheets.aReviser },
+        ],
+      });
+      const closingNumber = closingNumberFor(
+        args.year,
+        args.month,
+        args.branch,
+      );
+      return {
+        fileName: closingNumber + ".xlsx",
+        xlsxBase64: workbook.dataBase64,
+      };
+    },
+  }),
+
+  generateClosing: defineAction({
+    description:
+      "Genera y GUARDA una versión nueva e inmutable del cierre mensual (foto de cifras + PDF + Excel como blobs; ninguna versión se sobrescribe). Sin sucursal, genera todas las de la empresa más el consolidado. Si ya existe una versión APROBADA del alcance, exige el motivo del ajuste y lo deja registrado en el diario de la versión aprobada.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      year: z.number().int().min(2020).max(2100),
+      month: z.number().int().min(1).max(12),
+      companyId: z.number().int().positive(),
+      branch: z.string().min(1).max(120).optional(),
+      reason: z.string().trim().max(500).optional(),
+    }),
+    response: z.object({
+      generated: z.array(
+        z.object({
+          branch: z.string(),
+          closingId: z.number(),
+          version: z.number(),
+          provisoire: z.boolean(),
+          closingNumber: z.string(),
+        }),
+      ),
+    }),
+    privileged: [
+      privileged.renderClosingPdf,
+      privileged.renderClosingWorkbook,
+      privileged.stripeGetChargeSettlement,
+      privileged.stripeListPayouts,
+    ],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const actor = args.staffToken
+        ? ((await findStaffBySession(ctx, args.staffToken))?.username ?? "")
+        : "";
+      const { branchesByCompany } = await ensureClosingCompanies(ctx);
+      const companyBranches = branchesByCompany.get(args.companyId) ?? [];
+      const scopes = args.branch
+        ? [args.branch]
+        : [...companyBranches, CLOSING_CONSOLIDATED_BRANCH];
+      const generated = [];
+      for (const branch of scopes) {
+        const result = await generateClosingVersion(ctx, {
+          year: args.year,
+          month: args.month,
+          companyId: args.companyId,
+          branch,
+          actor,
+          reason: args.reason,
+        });
+        generated.push({ branch, ...result, provisoire: result.provisoire });
+      }
+      return { generated };
+    },
+  }),
+
+  listClosings: defineAction({
+    description:
+      "Lista las versiones guardadas de cierres mensuales (más recientes primero) con su estado (borrador/aprobado), si son provisionales, su foto de cifras y su diario de ajustes (motivos registrados al regenerar tras una aprobación).",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      closings: z.array(
+        z.object({
+          id: z.number(),
+          year: z.number(),
+          month: z.number(),
+          companyId: z.number(),
+          companyName: z.string(),
+          branch: z.string(),
+          version: z.number(),
+          status: z.string(),
+          provisional: z.boolean(),
+          closingNumber: z.string(),
+          generatedAt: z.string(),
+          generatedBy: z.string(),
+          approvedAt: z.string().nullable(),
+          approvedBy: z.string().nullable(),
+          figures: closingFiguresSchema.optional(),
+          adjustments: z.array(
+            z.object({
+              id: z.number(),
+              reason: z.string(),
+              actor: z.string(),
+              createdAt: z.string(),
+            }),
+          ),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.monthlyClosings)
+        .orderBy(
+          desc(schema.monthlyClosings.year),
+          desc(schema.monthlyClosings.month),
+          asc(schema.monthlyClosings.branch),
+          desc(schema.monthlyClosings.version),
+        );
+      const { companies } = await ensureClosingCompanies(ctx);
+      const companyName = new Map(companies.map((c) => [c.id, c.legalName]));
+      const adjustmentRows = await db
+        .select()
+        .from(schema.closingAdjustments)
+        .orderBy(asc(schema.closingAdjustments.createdAt));
+      const adjustmentsByClosing = new Map<number, typeof adjustmentRows>();
+      for (const adj of adjustmentRows) {
+        const list = adjustmentsByClosing.get(adj.closingId) ?? [];
+        list.push(adj);
+        adjustmentsByClosing.set(adj.closingId, list);
+      }
+      return {
+        closings: rows.map((row) => {
+          let figures: z.infer<typeof closingFiguresSchema> | undefined;
+          try {
+            const parsed = closingFiguresSchema.safeParse(
+              JSON.parse(row.figuresJson),
+            );
+            if (parsed.success) figures = parsed.data;
+          } catch {
+            // Foto ilegible: la versión se lista igual, sin cifras.
+          }
+          return {
+            id: row.id,
+            year: row.year,
+            month: row.month,
+            companyId: row.companyId,
+            companyName: companyName.get(row.companyId) ?? "",
+            branch: row.branch,
+            version: row.version,
+            status: row.status,
+            provisional: row.provisional === 1,
+            closingNumber: row.closingNumber,
+            generatedAt: new Date(row.generatedAt).toISOString(),
+            generatedBy: "",
+            approvedAt:
+              row.approvedAt != null
+                ? new Date(row.approvedAt).toISOString()
+                : null,
+            approvedBy: row.approvedBy,
+            figures,
+            adjustments: (
+              adjustmentsByClosing.get(row.id) ?? []
+            ).map((adj) => ({
+              id: adj.id,
+              reason: adj.reason,
+              actor: adj.actor,
+              createdAt: new Date(adj.createdAt).toISOString(),
+            })),
+          };
+        }),
+      };
+    },
+  }),
+
+  downloadStoredClosingFile: defineAction({
+    description:
+      "Descarga el PDF o el Excel de una versión de cierre YA GENERADA, byte por byte como se guardó: las versiones son inmutables y la aprobada se conserva para siempre.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      closingId: z.number().int().positive(),
+      kind: z.enum(["pdf", "xlsx"]),
+    }),
+    response: z.object({ fileName: z.string(), dataBase64: z.string() }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const row = await db
+        .select()
+        .from(schema.monthlyClosings)
+        .where(eq(schema.monthlyClosings.id, args.closingId))
+        .get();
+      if (!row) throw new Error("No encontramos ese cierre.");
+      const key = args.kind === "pdf" ? row.pdfBlobKey : row.xlsxBlobKey;
+      const stored = await ctx.blobs.read(key);
+      if (!stored) {
+        throw new Error("El archivo de ese cierre no está en el almacén.");
+      }
+      return {
+        fileName:
+          row.closingNumber + "-v" + row.version + "." + args.kind,
+        dataBase64: Buffer.from(stored.bytes).toString("base64"),
+      };
+    },
+  }),
+
+  approveClosing: defineAction({
+    description:
+      "Aprueba una versión del cierre mensual: queda marcada «approuve» con fecha y responsable, y se conserva para siempre. Regenerar después exige motivo y crea una versión nueva, sin tocar la aprobada.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      closingId: z.number().int().positive(),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const actor = args.staffToken
+        ? ((await findStaffBySession(ctx, args.staffToken))?.username ?? "")
+        : "";
+      const db = ctx.db<typeof schema>();
+      const row = await db
+        .select()
+        .from(schema.monthlyClosings)
+        .where(eq(schema.monthlyClosings.id, args.closingId))
+        .get();
+      if (!row) throw new Error("No encontramos ese cierre.");
+      await db
+        .update(schema.monthlyClosings)
+        .set({
+          status: "approuve",
+          approvedAt: new Date(),
+          approvedBy: actor,
+        })
+        .where(eq(schema.monthlyClosings.id, args.closingId));
+      return { ok: true as const };
+    },
+  }),
+
+  attachUberInvoice: defineAction({
+    description:
+      "Adjunta una factura de Uber Direct: referencia, nombre al que viene dirigida (razón social en la factura), empresa, período, totales y el archivo original (PDF o imagen) guardado como blob. Puede traer sus cargos ya capturados; cada cargo se liga solo a su pedido por el id de entrega de Uber cuando coincide. La factura queda «à réviser» si los cargos no suman su total o si viene a otro nombre que el de la empresa.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      reference: z.string().trim().min(1).max(120),
+      issuerName: z.string().trim().max(200).default(""),
+      companyId: z.number().int().positive().optional(),
+      periodStart: z.string().max(10).default(""),
+      periodEnd: z.string().max(10).default(""),
+      totalCents: z.number().int().min(0),
+      taxCents: z.number().int().min(0).default(0),
+      fileBase64: z.string().max(14_000_000).optional(),
+      fileName: z.string().trim().max(160).default(""),
+      charges: z
+        .array(
+          z.object({
+            deliveryId: z.string().trim().max(120).default(""),
+            description: z.string().trim().max(300).default(""),
+            amountCents: z.number().int(),
+            taxCents: z.number().int().min(0).default(0),
+            chargeType: z
+              .enum(["livraison", "annulation", "ajustement"])
+              .default("livraison"),
+            orderId: z.number().int().positive().optional(),
+          }),
+        )
+        .max(500)
+        .optional(),
+    }),
+    response: z.object({ invoiceId: z.number(), status: z.string() }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select()
+        .from(schema.uberInvoices)
+        .where(eq(schema.uberInvoices.reference, args.reference))
+        .get();
+      if (existing) {
+        throw new Error(
+          "Ya existe una factura con esa referencia: no se duplica.",
+        );
+      }
+      let fileBlobKey: string | null = null;
+      if (args.fileBase64) {
+        const ext =
+          args.fileName.includes(".")
+            ? args.fileName.slice(args.fileName.lastIndexOf("."))
+            : ".pdf";
+        fileBlobKey =
+          "uber-invoices/" +
+          args.reference.replace(/[^a-zA-Z0-9_-]+/g, "_") +
+          "-" +
+          Date.now() +
+          ext;
+        await ctx.blobs.put(
+          fileBlobKey,
+          Buffer.from(args.fileBase64, "base64"),
+          {
+            contentType:
+              ext.toLowerCase() === ".pdf"
+                ? "application/pdf"
+                : "application/octet-stream",
+          },
+        );
+      }
+      const inserted = await db
+        .insert(schema.uberInvoices)
+        .values({
+          reference: args.reference,
+          issuerName: args.issuerName,
+          companyId: args.companyId ?? null,
+          periodStart: args.periodStart,
+          periodEnd: args.periodEnd,
+          totalCents: args.totalCents,
+          taxCents: args.taxCents,
+          fileBlobKey,
+          fileName: args.fileName,
+          source: "manuel",
+          status: "ok",
+          reviewReason: "",
+        })
+        .returning({ id: schema.uberInvoices.id });
+      const invoiceId = inserted[0]!.id;
+      for (const charge of args.charges ?? []) {
+        let orderId = charge.orderId ?? null;
+        if (orderId == null && charge.deliveryId) {
+          const order = await db
+            .select()
+            .from(schema.orders)
+            .where(eq(schema.orders.uberDeliveryId, charge.deliveryId))
+            .get();
+          orderId = order?.id ?? null;
+        }
+        await db.insert(schema.uberInvoiceCharges).values({
+          invoiceId,
+          fingerprint: closingFingerprint([
+            charge.deliveryId,
+            charge.chargeType,
+            String(charge.amountCents),
+            String(charge.taxCents),
+            charge.description,
+          ]),
+          uberDeliveryId: charge.deliveryId,
+          description: charge.description,
+          chargeType: charge.chargeType,
+          amountCents: charge.amountCents,
+          taxCents: charge.taxCents,
+          orderId,
+        });
+      }
+      await refreshUberInvoiceStatus(ctx, invoiceId);
+      const refreshed = await db
+        .select()
+        .from(schema.uberInvoices)
+        .where(eq(schema.uberInvoices.id, invoiceId))
+        .get();
+      return { invoiceId, status: refreshed?.status ?? "ok" };
+    },
+  }),
+
+  importUberCsv: defineAction({
+    description:
+      "Importa un CSV de Uber Direct: detecta las columnas por el encabezado (id de entrega, monto, taxes, tipo, descripción), crea la factura por su referencia si no existe y agrega los cargos SIN duplicar (huella por cargo: reimportar el mismo archivo no crea nada nuevo). Cada cargo se liga solo a su pedido por el id de entrega; los que no coinciden quedan para enlace manual.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      csvText: z.string().min(1).max(4_000_000),
+      reference: z.string().trim().max(120).optional(),
+      issuerName: z.string().trim().max(200).default(""),
+      companyId: z.number().int().positive().optional(),
+    }),
+    response: z.object({
+      invoiceId: z.number(),
+      created: z.number(),
+      duplicates: z.number(),
+      linked: z.number(),
+      unlinked: z.number(),
+      status: z.string(),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const charges = parseUberCsvCharges(args.csvText);
+      if (charges.length === 0) {
+        throw new Error(
+          "No se pudo leer ningún cargo del CSV: revisa que traiga encabezados y montos.",
+        );
+      }
+      const reference =
+        args.reference ??
+        "CSV-" + closingFingerprint([args.csvText.slice(0, 4000)]);
+      return await importUberCharges(ctx, {
+        reference,
+        issuerName: args.issuerName,
+        companyId: args.companyId ?? null,
+        charges,
+      });
+    },
+  }),
+
+  listUberInvoices: defineAction({
+    description:
+      "Lista las facturas de Uber Direct guardadas con sus cargos: cuáles están ligados a un pedido (por código) y cuáles esperan enlace manual, y el estado «à réviser» con su motivo cuando los cargos no suman el total o la factura viene a otro nombre.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      invoices: z.array(
+        z.object({
+          id: z.number(),
+          reference: z.string(),
+          issuerName: z.string(),
+          companyId: z.number().nullable(),
+          periodStart: z.string(),
+          periodEnd: z.string(),
+          totalCents: z.number(),
+          taxCents: z.number(),
+          fileName: z.string(),
+          hasFile: z.boolean(),
+          source: z.string(),
+          status: z.string(),
+          reviewReason: z.string(),
+          charges: z.array(
+            z.object({
+              id: z.number(),
+              uberDeliveryId: z.string(),
+              description: z.string(),
+              chargeType: z.string(),
+              amountCents: z.number(),
+              taxCents: z.number(),
+              orderId: z.number().nullable(),
+              orderCode: z.string().nullable(),
+            }),
+          ),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const invoices = await db
+        .select()
+        .from(schema.uberInvoices)
+        .orderBy(desc(schema.uberInvoices.id));
+      const charges = await db.select().from(schema.uberInvoiceCharges);
+      const orderIds = [
+        ...new Set(
+          charges
+            .map((ch) => ch.orderId)
+            .filter((id): id is number => id != null),
+        ),
+      ];
+      const codeById = new Map<number, string | null>();
+      if (orderIds.length > 0) {
+        const orders = await db
+          .select({ id: schema.orders.id, code: schema.orders.code })
+          .from(schema.orders)
+          .where(inArray(schema.orders.id, orderIds));
+        for (const order of orders) codeById.set(order.id, order.code);
+      }
+      return {
+        invoices: invoices.map((inv) => ({
+          id: inv.id,
+          reference: inv.reference,
+          issuerName: inv.issuerName,
+          companyId: inv.companyId,
+          periodStart: inv.periodStart,
+          periodEnd: inv.periodEnd,
+          totalCents: inv.totalCents,
+          taxCents: inv.taxCents,
+          fileName: inv.fileName ?? "",
+          hasFile: inv.fileBlobKey != null,
+          source: inv.source,
+          status: inv.status,
+          reviewReason: inv.reviewReason,
+          charges: charges
+            .filter((ch) => ch.invoiceId === inv.id)
+            .map((ch) => ({
+              id: ch.id,
+              uberDeliveryId: ch.uberDeliveryId ?? "",
+              description: ch.description,
+              chargeType: ch.chargeType,
+              amountCents: ch.amountCents,
+              taxCents: ch.taxCents,
+              orderId: ch.orderId,
+              orderCode:
+                ch.orderId != null ? (codeById.get(ch.orderId) ?? null) : null,
+            })),
+        })),
+      };
+    },
+  }),
+
+  linkUberCharge: defineAction({
+    description:
+      "Liga manualmente un cargo de una factura de Uber a su pedido (la lista de pendientes del cierre): el costo final de esa entrega pasa a contar como confirmado en el cierre.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      chargeId: z.number().int().positive(),
+      orderId: z.number().int().positive(),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const charge = await db
+        .select()
+        .from(schema.uberInvoiceCharges)
+        .where(eq(schema.uberInvoiceCharges.id, args.chargeId))
+        .get();
+      if (!charge) throw new Error("Cargo no encontrado.");
+      const order = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId))
+        .get();
+      if (!order) throw new Error("Pedido no encontrado.");
+      await db
+        .update(schema.uberInvoiceCharges)
+        .set({ orderId: args.orderId })
+        .where(eq(schema.uberInvoiceCharges.id, args.chargeId));
+      return { ok: true as const };
+    },
+  }),
+
+  addDeliveryExpense: defineAction({
+    description:
+      "Registra un gasto de reparto propio: por defecto la NÓMINA del período (sucursal, fechas, monto, nota «paie des livreurs», comprobante opcional) que se cuenta UNA sola vez en el cierre; si trae un pedido, es un pago por entrega ligado a ese pedido con su comprobante. La repartición por pedido que muestra el Excel es solo «estimé» y nunca duplica la nómina.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      branch: z.string().min(1).max(120),
+      periodStart: z.string().min(10).max(10),
+      periodEnd: z.string().min(10).max(10),
+      amountCents: z.number().int().positive(),
+      orderId: z.number().int().positive().optional(),
+      note: z.string().trim().max(300).default(""),
+      proofBase64: z.string().max(14_000_000).optional(),
+      proofName: z.string().trim().max(160).default(""),
+    }),
+    response: z.object({ expenseId: z.number() }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const actor = args.staffToken
+        ? ((await findStaffBySession(ctx, args.staffToken))?.username ?? "")
+        : "";
+      const db = ctx.db<typeof schema>();
+      let proofBlobKey: string | null = null;
+      if (args.proofBase64) {
+        const ext =
+          args.proofName.includes(".")
+            ? args.proofName.slice(args.proofName.lastIndexOf("."))
+            : ".bin";
+        proofBlobKey =
+          "delivery-proofs/" + Date.now() + "-" + args.branch.length + ext;
+        await ctx.blobs.put(
+          proofBlobKey,
+          Buffer.from(args.proofBase64, "base64"),
+          { contentType: "application/octet-stream" },
+        );
+      }
+      const inserted = await db
+        .insert(schema.deliveryExpenses)
+        .values({
+          branch: args.branch,
+          companyId: null,
+          periodStart: args.periodStart,
+          periodEnd: args.periodEnd,
+          amountCents: args.amountCents,
+          orderId: args.orderId ?? null,
+          proofBlobKey,
+          proofName: args.proofName,
+          note: args.note,
+          createdBy: actor,
+        })
+        .returning({ id: schema.deliveryExpenses.id });
+      return { expenseId: inserted[0]!.id };
+    },
+  }),
+
+  listDeliveryExpenses: defineAction({
+    description:
+      "Lista los gastos de reparto propio registrados (nóminas por período y pagos por entrega), con su sucursal, fechas, monto y si traen comprobante.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      expenses: z.array(
+        z.object({
+          id: z.number(),
+          branch: z.string(),
+          periodStart: z.string(),
+          periodEnd: z.string(),
+          amountCents: z.number(),
+          orderId: z.number().nullable(),
+          orderCode: z.string().nullable(),
+          note: z.string(),
+          hasProof: z.boolean(),
+          createdBy: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.deliveryExpenses)
+        .orderBy(desc(schema.deliveryExpenses.id));
+      const orderIds = [
+        ...new Set(
+          rows
+            .map((row) => row.orderId)
+            .filter((id): id is number => id != null),
+        ),
+      ];
+      const codeById = new Map<number, string | null>();
+      if (orderIds.length > 0) {
+        const orders = await db
+          .select({ id: schema.orders.id, code: schema.orders.code })
+          .from(schema.orders)
+          .where(inArray(schema.orders.id, orderIds));
+        for (const order of orders) codeById.set(order.id, order.code);
+      }
+      return {
+        expenses: rows.map((row) => ({
+          id: row.id,
+          branch: row.branch,
+          periodStart: row.periodStart,
+          periodEnd: row.periodEnd,
+          amountCents: row.amountCents,
+          orderId: row.orderId,
+          orderCode:
+            row.orderId != null ? (codeById.get(row.orderId) ?? null) : null,
+          note: row.note,
+          hasProof: row.proofBlobKey != null,
+          createdBy: row.createdBy,
+        })),
+      };
+    },
+  }),
+
+  deleteDeliveryExpense: defineAction({
+    description:
+      "Borra un registro de gasto de reparto propio capturado por error (los cierres ya generados no cambian: guardan su propia foto).",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      expenseId: z.number().int().positive(),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.deliveryExpenses)
+        .where(eq(schema.deliveryExpenses.id, args.expenseId));
+      return { ok: true as const };
+    },
+  }),
+
+  listClosingPayouts: defineAction({
+    description:
+      "Lista las transferencias de Stripe (payouts) enviadas en el mes, con su fecha de envío, la de llegada estimada y si el depósito ya fue confirmado en el banco: «transfert envoyé» no es «dépôt confirmé» hasta que alguien lo confirma aquí.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      year: z.number().int().min(2020).max(2100),
+      month: z.number().int().min(1).max(12),
+    }),
+    response: z.object({
+      payouts: z.array(
+        z.object({
+          ledgerId: z.number(),
+          stripePayoutId: z.string().nullable(),
+          amountCents: z.number(),
+          transferDate: z.string(),
+          depositDate: z.string().nullable(),
+          bankConfirmedAt: z.string().nullable(),
+          bankConfirmedBy: z.string().nullable(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const startUtc = torontoDayStartUtc(
+        reportDateString(args.year, args.month, 1),
+      );
+      const endUtc = torontoDayStartUtc(
+        reportDateString(
+          args.month === 12 ? args.year + 1 : args.year,
+          args.month === 12 ? 1 : args.month + 1,
+          1,
+        ),
+      );
+      const rows = await db
+        .select()
+        .from(schema.paymentLedger)
+        .where(eq(schema.paymentLedger.kind, "transfert"));
+      return {
+        payouts: rows
+          .filter(
+            (row) =>
+              row.transferAt != null &&
+              row.transferAt >= startUtc &&
+              row.transferAt < endUtc,
+          )
+          .map((row) => ({
+            ledgerId: row.id,
+            stripePayoutId: row.stripePayoutId,
+            amountCents: row.amountCents,
+            transferDate: torontoDateString(row.transferAt!),
+            depositDate:
+              row.depositAt != null ? torontoDateString(row.depositAt) : null,
+            bankConfirmedAt:
+              row.bankConfirmedAt != null
+                ? new Date(row.bankConfirmedAt).toISOString()
+                : null,
+            bankConfirmedBy: row.bankConfirmedBy,
+          })),
+      };
+    },
+  }),
+
+  confirmPayoutDeposit: defineAction({
+    description:
+      "Confirma manualmente que una transferencia de Stripe YA llegó al banco (dépôt confirmé): marca la transferencia y sus pagos con la fecha y el responsable. Hasta esta confirmación, el cierre la cuenta como saldo en espera.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      stripePayoutId: z.string().min(1).max(120),
+    }),
+    response: z.object({ updated: z.number() }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const actor = args.staffToken
+        ? ((await findStaffBySession(ctx, args.staffToken))?.username ?? "")
+        : "";
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.paymentLedger)
+        .where(eq(schema.paymentLedger.stripePayoutId, args.stripePayoutId));
+      let updated = 0;
+      for (const row of rows) {
+        if (row.bankConfirmedAt != null) continue;
+        await db
+          .update(schema.paymentLedger)
+          .set({ bankConfirmedAt: new Date(), bankConfirmedBy: actor })
+          .where(eq(schema.paymentLedger.id, row.id));
+        updated += 1;
+      }
+      return { updated };
+    },
+  }),
+
+  listClosingReceipts: defineAction({
+    description:
+      "Lista los comprobantes disponibles para un cierre: los archivos originales de las facturas de Uber de la empresa y los comprobantes de la nómina de reparto del alcance en el período. Si no hay ninguno, la lista sale vacía y el Portal lo explica en vez de ofrecer una descarga rota.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      year: z.number().int().min(2020).max(2100),
+      month: z.number().int().min(1).max(12),
+      companyId: z.number().int().positive(),
+      branch: z.string().min(1).max(120),
+    }),
+    response: z.object({
+      receipts: z.array(
+        z.object({
+          kind: z.enum(["uber", "paie"]),
+          id: z.number(),
+          label: z.string(),
+          fileName: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const { branchesByCompany } = await ensureClosingCompanies(ctx);
+      const companyBranches = branchesByCompany.get(args.companyId) ?? [];
+      const scopeBranches =
+        args.branch === CLOSING_CONSOLIDATED_BRANCH
+          ? companyBranches
+          : [args.branch];
+      const periodStart = reportDateString(args.year, args.month, 1);
+      const periodEnd = reportDateString(
+        args.year,
+        args.month,
+        new Date(Date.UTC(args.year, args.month, 0)).getUTCDate(),
+      );
+      const receipts: {
+        kind: "uber" | "paie";
+        id: number;
+        label: string;
+        fileName: string;
+      }[] = [];
+      const invoices = await db
+        .select()
+        .from(schema.uberInvoices)
+        .where(isNotNull(schema.uberInvoices.fileBlobKey));
+      for (const inv of invoices) {
+        if (inv.companyId != null && inv.companyId !== args.companyId) {
+          continue;
+        }
+        receipts.push({
+          kind: "uber",
+          id: inv.id,
+          label: "Facture Uber " + inv.reference,
+          fileName: inv.fileName || inv.reference,
+        });
+      }
+      const expenses = await db
+        .select()
+        .from(schema.deliveryExpenses)
+        .where(isNotNull(schema.deliveryExpenses.proofBlobKey));
+      for (const entry of expenses) {
+        if (!scopeBranches.includes(entry.branch)) continue;
+        if (entry.periodStart > periodEnd || entry.periodEnd < periodStart) {
+          continue;
+        }
+        receipts.push({
+          kind: "paie",
+          id: entry.id,
+          label:
+            "Paie des livreurs " +
+            statementShortBranchName(entry.branch) +
+            " " +
+            entry.periodStart,
+          fileName: entry.proofName || "paie-" + entry.id,
+        });
+      }
+      return { receipts };
+    },
+  }),
+
+  downloadClosingReceipt: defineAction({
+    description:
+      "Descarga un comprobante guardado del cierre: el archivo original de una factura de Uber o el comprobante de una nómina de reparto, byte por byte.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      kind: z.enum(["uber", "paie"]),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ fileName: z.string(), dataBase64: z.string() }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      let key: string | null = null;
+      let fileName = "comprobante";
+      if (args.kind === "uber") {
+        const inv = await db
+          .select()
+          .from(schema.uberInvoices)
+          .where(eq(schema.uberInvoices.id, args.id))
+          .get();
+        if (!inv) throw new Error("Factura no encontrada.");
+        key = inv.fileBlobKey;
+        fileName = inv.fileName || inv.reference;
+      } else {
+        const entry = await db
+          .select()
+          .from(schema.deliveryExpenses)
+          .where(eq(schema.deliveryExpenses.id, args.id))
+          .get();
+        if (!entry) throw new Error("Registro de paie no encontrado.");
+        key = entry.proofBlobKey;
+        fileName = entry.proofName || "paie-" + entry.id;
+      }
+      if (!key) throw new Error("Ese registro no trae archivo adjunto.");
+      const stored = await ctx.blobs.read(key);
+      if (!stored) throw new Error("El archivo no está en el almacén.");
+      return {
+        fileName,
+        dataBase64: Buffer.from(stored.bytes).toString("base64"),
+      };
     },
   }),
 

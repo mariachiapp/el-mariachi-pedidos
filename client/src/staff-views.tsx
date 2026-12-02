@@ -7433,6 +7433,23 @@ function AdminOrderDetailModal({
   onClose: () => void;
 }) {
   const { t, lang } = useLang();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const [isTest, setIsTest] = useState(order.isTest);
+  const [alsoInClover, setAlsoInClover] = useState(order.alsoInClover);
+  const [flagsError, setFlagsError] = useState("");
+  const saveFlags = useMutation({
+    mutationFn: (patch: { isTest?: boolean; alsoInClover?: boolean }) =>
+      api.setOrderAdminFlags({ staffToken, orderId: order.id, ...patch }),
+    onSuccess: (data) => {
+      setIsTest(data.isTest);
+      setAlsoInClover(data.alsoInClover);
+      setFlagsError("");
+    },
+    onError: (err) =>
+      setFlagsError(
+        err instanceof Error ? err.message : t("No se pudo guardar."),
+      ),
+  });
   const isDelivery = order.fulfillment === "entrega";
   const stageText =
     order.cancelledAt != null
@@ -7635,6 +7652,54 @@ function AdminOrderDetailModal({
             creditUsed={order.creditUsed}
             creditEarned={order.creditEarned}
           />
+        </div>
+        <div className="mt-4 border-t border-[var(--border)] pt-3">
+          <p className="text-sm font-bold">{t("Cierre mensual")}</p>
+          <label className="mt-2 flex items-center justify-between gap-3 text-sm">
+            <span>
+              {t("Marcar como prueba")}
+              <span className="block text-xs font-semibold text-[var(--dim)]">
+                {t(
+                  "El cierre lo excluye de las ventas y lo cuenta como excluido; no se borra.",
+                )}
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              data-testid="order-flag-test"
+              checked={isTest}
+              disabled={saveFlags.isPending}
+              onChange={(event) =>
+                saveFlags.mutate({ isTest: event.target.checked })
+              }
+              className="h-6 w-6 shrink-0 accent-[#a31621]"
+            />
+          </label>
+          <label className="mt-2 flex items-center justify-between gap-3 text-sm">
+            <span>
+              {t("También registrado en Clover")}
+              <span className="block text-xs font-semibold text-[var(--dim)]">
+                {t(
+                  "Marca manual (no hay conexión con Clover): el cierre cuenta la venta una sola vez.",
+                )}
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              data-testid="order-flag-clover"
+              checked={alsoInClover}
+              disabled={saveFlags.isPending}
+              onChange={(event) =>
+                saveFlags.mutate({ alsoInClover: event.target.checked })
+              }
+              className="h-6 w-6 shrink-0 accent-[#a31621]"
+            />
+          </label>
+          {flagsError ? (
+            <p className="mt-2 text-sm font-semibold text-[#b02a12]">
+              {flagsError}
+            </p>
+          ) : null}
         </div>
       </div>
     </div>
@@ -8236,6 +8301,967 @@ type MonthlyStatementData =
 // emitidos por la rutina automática del día 1, guardados tal como
 // se emitieron (su PDF no cambia aunque se editen pedidos), con el
 // estado del correo a la contadora y el ajuste de destinatarios.
+// ---------- Cierre mensual (portal, para la contadora) ----------
+// Sucesor grande del relevé: por empresa (razón social) y
+// sucursal, con PDF resumen, Excel de detalle, comprobantes,
+// facturas de Uber Direct, nómina de reparto propio, depósitos
+// de Stripe por confirmar y versiones aprobadas que no se tocan.
+function AdminMonthlyClosings() {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t } = useLang();
+  const queryClient = useQueryClient();
+  const [monthValue, setMonthValue] = useState<string>(() => {
+    const today = torontoTodayString();
+    const [y = 0, m = 0] = today.split("-").map(Number);
+    const prev = new Date(Date.UTC(y, m - 2, 1));
+    return (
+      prev.getUTCFullYear() +
+      "-" +
+      String(prev.getUTCMonth() + 1).padStart(2, "0")
+    );
+  });
+  const [yearText = "", monthText = ""] = monthValue.split("-");
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const [companyId, setCompanyId] = useState<number | null>(null);
+  const [branch, setBranch] = useState<string>("Consolidado");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [reason, setReason] = useState("");
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? err.message : fallback);
+
+  const configQuery = useQuery({
+    queryKey: ["closing-config"],
+    queryFn: () => api.getClosingConfig({ staffToken }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const companies = configQuery.data?.companies ?? [];
+  const allBranches = configQuery.data?.allBranches ?? [];
+  const company =
+    companies.find((c) => c.id === companyId) ?? companies[0] ?? null;
+  const branchOptions = company
+    ? [...company.branches, "Consolidado"]
+    : ["Consolidado"];
+  const selectedBranch = branchOptions.includes(branch)
+    ? branch
+    : (branchOptions[0] ?? "Consolidado");
+
+  const previewQuery = useQuery({
+    queryKey: ["closing-preview", year, month, company?.id, selectedBranch],
+    queryFn: () =>
+      api.getClosingPreview({
+        staffToken,
+        year,
+        month,
+        companyId: company!.id,
+        branch: selectedBranch as never,
+      }),
+    enabled: company != null && year > 0 && month >= 1 && month <= 12,
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const preview = previewQuery.data;
+  const figures = preview?.figures;
+
+  const closingsQuery = useQuery({
+    queryKey: ["closings"],
+    queryFn: () => api.listClosings({ staffToken }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const closings = closingsQuery.data?.closings ?? [];
+
+  const invoicesQuery = useQuery({
+    queryKey: ["uber-invoices"],
+    queryFn: () => api.listUberInvoices({ staffToken }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const invoices = invoicesQuery.data?.invoices ?? [];
+
+  const expensesQuery = useQuery({
+    queryKey: ["delivery-expenses"],
+    queryFn: () => api.listDeliveryExpenses({ staffToken }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const expenses = expensesQuery.data?.expenses ?? [];
+
+  const payoutsQuery = useQuery({
+    queryKey: ["closing-payouts", year, month],
+    queryFn: () => api.listClosingPayouts({ staffToken, year, month }),
+    enabled: year > 0 && month >= 1 && month <= 12,
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const payouts = payoutsQuery.data?.payouts ?? [];
+
+  const receiptsQuery = useQuery({
+    queryKey: ["closing-receipts", year, month, company?.id, selectedBranch],
+    queryFn: () =>
+      api.listClosingReceipts({
+        staffToken,
+        year,
+        month,
+        companyId: company!.id,
+        branch: selectedBranch as never,
+      }),
+    enabled: company != null && year > 0,
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const receipts = receiptsQuery.data?.receipts ?? [];
+
+  const invalidateAll = () => {
+    for (const key of [
+      "closing-config",
+      "closing-preview",
+      "closings",
+      "uber-invoices",
+      "delivery-expenses",
+      "closing-payouts",
+      "closing-receipts",
+    ]) {
+      void queryClient.invalidateQueries({ queryKey: [key] });
+    }
+  };
+
+  const saveBase64 = (
+    fileName: string,
+    dataBase64: string,
+    mime: string,
+  ): boolean => {
+    try {
+      const binary = atob(dataBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const file = new File([bytes], fileName, { type: mime });
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const readFileBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result ?? "");
+        resolve(result.includes(",") ? result.split(",", 2)[1]! : result);
+      };
+      reader.onerror = () => reject(new Error("read"));
+      reader.readAsDataURL(file);
+    });
+  const readFileText = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(new Error("read"));
+      reader.readAsText(file);
+    });
+
+  const downloadPdf = useMutation({
+    mutationFn: () =>
+      api.downloadClosingPdf({
+        staffToken,
+        year,
+        month,
+        companyId: company!.id,
+        branch: selectedBranch as never,
+      }),
+    onSuccess: (data) => {
+      setError("");
+      if (!saveBase64(data.fileName, data.pdfBase64, "application/pdf")) {
+        setError(t("No se pudo preparar el PDF. Inténtalo de nuevo."));
+      }
+    },
+    onError: (err) => showError(err, t("No se pudo generar el PDF.")),
+  });
+  const downloadExcel = useMutation({
+    mutationFn: () =>
+      api.downloadClosingExcel({
+        staffToken,
+        year,
+        month,
+        companyId: company!.id,
+        branch: selectedBranch as never,
+      }),
+    onSuccess: (data) => {
+      setError("");
+      if (
+        !saveBase64(
+          data.fileName,
+          data.xlsxBase64,
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+      ) {
+        setError(t("No se pudo preparar el Excel. Inténtalo de nuevo."));
+      }
+    },
+    onError: (err) => showError(err, t("No se pudo generar el Excel.")),
+  });
+  const generate = useMutation({
+    mutationFn: () =>
+      api.generateClosing({
+        staffToken,
+        year,
+        month,
+        companyId: company!.id,
+        reason: reason.trim() || undefined,
+      }),
+    onSuccess: (data) => {
+      setError("");
+      setReason("");
+      setNotice(
+        t("Se guardaron {n} versiones del cierre.", {
+          n: data.generated.length,
+        }),
+      );
+      invalidateAll();
+    },
+    onError: (err) => showError(err, t("No se pudo generar el cierre.")),
+  });
+  const downloadStored = useMutation({
+    mutationFn: (args: { closingId: number; kind: "pdf" | "xlsx" }) =>
+      api.downloadStoredClosingFile({ staffToken, ...args }),
+    onSuccess: (data, args) => {
+      setError("");
+      saveBase64(
+        data.fileName,
+        data.dataBase64,
+        args.kind === "pdf"
+          ? "application/pdf"
+          : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      );
+    },
+    onError: (err) => showError(err, t("No se pudo descargar el archivo.")),
+  });
+  const approve = useMutation({
+    mutationFn: (closingId: number) =>
+      api.approveClosing({ staffToken, closingId }),
+    onSuccess: () => {
+      setError("");
+      setNotice(t("Cierre aprobado: esa versión queda guardada para siempre."));
+      invalidateAll();
+    },
+    onError: (err) => showError(err, t("No se pudo aprobar el cierre.")),
+  });
+  const downloadReceipt = useMutation({
+    mutationFn: (args: { kind: "uber" | "paie"; id: number }) =>
+      api.downloadClosingReceipt({ staffToken, ...args }),
+    onSuccess: (data) => {
+      setError("");
+      saveBase64(data.fileName, data.dataBase64, "application/octet-stream");
+    },
+    onError: (err) => showError(err, t("No se pudo descargar el comprobante.")),
+  });
+  const confirmDeposit = useMutation({
+    mutationFn: (stripePayoutId: string) =>
+      api.confirmPayoutDeposit({ staffToken, stripePayoutId }),
+    onSuccess: () => {
+      setError("");
+      setNotice(t("Depósito confirmado en el banco."));
+      invalidateAll();
+    },
+    onError: (err) => showError(err, t("No se pudo confirmar el depósito.")),
+  });
+
+  // --- Configuración de la empresa seleccionada ---
+  const [companyDraft, setCompanyDraft] = useState<null | {
+    legalName: string;
+    neq: string;
+    tpsNumber: string;
+    tvqNumber: string;
+    address: string;
+    branches: string[];
+  }>(null);
+  const draft = companyDraft ?? {
+    legalName: company?.legalName ?? "",
+    neq: company?.neq ?? "",
+    tpsNumber: company?.tpsNumber ?? "",
+    tvqNumber: company?.tvqNumber ?? "",
+    address: company?.address ?? "",
+    branches: company?.branches ?? [],
+  };
+  const saveCompany = useMutation({
+    mutationFn: () =>
+      api.saveClosingCompany({
+        staffToken,
+        companyId: company?.id,
+        legalName: draft.legalName.trim(),
+        neq: draft.neq,
+        tpsNumber: draft.tpsNumber,
+        tvqNumber: draft.tvqNumber,
+        address: draft.address,
+        branches: draft.branches,
+      }),
+    onSuccess: (data) => {
+      setError("");
+      setCompanyId(data.companyId);
+      setCompanyDraft(null);
+      setNotice(t("Empresa guardada."));
+      invalidateAll();
+    },
+    onError: (err) => showError(err, t("No se pudo guardar la empresa.")),
+  });
+  const newCompany = useMutation({
+    mutationFn: () =>
+      api.saveClosingCompany({
+        staffToken,
+        legalName: t("Nueva empresa"),
+        branches: [],
+      }),
+    onSuccess: (data) => {
+      setCompanyId(data.companyId);
+      setCompanyDraft(null);
+      invalidateAll();
+    },
+    onError: (err) => showError(err, t("No se pudo crear la empresa.")),
+  });
+  const deleteCompany = useMutation({
+    mutationFn: () => api.deleteClosingCompany({ staffToken, companyId: company!.id }),
+    onSuccess: () => {
+      setCompanyId(null);
+      setCompanyDraft(null);
+      invalidateAll();
+    },
+    onError: (err) => showError(err, t("No se pudo borrar la empresa.")),
+  });
+
+  // --- Facturas de Uber ---
+  const [invRef, setInvRef] = useState("");
+  const [invIssuer, setInvIssuer] = useState("");
+  const [invStart, setInvStart] = useState("");
+  const [invEnd, setInvEnd] = useState("");
+  const [invTotal, setInvTotal] = useState("");
+  const [invTax, setInvTax] = useState("");
+  const attachInvoice = useMutation({
+    mutationFn: async (file: File | null) => {
+      const fileBase64 = file ? await readFileBase64(file) : undefined;
+      return api.attachUberInvoice({
+        staffToken,
+        reference: invRef.trim(),
+        issuerName: invIssuer,
+        companyId: company?.id,
+        periodStart: invStart,
+        periodEnd: invEnd,
+        totalCents: Math.round(Number(invTotal || "0") * 100),
+        taxCents: Math.round(Number(invTax || "0") * 100),
+        fileBase64,
+        fileName: file?.name ?? "",
+      });
+    },
+    onSuccess: (data) => {
+      setError("");
+      setInvRef("");
+      setNotice(
+        data.status === "a_reviser"
+          ? t("Factura guardada, pero quedó marcada «à réviser».")
+          : t("Factura de Uber guardada."),
+      );
+      invalidateAll();
+    },
+    onError: (err) => showError(err, t("No se pudo guardar la factura.")),
+  });
+  const importCsv = useMutation({
+    mutationFn: async (file: File) => {
+      const csvText = await readFileText(file);
+      return api.importUberCsv({
+        staffToken,
+        csvText,
+        issuerName: invIssuer,
+        companyId: company?.id,
+      });
+    },
+    onSuccess: (data) => {
+      setError("");
+      setNotice(
+        t(
+          "CSV importado: {created} cargos nuevos, {dup} duplicados ignorados, {linked} ligados a su pedido.",
+          { created: data.created, dup: data.duplicates, linked: data.linked },
+        ),
+      );
+      invalidateAll();
+    },
+    onError: (err) => showError(err, t("No se pudo importar el CSV.")),
+  });
+  const [linkCodes, setLinkCodes] = useState<Record<number, string>>({});
+  const linkCharge = useMutation({
+    mutationFn: async (chargeId: number) => {
+      const code = (linkCodes[chargeId] ?? "").trim();
+      if (!code) throw new Error(t("Escribe el código del pedido."));
+      const found = await api.searchOrders({ staffToken, query: code });
+      const order = found.orders[0];
+      if (!order) throw new Error(t("No se encontró un pedido con ese código."));
+      return api.linkUberCharge({ staffToken, chargeId, orderId: order.id });
+    },
+    onSuccess: () => {
+      setError("");
+      setNotice(t("Cargo ligado a su pedido."));
+      invalidateAll();
+    },
+    onError: (err) => showError(err, t("No se pudo ligar el cargo.")),
+  });
+
+  // --- Nómina de reparto propio ---
+  const [payBranch, setPayBranch] = useState("");
+  const [payStart, setPayStart] = useState("");
+  const [payEnd, setPayEnd] = useState("");
+  const [payAmount, setPayAmount] = useState("");
+  const [payNote, setPayNote] = useState("");
+  const addExpense = useMutation({
+    mutationFn: async (file: File | null) => {
+      const proofBase64 = file ? await readFileBase64(file) : undefined;
+      return api.addDeliveryExpense({
+        staffToken,
+        branch: (payBranch || company?.branches[0] || "") as never,
+        periodStart: payStart,
+        periodEnd: payEnd,
+        amountCents: Math.round(Number(payAmount || "0") * 100),
+        note: payNote || "paie des livreurs",
+        proofBase64,
+        proofName: file?.name ?? "",
+      });
+    },
+    onSuccess: () => {
+      setError("");
+      setPayAmount("");
+      setNotice(t("Nómina de reparto registrada."));
+      invalidateAll();
+    },
+    onError: (err) => showError(err, t("No se pudo registrar la nómina.")),
+  });
+  const deleteExpense = useMutation({
+    mutationFn: (expenseId: number) =>
+      api.deleteDeliveryExpense({ staffToken, expenseId }),
+    onSuccess: () => invalidateAll(),
+    onError: (err) => showError(err, t("No se pudo borrar el registro.")),
+  });
+
+  const inputCls =
+    "min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-sm";
+  const btnCls =
+    "min-h-10 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-50";
+  const btnRedCls =
+    "min-h-10 rounded-full bg-[#a31621] px-4 text-sm font-semibold text-white disabled:opacity-50";
+
+  return (
+    <section aria-label={t("Cierre mensual")} className="mt-10">
+      <h3 className="text-lg font-bold">{t("Cierre mensual")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t(
+          "El cierre completo para la contadora, por empresa y sucursal: cuánto se vendió, cuánto se cobró, cuánto costó la entrega y qué falta por revisar. El relevé sigue existiendo aparte; esto no lo reemplaza.",
+        )}
+      </p>
+
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <label className="text-xs font-semibold text-[var(--dim)]">
+          {t("Mes")}
+          <input
+            type="month"
+            value={monthValue}
+            onChange={(event) => setMonthValue(event.target.value)}
+            className={inputCls}
+          />
+        </label>
+        <label className="text-xs font-semibold text-[var(--dim)]">
+          {t("Empresa (razón social)")}
+          <select
+            value={company?.id ?? ""}
+            onChange={(event) => {
+              setCompanyId(Number(event.target.value));
+              setCompanyDraft(null);
+            }}
+            className={inputCls}
+          >
+            {companies.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.legalName}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-xs font-semibold text-[var(--dim)]">
+          {t("Sucursal")}
+          <select
+            value={selectedBranch}
+            onChange={(event) => setBranch(event.target.value)}
+            className={inputCls}
+          >
+            {branchOptions.map((b) => (
+              <option key={b} value={b}>
+                {b === "Consolidado" ? t("Consolidado") : b}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="flex items-end gap-2">
+          <button
+            type="button"
+            className={btnCls}
+            disabled={!company || downloadPdf.isPending}
+            onClick={() => downloadPdf.mutate()}
+          >
+            {t("PDF")}
+          </button>
+          <button
+            type="button"
+            className={btnCls}
+            disabled={!company || downloadExcel.isPending}
+            onClick={() => downloadExcel.mutate()}
+          >
+            {t("Excel")}
+          </button>
+        </div>
+      </div>
+
+      {error ? (
+        <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+          {error}
+        </p>
+      ) : null}
+      {notice ? (
+        <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm font-semibold">
+          {notice}
+        </p>
+      ) : null}
+
+      {previewQuery.isPending ? (
+        <div aria-hidden="true" className="mt-4 space-y-3">
+          <SkeletonBar className="h-20 w-full rounded-2xl" />
+        </div>
+      ) : figures ? (
+        <div className="mt-4 rounded-2xl border border-[var(--border)] px-4 py-3">
+          <p className="font-bold">
+            {preview?.closingNumber} · {preview?.periodStart} →{" "}
+            {preview?.periodEnd}
+            {preview?.provisional ? (
+              <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#b02a12]">
+                {t("Provisoire")}
+              </span>
+            ) : null}
+          </p>
+          <p className="mt-1 text-sm">
+            {t("Total facturé aux clients")}{" "}
+            <b>{money(figures.totalFacture)}</b> · {figures.orderCount}{" "}
+            {t("pedidos")} · {t("Encaissement net")}{" "}
+            <b>{money(figures.encaissements.encaissementNet)}</b>
+          </p>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {t("Pendientes:")} {figures.pendings.paiementsNonConfirmes}{" "}
+            {t("pagos sin confirmar")} · {figures.pendings.commissionsManquantes}{" "}
+            {t("comisiones")} · {figures.pendings.coutsManquants}{" "}
+            {t("costos Exprés")} · {figures.pendings.facturesAReviser}{" "}
+            {t("facturas por revisar")} · {figures.pendings.testsExclus}{" "}
+            {t("pruebas excluidas")}
+            {figures.pendings.configIncomplete
+              ? " · " + t("números de empresa incompletos")
+              : ""}
+          </p>
+          {preview && preview.reviewItems.length > 0 ? (
+            <details className="mt-2">
+              <summary className="cursor-pointer text-sm font-bold">
+                {t("À réviser")} ({preview.reviewItems.length})
+              </summary>
+              <ul className="mt-2 space-y-1 text-sm">
+                {preview.reviewItems.map((item, index) => (
+                  <li key={index} className="rounded-lg bg-[var(--space-surface-alt)] px-3 py-2">
+                    <b>{item.ref}</b> — {item.detail}{" "}
+                    <span className="text-[var(--dim)]">{item.needed}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder={t("Motivo (solo si ya hay una versión aprobada)")}
+              className={inputCls + " max-w-md"}
+            />
+            <button
+              type="button"
+              className={btnRedCls}
+              disabled={!company || generate.isPending}
+              onClick={() => generate.mutate()}
+            >
+              {t("Generar y guardar el cierre (todas las sucursales)")}
+            </button>
+          </div>
+          <div className="mt-3">
+            <p className="text-sm font-bold">{t("Comprobantes")}</p>
+            {receipts.length === 0 ? (
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                {t(
+                  "Todavía no hay comprobantes guardados para este cierre: se adjuntan con cada factura de Uber y con cada nómina de reparto.",
+                )}
+              </p>
+            ) : (
+              <ul className="mt-1 space-y-1 text-sm">
+                {receipts.map((receipt) => (
+                  <li key={receipt.kind + receipt.id} className="flex items-center justify-between gap-2">
+                    <span>{receipt.label} · {receipt.fileName}</span>
+                    <button
+                      type="button"
+                      className="font-bold underline"
+                      onClick={() =>
+                        downloadReceipt.mutate({
+                          kind: receipt.kind,
+                          id: receipt.id,
+                        })
+                      }
+                    >
+                      {t("Descargar")}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Versiones guardadas */}
+      <h4 className="mt-6 text-base font-bold">{t("Versiones guardadas")}</h4>
+      {closings.length === 0 ? (
+        <p className="mt-2 text-sm text-[var(--dim)]">
+          {t("Aún no se ha guardado ninguna versión. El día 1 se genera sola la del mes anterior como borrador.")}
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-2">
+          {closings.map((closing) => (
+            <li
+              key={closing.id}
+              className="rounded-2xl border border-[var(--border)] px-4 py-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-bold leading-snug">
+                    {closing.closingNumber} · v{closing.version} ·{" "}
+                    {closing.branch === "Consolidado"
+                      ? t("Consolidado")
+                      : closing.branch}{" "}
+                    · {closing.companyName}
+                  </p>
+                  <p className="mt-0.5 text-sm text-[var(--dim)]">
+                    {closing.status === "approuve"
+                      ? t("Aprobado")
+                      : t("Borrador")}
+                    {closing.provisional ? " · Provisoire" : ""}
+                    {closing.figures
+                      ? " · " +
+                        t("Total facturé aux clients") +
+                        " " +
+                        money(closing.figures.totalFacture)
+                      : ""}
+                  </p>
+                  {closing.adjustments.map((adj) => (
+                    <p key={adj.id} className="mt-0.5 text-xs text-[var(--dim)]">
+                      {t("Ajuste:")} {adj.reason} — {adj.actor} ·{" "}
+                      {new Date(adj.createdAt).toLocaleDateString()}
+                    </p>
+                  ))}
+                </div>
+                <div className="flex shrink-0 gap-2">
+                  <button
+                    type="button"
+                    className={btnCls}
+                    onClick={() =>
+                      downloadStored.mutate({ closingId: closing.id, kind: "pdf" })
+                    }
+                  >
+                    PDF
+                  </button>
+                  <button
+                    type="button"
+                    className={btnCls}
+                    onClick={() =>
+                      downloadStored.mutate({ closingId: closing.id, kind: "xlsx" })
+                    }
+                  >
+                    Excel
+                  </button>
+                  {closing.status !== "approuve" ? (
+                    <button
+                      type="button"
+                      className={btnRedCls}
+                      disabled={approve.isPending}
+                      onClick={() => approve.mutate(closing.id)}
+                    >
+                      {t("Aprobar")}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* Depósitos de Stripe por confirmar */}
+      <h4 className="mt-6 text-base font-bold">
+        {t("Transferencias de Stripe del mes")}
+      </h4>
+      {payouts.length === 0 ? (
+        <p className="mt-2 text-sm text-[var(--dim)]">
+          {t("Sin transferencias registradas en este mes (se llenan al generar o previsualizar el cierre con Stripe conectado).")}
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-2">
+          {payouts.map((payout) => (
+            <li
+              key={payout.ledgerId}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border)] px-4 py-3 text-sm"
+            >
+              <span>
+                <b>{payout.stripePayoutId ?? "—"}</b> · {money(payout.amountCents)}{" "}
+                · {t("enviada")} {payout.transferDate}
+                {payout.depositDate ? " · " + t("llegada") + " " + payout.depositDate : ""}
+                {" · "}
+                {payout.bankConfirmedAt
+                  ? t("Depósito confirmado")
+                  : t("Transfert envoyé (sin confirmar en el banco)")}
+              </span>
+              {!payout.bankConfirmedAt && payout.stripePayoutId ? (
+                <button
+                  type="button"
+                  className={btnRedCls}
+                  disabled={confirmDeposit.isPending}
+                  onClick={() => confirmDeposit.mutate(payout.stripePayoutId!)}
+                >
+                  {t("Confirmar depósito")}
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* Facturas de Uber Direct */}
+      <h4 className="mt-6 text-base font-bold">{t("Facturas de Uber Direct")}</h4>
+      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <input value={invRef} onChange={(e) => setInvRef(e.target.value)} placeholder={t("Referencia de la factura")} className={inputCls} />
+        <input value={invIssuer} onChange={(e) => setInvIssuer(e.target.value)} placeholder={t("Nombre en la factura (razón social)")} className={inputCls} />
+        <input value={invTotal} onChange={(e) => setInvTotal(e.target.value)} placeholder={t("Total $")} inputMode="decimal" className={inputCls} />
+        <input value={invTax} onChange={(e) => setInvTax(e.target.value)} placeholder={t("Taxes $")} inputMode="decimal" className={inputCls} />
+        <input type="date" value={invStart} onChange={(e) => setInvStart(e.target.value)} className={inputCls} />
+        <input type="date" value={invEnd} onChange={(e) => setInvEnd(e.target.value)} className={inputCls} />
+      </div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <label className={btnCls + " inline-flex cursor-pointer items-center"}>
+          {t("Adjuntar factura (archivo)")}
+          <input
+            type="file"
+            accept=".pdf,image/*"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0] ?? null;
+              if (invRef.trim()) attachInvoice.mutate(file);
+              event.target.value = "";
+            }}
+          />
+        </label>
+        <button
+          type="button"
+          className={btnCls}
+          disabled={!invRef.trim() || attachInvoice.isPending}
+          onClick={() => attachInvoice.mutate(null)}
+        >
+          {t("Guardar sin archivo")}
+        </button>
+        <label className={btnCls + " inline-flex cursor-pointer items-center"}>
+          {t("Importar CSV de Uber")}
+          <input
+            type="file"
+            accept=".csv,text/csv"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0] ?? null;
+              if (file) importCsv.mutate(file);
+              event.target.value = "";
+            }}
+          />
+        </label>
+      </div>
+      {invoices.length > 0 ? (
+        <ul className="mt-3 space-y-2">
+          {invoices.map((invoice) => (
+            <li key={invoice.id} className="rounded-2xl border border-[var(--border)] px-4 py-3 text-sm">
+              <p className="font-bold">
+                {invoice.reference} · {money(invoice.totalCents)}
+                {invoice.status === "a_reviser" ? (
+                  <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#b02a12]">
+                    à réviser
+                  </span>
+                ) : null}
+              </p>
+              {invoice.reviewReason ? (
+                <p className="mt-0.5 text-[var(--dim)]">{invoice.reviewReason}</p>
+              ) : null}
+              <ul className="mt-1 space-y-1">
+                {invoice.charges.map((charge) => (
+                  <li key={charge.id} className="flex flex-wrap items-center gap-2">
+                    <span>
+                      {charge.chargeType} · {money(charge.amountCents)} ·{" "}
+                      {charge.orderCode
+                        ? t("Pedido") + " " + charge.orderCode
+                        : t("sin pedido ligado")}
+                    </span>
+                    {charge.orderId == null ? (
+                      <>
+                        <input
+                          value={linkCodes[charge.id] ?? ""}
+                          onChange={(e) =>
+                            setLinkCodes((prev) => ({
+                              ...prev,
+                              [charge.id]: e.target.value,
+                            }))
+                          }
+                          placeholder={t("Código del pedido")}
+                          className="min-h-9 w-36 rounded-lg border border-[var(--border)] px-2 text-sm"
+                        />
+                        <button
+                          type="button"
+                          className="font-bold underline"
+                          disabled={linkCharge.isPending}
+                          onClick={() => linkCharge.mutate(charge.id)}
+                        >
+                          {t("Ligar")}
+                        </button>
+                      </>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {/* Nómina de reparto propio */}
+      <h4 className="mt-6 text-base font-bold">{t("Nómina de reparto propio")}</h4>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Los repartidores cobran $17/h: registra la nómina del período UNA vez por sucursal. La repartición por pedido del Excel es solo «estimé» y nunca duplica este gasto.")}
+      </p>
+      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <select value={payBranch} onChange={(e) => setPayBranch(e.target.value)} className={inputCls}>
+          <option value="">{company?.branches[0] ?? ""}</option>
+          {(company?.branches ?? []).map((b) => (
+            <option key={b} value={b}>{b}</option>
+          ))}
+        </select>
+        <input type="date" value={payStart} onChange={(e) => setPayStart(e.target.value)} className={inputCls} />
+        <input type="date" value={payEnd} onChange={(e) => setPayEnd(e.target.value)} className={inputCls} />
+        <input value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder={t("Monto $")} inputMode="decimal" className={inputCls} />
+        <input value={payNote} onChange={(e) => setPayNote(e.target.value)} placeholder="paie des livreurs" className={inputCls} />
+        <label className={btnCls + " inline-flex cursor-pointer items-center justify-center"}>
+          {t("Guardar con comprobante")}
+          <input
+            type="file"
+            accept=".pdf,image/*"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0] ?? null;
+              if (payStart && payEnd && payAmount) addExpense.mutate(file);
+              event.target.value = "";
+            }}
+          />
+        </label>
+      </div>
+      <button
+        type="button"
+        className={btnCls + " mt-2"}
+        disabled={!payStart || !payEnd || !payAmount || addExpense.isPending}
+        onClick={() => addExpense.mutate(null)}
+      >
+        {t("Guardar nómina sin comprobante")}
+      </button>
+      {expenses.length > 0 ? (
+        <ul className="mt-3 space-y-1 text-sm">
+          {expenses.map((expense) => (
+            <li key={expense.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2">
+              <span>
+                {expense.branch} · {expense.periodStart} → {expense.periodEnd} ·{" "}
+                <b>{money(expense.amountCents)}</b> · {expense.note}
+                {expense.orderCode ? " · " + t("Pedido") + " " + expense.orderCode : ""}
+                {expense.hasProof ? " · " + t("con comprobante") : ""}
+              </span>
+              <button
+                type="button"
+                className="font-bold underline"
+                onClick={() => deleteExpense.mutate(expense.id)}
+              >
+                {t("Borrar")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {/* Configuración de empresas */}
+      <h4 className="mt-6 text-base font-bold">{t("Empresas (razones sociales)")}</h4>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Los pedidos no guardan la razón social: el cierre la toma de esta configuración y así lo declara en el documento. Los números vacíos salen como «Non configuré» y cuentan como pendiente: nunca se inventan.")}
+      </p>
+      {company ? (
+        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <input value={draft.legalName} onChange={(e) => setCompanyDraft({ ...draft, legalName: e.target.value })} placeholder={t("Nombre legal")} className={inputCls} />
+          <input value={draft.address} onChange={(e) => setCompanyDraft({ ...draft, address: e.target.value })} placeholder={t("Dirección")} className={inputCls} />
+          <input value={draft.neq} onChange={(e) => setCompanyDraft({ ...draft, neq: e.target.value })} placeholder="NEQ" className={inputCls} />
+          <input value={draft.tpsNumber} onChange={(e) => setCompanyDraft({ ...draft, tpsNumber: e.target.value })} placeholder={t("Número TPS")} className={inputCls} />
+          <input value={draft.tvqNumber} onChange={(e) => setCompanyDraft({ ...draft, tvqNumber: e.target.value })} placeholder={t("Número TVQ")} className={inputCls} />
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            {allBranches.map((b) => (
+              <label key={b} className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={draft.branches.includes(b)}
+                  onChange={(e) =>
+                    setCompanyDraft({
+                      ...draft,
+                      branches: e.target.checked
+                        ? [...draft.branches, b]
+                        : draft.branches.filter((x) => x !== b),
+                    })
+                  }
+                  className="h-5 w-5 accent-[#a31621]"
+                />
+                {b}
+              </label>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" className={btnRedCls} disabled={!company || saveCompany.isPending} onClick={() => saveCompany.mutate()}>
+          {t("Guardar empresa")}
+        </button>
+        <button type="button" className={btnCls} disabled={newCompany.isPending} onClick={() => newCompany.mutate()}>
+          {t("Nueva empresa")}
+        </button>
+        {company && companies.length > 1 ? (
+          <button type="button" className={btnCls} disabled={deleteCompany.isPending} onClick={() => deleteCompany.mutate()}>
+            {t("Borrar empresa")}
+          </button>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
 function AdminMonthlyStatements({ branches }: { branches: string[] }) {
   const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, terr } = useLang();
@@ -14213,6 +15239,7 @@ function AdminPortal({
             />
             <AdminReports />
             <AdminMonthlyStatements branches={[...BRANCHES]} />
+            <AdminMonthlyClosings />
           </div>
         ) : null}
 

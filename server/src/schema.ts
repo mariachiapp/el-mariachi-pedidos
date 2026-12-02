@@ -217,6 +217,17 @@ export const orders = sqliteTable("orders", {
   // fecha = nunca se cobró nada (pago en línea sin completar o
   // pagar al recoger).
   cancelledAt: integer("cancelled_at", { mode: "timestamp_ms" }),
+  // Marca manual de PRUEBA (migración 0048): el dueño la pone en
+  // el detalle del pedido del Portal («Marcar como prueba») a los
+  // pedidos que él o el personal hicieron para probar. El cierre
+  // mensual los EXCLUYE de las ventas y los cuenta en «À réviser»
+  // como excluidos por marca. Nunca se borran. 0 en todos los
+  // pedidos reales y en los anteriores a la función.
+  isTest: integer("is_test").notNull().default(0),
+  // Marca manual «también registrado en Clover» (migración
+  // 0048): no hay conexión con Clover; el dueño marca la venta
+  // a mano y el cierre mensual la cuenta una sola vez.
+  alsoInClover: integer("also_in_clover").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -1109,3 +1120,205 @@ export const statementSettings = sqliteTable("statement_settings", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// ---------- Cierre mensual (migración 0048) ----------
+//
+// El cierre mensual de la contadora: se genera desde TODOS los
+// registros del período y responde por razón social y sucursal
+// cuánto se vendió, cuánto se cobró y se devolvió, cuánto costó
+// entregar (Uber Direct y reparto propio), cuánto llegó al banco
+// y qué queda por revisar. Convive con el relevé mensual (0045):
+// el relevé sigue como está y el cierre lo extiende.
+
+// Razones sociales configurables en el Portal: nombre legal,
+// NEQ y números de TPS/TVQ tal como los configura el dueño.
+// Nacen vacíos («Non configuré» en los documentos): la app
+// NUNCA inventa un número de impuestos.
+export const companies = sqliteTable("companies", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  legalName: text("legal_name").notNull(),
+  neq: text("neq").notNull().default(""),
+  tpsNumber: text("tps_number").notNull().default(""),
+  tvqNumber: text("tvq_number").notNull().default(""),
+  address: text("address").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Sucursales asignadas a cada razón social (una sucursal, una
+// empresa en la configuración vigente). El cierre guarda la foto
+// de la configuración que aplicó, porque los pedidos no guardan
+// la empresa: se les asigna la de la configuración al cerrar.
+export const companyBranches = sqliteTable("company_branches", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  companyId: integer("company_id")
+    .notNull()
+    .references(() => companies.id),
+  branch: text("branch").notNull().unique(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Cierres EMITIDOS, por versión: cada generación crea una fila
+// nueva (la anterior queda intacta y descargable) con la foto de
+// las cifras, el PDF y el Excel tal como se emitieron, y la foto
+// de la empresa aplicada. status: «brouillon» (borrador, con la
+// marca Provisoire si tiene pendientes) o «approuve».
+export const monthlyClosings = sqliteTable("monthly_closings", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  year: integer("year").notNull(),
+  month: integer("month").notNull(),
+  companyId: integer("company_id").notNull(),
+  // Nombre de la sucursal (uno de BRANCHES) o «Consolidado».
+  branch: text("branch").notNull(),
+  // Número del cierre: CLM-<AAAA>-<MM>-<código de sucursal>.
+  closingNumber: text("closing_number").notNull(),
+  version: integer("version").notNull(),
+  status: text("status").notNull().default("brouillon"),
+  // 1 = tiene pendientes (pagos sin confirmar, comisiones o
+  // costos faltantes, configuración incompleta): el PDF sale
+  // marcado «Provisoire» y el Excel lo declara en Résumé.
+  provisional: integer("provisional").notNull().default(1),
+  companySnapshotJson: text("company_snapshot_json").notNull().default("{}"),
+  figuresJson: text("figures_json").notNull().default("{}"),
+  pdfBlobKey: text("pdf_blob_key").notNull().default(""),
+  xlsxBlobKey: text("xlsx_blob_key").notNull().default(""),
+  // Criterio de reconocimiento de las ventas (constante con
+  // nombre, a validar por la contadora): «date_commande».
+  criterion: text("criterion").notNull().default("date_commande"),
+  generatedAt: integer("generated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  approvedAt: integer("approved_at", { mode: "timestamp_ms" }),
+  approvedBy: text("approved_by"),
+});
+
+// Ajustes posteriores a un cierre: si llega una factura o una
+// corrección tras emitir (o aprobar) un cierre, la NUEVA versión
+// se genera con un ajuste fechado y con motivo obligatorio; la
+// versión anterior se conserva descargable.
+export const closingAdjustments = sqliteTable("closing_adjustments", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  closingId: integer("closing_id")
+    .notNull()
+    .references(() => monthlyClosings.id),
+  reason: text("reason").notNull(),
+  actor: text("actor").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Facturas de Uber Direct: una factura del socio puede cubrir
+// varios pedidos. reference es única (la importación es
+// idempotente). Si el nombre del emisor no coincide con la razón
+// social configurada, o los cargos no suman el total declarado,
+// la factura queda «a_reviser» con su motivo.
+export const uberInvoices = sqliteTable("uber_invoices", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  reference: text("reference").notNull().unique(),
+  issuerName: text("issuer_name").notNull().default(""),
+  companyId: integer("company_id"),
+  periodStart: text("period_start").notNull().default(""),
+  periodEnd: text("period_end").notNull().default(""),
+  totalCents: integer("total_cents").notNull().default(0),
+  taxCents: integer("tax_cents").notNull().default(0),
+  fileBlobKey: text("file_blob_key"),
+  fileName: text("file_name"),
+  // «manuel» (adjunta a mano) o «csv» (importada del archivo).
+  source: text("source").notNull().default("manuel"),
+  status: text("status").notNull().default("ok"),
+  reviewReason: text("review_reason").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Cargos de una factura de Uber: entrega («livraison»),
+// cancelación («annulation») o ajuste («ajustement»), cada uno
+// con su impuesto y su vínculo al pedido: automático por el id
+// de entrega de Uber cuando es seguro, manual en el Portal
+// cuando no. fingerprint = huella de la línea: importar el
+// mismo archivo dos veces no duplica cargos (índice único).
+export const uberInvoiceCharges = sqliteTable("uber_invoice_charges", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  invoiceId: integer("invoice_id")
+    .notNull()
+    .references(() => uberInvoices.id),
+  fingerprint: text("fingerprint").notNull(),
+  uberDeliveryId: text("uber_delivery_id"),
+  description: text("description").notNull().default(""),
+  chargeType: text("charge_type").notNull().default("livraison"),
+  amountCents: integer("amount_cents").notNull().default(0),
+  taxCents: integer("tax_cents").notNull().default(0),
+  orderId: integer("order_id").references(() => orders.id),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Gasto de reparto propio: los repartidores cobran por hora
+// ($17/h), así que el gasto se registra UNA vez por período y
+// sucursal, con comprobante opcional. order_id solo cuando el
+// pago es por UNA entrega concreta (con su comprobante): el
+// resto son filas de nómina del período. Cualquier reparto del
+// gasto de nómina entre pedidos se etiqueta «estimé».
+export const deliveryExpenses = sqliteTable("delivery_expenses", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  companyId: integer("company_id"),
+  branch: text("branch").notNull(),
+  // «YYYY-MM-DD» (hora de Montréal) del período que cubre.
+  periodStart: text("period_start").notNull(),
+  periodEnd: text("period_end").notNull(),
+  amountCents: integer("amount_cents").notNull().default(0),
+  orderId: integer("order_id").references(() => orders.id),
+  proofBlobKey: text("proof_blob_key"),
+  proofName: text("proof_name"),
+  note: text("note").notNull().default(""),
+  createdBy: text("created_by").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Libro de movimientos de dinero (Stripe): cobros,
+// reembolsos, comisiones y transferencias, cada uno vinculado
+// a su pedido y a su payout, con las fechas POR SEPARADO
+// (venta, cobro, reembolso, transferencia, depósito). Un
+// reembolso de diciembre de una venta de noviembre vive aquí
+// con su fecha de diciembre y su pedido de noviembre: el
+// cierre de diciembre lo muestra como MOVIMIENTO, sin repetir
+// la venta. «Transfert envoyé» (transfer_at, Stripe pagó) no
+// es «dépôt confirmé» (bank_confirmed_at, lo marca el dueño).
+export const paymentLedger = sqliteTable("payment_ledger", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orderId: integer("order_id").references(() => orders.id),
+  // paiement | remboursement | frais | transfert | ajustement
+  kind: text("kind").notNull(),
+  stripePaymentIntentId: text("stripe_payment_intent_id"),
+  stripeChargeId: text("stripe_charge_id"),
+  stripeRefundId: text("stripe_refund_id"),
+  stripePayoutId: text("stripe_payout_id"),
+  amountCents: integer("amount_cents").notNull().default(0),
+  feeCents: integer("fee_cents").notNull().default(0),
+  saleAt: integer("sale_at", { mode: "timestamp_ms" }),
+  collectedAt: integer("collected_at", { mode: "timestamp_ms" }),
+  refundAt: integer("refund_at", { mode: "timestamp_ms" }),
+  transferAt: integer("transfer_at", { mode: "timestamp_ms" }),
+  depositAt: integer("deposit_at", { mode: "timestamp_ms" }),
+  bankConfirmedAt: integer("bank_confirmed_at", { mode: "timestamp_ms" }),
+  bankConfirmedBy: text("bank_confirmed_by"),
+  note: text("note").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+

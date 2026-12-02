@@ -4919,6 +4919,69 @@ Object.assign(STRINGS, {
 Object.assign(STRINGS, {
   // Portal: relevé mensual (estado de cuenta por restaurante)
   "Relevé mensual": { fr: "Relevé mensuel", en: "Monthly statement" },
+  // Portal: cierre mensual (sucesor del relevé, por empresa)
+  "Cierre mensual": { fr: "Clôture mensuelle", en: "Monthly closing" },
+  "Marcar como prueba": { fr: "Marquer comme test", en: "Mark as test" },
+  "También registrado en Clover": { fr: "Aussi enregistré dans Clover", en: "Also recorded in Clover" },
+  "El cierre lo excluye de las ventas y lo cuenta como excluido; no se borra.":
+    { fr: "La clôture l'exclut des ventes et le compte comme exclu ; il n'est pas supprimé.", en: "The closing excludes it from sales and counts it as excluded; it is not deleted." },
+  "Marca manual (no hay conexión con Clover): el cierre cuenta la venta una sola vez.":
+    { fr: "Marque manuelle (aucune connexion Clover) : la clôture compte la vente une seule fois.", en: "Manual flag (there is no Clover connection): the closing counts the sale only once." },
+  "El cierre completo para la contadora, por empresa y sucursal: cuánto se vendió, cuánto se cobró, cuánto costó la entrega y qué falta por revisar. El relevé sigue existiendo aparte; esto no lo reemplaza.":
+    { fr: "La clôture complète pour la comptable, par entreprise et succursale : combien a été vendu, combien a été encaissé, combien la livraison a coûté et ce qui reste à réviser. Le relevé continue d'exister à part ; ceci ne le remplace pas.", en: "The full closing for your accountant, by company and branch: how much was sold, how much was collected, what delivery cost and what still needs review. The statement still exists separately; this does not replace it." },
+  "Empresa (razón social)": { fr: "Entreprise (raison sociale)", en: "Company (legal name)" },
+  "Total facturé aux clients": { fr: "Total facturé aux clients", en: "Total billed to customers" },
+  "Encaissement net": { fr: "Encaissement net", en: "Net collected" },
+  "Pendientes:": { fr: "En attente :", en: "Pending:" },
+  "pagos sin confirmar": { fr: "paiements non confirmés", en: "unconfirmed payments" },
+  "costos Exprés": { fr: "coûts Exprés", en: "Exprés costs" },
+  "facturas por revisar": { fr: "factures à réviser", en: "invoices to review" },
+  "pruebas excluidas": { fr: "tests exclus", en: "excluded tests" },
+  "números de empresa incompletos": { fr: "numéros d'entreprise incomplets", en: "incomplete company numbers" },
+  "À réviser": { fr: "À réviser", en: "To review" },
+  "Provisoire": { fr: "Provisoire", en: "Provisional" },
+  "Motivo (solo si ya hay una versión aprobada)": { fr: "Motif (seulement si une version approuvée existe déjà)", en: "Reason (only if an approved version already exists)" },
+  "Generar y guardar el cierre (todas las sucursales)": { fr: "Générer et enregistrer la clôture (toutes les succursales)", en: "Generate and save the closing (all branches)" },
+  "Comprobantes": { fr: "Justificatifs", en: "Receipts" },
+  "Todavía no hay comprobantes guardados para este cierre: se adjuntan con cada factura de Uber y con cada nómina de reparto.":
+    { fr: "Aucun justificatif enregistré pour cette clôture : ils s'ajoutent avec chaque facture Uber et chaque paie des livreurs.", en: "No receipts saved for this closing yet: they are attached with each Uber invoice and each delivery payroll entry." },
+  "Versiones guardadas": { fr: "Versions enregistrées", en: "Saved versions" },
+  "Aún no se ha guardado ninguna versión. El día 1 se genera sola la del mes anterior como borrador.":
+    { fr: "Aucune version enregistrée. Le 1er du mois, celle du mois précédent se génère seule comme brouillon.", en: "No version saved yet. On the 1st, last month's is generated automatically as a draft." },
+  "Aprobado": { fr: "Approuvé", en: "Approved" },
+  "Borrador": { fr: "Brouillon", en: "Draft" },
+  "Aprobar": { fr: "Approuver", en: "Approve" },
+  "Ajuste:": { fr: "Ajustement :", en: "Adjustment:" },
+  "Transferencias de Stripe del mes": { fr: "Transferts Stripe du mois", en: "Stripe payouts this month" },
+  "Sin transferencias registradas en este mes (se llenan al generar o previsualizar el cierre con Stripe conectado).":
+    { fr: "Aucun transfert enregistré ce mois-ci (ils se remplissent en générant ou prévisualisant la clôture avec Stripe connecté).", en: "No payouts recorded this month (they fill in when generating or previewing the closing with Stripe connected)." },
+  "Depósito confirmado": { fr: "Dépôt confirmé", en: "Deposit confirmed" },
+  "Transfert envoyé (sin confirmar en el banco)": { fr: "Transfert envoyé (non confirmé à la banque)", en: "Payout sent (not bank-confirmed)" },
+  "Confirmar depósito": { fr: "Confirmer le dépôt", en: "Confirm deposit" },
+  "Facturas de Uber Direct": { fr: "Factures Uber Direct", en: "Uber Direct invoices" },
+  "Referencia de la factura": { fr: "Référence de la facture", en: "Invoice reference" },
+  "Nombre en la factura (razón social)": { fr: "Nom sur la facture (raison sociale)", en: "Name on the invoice (legal name)" },
+  "Adjuntar factura (archivo)": { fr: "Joindre la facture (fichier)", en: "Attach invoice (file)" },
+  "Guardar sin archivo": { fr: "Enregistrer sans fichier", en: "Save without file" },
+  "Importar CSV de Uber": { fr: "Importer le CSV Uber", en: "Import Uber CSV" },
+  "sin pedido ligado": { fr: "sans commande liée", en: "no order linked" },
+  "Código del pedido": { fr: "Code de la commande", en: "Order code" },
+  "Ligar": { fr: "Lier", en: "Link" },
+  "Nómina de reparto propio": { fr: "Paie des livreurs propres", en: "Own-delivery payroll" },
+  "Los repartidores cobran $17/h: registra la nómina del período UNA vez por sucursal. La repartición por pedido del Excel es solo «estimé» y nunca duplica este gasto.":
+    { fr: "Les livreurs sont payés 17 $/h : enregistre la paie de la période UNE fois par succursale. La répartition par commande dans Excel est seulement « estimé » et ne double jamais cette dépense.", en: "Couriers are paid $17/h: record the period payroll ONCE per branch. The per-order split in Excel is only an estimate and never double-counts this expense." },
+  "Guardar nómina sin comprobante": { fr: "Enregistrer la paie sans justificatif", en: "Save payroll without receipt" },
+  "Guardar con comprobante": { fr: "Enregistrer avec justificatif", en: "Save with receipt" },
+  "con comprobante": { fr: "avec justificatif", en: "with receipt" },
+  "Empresas (razones sociales)": { fr: "Entreprises (raisons sociales)", en: "Companies (legal names)" },
+  "Los pedidos no guardan la razón social: el cierre la toma de esta configuración y así lo declara en el documento. Los números vacíos salen como «Non configuré» y cuentan como pendiente: nunca se inventan.":
+    { fr: "Les commandes ne conservent pas la raison sociale : la clôture la prend de cette configuration et le déclare dans le document. Les numéros vides sortent comme « Non configuré » et comptent comme en attente : ils ne sont jamais inventés.", en: "Orders do not store the legal name: the closing takes it from this configuration and states so in the document. Empty numbers show as “Non configuré” and count as pending: they are never made up." },
+  "Nombre legal": { fr: "Nom légal", en: "Legal name" },
+  "Número TPS": { fr: "Numéro de TPS", en: "GST number" },
+  "Número TVQ": { fr: "Numéro de TVQ", en: "QST number" },
+  "Guardar empresa": { fr: "Enregistrer l'entreprise", en: "Save company" },
+  "Nueva empresa": { fr: "Nouvelle entreprise", en: "New company" },
+  "Borrar empresa": { fr: "Supprimer l'entreprise", en: "Delete company" },
   "El estado de cuenta de cada restaurante para tu contadora, estilo el relevé de Uber Eats: ventas brutas, TPS y TVQ por separado, remises, reembolsos y el total neto (ventas brutas menos los reembolsos), con el detalle día por día. La entrega Exprés que pagan los clientes sale solo como dato informativo: Uber Direct te expide su propia factura por ella. El documento sale en francés.":
     {
       fr: "L'état de compte de chaque restaurant pour ta comptable, dans le style du relevé Uber Eats : ventes brutes, TPS et TVQ séparées, remises, remboursements et le total net (ventes brutes moins les remboursements), avec le détail jour par jour. La livraison Exprés payée par les clients n'y figure qu'à titre informatif : Uber Direct t'émet sa propre facture pour elle. Le document est en français.",

@@ -13,6 +13,7 @@ randomInt,
 scryptSync,
 timingSafeEqual,
 } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
 import {
 definePrivilegedContracts,
 definePrivilegedHandlers,
@@ -570,6 +571,136 @@ export const privileged = definePrivilegedContracts({
         }),
       ),
       notes: z.array(z.string().min(1).max(600)).max(8),
+    }),
+    response: z.object({ base64: z.string() }),
+    timeoutMs: 30000,
+  },
+  // Liquidación de UN cobro para el cierre mensual: del intento
+  // de pago (directo o por su sesión de Checkout) salen el cargo,
+  // su comisión real y su fecha. Es la versión con cargo de
+  // stripeGetChargeFee (que sigue existiendo para el relevé).
+  // Todo null si Stripe no está conectado o el cobro no se puede
+  // resolver: el cierre anota la comisión como pendiente, nunca
+  // la estima.
+  stripeGetChargeSettlement: {
+    request: z.object({
+      paymentIntentId: z.string().min(1).max(200).nullable(),
+      sessionId: z.string().min(1).max(200).nullable(),
+    }),
+    response: z.object({
+      feeCents: z.number().int().nonnegative().nullable(),
+      chargeId: z.string().nullable(),
+      chargeCreatedTs: z.number().int().nullable(),
+    }),
+    timeoutMs: 20000,
+  },
+  // Transferencias (payouts) de Stripe que tocan una ventana,
+  // con sus transacciones de balance: cada transacción trae el
+  // id de su origen (cargo o reembolso), su comisión y su neto,
+  // para vincular cada cobro con la transferencia que lo pagó.
+  // available = false si Stripe no está conectado: el cierre
+  // muestra «Non disponible» y cuenta lo pendiente, sin inventar.
+  stripeListPayouts: {
+    request: z.object({
+      startTs: z.number().int().nonnegative(),
+      endTs: z.number().int().nonnegative(),
+    }),
+    response: z.object({
+      available: z.boolean(),
+      payouts: z.array(
+        z.object({
+          id: z.string(),
+          amountCents: z.number().int(),
+          status: z.string(),
+          createdTs: z.number().int(),
+          arrivalTs: z.number().int(),
+          transactions: z.array(
+            z.object({
+              id: z.string(),
+              type: z.string(),
+              sourceId: z.string().nullable(),
+              chargeId: z.string().nullable(),
+              amountCents: z.number().int(),
+              feeCents: z.number().int(),
+              netCents: z.number().int(),
+              createdTs: z.number().int(),
+            }),
+          ),
+        }),
+      ),
+    }),
+    timeoutMs: 60000,
+  },
+  // Dibuja el PDF del CIERRE mensual (en francés): primera página
+  // con el resumen completo por secciones y los pendientes a la
+  // vista (nunca escondidos al final), el gran total con su
+  // nombre completo «Total facturé aux clients» (el rótulo
+  // ambiguo TOTAL NET no existe en este documento) y el detalle
+  // día por día. Las secciones llegan como filas ya decididas
+  // desde la acción (etiqueta + centavos o texto); aquí se dibuja.
+  renderClosingPdf: {
+    request: z.object({
+      companyName: z.string().min(1).max(160),
+      branchTitle: z.string().min(1).max(160),
+      branchAddressLine: z.string().min(1).max(220),
+      taxLines: z.array(z.string().max(120)).max(4),
+      closingNumber: z.string().min(1).max(60),
+      versionLabel: z.string().min(1).max(60),
+      statusLabel: z.string().min(1).max(80),
+      periodLabel: z.string().min(1).max(120),
+      generatedLabel: z.string().min(1).max(120),
+      criterionLabel: z.string().min(1).max(200),
+      provisional: z.boolean(),
+      pendingLines: z.array(z.string().max(300)).max(12),
+      sections: z.array(
+        z.object({
+          title: z.string().min(1).max(80),
+          rows: z.array(
+            z.object({
+              label: z.string().min(1).max(140),
+              cents: z.number().int().nullable(),
+              text: z.string().max(80).nullable(),
+              bold: z.boolean(),
+              dim: z.boolean(),
+              indent: z.boolean(),
+            }),
+          ).max(30),
+        }),
+      ).max(12),
+      totalFactureCents: z.number().int(),
+      days: z.array(
+        z.object({
+          label: z.string().max(80),
+          commandes: z.number().int().nonnegative(),
+          facture: z.number().int(),
+          remboursements: z.number().int(),
+          net: z.number().int(),
+        }),
+      ).max(31),
+      notes: z.array(z.string().min(1).max(700)).max(10),
+    }),
+    response: z.object({ base64: z.string() }),
+    timeoutMs: 30000,
+  },
+  // Arma el Excel (.xlsx) del cierre mensual: un libro con las
+  // pestañas que pide la contadora (Résumé, Commandes,
+  // Livraisons, Remboursements et ajustements, Encaissements et
+  // dépôts, Crédits Mariachi, À réviser). Las celdas llegan como
+  // texto o número (los importes en dólares, para que Excel sume)
+  // y aquí se escribe un XLSX válido sin librerías externas
+  // (zip + XML, con zlib del sistema).
+  renderClosingWorkbook: {
+    request: z.object({
+      sheets: z.array(
+        z.object({
+          name: z.string().min(1).max(31),
+          rows: z.array(
+            z.array(
+              z.union([z.string().max(400), z.number(), z.null()]),
+            ).max(30),
+          ).max(5000),
+        }),
+      ).min(1).max(10),
     }),
     response: z.object({ base64: z.string() }),
     timeoutMs: 30000,
@@ -2602,5 +2733,627 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
 
     const bytes = await doc.save();
     return { base64: Buffer.from(bytes).toString("base64") };
+  },
+
+  // Liquidación de un cobro para el cierre mensual: cargo,
+  // comisión real y fecha del cargo. El cierre la usa para
+  // cachear la comisión en el pedido y para vincular el cobro
+  // con su transferencia (por el id del cargo). Null en todo si
+  // no se puede resolver: nunca se estima una comisión.
+  async stripeGetChargeSettlement(args) {
+    const stripe = getStripeOrNull();
+    if (!stripe) {
+      return { feeCents: null, chargeId: null, chargeCreatedTs: null };
+    }
+    try {
+      let paymentIntentId = args.paymentIntentId;
+      if (!paymentIntentId && args.sessionId) {
+        const session = await stripe.checkout.sessions.retrieve(
+          args.sessionId,
+        );
+        const raw = session.payment_intent;
+        paymentIntentId =
+          typeof raw === "string"
+            ? raw
+            : raw && typeof raw === "object"
+              ? (raw as { id?: string }).id ?? null
+              : null;
+      }
+      if (!paymentIntentId) {
+        return { feeCents: null, chargeId: null, chargeCreatedTs: null };
+      }
+      const intent = await stripe.paymentIntents.retrieve(
+        paymentIntentId,
+        { expand: ["latest_charge.balance_transaction"] },
+      );
+      const charge = intent.latest_charge;
+      if (!charge || typeof charge === "string") {
+        return { feeCents: null, chargeId: null, chargeCreatedTs: null };
+      }
+      const balanceTransaction = charge.balance_transaction;
+      const fee =
+        balanceTransaction && typeof balanceTransaction !== "string"
+          ? (balanceTransaction as { fee?: unknown }).fee
+          : null;
+      return {
+        feeCents:
+          typeof fee === "number" && Number.isFinite(fee) && fee >= 0
+            ? Math.round(fee)
+            : null,
+        chargeId: charge.id,
+        chargeCreatedTs:
+          typeof charge.created === "number" ? charge.created : null,
+      };
+    } catch (error) {
+      console.error(
+        "[cierre] No se pudo recuperar la liquidación de Stripe:",
+        error instanceof Error ? error.message : error,
+      );
+      return { feeCents: null, chargeId: null, chargeCreatedTs: null };
+    }
+  },
+
+  // Transferencias de Stripe de una ventana con sus
+  // transacciones de balance: con ellas el cierre vincula cada
+  // cobro y reembolso con la transferencia que lo movió y sabe
+  // cuánto se envió y cuándo llegaría al banco. Sin clave o con
+  // error, available = false y el cierre lo dice («Non
+  // disponible») en vez de inventar movimientos.
+  async stripeListPayouts(args) {
+    const stripe = getStripeOrNull();
+    if (!stripe) return { available: false, payouts: [] };
+    try {
+      const payouts: {
+        id: string;
+        amountCents: number;
+        status: string;
+        createdTs: number;
+        arrivalTs: number;
+        transactions: {
+          id: string;
+          type: string;
+          sourceId: string | null;
+          chargeId: string | null;
+          amountCents: number;
+          feeCents: number;
+          netCents: number;
+          createdTs: number;
+        }[];
+      }[] = [];
+      const list = await stripe.payouts.list({
+        created: { gte: args.startTs, lte: args.endTs },
+        limit: 100,
+      });
+      for (const payout of list.data) {
+        const transactions: (typeof payouts)[number]["transactions"] = [];
+        const txList = await stripe.balanceTransactions.list({
+          payout: payout.id,
+          limit: 100,
+        });
+        for (const tx of txList.data) {
+          const sourceId =
+            typeof tx.source === "string"
+              ? tx.source
+              : tx.source && typeof tx.source === "object"
+                ? (tx.source as { id?: string }).id ?? null
+                : null;
+          // El cargo detrás del movimiento: para cobros es el
+          // propio origen; para reembolsos hay que abrir el
+          // reembolso (su origen es el id del reembolso, no el
+          // del cargo) para poder ligarlo a su pedido.
+          let chargeId: string | null = null;
+          if (tx.type === "charge" || tx.type === "payment") {
+            chargeId = sourceId;
+          } else if (tx.type === "refund" && sourceId) {
+            try {
+              const refund = await stripe.refunds.retrieve(sourceId);
+              chargeId =
+                typeof refund.charge === "string"
+                  ? refund.charge
+                  : refund.charge && typeof refund.charge === "object"
+                    ? (refund.charge as { id?: string }).id ?? null
+                    : null;
+            } catch {
+              chargeId = null;
+            }
+          }
+          transactions.push({
+            id: tx.id,
+            type: tx.type,
+            sourceId,
+            chargeId,
+            amountCents: tx.amount,
+            feeCents: tx.fee,
+            netCents: tx.net,
+            createdTs: tx.created,
+          });
+        }
+        payouts.push({
+          id: payout.id,
+          amountCents: payout.amount,
+          status: payout.status,
+          createdTs: payout.created,
+          arrivalTs: payout.arrival_date,
+          transactions,
+        });
+      }
+      return { available: true, payouts };
+    } catch (error) {
+      console.error(
+        "[cierre] No se pudieron leer las transferencias de Stripe:",
+        error instanceof Error ? error.message : error,
+      );
+      return { available: false, payouts: [] };
+    }
+  },
+
+  // Dibuja el PDF del cierre mensual (en francés): la primera
+  // página trae el resumen por secciones, los pendientes a la
+  // vista y el «Total facturé aux clients» con su nombre
+  // completo; el detalle día por día y las notas van después.
+  async renderClosingPdf(args) {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const PAGE_W = 792;
+    const PAGE_H = 612;
+    const MARGIN = 44;
+    const RIGHT = PAGE_W - MARGIN;
+    const BOTTOM = MARGIN + 30;
+    const INK: PdfColor = rgb(0.08, 0.08, 0.08);
+    const DIM: PdfColor = rgb(0.4, 0.4, 0.4);
+    const LINE: PdfColor = rgb(0.82, 0.82, 0.82);
+    const GREEN: PdfColor = rgb(0.024, 0.757, 0.404);
+    const RED: PdfColor = rgb(0.69, 0.09, 0.09);
+
+    const pages: ReturnType<typeof doc.addPage>[] = [];
+    let page = doc.addPage([PAGE_W, PAGE_H]);
+    pages.push(page);
+    let y = PAGE_H - MARGIN;
+    const addPage = () => {
+      page = doc.addPage([PAGE_W, PAGE_H]);
+      pages.push(page);
+      y = PAGE_H - MARGIN;
+    };
+    const ensure = (space: number) => {
+      if (y - space < BOTTOM) addPage();
+    };
+    const drawText = (
+      value: string,
+      x: number,
+      size: number,
+      f: PDFFont,
+      color: PdfColor,
+    ) => {
+      page.drawText(value, { x, y, size, font: f, color });
+    };
+    const drawRight = (
+      value: string,
+      rightX: number,
+      size: number,
+      f: PDFFont,
+      color: PdfColor,
+    ) => {
+      page.drawText(value, {
+        x: rightX - f.widthOfTextAtSize(value, size),
+        y,
+        size,
+        font: f,
+        color,
+      });
+    };
+    const drawRule = (atY: number, color: PdfColor = LINE) => {
+      page.drawLine({
+        start: { x: MARGIN, y: atY },
+        end: { x: RIGHT, y: atY },
+        thickness: 0.7,
+        color,
+      });
+    };
+    const wrapText = (value: string, size: number): string[] => {
+      const words = value.split(/\s+/);
+      const lines: string[] = [];
+      let current = "";
+      for (const word of words) {
+        const next = current ? current + " " + word : word;
+        if (font.widthOfTextAtSize(next, size) > RIGHT - MARGIN) {
+          if (current) lines.push(current);
+          current = word;
+        } else {
+          current = next;
+        }
+      }
+      if (current) lines.push(current);
+      return lines;
+    };
+    const section = (title: string) => {
+      ensure(36);
+      drawText(title, MARGIN, 13, bold, INK);
+      y -= 8;
+      drawRule(y);
+      y -= 17;
+    };
+    const row = (
+      label: string,
+      cents: number | null,
+      text: string | null,
+      opts: { bold?: boolean; dim?: boolean; indent?: boolean } = {},
+    ) => {
+      ensure(15);
+      drawText(
+        label,
+        MARGIN + (opts.indent ? 16 : 0),
+        9.5,
+        opts.bold ? bold : font,
+        opts.dim ? DIM : INK,
+      );
+      const value = cents != null ? formatPdfMoney(cents) : (text ?? "");
+      drawRight(value, RIGHT, 9.5, opts.bold ? bold : font, INK);
+      y -= 15;
+    };
+
+    // Encabezado: empresa, sucursal, números de impuestos tal
+    // como están configurados y la identidad del documento.
+    drawText("Clôture mensuelle", MARGIN, 21, bold, INK);
+    if (args.provisional) {
+      drawRight("Provisoire", RIGHT, 16, bold, RED);
+    }
+    y -= 18;
+    drawText(args.companyName, MARGIN, 11.5, bold, INK);
+    y -= 14;
+    drawText(args.branchTitle, MARGIN, 10.5, bold, INK);
+    y -= 14;
+    drawText(args.branchAddressLine, MARGIN, 10, font, DIM);
+    y -= 14;
+    for (const line of args.taxLines) {
+      drawText(line, MARGIN, 10, font, DIM);
+      y -= 14;
+    }
+    drawText(
+      "Numéro de clôture : " +
+        args.closingNumber +
+        " · " +
+        args.versionLabel +
+        " · " +
+        args.statusLabel,
+      MARGIN,
+      10,
+      font,
+      DIM,
+    );
+    y -= 14;
+    drawText("Période : " + args.periodLabel, MARGIN, 10, font, DIM);
+    y -= 14;
+    drawText("Généré le " + args.generatedLabel, MARGIN, 10, font, DIM);
+    y -= 14;
+    drawText(args.criterionLabel, MARGIN, 9, font, DIM);
+    y -= 10;
+    drawRule(y, GREEN);
+    y -= 24;
+
+    // Pendientes EN la primera página: cuántos pagos, comisiones
+    // y costos faltan, sin tener que buscar al final.
+    if (args.pendingLines.length > 0) {
+      section("À vérifier — éléments en attente");
+      for (const line of args.pendingLines) {
+        for (const wrapped of wrapText(line, 9.5)) {
+          ensure(14);
+          drawText(wrapped, MARGIN + 16, 9.5, font, INK);
+          y -= 14;
+        }
+      }
+      y -= 6;
+    }
+
+    for (const sec of args.sections) {
+      section(sec.title);
+      for (const r of sec.rows) {
+        row(r.label, r.cents, r.text, {
+          bold: r.bold,
+          dim: r.dim,
+          indent: r.indent,
+        });
+      }
+      y -= 4;
+    }
+
+    ensure(26);
+    drawRule(y + 12);
+    drawText("Total facturé aux clients", MARGIN, 12.5, bold, INK);
+    drawRight(
+      formatPdfMoney(args.totalFactureCents),
+      RIGHT,
+      12.5,
+      bold,
+      INK,
+    );
+    y -= 28;
+
+    // Detalle día por día, después del resumen.
+    section("Détail par jour");
+    const colDate = MARGIN;
+    const colCommandes = MARGIN + 300;
+    const colFacture = MARGIN + 440;
+    const tableHeader = () => {
+      ensure(30);
+      drawText("Date", colDate, 9, bold, DIM);
+      drawRight("Commandes", colCommandes + 70, 9, bold, DIM);
+      drawRight("Facturé", colFacture + 90, 9, bold, DIM);
+      drawRight("Remboursements", RIGHT - 110, 9, bold, DIM);
+      drawRight("Facturé net", RIGHT, 9, bold, DIM);
+      y -= 7;
+      drawRule(y);
+      y -= 15;
+    };
+    tableHeader();
+    let totalCommandes = 0;
+    let totalFacture = 0;
+    let totalRemb = 0;
+    for (const day of args.days) {
+      if (y - 15 < BOTTOM) {
+        addPage();
+        tableHeader();
+      }
+      drawText(day.label, colDate, 9.5, font, INK);
+      drawRight(String(day.commandes), colCommandes + 70, 9.5, font, INK);
+      drawRight(formatPdfMoney(day.facture), colFacture + 90, 9.5, font, INK);
+      drawRight(formatPdfMoney(-day.remboursements), RIGHT - 110, 9.5, font, INK);
+      drawRight(formatPdfMoney(day.net), RIGHT, 9.5, font, INK);
+      y -= 15;
+      totalCommandes += day.commandes;
+      totalFacture += day.facture;
+      totalRemb += day.remboursements;
+    }
+    ensure(19);
+    drawRule(y + 11);
+    drawText("Total du mois", MARGIN, 10, bold, INK);
+    drawRight(String(totalCommandes), colCommandes + 70, 10, bold, INK);
+    drawRight(formatPdfMoney(totalFacture), colFacture + 90, 10, bold, INK);
+    drawRight(formatPdfMoney(-totalRemb), RIGHT - 110, 10, bold, INK);
+    drawRight(
+      formatPdfMoney(totalFacture - totalRemb),
+      RIGHT,
+      10,
+      bold,
+      INK,
+    );
+    y -= 24;
+
+    if (args.notes.length > 0) {
+      section("Notes");
+      for (const note of args.notes) {
+        for (const line of wrapText(note, 9)) {
+          ensure(13);
+          drawText(line, MARGIN, 9, font, DIM);
+          y -= 13;
+        }
+        y -= 5;
+      }
+    }
+
+    const footer =
+      args.companyName +
+      " · Clôture mensuelle " +
+      args.closingNumber +
+      " · Montants en dollars canadiens (CAD)";
+    pages.forEach((pg, index) => {
+      pg.drawText(footer, { x: MARGIN, y: 20, size: 8, font, color: DIM });
+      const pageLabel = "Page " + (index + 1) + " sur " + pages.length;
+      pg.drawText(pageLabel, {
+        x: RIGHT - font.widthOfTextAtSize(pageLabel, 8),
+        y: 20,
+        size: 8,
+        font,
+        color: DIM,
+      });
+    });
+
+    const bytes = await doc.save();
+    return { base64: Buffer.from(bytes).toString("base64") };
+  },
+
+  // Arma el .xlsx del cierre sin librerías externas: un XLSX es
+  // un zip de XML; se escribe con el deflate de zlib y un CRC32
+  // propio. Celdas de texto en línea (inlineStr) y números como
+  // valores, para que la contadora pueda sumar en Excel. La
+  // primera fila de cada pestaña sale en negrita (las acciones
+  // la usan como encabezado).
+  async renderClosingWorkbook(args) {
+    const esc = (value: string): string =>
+      value
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const colName = (index: number): string => {
+      let n = index + 1;
+      let name = "";
+      while (n > 0) {
+        const rem = (n - 1) % 26;
+        name = String.fromCharCode(65 + rem) + name;
+        n = Math.floor((n - 1) / 26);
+      }
+      return name;
+    };
+    const sheetXml = (
+      rows: (string | number | null)[][],
+    ): string => {
+      const body = rows
+        .map((cells, r) => {
+          const rendered = cells
+            .map((cell, c) => {
+              if (cell === null || cell === undefined || cell === "") {
+                return "";
+              }
+              const ref = colName(c) + (r + 1);
+              const style = r === 0 ? ' s="1"' : "";
+              if (typeof cell === "number" && Number.isFinite(cell)) {
+                return (
+                  '<c r="' + ref + '"' + style + "><v>" +
+                  String(cell) +
+                  "</v></c>"
+                );
+              }
+              return (
+                '<c r="' + ref + '" t="inlineStr"' + style + '><is><t xml:space="preserve">' +
+                esc(String(cell)) +
+                "</t></is></c>"
+              );
+            })
+            .join("");
+          return '<row r="' + (r + 1) + '">' + rendered + "</row>";
+        })
+        .join("");
+      return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        "<sheetData>" +
+        body +
+        "</sheetData></worksheet>"
+      );
+    };
+    const files = new Map<string, string>();
+    files.set(
+      "[Content_Types].xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+        args.sheets
+          .map(
+            (_sheet, i) =>
+              '<Override PartName="/xl/worksheets/sheet' +
+              (i + 1) +
+              '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>',
+          )
+          .join("") +
+        "</Types>",
+    );
+    files.set(
+      "_rels/.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+        "</Relationships>",
+    );
+    files.set(
+      "xl/workbook.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+        "<sheets>" +
+        args.sheets
+          .map(
+            (sheet, i) =>
+              '<sheet name="' +
+              esc(sheet.name) +
+              '" sheetId="' +
+              (i + 1) +
+              '" r:id="rId' +
+              (i + 1) +
+              '"/>',
+          )
+          .join("") +
+        "</sheets></workbook>",
+    );
+    files.set(
+      "xl/_rels/workbook.xml.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        args.sheets
+          .map(
+            (_sheet, i) =>
+              '<Relationship Id="rId' +
+              (i + 1) +
+              '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' +
+              (i + 1) +
+              '.xml"/>',
+          )
+          .join("") +
+        '<Relationship Id="rId' +
+        (args.sheets.length + 1) +
+        '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+        "</Relationships>",
+    );
+    files.set(
+      "xl/styles.xml",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>' +
+        '<font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+        '<fills count="2"><fill><patternFill patternType="none"/></fill>' +
+        '<fill><patternFill patternType="gray125"/></fill></fills>' +
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+        '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+        '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>' +
+        "</styleSheet>",
+    );
+    args.sheets.forEach((sheet, i) => {
+      files.set(
+        "xl/worksheets/sheet" + (i + 1) + ".xml",
+        sheetXml(sheet.rows),
+      );
+    });
+
+    // Zip: encabezados locales + directorio central, con
+    // deflate crudo y CRC32 calculado a mano.
+    const crcTable: number[] = [];
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) {
+        c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      }
+      crcTable[n] = c >>> 0;
+    }
+    const crc32 = (buf: Buffer): number => {
+      let crc = 0xffffffff;
+      for (const byte of buf) {
+        crc = (crcTable[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    };
+    const chunks: Buffer[] = [];
+    const central: Buffer[] = [];
+    let offset = 0;
+    for (const [name, content] of files) {
+      const raw = Buffer.from(content, "utf8");
+      const compressed = deflateRawSync(raw);
+      const crc = crc32(raw);
+      const nameBuf = Buffer.from(name, "utf8");
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt16LE(0x0800, 6); // UTF-8
+      local.writeUInt16LE(8, 8); // deflate
+      local.writeUInt32LE(crc, 14);
+      local.writeUInt32LE(compressed.length, 18);
+      local.writeUInt32LE(raw.length, 22);
+      local.writeUInt16LE(nameBuf.length, 26);
+      chunks.push(local, nameBuf, compressed);
+      const entry = Buffer.alloc(46);
+      entry.writeUInt32LE(0x02014b50, 0);
+      entry.writeUInt16LE(20, 4);
+      entry.writeUInt16LE(20, 6);
+      entry.writeUInt16LE(0x0800, 8);
+      entry.writeUInt16LE(8, 10);
+      entry.writeUInt32LE(crc, 16);
+      entry.writeUInt32LE(compressed.length, 20);
+      entry.writeUInt32LE(raw.length, 24);
+      entry.writeUInt16LE(nameBuf.length, 28);
+      entry.writeUInt32LE(offset, 42);
+      central.push(entry, nameBuf);
+      offset += 30 + nameBuf.length + compressed.length;
+    }
+    const centralSize = central.reduce((sum, buf) => sum + buf.length, 0);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(files.size, 8);
+    end.writeUInt16LE(files.size, 10);
+    end.writeUInt32LE(centralSize, 12);
+    end.writeUInt32LE(offset, 16);
+    const zip = Buffer.concat([...chunks, ...central, end]);
+    return { base64: zip.toString("base64") };
   },
 });
