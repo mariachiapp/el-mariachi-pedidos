@@ -20,6 +20,7 @@ import {
   claimUniquePromoCode,
   ensureExpressDelivery,
   notifyOrderSms,
+  runMonthlyClosingsAutomation,
   runMonthlyStatementsAutomation,
 } from "./actions";
 import * as schema from "./schema";
@@ -363,6 +364,9 @@ const runStatementSweep = () => {
     "releves-" + randomUUID(),
   );
   void runMonthlyStatementsAutomation(ctx);
+  // Cierres mensuales: el mismo barrido genera el borrador v1
+  // de cada alcance que aún no tenga ninguna versión.
+  void runMonthlyClosingsAutomation(ctx);
   // Códigos públicos de pedido: el mismo barrido rellena los de
   // los pedidos anteriores a la función que aún no tengan el suyo
   // (sin pendientes, no hace nada).
