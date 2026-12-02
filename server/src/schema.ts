@@ -1262,14 +1262,79 @@ export const uberInvoiceCharges = sqliteTable("uber_invoice_charges", {
     .$defaultFn(() => new Date()),
 });
 
+// Seguimiento del repartidor del socio (Delivery Express) para
+// la comanda de cocina: una fila por pedido exprés con la foto
+// del viaje que comparte el socio — quién viene por la bolsa,
+// en qué vehículo, dónde está y cuándo llega a la sucursal.
+// La alimentan el sondeo del tablero (GET de la entrega) y el
+// webhook oficial del socio cuando el dueño lo registre; si el
+// socio cambia de repartidor o la entrega se recrea, la fila se
+// reemplaza entera. SOLO cocina: estos datos jamás viajan en el
+// pedido público del cliente.
+export const expressCourierTracking = sqliteTable(
+  "express_courier_tracking",
+  {
+    orderId: integer("order_id")
+      .primaryKey()
+      .references(() => orders.id),
+    // Viaje al que pertenece esta foto: si no coincide con el
+    // uber_delivery_id vigente del pedido, la foto es de un viaje
+    // muerto y no se muestra.
+    uberDeliveryId: text("uber_delivery_id"),
+    courierName: text("courier_name"),
+    // La nota llega como texto del socio («5.00»): se guarda tal
+    // cual, sin reinterpretarla.
+    courierRating: text("courier_rating"),
+    courierImgHref: text("courier_img_href"),
+    // bicycle | car | van | truck | scooter | motorcycle | walker
+    vehicleType: text("vehicle_type"),
+    vehicleMake: text("vehicle_make"),
+    vehicleModel: text("vehicle_model"),
+    vehicleColor: text("vehicle_color"),
+    // Ya viene parcial del socio (p. ej. «**E54Q»).
+    vehicleLicensePlate: text("vehicle_license_plate"),
+    // Teléfono anonimizado que el restaurante SÍ puede llamar
+    // (public_phone_info del socio); si ese no viene, el
+    // enmascarado del repartidor. Null = sin medio de contacto.
+    courierPhone: text("courier_phone"),
+    // PIN que el sistema de voz del socio pide al llamar.
+    courierPhonePin: text("courier_phone_pin"),
+    // Código de recogida SOLO cuando el socio lo expone (la
+    // verificación por PIN pedida al crear la entrega). Null en
+    // los viajes sin esa verificación: el código que se ve en el
+    // panel del socio no viaja por la API en ese caso.
+    pickupCode: text("pickup_code"),
+    lat: real("lat"),
+    lng: real("lng"),
+    // Cuándo el socio actualizó estos datos (su «updated» o la
+    // hora del evento): la cocina muestra «hace X min» con esto.
+    locationUpdatedAt: integer("location_updated_at", {
+      mode: "timestamp_ms",
+    }),
+    // Hora estimada de llegada del repartidor A LA SUCURSAL.
+    pickupEta: integer("pickup_eta", { mode: "timestamp_ms" }),
+    dropoffEta: integer("dropoff_eta", { mode: "timestamp_ms" }),
+    // El socio marca «inminente» cuando el repartidor está a
+    // ~1 min / ~80 m del punto (recogida O entrega, según el
+    // estado del viaje): imminent_leg dice de cuál tramo es.
+    courierImminent: integer("courier_imminent").notNull().default(0),
+    imminentLeg: text("imminent_leg"),
+    // Cuándo el tramo de recogida se marcó inminente por primera
+    // vez en este viaje: es la señal de «llegó» que usa cocina
+    // (el socio no expone un estado «llegó» separado).
+    arrivedAt: integer("arrived_at", { mode: "timestamp_ms" }),
+    // Última sincronización que escribió la fila (sondeo o webhook).
+    syncedAt: integer("synced_at", { mode: "timestamp_ms" }),
+  },
+);
+
 // Gasto de reparto propio: los repartidores cobran por hora
 // ($17/h), así que el gasto se registra UNA vez por período y
 // sucursal, con comprobante opcional. order_id solo cuando el
 // pago es por UNA entrega concreta (con su comprobante): el
 // resto son filas de nómina del período. Cualquier reparto del
 // gasto de nómina entre pedidos se etiqueta «estimé».
-export const deliveryExpenses = sqliteTable("delivery_expenses", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
+export const deliveryExpenses = sqliteTable("delivery_expenses", {  id: integer("id").primaryKey({ autoIncrement: true }),
   companyId: integer("company_id"),
   branch: text("branch").notNull(),
   // «YYYY-MM-DD» (hora de Montréal) del período que cubre.
