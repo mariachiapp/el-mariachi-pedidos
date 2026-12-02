@@ -238,6 +238,256 @@ function TicketValue({
   );
 }
 
+// Tarjeta resumen del tablero (rediseño 2026-12-02, estilo Uber
+// Eats, aprobado por el dueño): en el tablero ya no vive la
+// comanda completa, sino este resumen — número grande, cliente,
+// modalidad, tiempo, artículos, total y el botón de su etapa —
+// para que quepan muchas de un vistazo y ninguna columna se
+// corte en la tablet. Tocarla (donde no sea su botón) abre la
+// vista de detalle del pedido con la comanda completa
+// (KitchenTicket). El botón de etapa actúa directo, sin abrir el
+// detalle: «Marcar listo» y «Confirmar recogida» son de un toque;
+// «Aceptar y preparar» abre el detalle, porque ahí viven las
+// pastillas de minutos a prometer.
+function KitchenCard({
+  order,
+  now,
+  busy,
+  onOpen,
+  onReady,
+  onPickedUp,
+}: {
+  order: Order;
+  now: number;
+  busy: boolean;
+  onOpen: (order: Order) => void;
+  onReady: (order: Order) => void;
+  onPickedUp: (order: Order) => void;
+}) {
+  const L = useLang();
+  const { t, lang } = L;
+  const isDelivery = order.fulfillment === "entrega";
+  const itemCount = order.lines.reduce((sum, line) => sum + line.count, 0);
+  const paymentLabel =
+    order.paymentStatus === "pagado"
+      ? t("Pagado en línea")
+      : order.paymentStatus === "procesando"
+        ? t("Pago en línea en proceso")
+        : isDelivery
+          ? t("Pago al recibir")
+          : t("Paga al recoger");
+  // La hora prometida y su cuenta regresiva, como en la comanda:
+  // se muestran mientras el pedido no está listo; vencida, el
+  // texto se pinta de rojo con los minutos de retraso.
+  const promisedMs = order.promisedAt
+    ? new Date(order.promisedAt).getTime()
+    : null;
+  const remainingMs = promisedMs != null ? promisedMs - now : null;
+  const promiseOverdue = remainingMs != null && remainingMs <= 0;
+  const waitingMinutes = minutesSince(order.createdAt, now);
+  // Urgencia visual mientras el pedido no está listo: ámbar a los
+  // 10 minutos de espera y rojo a los 20, igual que la comanda.
+  const urgency =
+    order.stage >= 2
+      ? "none"
+      : waitingMinutes >= 20
+        ? "red"
+        : waitingMinutes >= 10
+          ? "amber"
+          : "none";
+  // Resaltado temporal del pedido recién llegado, como en la
+  // comanda: anillo pulsante los primeros dos minutos.
+  const isFresh =
+    order.stage === 0 &&
+    now - new Date(order.createdAt).getTime() < 120_000;
+  // ¿Hay un cambio de artículo esperando la respuesta del
+  // cliente? La tarjeta lo anuncia con su pastilla ámbar para
+  // que la cocina lo vea sin abrir el detalle.
+  const swapPending = order.lines.some(
+    (line) => line.swap?.state === "offered",
+  );
+  const isScheduled = order.pickupTime !== PICKUP_ASAP;
+  // Línea de estado del pedido (listo, recogido, entregado, en
+  // camino…), la misma que muestra la comanda completa.
+  const statusLine =
+    order.stage >= 2 ? (
+      <p className="mt-1.5 text-sm font-semibold text-[var(--dim)]">
+        {isDelivery
+          ? isOrderDelivered(order)
+            ? t("Entregado")
+            : order.courierStatus === COURIER_STATUS.PICKED_UP
+              ? t("En camino con el repartidor")
+              : order.courierId != null
+                ? t("Listo · repartidor asignado")
+                : t("Listo · esperando repartidor")
+          : isOrderPickedUp(order)
+            ? t("Recogido")
+            : t("Listo para recoger")}
+        {!isDelivery && isOrderPickedUp(order)
+          ? order.pickedUpAt
+            ? " · " +
+              elapsedLabel(order.pickedUpAt, now, L) +
+              " (" +
+              clockTime(order.pickedUpAt, lang) +
+              ")"
+            : ""
+          : order.readyAt
+            ? " · " +
+              elapsedLabel(order.readyAt, now, L) +
+              " (" +
+              clockTime(order.readyAt, lang) +
+              ")"
+            : ""}
+      </p>
+    ) : order.acceptedAt ? (
+      <p className="mt-1.5 text-xs font-medium text-[var(--dim)]">
+        {t("Aceptado a las {time}", {
+          time: clockTime(order.acceptedAt, lang),
+        })}
+      </p>
+    ) : null;
+  return (
+    <article
+      data-testid={"kitchen-card-" + order.id}
+      onClick={() => onOpen(order)}
+      className={
+        "cursor-pointer rounded-2xl border-2 bg-[var(--surface)] p-3 " +
+        (urgency === "red"
+          ? "border-[#d92d20]"
+          : urgency === "amber"
+            ? "border-[#e8a33d]"
+            : "border-[var(--border)]") +
+        (isFresh ? " kitchen-fresh" : "")
+      }
+    >
+      <div className="flex min-w-0 items-start justify-between gap-2">
+        <p className="text-3xl font-extrabold leading-none tracking-tight">
+          #{order.id}
+        </p>
+        <span className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+          <span
+            className={
+              "rounded-full px-2.5 py-1 text-xs font-bold " +
+              (isDelivery
+                ? "bg-[var(--accent)] text-white"
+                : "bg-black text-white")
+            }
+          >
+            {isDelivery ? t("Entrega a domicilio") : t("Para recoger")}
+          </span>
+          {isDelivery && order.deliveryMode === "expres" ? (
+            <span className="rounded-full bg-[#8a5a00] px-2.5 py-1 text-xs font-bold text-white">
+              {t("Exprés")}
+            </span>
+          ) : null}
+        </span>
+      </div>
+      <h4 className="mt-1.5 truncate text-lg font-bold leading-tight">
+        {order.name}
+      </h4>
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        <span className="inline-flex items-center rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold tabular-nums">
+          {t("llegó {elapsed}", {
+            elapsed: elapsedLabel(order.createdAt, now, L),
+          })}
+        </span>
+        {isScheduled ? (
+          <span className="inline-flex items-center rounded-full bg-black px-2.5 py-1 text-xs font-bold text-white">
+            {isDelivery
+              ? t("Entrega a las {time}", { time: order.pickupTime ?? "" })
+              : t("Recoger a las {time}", { time: order.pickupTime ?? "" })}
+          </span>
+        ) : null}
+        {promisedMs != null && order.stage < 2 ? (
+          <>
+            <span
+              className={
+                "inline-flex items-center rounded-full px-2.5 py-1 text-xs font-bold " +
+                (promiseOverdue
+                  ? "bg-[#fdecea] text-[#b02a12]"
+                  : "bg-[var(--space-surface-alt)]")
+              }
+            >
+              {t("Listo hacia las {time}", {
+                time: clockTime(order.promisedAt ?? "", lang),
+              })}
+            </span>
+            <span
+              className={
+                "inline-flex items-center rounded-full px-2 py-1 text-xs font-bold tabular-nums " +
+                (promiseOverdue
+                  ? "bg-[#b02a12] text-white"
+                  : "bg-black text-white")
+              }
+            >
+              {remainingMs != null && remainingMs > 0
+                ? t("Faltan {n} min", {
+                    n: Math.ceil(remainingMs / 60000),
+                  })
+                : t("Vencido hace {n} min", {
+                    n: Math.ceil(Math.abs(remainingMs ?? 0) / 60000),
+                  })}
+            </span>
+          </>
+        ) : null}
+      </div>
+      <p className="mt-1.5 text-sm font-medium text-[var(--dim)]">
+        {itemCount === 1
+          ? t("1 artículo")
+          : t("{n} artículos", { n: itemCount })}
+        {" · "}
+        {t("Total")}{" "}
+        <b className="text-[var(--text)]">{money(order.total)}</b>
+        {" · "}
+        {paymentLabel}
+      </p>
+      {swapPending ? (
+        <p className="mt-1.5 inline-block rounded-full bg-[#fdf3e3] px-2.5 py-1 text-xs font-bold text-[#8a5a00]">
+          {t("Esperando respuesta del cliente")}
+        </p>
+      ) : null}
+      {statusLine}
+      {order.stage === 0 ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpen(order);
+          }}
+          className="mt-2.5 min-h-12 w-full rounded-xl bg-[var(--accent)] px-4 text-base font-bold text-white disabled:opacity-50"
+        >
+          {t("Aceptar y preparar")}
+        </button>
+      ) : order.stage === 1 ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={(event) => {
+            event.stopPropagation();
+            onReady(order);
+          }}
+          className="mt-2.5 min-h-12 w-full rounded-xl bg-[var(--accent)] px-4 text-base font-bold text-white disabled:opacity-50"
+        >
+          {t("Marcar listo")}
+        </button>
+      ) : !isDelivery && order.stage === 2 ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={(event) => {
+            event.stopPropagation();
+            onPickedUp(order);
+          }}
+          className="mt-2.5 min-h-12 w-full rounded-xl bg-[var(--accent)] px-4 text-base font-bold text-white disabled:opacity-50"
+        >
+          {t("Confirmar recogida")}
+        </button>
+      ) : null}
+    </article>
+  );
+}
+
 function KitchenTicket({
   order,
   now,
@@ -260,7 +510,7 @@ function KitchenTicket({
   couriers: CourierData[];
   onAccept: (order: Order, minutes?: number) => void;
   onReady: (order: Order) => void;
-  onPickedUp: (order: Order, confirmNumber: number) => void;
+  onPickedUp: (order: Order) => void;
   onExtend: (order: Order, minutes: number) => void;
   onPrint: (order: Order) => void;
   onAssign: (order: Order, courierId: number) => void;
@@ -276,19 +526,12 @@ function KitchenTicket({
   useEffect(() => {
     setAssignCourierId(null);
   }, [order.courierId]);
-  // Tarjeta comprimida: los pedidos ya listos (columna «Listos»,
-  // incluidas las entregas ya entregadas) y los recogidos se ven
-  // resumidos — número, cliente, artículos, total y estado — para
-  // que el tablero se vea limpio y quepan muchos de un vistazo; al
-  // tocar «Ver detalles» se despliega la comanda completa con todos
-  // los botones, como siempre. Los pedidos por preparar y en
-  // preparación se ven completos desde el principio: son los que la
-  // cocina está trabajando. El botón «Marcar recogido» queda visible
-  // también en la vista comprimida: es el toque que más se usa con
-  // un pedido listo de recogida.
-  const compactable = order.stage >= 2;
-  const [expanded, setExpanded] = useState(false);
-  const showDetails = !compactable || expanded;
+  // Rediseño del tablero (2026-12-02, aprobado por el dueño): la
+  // comanda completa vive SOLO en la vista de detalle del pedido —
+  // en el tablero van las tarjetas resumen (KitchenCard) — así que
+  // aquí todo se muestra siempre completo: ya no hay vista
+  // comprimida ni botón «Ver detalles» dentro de la comanda.
+  const showDetails = true;
   // Aceptar un pedido «lo antes posible»: el primer toque abre la
   // fila de pastillas con los minutos a prometer (10/15/20/25/30,
   // con 15 destacado como el valor de siempre) y tocar una pastilla
@@ -296,30 +539,11 @@ function KitchenTicket({
   // programados no hay pastillas: la promesa ya es la hora que el
   // cliente eligió y el botón acepta directo.
   const [acceptOpen, setAcceptOpen] = useState(false);
-  // Confirmar la recogida: el botón abre la verificación del
-  // número — el personal escribe el número de la comanda y solo
-  // con la coincidencia exacta se marca recogido (el servidor lo
-  // valida también). Un número equivocado no cambia nada.
-  const [verifyOpen, setVerifyOpen] = useState(false);
-  const [verifyValue, setVerifyValue] = useState("");
-  const [verifyError, setVerifyError] = useState(false);
-  // Revisión de la bolsa (Etapa 2): antes de confirmar la recogida,
-  // el personal marca cada línea al meterla en la bolsa; la
-  // confirmación solo se completa con TODAS las líneas marcadas y
-  // el número correcto. Es una puerta del cliente (la vista): el
-  // servidor sigue validando el número como en la Etapa 1.
-  const [checkedLines, setCheckedLines] = useState<number[]>([]);
-  const allLinesChecked = checkedLines.length >= order.lines.length;
-  const confirmPickup = () => {
-    if (!allLinesChecked) return;
-    const value = Number(verifyValue.trim());
-    if (!Number.isInteger(value) || value !== order.id) {
-      setVerifyError(true);
-      return;
-    }
-    setVerifyError(false);
-    onPickedUp(order, value);
-  };
+  // Confirmar la recogida es de UN toque (rediseño 2026-12-02,
+  // por orden del dueño): se quitaron la verificación del número
+  // escrito y la revisión de la bolsa porque quitaban tiempo en
+  // cocina. El servidor sigue validando el número cuando un
+  // cliente lo manda; esta vista ya no lo pide.
   // «Resolver problema» (Etapa 2): un solo botón por comanda que
   // despliega las herramientas de línea que ya existen — ofrecer
   // cambio y marcar agotado — y lleva la vista hasta ellas. No es
@@ -338,10 +562,8 @@ function KitchenTicket({
       });
     }
   };
-  const itemCount = order.lines.reduce((sum, line) => sum + line.count, 0);
-  // ¿La franja de botones lleva algo? En la vista comprimida solo
-  // queda «Marcar recogido» (recogida lista); sin ese botón y sin
-  // detalles no se pinta la franja vacía.
+  // ¿La franja de botones lleva algo? Sin acciones de etapa y sin
+  // los botones de detalle no se pinta la franja vacía.
   const hasActions =
     showDetails || order.stage < 2 || (!isDelivery && order.stage === 2);
   const scheduledPickup = !isDelivery && order.pickupTime !== PICKUP_ASAP;
@@ -502,37 +724,6 @@ function KitchenTicket({
               {t("Exprés")}
             </span>
           ) : null}
-          {compactable ? (
-            <button
-              type="button"
-              aria-expanded={expanded}
-              aria-label={t(
-                expanded
-                  ? "Ocultar la información del pedido #{id}"
-                  : "Ver toda la información del pedido #{id}",
-                { id: order.id },
-              )}
-              onClick={() => setExpanded((value) => !value)}
-              className="flex min-h-12 items-center gap-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-bold"
-            >
-              {expanded ? t("Ocultar detalles") : t("Ver detalles")}
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                className={
-                  "h-4 w-4 transition-transform " +
-                  (expanded ? "rotate-180" : "")
-                }
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-            </button>
-          ) : null}
         </span>
       </div>
       <h3
@@ -543,21 +734,6 @@ function KitchenTicket({
       >
         {order.name}
       </h3>
-      {compactable && !expanded ? (
-        <>
-          <p className="mt-1 text-sm font-medium text-[var(--dim)]">
-            {itemCount === 1
-              ? t("1 artículo")
-              : t("{n} artículos", { n: itemCount })}
-            {" · "}
-            {t("Total")}{" "}
-            <b className="text-[var(--text)]">{money(order.total)}</b>
-            {" · "}
-            {paymentLabel}
-          </p>
-          {statusLine}
-        </>
-      ) : null}
       {showDetails ? (
         <>
       <div className="mt-1.5 flex flex-wrap items-center gap-2">
@@ -1009,155 +1185,14 @@ function KitchenTicket({
           </button>
         ) : null}
         {!isDelivery && order.stage === 2 ? (
-          verifyOpen ? (
-            <div
-              data-testid={"kitchen-pickup-verify-" + order.id}
-              className="rounded-xl border-2 border-[var(--accent)] p-3"
-            >
-              <label
-                htmlFor={"pickup-verify-" + order.id}
-                className="text-base font-bold"
-              >
-                {t("Confirmar recogida")}
-              </label>
-              {/* Revisión de la bolsa (Etapa 2): cada línea se
-                  marca al meterla en la bolsa; sin todas las
-                  marcas (y el número correcto) no se confirma. */}
-              <p className="mt-2 text-sm font-bold">
-                {t("Revisión de la bolsa")}
-              </p>
-              <p className="mt-0.5 text-sm font-medium text-[var(--dim)]">
-                {t("Marca cada artículo al meterlo en la bolsa.")}
-              </p>
-              <ul className="mt-2 space-y-1.5">
-                {order.lines.map((line, index) => {
-                  const { dish, rows } = ticketRows(line);
-                  const checked = checkedLines.includes(index);
-                  return (
-                    <li key={index}>
-                      <button
-                        type="button"
-                        data-testid={
-                          "pickup-check-" + order.id + "-" + index
-                        }
-                        aria-pressed={checked}
-                        onClick={() =>
-                          setCheckedLines((current) =>
-                            checked
-                              ? current.filter((value) => value !== index)
-                              : [...current, index],
-                          )
-                        }
-                        className={
-                          "flex min-h-12 w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left " +
-                          (checked
-                            ? "bg-[#e8f7ee] ring-1 ring-[#06c167]"
-                            : "bg-[var(--space-surface-alt)]")
-                        }
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={
-                            "flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-2 text-sm font-extrabold " +
-                            (checked
-                              ? "border-[#06c167] bg-[#06c167] text-white"
-                              : "border-[var(--border)] bg-white text-transparent")
-                          }
-                        >
-                          ✓
-                        </span>
-                        <span className="min-w-0 text-sm">
-                          <span className="font-bold">
-                            {line.count} ×{" "}
-                            {translateTicketPart(lang, "dish", dish)}
-                          </span>
-                          {rows.length > 0 ? (
-                            <span className="block truncate font-medium text-[var(--dim)]">
-                              {rows
-                                .map(
-                                  (row) =>
-                                    translateTicketPart(
-                                      lang,
-                                      "field",
-                                      row.field,
-                                    ) +
-                                    ": " +
-                                    translateTicketPart(
-                                      lang,
-                                      "value",
-                                      row.value,
-                                    ),
-                                )
-                                .join(" · ")}
-                            </span>
-                          ) : null}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-              <p className="mt-2.5 text-sm font-medium text-[var(--dim)]">
-                {t("Escribe el número del pedido tal como se ve en la comanda para confirmar que entregas la bolsa correcta.")}
-              </p>
-              <div className="mt-2 flex gap-2">
-                <input
-                  id={"pickup-verify-" + order.id}
-                  data-testid={"pickup-verify-input-" + order.id}
-                  inputMode="numeric"
-                  autoComplete="off"
-                  value={verifyValue}
-                  onChange={(event) => {
-                    setVerifyValue(event.target.value);
-                    setVerifyError(false);
-                  }}
-                  placeholder={t("Número del pedido")}
-                  className="min-h-12 min-w-0 flex-1 rounded-xl bg-[var(--space-surface-alt)] px-3 text-lg font-bold outline-none focus:ring-2 focus:ring-black"
-                />
-                <button
-                  type="button"
-                  disabled={busy || verifyValue.trim() === "" || !allLinesChecked}
-                  onClick={confirmPickup}
-                  className="min-h-12 shrink-0 rounded-xl bg-[var(--accent)] px-4 font-bold text-white disabled:opacity-40"
-                >
-                  {t("Confirmar recogida")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVerifyOpen(false);
-                    setVerifyError(false);
-                  }}
-                  className="min-h-12 shrink-0 rounded-xl px-2 font-bold underline underline-offset-2"
-                >
-                  {t("Cancelar")}
-                </button>
-              </div>
-              {verifyError ? (
-                <p
-                  role="alert"
-                  className="mt-2 text-sm font-semibold text-[#b02a12]"
-                >
-                  {t("El número no coincide: revisa la comanda e inténtalo de nuevo.")}
-                </p>
-              ) : null}
-            </div>
-          ) : (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setExpanded(true);
-                setCheckedLines([]);
-                setVerifyValue("");
-                setVerifyError(false);
-                setVerifyOpen(true);
-              }}
-              className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
-            >
-              {t("Confirmar recogida")}
-            </button>
-          )
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onPickedUp(order)}
+            className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
+          >
+            {t("Confirmar recogida")}
+          </button>
         ) : null}
         {showDetails ? (
           <>
@@ -3872,12 +3907,14 @@ function KitchenDisplay({
     },
   });
 
+  // Recogida de UN toque (rediseño 2026-12-02): la vista ya no
+  // pide el número de la comanda; el servidor lo sigue validando
+  // cuando un cliente lo manda, pero aquí no se envía.
   const markPickedUp = useMutation({
-    mutationFn: (input: { order: Order; confirmNumber: number }) =>
+    mutationFn: (order: Order) =>
       api.markOrderPickedUp({
         staffToken,
-        id: input.order.id,
-        confirmNumber: input.confirmNumber,
+        id: order.id,
       }),
     onSuccess: () => {
       setError("");
@@ -3939,13 +3976,51 @@ function KitchenDisplay({
     extend.isPending ||
     markPickedUp.isPending ||
     assign.isPending;
-  const alertHeadline = alertOrders[alertOrders.length - 1];
+  // La pantalla de pedido nuevo anuncia el pedido sin atender
+  // MÁS ANTIGUO de la cola (rediseño 2026-12-02): se atiende de
+  // uno en uno, en orden de llegada, como en Uber Eats.
+  const alertHeadline = alertOrders[0];
+  // Vista de detalle de UN pedido (rediseño 2026-12-02): la
+  // tarjeta resumen que se toca — o la pantalla de pedido nuevo
+  // al atenderla — abre aquí la comanda completa de ese pedido.
+  const [detailOrderId, setDetailOrderId] = useState<number | null>(
+    null,
+  );
+  const detailOrder =
+    detailOrderId != null
+      ? (orders.find((order) => order.id === detailOrderId) ?? null)
+      : null;
+  // La tecla Escape cierra la vista de detalle, como en el Portal.
+  useEffect(() => {
+    if (detailOrderId == null) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDetailOrderId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detailOrderId]);
+  // Atender la pantalla de pedido nuevo: sale SOLO ese pedido de
+  // la cola de avisos y se abre su detalle; los demás quedan en
+  // cola — el timbre sigue sonando — y al cerrar el detalle la
+  // pantalla roja vuelve por el siguiente.
+  const attendAlert = () => {
+    unlockAudio();
+    if (!alertHeadline) return;
+    setAlertOrders((previous) =>
+      previous.filter((alert) => alert.id !== alertHeadline.id),
+    );
+    setDetailOrderId(alertHeadline.id);
+  };
 
   // ---------- Navegación por secciones, como la del Portal ----------
   const goSection = (next: "pedidos" | "disponibilidad" | "sonido") => {
     setSection(next);
     setNotice("");
     setDrawerOpen(false);
+    // La vista de detalle pertenece al tablero: al cambiar de
+    // sección se cierra, para que no quede flotando sobre la
+    // disponibilidad o los ajustes (rediseño 2026-12-02).
+    setDetailOrderId(null);
   };
   const sectionTitle =
     section === "pedidos"
@@ -4270,12 +4345,24 @@ function KitchenDisplay({
       couriers={couriers}
       onAccept={(o, minutes) => accept.mutate({ order: o, minutes })}
       onReady={(o) => markReady.mutate(o)}
-      onPickedUp={(o, confirmNumber) =>
-        markPickedUp.mutate({ order: o, confirmNumber })
-      }
+      onPickedUp={(o) => markPickedUp.mutate(o)}
       onExtend={(o, minutes) => extend.mutate({ order: o, minutes })}
       onPrint={openPrint}
       onAssign={(o, courierId) => assign.mutate({ order: o, courierId })}
+    />
+  );
+  // Las tarjetas resumen del tablero (rediseño 2026-12-02): la
+  // comanda completa ya no se pinta en la columna, solo en la
+  // vista de detalle que abre renderTicket.
+  const renderCard = (order: Order) => (
+    <KitchenCard
+      key={order.id}
+      order={order}
+      now={now}
+      busy={actionBusy}
+      onOpen={(o) => setDetailOrderId(o.id)}
+      onReady={(o) => markReady.mutate(o)}
+      onPickedUp={(o) => markPickedUp.mutate(o)}
     />
   );
 
@@ -4570,7 +4657,8 @@ function KitchenDisplay({
                 key={column.stage}
                 aria-label={t(column.title)}
                 className={
-                  boardTab === column.stage ? undefined : "hidden md:block"
+                  "min-w-0" +
+                  (boardTab === column.stage ? "" : " hidden md:block")
                 }
               >
                 <h3
@@ -4588,7 +4676,7 @@ function KitchenDisplay({
                 </h3>
                 <div className="mt-3 space-y-3">
                   {columnOrders.length ? (
-                    columnOrders.map((order) => renderTicket(order))
+                    columnOrders.map((order) => renderCard(order))
                   ) : (
                     <p className="text-sm text-[var(--dim)]">{t("Sin pedidos")}</p>
                   )}
@@ -4642,7 +4730,7 @@ function KitchenDisplay({
             {pickedUpOpen ? (
               <div className="mt-3 space-y-3">
                 {pickedUpOrders.length ? (
-                  pickedUpOrders.map((order) => renderTicket(order))
+                  pickedUpOrders.map((order) => renderCard(order))
                 ) : (
                   <p className="text-sm text-[var(--dim)]">
                     {t("Sin pedidos")}
@@ -4708,29 +4796,77 @@ function KitchenDisplay({
         </>
       ) : null}
 
-      {alertActive && alertHeadline ? (
+      {detailOrder ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#b02a12] p-5"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-center md:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("Pedido #{id}", { id: detailOrder.id })}
+        >
+          <button
+            type="button"
+            aria-label={t("Cerrar")}
+            onClick={() => setDetailOrderId(null)}
+            className="absolute inset-0 h-full w-full cursor-default"
+          />
+          <div
+            data-testid={"kitchen-detail-" + detailOrder.id}
+            className="relative flex max-h-full w-full flex-col bg-[var(--surface)] shadow-2xl md:w-[min(880px,94vw)] md:rounded-3xl"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-4 py-3">
+              <p className="text-xl font-extrabold">
+                {t("Pedido #{id}", { id: detailOrder.id })}
+              </p>
+              <button
+                type="button"
+                data-testid="kitchen-detail-close"
+                aria-label={t("Cerrar")}
+                onClick={() => setDetailOrderId(null)}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  className="h-6 w-6"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-3 md:p-4">
+              {renderTicket(detailOrder)}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {alertActive && alertHeadline && detailOrderId == null && section === "pedidos" ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#a31621] p-5"
           role="alertdialog"
           aria-modal="true"
           aria-label={t("Pedido nuevo")}
         >
           <button
             type="button"
-            onClick={() => {
-              unlockAudio();
-              setAlertOrders([]);
-            }}
-            className="w-full max-w-lg rounded-3xl bg-white p-6 text-center shadow-2xl motion-safe:animate-pulse"
+            onClick={attendAlert}
+            className="w-full max-w-lg text-center text-white motion-safe:animate-pulse"
           >
-            <p className="text-lg font-bold uppercase tracking-widest text-[#b02a12]">
+            <p className="text-xl font-extrabold uppercase tracking-widest">
               {alertOrders.length > 1
                 ? t("¡{n} pedidos nuevos!", { n: alertOrders.length })
                 : t("¡Pedido nuevo!")}
             </p>
-            <p className="mt-3 text-6xl font-extrabold">#{alertHeadline.id}</p>
-            <p className="mt-2 text-2xl font-bold">{alertHeadline.name}</p>
-            <p className="mt-1 font-medium text-[var(--dim)]">
+            <p className="mt-4 text-[6rem] font-extrabold leading-none">
+              #{alertHeadline.id}
+            </p>
+            <p className="mt-3 text-3xl font-bold">{alertHeadline.name}</p>
+            <p className="mt-2 text-lg font-semibold text-white/90">
               {alertHeadline.fulfillment === "entrega"
                 ? alertHeadline.pickupTime !== PICKUP_ASAP
                   ? t("Entrega a domicilio a las {time}", {
@@ -4745,7 +4881,22 @@ function KitchenDisplay({
               {" · "}
               {money(alertHeadline.total)}
             </p>
-            <p className="mt-5 rounded-xl bg-[var(--accent)] px-4 py-3.5 text-lg font-bold text-white">
+            <p className="mt-1 font-medium text-white/80">
+              {alertHeadline.branch}
+              {" · "}
+              {alertHeadline.lines.reduce(
+                (sum, line) => sum + line.count,
+                0,
+              ) === 1
+                ? t("1 artículo")
+                : t("{n} artículos", {
+                    n: alertHeadline.lines.reduce(
+                      (sum, line) => sum + line.count,
+                      0,
+                    ),
+                  })}
+            </p>
+            <p className="mx-auto mt-6 max-w-sm rounded-full bg-white px-4 py-3.5 text-lg font-extrabold text-[#a31621]">
               {t("Toca para ver el pedido")}
             </p>
           </button>
