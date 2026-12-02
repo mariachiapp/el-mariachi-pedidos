@@ -863,6 +863,47 @@ export const smsSettings = sqliteTable("sms_settings", {
     .$defaultFn(() => new Date()),
 });
 
+// Conexión de WhatsApp oficial (plataforma de Meta, Cloud API) por
+// coexistencia (migración 0050): el número del dueño sigue viviendo
+// en su app WhatsApp Business (clientes, catálogo y chats intactos)
+// y a la vez queda conectado a la plataforma para poder mandar los
+// avisos de pedido por WhatsApp en el futuro. Una sola fila (id = 1)
+// con el resultado del registro incrustado oficial de Meta
+// (Embedded Signup en modo coexistencia) que el dueño corre desde
+// Portal → Avisos SMS: qué app de Meta y qué configuración de
+// registro se usan, la cuenta de WhatsApp Business (WABA) y el
+// número conectados, y el token de acceso de la cuenta. El token es
+// SECRETO: vive solo en el servidor, ninguna respuesta lo devuelve
+// y nunca se escribe en los registros; el portal solo muestra el
+// estado. La fila nace la primera vez que se lee, sin conectar.
+export const whatsappSettings = sqliteTable("whatsapp_settings", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // App de Meta («Mariachi Delivery») que corre el registro; vacío
+  // = la del entorno (META_APP_ID) o la app conocida de la casa.
+  metaAppId: text("meta_app_id").notNull().default(""),
+  // Configuración de «Facebook Login for Business» del registro
+  // incrustado: la fila nace sembrada con la configuración de la
+  // casa («Mariachi WhatsApp»); el entorno
+  // (WHATSAPP_EMBEDDED_CONFIG_ID) puede imponer otra.
+  embeddedConfigId: text("embedded_config_id").notNull().default(""),
+  // Cuenta de WhatsApp Business (WABA) que quedó conectada.
+  wabaId: text("waba_id").notNull().default(""),
+  // Identificador del número de teléfono conectado en la plataforma.
+  phoneNumberId: text("phone_number_id").notNull().default(""),
+  // El número tal como lo muestra Meta (+1 514-979-5528).
+  displayPhone: text("display_phone").notNull().default(""),
+  // Token de acceso de la cuenta de WhatsApp. NUNCA sale del servidor.
+  accessToken: text("access_token").notNull().default(""),
+  // sin_conectar | pendiente_token | conectado
+  status: text("status").notNull().default("sin_conectar"),
+  // 1 = la app quedó suscrita a la cuenta (subscribed_apps de Meta).
+  subscribedApps: integer("subscribed_apps").notNull().default(0),
+  connectedAt: integer("connected_at", { mode: "timestamp_ms" }),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // Sonido de aviso de comanda nueva de la cocina (migración 0041):
 // una sola fila (id = 1) con la elección del dueño, compartida por
 // TODOS los aparatos de cocina (es un ajuste del servidor, no del

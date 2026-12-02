@@ -690,6 +690,33 @@ export const FIELDS = {
       }
     }
   },
+  "getWhatsappConnectConfig": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "completeWhatsappEmbeddedSignup": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "code": {
+      "name": "code",
+      "required": true
+    },
+    "wabaId": {
+      "name": "wabaId",
+      "required": true
+    },
+    "phoneNumberId": {
+      "name": "phoneNumberId",
+      "required": true
+    }
+  },
+  "getWhatsappConnectionStatus": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
   "getKitchenSound": {
     "staffToken": {
       "name": "staffToken"
