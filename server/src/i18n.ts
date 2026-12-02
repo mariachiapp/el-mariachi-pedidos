@@ -4913,6 +4913,83 @@ Object.assign(STRINGS, {
   },
 });
 Object.assign(STRINGS, {
+  // Portal: relevé mensual (estado de cuenta por restaurante)
+  "Relevé mensual": { fr: "Relevé mensuel", en: "Monthly statement" },
+  "El estado de cuenta de cada restaurante para tu contadora, estilo el relevé de Uber Eats: ventas brutas, TPS y TVQ por separado, reembolsos, costo de las entregas Exprés y comisión de Stripe, con el total neto y el detalle día por día. El documento sale en francés.":
+    {
+      fr: "L'état de compte de chaque restaurant pour ta comptable, dans le style du relevé Uber Eats : ventes brutes, TPS et TVQ séparées, remboursements, coût des livraisons Exprés et commission Stripe, avec le total net et le détail jour par jour. Le document est en français.",
+      en: "Each restaurant's statement for your accountant, Uber Eats statement style: gross sales, GST and QST listed separately, refunds, Exprés delivery cost and Stripe fees, with the net total and the day-by-day detail. The document is in French.",
+    },
+  "Mes del relevé": { fr: "Mois du relevé", en: "Statement month" },
+  "Consolidado (las tres sucursales)": {
+    fr: "Consolidé (les trois succursales)",
+    en: "Consolidated (all three branches)",
+  },
+  "Descargar el relevé en PDF": {
+    fr: "Télécharger le relevé en PDF",
+    en: "Download the statement PDF",
+  },
+  "Ventas brutas": { fr: "Ventes brutes", en: "Gross sales" },
+  "Total neto": { fr: "Total net", en: "Net total" },
+  "Relevés ya emitidos": {
+    fr: "Relevés déjà émis",
+    en: "Statements already issued",
+  },
+  "Cada día 1 se generan solos los del mes anterior y se mandan por correo. Aquí quedan guardados tal como se emitieron: aunque después se edite un pedido, el relevé no cambia.":
+    {
+      fr: "Le 1er de chaque mois, ceux du mois précédent sont générés tout seuls et envoyés par courriel. Ils restent ici tels qu'ils ont été émis : même si une commande est modifiée ensuite, le relevé ne change pas.",
+      en: "On the 1st of each month, the previous month's statements are generated automatically and emailed. They stay here exactly as issued: even if an order is edited later, the statement does not change.",
+    },
+  "Todavía no hay relevés emitidos. El primero se genera solo el día 1, o puedes generarlo ahora con el botón de generar.":
+    {
+      fr: "Aucun relevé émis pour le moment. Le premier sera généré tout seul le 1er, ou tu peux le générer maintenant avec le bouton de génération.",
+      en: "No statements issued yet. The first one is generated automatically on the 1st, or you can generate it now with the generate button.",
+    },
+  "Generar los relevés del mes elegido": {
+    fr: "Générer les relevés du mois choisi",
+    en: "Generate the selected month's statements",
+  },
+  "Se generaron {n} relevés nuevos.": {
+    fr: "{n} nouveaux relevés générés.",
+    en: "{n} new statements generated.",
+  },
+  "Ese mes ya tenía sus relevés: no se duplicó nada.": {
+    fr: "Ce mois avait déjà ses relevés : rien n'a été dupliqué.",
+    en: "That month already had its statements: nothing was duplicated.",
+  },
+  "No se pudo cargar la lista de relevés.": {
+    fr: "Impossible de charger la liste des relevés.",
+    en: "The statement list could not be loaded.",
+  },
+  "Correo enviado a {detail}": {
+    fr: "Courriel envoyé à {detail}",
+    en: "Email sent to {detail}",
+  },
+  "Correo no enviado: {detail}": {
+    fr: "Courriel non envoyé : {detail}",
+    en: "Email not sent: {detail}",
+  },
+  "Correo pendiente": {
+    fr: "Courriel en attente",
+    en: "Email pending",
+  },
+  "Correo para los relevés automáticos": {
+    fr: "Courriel pour les relevés automatiques",
+    en: "Email for the automatic statements",
+  },
+  "Correos que reciben los relevés cada mes, separados por comas (el tuyo y el de tu contadora, por ejemplo).":
+    {
+      fr: "Courriels qui reçoivent les relevés chaque mois, séparés par des virgules (le tien et celui de ta comptable, par exemple).",
+      en: "Emails that receive the statements every month, separated by commas (yours and your accountant's, for example).",
+    },
+  "Guardar correos": {
+    fr: "Enregistrer les courriels",
+    en: "Save emails",
+  },
+  "Correos guardados.": {
+    fr: "Courriels enregistrés.",
+    en: "Emails saved.",
+  },
   // Portal: reportes de ventas
   "Reportes de ventas": { fr: "Rapports de ventes", en: "Sales reports" },
   "Las ventas de tus restaurantes con el desglose de impuestos, listas para tu contadora. Elige el periodo y la fecha, revisa el resumen y descarga el PDF.":

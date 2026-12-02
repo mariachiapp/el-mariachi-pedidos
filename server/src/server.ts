@@ -19,6 +19,7 @@ import {
   claimUniquePromoCode,
   ensureExpressDelivery,
   notifyOrderSms,
+  runMonthlyStatementsAutomation,
 } from "./actions";
 import * as schema from "./schema";
 import { blobs } from "./blobs";
@@ -347,3 +348,20 @@ const server = Bun.serve({
 console.log(
   `El Mariachi Pedidos escuchando en http://localhost:${server.port}`,
 );
+
+// Relevés mensuales automáticos para la contadora: un barrido al
+// arrancar (con unos minutos de retraso, para no competir con el
+// arranque) y luego cada hora. El barrido emite los relevés de los
+// meses ya terminados que tengan pedidos y aún no tengan el suyo
+// (el día 1 aparece el del mes anterior; la primera vez rellena los
+// meses pasados con pedidos) y los manda por correo. La función
+// nunca lanza y es idempotente: correrla de más no duplica nada.
+const runStatementSweep = () => {
+  const ctx = createCtx(
+    privilegedHandlers as PrivilegedHandlers,
+    "releves-" + randomUUID(),
+  );
+  void runMonthlyStatementsAutomation(ctx);
+};
+setTimeout(runStatementSweep, 5 * 60 * 1000);
+setInterval(runStatementSweep, 60 * 60 * 1000);

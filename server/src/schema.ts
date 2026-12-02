@@ -153,6 +153,13 @@ export const orders = sqliteTable("orders", {
   stripePaymentIntentId: text("stripe_payment_intent_id"),
   // 1 si la sesión se creó en la cuenta real (livemode), 0 en la de prueba.
   stripeLivemode: integer("stripe_livemode"),
+  // Comisión REAL de Stripe del cobro de este pedido (centavos, la
+  // de la transacción de balance del cargo): la cachea el relevé
+  // mensual (migración 0045) la primera vez que la necesita, para no
+  // volver a preguntar a Stripe en cada regeneración y para que la
+  // cifra del relevé emitido quede estable. Null = aún no
+  // recuperada (pago al recoger, o Stripe no la devolvió).
+  stripeFeeCents: integer("stripe_fee_cents"),
   // Repartidor asignado a la entrega (drivers.id). Null mientras
   // ninguna entrega tiene repartidor (y en todos los pedidos de
   // recogida). Lo toma el propio repartidor desde el portal del
@@ -1043,6 +1050,51 @@ export const creditMovements = sqliteTable("credit_movements", {
   // movimientos automáticos del sistema.
   actor: text("actor"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Relevés mensuales YA EMITIDOS (migración 0045): un documento por
+// restaurante y mes (y uno «Consolidado» con la suma de las tres
+// sucursales), estilo el relevé mensual de Uber Eats, para la
+// declaración de impuestos de la contadora. `figures_json` es la
+// FOTO de las cifras tal como se emitieron y el PDF vive en el
+// almacén de blobs (`pdf_blob_key`): si después se edita un pedido
+// o cambian los precios, el relevé emitido NO cambia. La generación
+// automática (el día 1, con barrido de meses pasados que tengan
+// pedidos) es idempotente por el índice único (year, month, branch).
+// `email_status`: pending | sent | failed | skipped, con el detalle
+// en `email_detail` (destinatarios o el motivo del fallo).
+export const monthlyStatements = sqliteTable("monthly_statements", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  year: integer("year").notNull(),
+  month: integer("month").notNull(),
+  // Nombre de la sucursal (uno de BRANCHES) o «Consolidado».
+  branch: text("branch").notNull(),
+  // Número del relevé, determinista: RLV-<AAAA>-<MM>-<código>.
+  statementNumber: text("statement_number").notNull(),
+  // «YYYY-MM-DD» del primer y último día del mes (hora de Montréal).
+  periodStart: text("period_start").notNull(),
+  periodEnd: text("period_end").notNull(),
+  figuresJson: text("figures_json").notNull(),
+  pdfBlobKey: text("pdf_blob_key").notNull(),
+  emailStatus: text("email_status").notNull().default("pending"),
+  emailDetail: text("email_detail").notNull().default(""),
+  generatedAt: integer("generated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Ajustes del relevé mensual (migración 0045): una sola fila
+// (id = 1) con los correos que reciben los relevés automáticos de
+// cada mes, separados por comas. Nace con el correo del restaurante;
+// el dueño lo cambia en Portal → Reportes → Relevé mensual.
+export const statementSettings = sqliteTable("statement_settings", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  recipients: text("recipients")
+    .notNull()
+    .default("pozoleriaelmariachi@gmail.com"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
 });

@@ -50,8 +50,7 @@ export async function sendLoginCodeEmail(args: {
   code: string;
   lang: Lang;
 }): Promise<boolean> {
-  const { config, to, code, lang } = args;
-  const subject = translate(
+  const { config, to, code, lang } = args;  const subject = translate(
     lang,
     "Tu código de El Mariachi es {code}",
     { code },
@@ -100,6 +99,57 @@ export async function sendLoginCodeEmail(args: {
   } catch (error) {
     console.error(
       "[correo] Error de red al mandar el código por Brevo:",
+      error,
+    );
+    return false;
+  }
+}
+
+// Manda un correo con archivos adjuntos por la misma cuenta de
+// Brevo: lo usa el relevé mensual (los PDF del mes para el dueño y
+// su contadora). Devuelve true solo si Brevo aceptó el envío
+// (HTTP 2xx); cualquier fallo se anota y devuelve false, nunca
+// lanza: el relevé existe en el Portal aunque el correo falle.
+export async function sendBrevoEmailWithAttachments(args: {
+  config: BrevoConfig;
+  to: string[];
+  subject: string;
+  textContent: string;
+  attachments: { name: string; contentBase64: string }[];
+}): Promise<boolean> {
+  const { config, to, subject, textContent, attachments } = args;
+  if (to.length === 0) return false;
+  try {
+    const response = await fetch(config.apiUrl, {
+      method: "POST",
+      headers: {
+        "api-key": config.apiKey,
+        "content-type": "application/json",
+        accept: "application/json",
+      },
+      body: JSON.stringify({
+        sender: { email: config.fromAddress, name: config.fromName },
+        to: to.map((email) => ({ email })),
+        subject,
+        textContent,
+        attachment: attachments.map((file) => ({
+          name: file.name,
+          content: file.contentBase64,
+        })),
+      }),
+    });
+    if (!response.ok) {
+      console.error(
+        "[correo] Brevo rechazó el envío con adjuntos:",
+        response.status,
+        await response.text().catch(() => ""),
+      );
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.error(
+      "[correo] Error de red al mandar el correo con adjuntos por Brevo:",
       error,
     );
     return false;

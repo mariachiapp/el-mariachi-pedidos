@@ -7686,6 +7686,366 @@ function AdminReports() {
   );
 }
 
+// ---------- Relevé mensual por restaurante (portal, para la contadora) ----------
+
+type MonthlyStatementData =
+  ApiResponse<typeof api, "listMonthlyStatements">["statements"][number];
+
+// Relevé mensual estilo Uber Eats, uno por restaurante: el dueño
+// elige el mes y la sucursal (o el consolidado) y descarga el PDF
+// en francés calculado en vivo; abajo quedan los relevés YA
+// emitidos por la rutina automática del día 1, guardados tal como
+// se emitieron (su PDF no cambia aunque se editen pedidos), con el
+// estado del correo a la contadora y el ajuste de destinatarios.
+function AdminMonthlyStatements({ branches }: { branches: string[] }) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [monthValue, setMonthValue] = useState<string>(() => {
+    // Mes anterior por defecto: es el relevé que la contadora pide.
+    const today = torontoTodayString();
+    const [y = 0, m = 0] = today.split("-").map(Number);
+    const prev = new Date(Date.UTC(y, m - 2, 1));
+    return (
+      prev.getUTCFullYear() +
+      "-" +
+      String(prev.getUTCMonth() + 1).padStart(2, "0")
+    );
+  });
+  const [branch, setBranch] = useState<string>("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [recipientsDraft, setRecipientsDraft] = useState<string | null>(
+    null,
+  );
+
+  const listQuery = useQuery({
+    queryKey: ["monthly-statements"],
+    queryFn: () => api.listMonthlyStatements({ staffToken }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const statements = listQuery.data?.statements ?? [];
+  const recipients = listQuery.data?.recipients ?? "";
+  const recipientsValue = recipientsDraft ?? recipients;
+
+  const [yearText = "", monthText = ""] = monthValue.split("-");
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const branchOptions = [...branches, "Consolidado"];
+  const selectedBranch = branch || branches[0] || "Consolidado";
+
+  // Descarga un PDF que llega en base64 como archivo real (nombre
+  // .pdf y tipo application/pdf), el mismo patrón del reporte.
+  const savePdfBase64 = (fileName: string, pdfBase64: string) => {
+    try {
+      const binary = atob(pdfBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const file = new File([bytes], fileName, {
+        type: "application/pdf",
+      });
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const downloadLive = useMutation({
+    mutationFn: () =>
+      api.downloadMonthlyStatementPdf({
+        staffToken,
+        year,
+        month,
+        branch: selectedBranch as never,
+      }),
+    onSuccess: (data) => {
+      setError("");
+      if (!savePdfBase64(data.fileName, data.pdfBase64)) {
+        setError(t("No se pudo preparar el PDF. Inténtalo de nuevo."));
+      }
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("No se pudo generar el PDF. Inténtalo de nuevo."),
+      ),
+  });
+
+  const downloadStored = useMutation({
+    mutationFn: (statementId: number) =>
+      api.downloadStoredStatementPdf({ staffToken, statementId }),
+    onSuccess: (data) => {
+      setError("");
+      if (!savePdfBase64(data.fileName, data.pdfBase64)) {
+        setError(t("No se pudo preparar el PDF. Inténtalo de nuevo."));
+      }
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("No se pudo generar el PDF. Inténtalo de nuevo."),
+      ),
+  });
+
+  const generate = useMutation({
+    mutationFn: () =>
+      api.generateMonthlyStatements({ staffToken, year, month }),
+    onSuccess: (data) => {
+      setError("");
+      setNotice(
+        data.generated.length > 0
+          ? t("Se generaron {n} relevés nuevos.", {
+              n: data.generated.length,
+            })
+          : t("Ese mes ya tenía sus relevés: no se duplicó nada."),
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["monthly-statements"],
+      });
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("No se pudo generar el PDF. Inténtalo de nuevo."),
+      ),
+  });
+
+  const saveRecipients = useMutation({
+    mutationFn: () =>
+      api.setStatementEmailRecipients({
+        staffToken,
+        recipients: recipientsValue,
+      }),
+    onSuccess: () => {
+      setError("");
+      setNotice(t("Correos guardados."));
+      setRecipientsDraft(null);
+      void queryClient.invalidateQueries({
+        queryKey: ["monthly-statements"],
+      });
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("No se pudo generar el PDF. Inténtalo de nuevo."),
+      ),
+  });
+
+  const emailLine = (statement: MonthlyStatementData) => {
+    if (statement.emailStatus === "sent") {
+      return t("Correo enviado a {detail}", {
+        detail: statement.emailDetail,
+      });
+    }
+    if (statement.emailStatus === "pending") return t("Correo pendiente");
+    return t("Correo no enviado: {detail}", {
+      detail: statement.emailDetail,
+    });
+  };
+
+  const selectClass =
+    "mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black";
+
+  return (
+    <section aria-label={t("Relevé mensual")} className="mt-10">
+      <h3 className="text-lg font-bold">{t("Relevé mensual")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("El estado de cuenta de cada restaurante para tu contadora, estilo el relevé de Uber Eats: ventas brutas, TPS y TVQ por separado, reembolsos, costo de las entregas Exprés y comisión de Stripe, con el total neto y el detalle día por día. El documento sale en francés.")}
+      </p>
+
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label htmlFor="statement-month" className="text-sm font-semibold">
+            {t("Mes del relevé")}
+          </label>
+          <input
+            id="statement-month"
+            type="month"
+            value={monthValue}
+            onChange={(event) => setMonthValue(event.target.value)}
+            className={selectClass}
+          />
+        </div>
+        <div>
+          <label htmlFor="statement-branch" className="text-sm font-semibold">
+            {t("Sucursal")}
+          </label>
+          <select
+            id="statement-branch"
+            value={selectedBranch}
+            onChange={(event) => setBranch(event.target.value)}
+            className={selectClass}
+          >
+            {branchOptions.map((name) => (
+              <option key={name} value={name}>
+                {name === "Consolidado"
+                  ? t("Consolidado (las tres sucursales)")
+                  : name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => downloadLive.mutate()}
+          disabled={downloadLive.isPending || !year || !month}
+          className="min-h-12 flex-1 rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+        >
+          {downloadLive.isPending
+            ? t("Generando el PDF…")
+            : t("Descargar el relevé en PDF")}
+        </button>
+        <button
+          type="button"
+          onClick={() => generate.mutate()}
+          disabled={generate.isPending || !year || !month}
+          className="min-h-12 flex-1 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold disabled:opacity-50"
+        >
+          {generate.isPending
+            ? t("Generando…")
+            : t("Generar los relevés del mes elegido")}
+        </button>
+      </div>
+
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      {notice ? (
+        <p
+          aria-live="polite"
+          className="mt-3 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]"
+        >
+          {notice}
+        </p>
+      ) : null}
+
+      <h4 className="mt-8 font-bold">{t("Relevés ya emitidos")}</h4>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Cada día 1 se generan solos los del mes anterior y se mandan por correo. Aquí quedan guardados tal como se emitieron: aunque después se edite un pedido, el relevé no cambia.")}
+      </p>
+
+      {listQuery.isPending ? (
+        <div aria-hidden="true" className="mt-4 space-y-3">
+          <SkeletonBar className="h-20 w-full rounded-2xl" />
+          <SkeletonBar className="h-20 w-full rounded-2xl" />
+        </div>
+      ) : listQuery.isError ? (
+        <p className="mt-4 text-sm text-[var(--dim)]">
+          {t("No se pudo cargar la lista de relevés.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void listQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : statements.length === 0 ? (
+        <p className="mt-4 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm">
+          {t("Todavía no hay relevés emitidos. El primero se genera solo el día 1, o puedes generarlo ahora con el botón de generar.")}
+        </p>
+      ) : (
+        <ul className="mt-4 space-y-2">
+          {statements.map((statement) => (
+            <li
+              key={statement.id}
+              className="rounded-2xl border border-[var(--border)] px-4 py-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-bold leading-snug">
+                    {statement.statementNumber}
+                    {" · "}
+                    {statement.branch === "Consolidado"
+                      ? t("Consolidado (las tres sucursales)")
+                      : statement.branch}
+                  </p>
+                  <p className="mt-0.5 text-sm text-[var(--dim)]">
+                    {t("Ventas brutas")}{" "}
+                    <b className="text-[var(--text)]">
+                      {money(statement.figures.ventesBrutes)}
+                    </b>
+                    {" · "}
+                    {t("Total neto")}{" "}
+                    <b className="text-[var(--text)]">
+                      {money(statement.figures.totalNet)}
+                    </b>
+                    {" · "}
+                    {statement.figures.orderCount} {t("Pedidos")}
+                  </p>
+                  <p className="mt-0.5 text-xs text-[var(--dim)]">
+                    {emailLine(statement)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => downloadStored.mutate(statement.id)}
+                  disabled={downloadStored.isPending}
+                  className="min-h-10 shrink-0 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-50"
+                >
+                  {t("Descargar el relevé en PDF")}
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="mt-8 rounded-2xl border border-[var(--border)] px-4 py-4">
+        <h4 className="font-bold">{t("Correo para los relevés automáticos")}</h4>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          {t("Correos que reciben los relevés cada mes, separados por comas (el tuyo y el de tu contadora, por ejemplo).")}
+        </p>
+        <label htmlFor="statement-recipients" className="sr-only">
+          {t("Correo para los relevés automáticos")}
+        </label>
+        <input
+          id="statement-recipients"
+          type="text"
+          value={recipientsValue}
+          onChange={(event) => setRecipientsDraft(event.target.value)}
+          className={selectClass}
+        />
+        <button
+          type="button"
+          onClick={() => saveRecipients.mutate()}
+          disabled={
+            saveRecipients.isPending ||
+            recipientsValue.trim() === "" ||
+            recipientsValue === recipients
+          }
+          className="mt-3 min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-50"
+        >
+          {t("Guardar correos")}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 // ---------- Opiniones de los clientes (portal) ----------
 
 // Lo que los clientes calificaron y reportaron al recibir su pedido:
@@ -13171,6 +13531,7 @@ function AdminPortal({
               subtitle={t("Ventas por día, semana y mes con TPS y TVQ, en PDF para tu contadora")}
             />
             <AdminReports />
+            <AdminMonthlyStatements branches={[...BRANCHES]} />
           </div>
         ) : null}
 
