@@ -5838,6 +5838,7 @@ function CourierDisplay({ sharing }: { sharing: CourierSharingState }) {
         [order.id]: data.detail,
       }));
       void queryClient.invalidateQueries({ queryKey: ["sms-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["sms-log"] });
     },
     onError: (error, order) => {
       setArrivedNotices((current) => ({
@@ -7159,6 +7160,11 @@ function AdminReports() {
   const { t, lang, terr } = useLang();
   const [period, setPeriod] = useState<ReportPeriodUi>("dia");
   const [anchor, setAnchor] = useState<string>(() => torontoTodayString());
+  // Filtro de sucursal de la LISTA de pedidos: sin filtro la lista
+  // mezcla las tres sucursales (la queja del dueño); con filtro se
+  // ven solo los pedidos de esa sucursal. Los totales del periodo
+  // no cambian (ya traen su desglose por sucursal).
+  const [branchFilter, setBranchFilter] = useState<string>("");
   const [pdfError, setPdfError] = useState("");
   // El PDF generado vive como archivo real en memoria (nombre .pdf
   // y tipo application/pdf): el teléfono lo guarda con su nombre y
@@ -7277,7 +7283,12 @@ function AdminReports() {
   };
 
   const stepLabel = t(REPORT_PERIOD_STEP_LABEL[period]);
-  const visibleOrders = report ? report.orders.slice(0, 200) : [];
+  const filteredOrders = report
+    ? branchFilter
+      ? report.orders.filter((order) => order.branch === branchFilter)
+      : report.orders
+    : [];
+  const visibleOrders = filteredOrders.slice(0, 200);
 
   return (
     <section aria-label={t("Reportes de ventas")} className="mt-5">
@@ -7500,7 +7511,7 @@ function AdminReports() {
           )}
 
           <p className="mt-3 text-xs text-[var(--dim)]">
-            {t("Incluye los pedidos pagados en línea y los de pagar al recoger. Los pagos en línea que nunca se confirmaron no cuentan como ventas. El TPS y la TVQ son los de cada pedido, ya redondeados al cobrar.")}
+            {t("Incluye los pedidos pagados en línea y los de pagar al recoger. Los pagos en línea que nunca se confirmaron no cuentan como ventas, salvo que la cocina haya completado el pedido: ese sí cuenta, marcado «sin confirmar». El TPS y la TVQ son los de cada pedido, ya redondeados al cobrar.")}
           </p>
 
           {report.totals.orderCount > 0 ? (
@@ -7567,8 +7578,25 @@ function AdminReports() {
               ) : null}
 
               <h4 className="mt-6 font-bold">
-                {t("Pedidos del periodo ({n})", { n: report.orders.length })}
+                {t("Pedidos del periodo ({n})", { n: filteredOrders.length })}
               </h4>
+              <label className="mt-3 block">
+                <span className="text-xs font-semibold text-[var(--dim)]">
+                  {t("Sucursal")}
+                </span>
+                <select
+                  value={branchFilter}
+                  onChange={(event) => setBranchFilter(event.target.value)}
+                  className="mt-1 min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--space-surface)] px-3 text-sm"
+                >
+                  <option value="">{t("Todas las sucursales")}</option>
+                  {BRANCHES.map((branchName) => (
+                    <option key={branchName} value={branchName}>
+                      {branchShortName(branchName)}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <ul className="mt-2 divide-y divide-[var(--border)] border-y border-[var(--border)]">
                 {visibleOrders.map((order) => (
                   <li key={order.id} className="py-2.5">
@@ -7585,7 +7613,9 @@ function AdminReports() {
                           ? t("Cancelado · Cobrado (Exprés)")
                           : order.paymentStatus === "pagado"
                             ? t("Pagado en línea")
-                            : t("Pagar al recoger")}
+                            : order.paymentStatus === "procesando"
+                              ? t("Pago en línea sin confirmar · Completado")
+                              : t("Pagar al recoger")}
                       </span>
                       <span className="font-bold">{money(order.total)}</span>
                     </div>
@@ -7641,10 +7671,10 @@ function AdminReports() {
                   </li>
                 ))}
               </ul>
-              {report.orders.length > visibleOrders.length ? (
+              {filteredOrders.length > visibleOrders.length ? (
                 <p className="mt-2 text-sm text-[var(--dim)]">
                   {t("…y {n} pedidos más: todos vienen en el PDF.", {
-                    n: report.orders.length - visibleOrders.length,
+                    n: filteredOrders.length - visibleOrders.length,
                   })}
                 </p>
               ) : null}
@@ -10492,7 +10522,17 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
     ...STAFF_CACHE,
   });
   const settings = smsQuery.data?.settings ?? null;
-  const log = smsQuery.data?.log ?? [];
+  // El historial sale de listSmsLog (sin el tope de 30 de
+  // getSmsSettings, que hacía creer que se perdían SMS): se piden
+  // 100 y «Ver más» trae los siguientes hasta el total real.
+  const [logLimit, setLogLimit] = useState(100);
+  const smsLogQuery = useQuery({
+    queryKey: ["sms-log", logLimit],
+    queryFn: () => api.listSmsLog({ staffToken, limit: logLimit, offset: 0 }),
+    ...STAFF_CACHE,
+  });
+  const log = smsLogQuery.data?.entries ?? [];
+  const logTotal = smsLogQuery.data?.total ?? log.length;
 
   const [enabled, setEnabled] = useState(false);
   const [accountSid, setAccountSid] = useState("");
@@ -10568,6 +10608,7 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
       setClearAuthToken(false);
       setError("");
       void queryClient.invalidateQueries({ queryKey: ["sms-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["sms-log"] });
       onNotice(
         data.settings.enabled
           ? t("Avisos SMS encendidos: el cliente recibirá un mensaje de texto en cada momento encendido de su pedido.")
@@ -10587,6 +10628,7 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
     onSuccess: (data) => {
       setTestResult(data);
       void queryClient.invalidateQueries({ queryKey: ["sms-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["sms-log"] });
     },
     onError: (err) =>
       setTestResult({
@@ -10905,6 +10947,14 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
 
           <div className="mt-4">
             <h4 className="font-bold">{t("Últimos SMS")}</h4>
+            {logTotal > 0 ? (
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                {t("Mostrando {a} de {b} SMS del historial.", {
+                  a: log.length,
+                  b: logTotal,
+                })}
+              </p>
+            ) : null}
             {log.length === 0 ? (
               <p className="mt-2 rounded-xl bg-[var(--space-surface-alt)] px-4 py-4 text-sm font-medium">
                 {t("Todavía no se ha intentado mandar ningún SMS. Cuando entre un pedido con los avisos encendidos, o mandes una prueba, cada intento aparecerá aquí con su resultado.")}
@@ -10956,6 +11006,15 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
                 ))}
               </ul>
             )}
+            {log.length < logTotal ? (
+              <button
+                type="button"
+                onClick={() => setLogLimit((current) => current + 100)}
+                className="mt-3 min-h-11 w-full rounded-full bg-[var(--space-surface-alt)] text-sm font-semibold"
+              >
+                {t("Ver más SMS")}
+              </button>
+            ) : null}
           </div>
         </div>
       )}

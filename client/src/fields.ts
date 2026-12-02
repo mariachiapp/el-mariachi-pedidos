@@ -602,6 +602,9 @@ export const FIELDS = {
     "profileKey": {
       "name": "profileKey"
     },
+    "accountToken": {
+      "name": "accountToken"
+    },
     "creditToUse": {
       "name": "creditToUse",
       "type": "number",
@@ -612,6 +615,21 @@ export const FIELDS = {
   "getSmsSettings": {
     "staffToken": {
       "name": "staffToken"
+    }
+  },
+  "listSmsLog": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "limit": {
+      "name": "limit",
+      "type": "number",
+      "step": "any"
+    },
+    "offset": {
+      "name": "offset",
+      "type": "number",
+      "step": "any"
     }
   },
   "updateSmsSettings": {
@@ -823,6 +841,9 @@ export const FIELDS = {
     "profileKey": {
       "name": "profileKey"
     },
+    "accountToken": {
+      "name": "accountToken"
+    },
     "creditToUse": {
       "name": "creditToUse",
       "type": "number",
@@ -916,6 +937,9 @@ export const FIELDS = {
     },
     "profileKey": {
       "name": "profileKey"
+    },
+    "accountToken": {
+      "name": "accountToken"
     },
     "creditToUse": {
       "name": "creditToUse",
@@ -1068,6 +1092,9 @@ export const FIELDS = {
       "name": "profileKey",
       "required": true
     },
+    "accountToken": {
+      "name": "accountToken"
+    },
     "creditToUse": {
       "name": "creditToUse",
       "type": "number",
@@ -1123,6 +1150,9 @@ export const FIELDS = {
       "name": "limit",
       "type": "number",
       "step": "any"
+    },
+    "branch": {
+      "name": "branch"
     }
   },
   "advanceStage": {
