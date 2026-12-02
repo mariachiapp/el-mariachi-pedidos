@@ -9218,6 +9218,106 @@ async function loadSmsSettings(ctx: Ctx): Promise<SmsSettingsRow> {
   return row;
 }
 
+// ---------- WhatsApp oficial (Meta, coexistencia) ----------
+//
+// El número del dueño vive en su app WhatsApp Business y ahí se
+// queda (clientes, catálogo y chats intactos): la plataforma de
+// Meta (Cloud API) se conecta AL MISMO número por coexistencia con
+// el registro incrustado oficial (Embedded Signup). El asistente de
+// «agregar número» de la consola de Meta NO sirve para esto (es
+// para números nuevos y expulsa los que ya están en la app), así
+// que el portal trae su propio botón que abre ese registro.
+//
+// El intercambio del código por el token se hace AQUÍ, en el
+// servidor, con el secreto de la app (META_APP_SECRET, solo en el
+// entorno de Render): el secreto nunca llega del cliente, nunca se
+// guarda en la base y nunca se registra. El token resultante vive
+// solo en el servidor (whatsapp_settings.access_token): ninguna
+// respuesta lo devuelve y el portal solo muestra el estado.
+
+type WhatsappSettingsRow = typeof schema.whatsappSettings.$inferSelect;
+
+// La app de Meta de la casa («Mariachi Delivery»): si ni la fila ni
+// el entorno traen otra, el botón de conexión usa esta.
+const WHATSAPP_DEFAULT_APP_ID = "1882876306176711";
+// La configuración de «Facebook Login for Business» del registro
+// («Mariachi WhatsApp», con los permisos de gestión y mensajería de
+// WhatsApp Business): nace sembrada en la fila para que el botón
+// funcione de fábrica; el entorno puede imponer otra.
+const WHATSAPP_DEFAULT_CONFIG_ID = "1457438123169218";
+const META_GRAPH_BASE = "https://graph.facebook.com/v21.0";
+
+// Lee la fila única de la conexión de WhatsApp; la primera vez la
+// crea sin conectar (el mismo patrón que la conexión de SMS).
+async function loadWhatsappSettings(
+  ctx: Ctx,
+): Promise<WhatsappSettingsRow> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.whatsappSettings).limit(1);
+  const existing = rows[0];
+  if (existing) return existing;
+  try {
+    const inserted = await db
+      .insert(schema.whatsappSettings)
+      .values({
+        embeddedConfigId: WHATSAPP_DEFAULT_CONFIG_ID,
+        updatedAt: new Date(),
+      })
+      .returning();
+    if (inserted[0]) return inserted[0];
+  } catch {
+    // Otra petición la creó al mismo tiempo: se lee la que haya.
+  }
+  const again = await db.select().from(schema.whatsappSettings).limit(1);
+  const row = again[0];
+  if (!row) throw new Error("No se pudo cargar la conexión de WhatsApp.");
+  return row;
+}
+
+// Qué app y qué configuración de registro usa el botón. La app:
+// primero la guardada en la fila, luego el entorno, y la app de la
+// casa como último recurso. La configuración: el entorno manda
+// sobre la fila (que nace sembrada con la configuración «Mariachi
+// WhatsApp»); si ambas quedan vacías, el portal lo dice claro
+// («falta la configuración de Meta») en vez de mostrar un botón
+// muerto.
+function whatsappConnectConfig(row: WhatsappSettingsRow): {
+  appId: string;
+  configId: string;
+} {
+  const appId =
+    row.metaAppId.trim() ||
+    (process.env.META_APP_ID ?? "").trim() ||
+    WHATSAPP_DEFAULT_APP_ID;
+  const configId =
+    (process.env.WHATSAPP_EMBEDDED_CONFIG_ID ?? "").trim() ||
+    row.embeddedConfigId.trim();
+  return { appId, configId };
+}
+
+const whatsappStatusViewSchema = z.object({
+  wabaId: z.string(),
+  phoneNumberId: z.string(),
+  displayPhone: z.string(),
+  // sin_conectar | pendiente_token | conectado
+  status: z.string(),
+  subscribed: z.boolean(),
+  connectedAt: z.string().nullable(),
+});
+
+// La vista pública de la conexión: identificadores y estado, JAMÁS
+// el token.
+function toWhatsappStatusView(row: WhatsappSettingsRow) {
+  return {
+    wabaId: row.wabaId,
+    phoneNumberId: row.phoneNumberId,
+    displayPhone: row.displayPhone,
+    status: row.status,
+    subscribed: row.subscribedApps === 1,
+    connectedAt: row.connectedAt ? row.connectedAt.toISOString() : null,
+  };
+}
+
 type KitchenSoundRow = typeof schema.kitchenSoundSettings.$inferSelect;
 
 // Los timbres que la propia app genera con WebAudio (sin archivos):
@@ -12153,6 +12253,204 @@ export const Actions = {
         .where(eq(schema.smsSettings.id, current.id));
       ctx.invalidateQueries();
       return { settings: toSmsSettingsView(next) };
+    },
+  }),
+
+  getWhatsappConnectConfig: defineAction({
+    description:
+      "Devuelve lo que el botón «Conectar mi número de WhatsApp» del portal necesita para abrir el registro incrustado oficial de Meta (Embedded Signup en modo coexistencia): el identificador de la app de Meta (la guardada, la del entorno META_APP_ID o la app de la casa) y el identificador de la configuración de registro (la guardada o la del entorno WHATSAPP_EMBEDDED_CONFIG_ID; puede venir vacío hasta que el dueño la cree en su panel de Meta, y el portal lo muestra como «falta la configuración de Meta» en vez de un botón muerto). Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      appId: z.string(),
+      configId: z.string(),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const row = await loadWhatsappSettings(ctx);
+      return whatsappConnectConfig(row);
+    },
+  }),
+
+  completeWhatsappEmbeddedSignup: defineAction({
+    description:
+      "Cierra el registro incrustado de WhatsApp que el dueño corrió en el portal: recibe el código del registro y los identificadores que Meta confirmó (cuenta WABA y número), intercambia el código por el token de acceso AQUÍ en el servidor (con META_APP_SECRET, que solo vive en el entorno: nunca llega del cliente, nunca se guarda en la base, nunca se registra), guarda token e identificadores, pide de regalo el número visible del teléfono y suscribe la app a la cuenta (si la suscripción falla, la conexión igual queda guardada). Sin META_APP_SECRET en el entorno, guarda los identificadores con estado «pendiente_token» y lo dice claro: no finge una conexión completa. El token guardado nunca se devuelve. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      code: z.string().trim().min(1).max(2000),
+      wabaId: z.string().trim().min(1).max(60),
+      phoneNumberId: z.string().trim().min(1).max(60),
+    }),
+    response: z.object({
+      status: whatsappStatusViewSchema,
+      secretMissing: z.boolean(),
+      exchangeFailed: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const current = await loadWhatsappSettings(ctx);
+      const { appId } = whatsappConnectConfig(current);
+      const appSecret = (process.env.META_APP_SECRET ?? "").trim();
+      const db = ctx.db<typeof schema>();
+
+      // Sin el secreto de la app no hay intercambio posible: se
+      // guardan los identificadores que Meta ya confirmó en el
+      // registro y el estado queda «pendiente_token», a la vista.
+      if (!appSecret) {
+        await db
+          .update(schema.whatsappSettings)
+          .set({
+            wabaId: args.wabaId,
+            phoneNumberId: args.phoneNumberId,
+            status: "pendiente_token",
+            subscribedApps: 0,
+            connectedAt: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.whatsappSettings.id, current.id));
+        ctx.invalidateQueries();
+        const saved = await loadWhatsappSettings(ctx);
+        return {
+          status: toWhatsappStatusView(saved),
+          secretMissing: true,
+          exchangeFailed: false,
+        };
+      }
+
+      // Intercambio del código por el token, contra Meta. El código
+      // y el secreto viajan solo en esta petición: no se registran.
+      let accessToken = "";
+      try {
+        const res = await fetch(META_GRAPH_BASE + "/oauth/access_token", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            client_id: appId,
+            client_secret: appSecret,
+            code: args.code,
+          }).toString(),
+        });
+        const json = (await res.json().catch(() => null)) as {
+          access_token?: unknown;
+        } | null;
+        if (
+          res.ok &&
+          json &&
+          typeof json.access_token === "string" &&
+          json.access_token
+        ) {
+          accessToken = json.access_token;
+        }
+      } catch {
+        // Sin red o Meta caído: queda como intercambio fallido.
+      }
+      if (!accessToken) {
+        await db
+          .update(schema.whatsappSettings)
+          .set({
+            wabaId: args.wabaId,
+            phoneNumberId: args.phoneNumberId,
+            status: "pendiente_token",
+            subscribedApps: 0,
+            connectedAt: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.whatsappSettings.id, current.id));
+        ctx.invalidateQueries();
+        const saved = await loadWhatsappSettings(ctx);
+        return {
+          status: toWhatsappStatusView(saved),
+          secretMissing: false,
+          exchangeFailed: true,
+        };
+      }
+
+      // El número tal como lo muestra Meta (+1 514-979-5528), de
+      // regalo: si esta lectura falla, la conexión igual se guarda.
+      let displayPhone = current.displayPhone;
+      try {
+        const res = await fetch(
+          META_GRAPH_BASE +
+            "/" +
+            encodeURIComponent(args.phoneNumberId) +
+            "?fields=display_phone_number",
+          { headers: { authorization: "Bearer " + accessToken } },
+        );
+        const json = (await res.json().catch(() => null)) as {
+          display_phone_number?: unknown;
+        } | null;
+        if (
+          res.ok &&
+          json &&
+          typeof json.display_phone_number === "string" &&
+          json.display_phone_number
+        ) {
+          displayPhone = json.display_phone_number;
+        }
+      } catch {
+        // El número visible es opcional: la conexión manda.
+      }
+
+      // Suscribir la app a la cuenta para recibir sus eventos. Si
+      // falla, la conexión queda guardada igual y la suscripción
+      // queda marcada como pendiente en la fila.
+      let subscribed = false;
+      try {
+        const res = await fetch(
+          META_GRAPH_BASE +
+            "/" +
+            encodeURIComponent(args.wabaId) +
+            "/subscribed_apps",
+          {
+            method: "POST",
+            headers: { authorization: "Bearer " + accessToken },
+          },
+        );
+        const json = (await res.json().catch(() => null)) as {
+          success?: unknown;
+        } | null;
+        subscribed = res.ok && !!json && json.success === true;
+      } catch {
+        subscribed = false;
+      }
+
+      await db
+        .update(schema.whatsappSettings)
+        .set({
+          wabaId: args.wabaId,
+          phoneNumberId: args.phoneNumberId,
+          displayPhone,
+          accessToken,
+          status: "conectado",
+          subscribedApps: subscribed ? 1 : 0,
+          connectedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.whatsappSettings.id, current.id));
+      ctx.invalidateQueries();
+      const saved = await loadWhatsappSettings(ctx);
+      return {
+        status: toWhatsappStatusView(saved),
+        secretMissing: false,
+        exchangeFailed: false,
+      };
+    },
+  }),
+
+  getWhatsappConnectionStatus: defineAction({
+    description:
+      "Devuelve el estado de la conexión de WhatsApp oficial: la cuenta (WABA) y el número conectados, el número visible, el estado (sin_conectar, pendiente_token o conectado), si la app quedó suscrita a la cuenta y cuándo se conectó. El token de acceso NUNCA se devuelve: vive solo en el servidor. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      status: whatsappStatusViewSchema,
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const row = await loadWhatsappSettings(ctx);
+      return { status: toWhatsappStatusView(row) };
     },
   }),
 
