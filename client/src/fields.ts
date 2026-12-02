@@ -1909,6 +1909,417 @@ export const FIELDS = {
       "required": true
     }
   },
+  "setOrderAdminFlags": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "orderId": {
+      "name": "orderId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "isTest": {
+      "name": "isTest",
+      "type": "checkbox"
+    },
+    "alsoInClover": {
+      "name": "alsoInClover",
+      "type": "checkbox"
+    }
+  },
+  "getClosingConfig": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "saveClosingCompany": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "companyId": {
+      "name": "companyId",
+      "type": "number",
+      "step": "any"
+    },
+    "legalName": {
+      "name": "legalName",
+      "required": true
+    },
+    "neq": {
+      "name": "neq"
+    },
+    "tpsNumber": {
+      "name": "tpsNumber"
+    },
+    "tvqNumber": {
+      "name": "tvqNumber"
+    },
+    "address": {
+      "name": "address"
+    },
+    "branches": {
+      "name": "branches"
+    }
+  },
+  "deleteClosingCompany": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "companyId": {
+      "name": "companyId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "getClosingPreview": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "year": {
+      "name": "year",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "month": {
+      "name": "month",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "companyId": {
+      "name": "companyId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    }
+  },
+  "downloadClosingPdf": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "year": {
+      "name": "year",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "month": {
+      "name": "month",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "companyId": {
+      "name": "companyId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    }
+  },
+  "downloadClosingExcel": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "year": {
+      "name": "year",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "month": {
+      "name": "month",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "companyId": {
+      "name": "companyId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    }
+  },
+  "generateClosing": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "year": {
+      "name": "year",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "month": {
+      "name": "month",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "companyId": {
+      "name": "companyId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch"
+    },
+    "reason": {
+      "name": "reason"
+    }
+  },
+  "listClosings": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "downloadStoredClosingFile": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "closingId": {
+      "name": "closingId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "kind": {
+      "name": "kind",
+      "required": true
+    }
+  },
+  "approveClosing": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "closingId": {
+      "name": "closingId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "attachUberInvoice": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "reference": {
+      "name": "reference",
+      "required": true
+    },
+    "issuerName": {
+      "name": "issuerName"
+    },
+    "companyId": {
+      "name": "companyId",
+      "type": "number",
+      "step": "any"
+    },
+    "periodStart": {
+      "name": "periodStart"
+    },
+    "periodEnd": {
+      "name": "periodEnd"
+    },
+    "totalCents": {
+      "name": "totalCents",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "taxCents": {
+      "name": "taxCents",
+      "type": "number",
+      "step": "any"
+    },
+    "fileBase64": {
+      "name": "fileBase64"
+    },
+    "fileName": {
+      "name": "fileName"
+    },
+    "charges": {
+      "name": "charges"
+    }
+  },
+  "importUberCsv": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "csvText": {
+      "name": "csvText",
+      "required": true
+    },
+    "reference": {
+      "name": "reference"
+    },
+    "issuerName": {
+      "name": "issuerName"
+    },
+    "companyId": {
+      "name": "companyId",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "listUberInvoices": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "linkUberCharge": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "chargeId": {
+      "name": "chargeId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "orderId": {
+      "name": "orderId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "addDeliveryExpense": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "periodStart": {
+      "name": "periodStart",
+      "required": true
+    },
+    "periodEnd": {
+      "name": "periodEnd",
+      "required": true
+    },
+    "amountCents": {
+      "name": "amountCents",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "orderId": {
+      "name": "orderId",
+      "type": "number",
+      "step": "any"
+    },
+    "note": {
+      "name": "note"
+    },
+    "proofBase64": {
+      "name": "proofBase64"
+    },
+    "proofName": {
+      "name": "proofName"
+    }
+  },
+  "listDeliveryExpenses": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "deleteDeliveryExpense": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "expenseId": {
+      "name": "expenseId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "listClosingPayouts": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "year": {
+      "name": "year",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "month": {
+      "name": "month",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "confirmPayoutDeposit": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "stripePayoutId": {
+      "name": "stripePayoutId",
+      "required": true
+    }
+  },
+  "listClosingReceipts": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "year": {
+      "name": "year",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "month": {
+      "name": "month",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "companyId": {
+      "name": "companyId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    }
+  },
+  "downloadClosingReceipt": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "kind": {
+      "name": "kind",
+      "required": true
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
   "submitOrderFeedback": {
     "key": {
       "name": "key",
