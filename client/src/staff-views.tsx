@@ -106,10 +106,143 @@ import {
   type WakeLockSentinelLike,
 } from "./App";
 
+// ---------- Comanda: desglose legible de una línea (Etapa 2) ----------
+//
+// Sobre el desglose de ticketLine (catálogo) se aplican dos mejoras
+// de lectura pedidas por el dueño:
+// 1) Los «sin…» (Sin queso, Sin cebolla, Sans…, No…) NO van como una
+//    fila más del desglose: salen como pastillas resaltadas pegadas
+//    a la línea, porque un «sin» perdido es el error más caro de la
+//    cocina.
+// 2) Cuando las opciones guardadas de la línea son POR UNIDAD (los
+//    tacos: cada taco guarda su relleno), se listan por unidad —
+//    «Taco 1: Res», «Taco 2: Pastor»… — en vez del conteo agregado
+//    («Relleno: 3 de Res, 2 de Pastor…»). Las salsas, guarniciones
+//    y la bebida siguen por línea, tal como se piden.
+
+type TicketRow = { field: string; value: string };
+
+function isRemovalText(value: string): boolean {
+  return /^(sin|sans|no)\s/i.test(value.trim());
+}
+
+// Separa los tokens «sin…» de un valor del resto: el resaltado es
+// por token para no esconder nunca el resto del valor.
+function splitRemovalTokens(value: string): {
+  plain: string[];
+  removals: string[];
+} {
+  const plain: string[] = [];
+  const removals: string[] = [];
+  for (const token of value.split(", ")) {
+    (isRemovalText(token) ? removals : plain).push(token);
+  }
+  return { plain, removals };
+}
+
+function ticketRows(line: Order["lines"][number]): {
+  dish: string;
+  rows: TicketRow[];
+  removals: TicketRow[];
+} {
+  const { dish, details } = ticketLine(line);
+  // Opciones por unidad: un mismo grupo con 2+ selecciones (los
+  // tacos guardan un relleno por taco, en orden) cuya fila en el
+  // desglose es el conteo agregado («3 de Res, 2 de Pastor…»): el
+  // conteo debe sumar exactamente las selecciones guardadas.
+  const byGroup = new Map<string, { index: number; option: string }[]>();
+  for (const selection of line.selections) {
+    if (selection.group === VARIANT_OPTION_GROUP) continue;
+    const list = byGroup.get(selection.group) ?? [];
+    list.push({ index: selection.index, option: selection.option });
+    byGroup.set(selection.group, list);
+  }
+  let perUnit: { group: string; options: string[] } | null = null;
+  for (const [group, list] of byGroup) {
+    if (list.length < 2) continue;
+    const aggregate = details.find(
+      ([field, value]) => field === group && /^\d+ de /.test(value),
+    );
+    if (!aggregate) continue;
+    const portions = (aggregate[1].match(/\d+/g) ?? []).reduce(
+      (sum, n) => sum + Number(n),
+      0,
+    );
+    if (portions !== list.length) continue;
+    perUnit = {
+      group,
+      options: [...list]
+        .sort((a, b) => a.index - b.index)
+        .map((entry) => entry.option),
+    };
+    break;
+  }
+  const rows: TicketRow[] = [];
+  const removals: TicketRow[] = [];
+  for (const [field, value] of details) {
+    if (perUnit && field === perUnit.group) {
+      perUnit.options.forEach((option, i) => {
+        rows.push({ field: `Taco ${i + 1}`, value: option });
+      });
+      continue;
+    }
+    const split = splitRemovalTokens(value);
+    if (split.removals.length > 0) {
+      for (const removal of split.removals) {
+        removals.push({ field, value: removal });
+      }
+      if (split.plain.length === 0) continue;
+      rows.push({ field, value: split.plain.join(", ") });
+      continue;
+    }
+    rows.push({ field, value });
+  }
+  return { dish, rows, removals };
+}
+
+// El valor de una fila del desglose con sus «sin…» resaltados: en
+// la comanda de pantalla como pastillas; en la impresa, en negrita
+// subrayada (el papel no tiene color).
+function TicketValue({
+  value,
+  lang,
+  print,
+}: {
+  value: string;
+  lang: "es" | "fr" | "en";
+  print?: boolean;
+}) {
+  const translated = translateTicketPart(lang, "value", value);
+  const tokens = translated.split(", ");
+  return (
+    <>
+      {tokens.map((token, index) => (
+        <span key={index}>
+          {index > 0 ? ", " : ""}
+          {isRemovalText(token) ? (
+            print ? (
+              <b className="font-extrabold underline decoration-2">
+                {token}
+              </b>
+            ) : (
+              <span className="inline-block rounded-md bg-[#fdecea] px-1.5 py-0.5 font-extrabold text-[#b02a12] ring-1 ring-[#d92d20]">
+                {token}
+              </span>
+            )
+          ) : (
+            token
+          )}
+        </span>
+      ))}
+    </>
+  );
+}
+
 function KitchenTicket({
   order,
   now,
   busy,
+  busyMode,
   couriers,
   onAccept,
   onReady,
@@ -121,6 +254,9 @@ function KitchenTicket({
   order: Order;
   now: number;
   busy: boolean;
+  // «Modo ocupado» de la sucursal (Etapa 2): la pastilla de minutos
+  // destacada al aceptar pasa de 15 a 30.
+  busyMode?: boolean;
   couriers: CourierData[];
   onAccept: (order: Order, minutes?: number) => void;
   onReady: (order: Order) => void;
@@ -167,7 +303,15 @@ function KitchenTicket({
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [verifyValue, setVerifyValue] = useState("");
   const [verifyError, setVerifyError] = useState(false);
+  // Revisión de la bolsa (Etapa 2): antes de confirmar la recogida,
+  // el personal marca cada línea al meterla en la bolsa; la
+  // confirmación solo se completa con TODAS las líneas marcadas y
+  // el número correcto. Es una puerta del cliente (la vista): el
+  // servidor sigue validando el número como en la Etapa 1.
+  const [checkedLines, setCheckedLines] = useState<number[]>([]);
+  const allLinesChecked = checkedLines.length >= order.lines.length;
   const confirmPickup = () => {
+    if (!allLinesChecked) return;
     const value = Number(verifyValue.trim());
     if (!Number.isInteger(value) || value !== order.id) {
       setVerifyError(true);
@@ -175,6 +319,24 @@ function KitchenTicket({
     }
     setVerifyError(false);
     onPickedUp(order, value);
+  };
+  // «Resolver problema» (Etapa 2): un solo botón por comanda que
+  // despliega las herramientas de línea que ya existen — ofrecer
+  // cambio y marcar agotado — y lleva la vista hasta ellas. No es
+  // un flujo nuevo: es la puerta de las mismas herramientas.
+  const [problemOpen, setProblemOpen] = useState(false);
+  const linesRef = useRef<HTMLDivElement | null>(null);
+  const toggleProblem = () => {
+    const next = !problemOpen;
+    setProblemOpen(next);
+    if (next) {
+      requestAnimationFrame(() => {
+        linesRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      });
+    }
   };
   const itemCount = order.lines.reduce((sum, line) => sum + line.count, 0);
   // ¿La franja de botones lleva algo? En la vista comprimida solo
@@ -537,29 +699,52 @@ function KitchenTicket({
           ) : null}
         </div>
       ) : null}
-      <div className="mt-3 space-y-3">
+      <div className="mt-3 space-y-3" ref={linesRef}>
         {order.lines.map((line, index) => {
-          const { dish, details } = ticketLine(line);
+          const { dish, rows, removals } = ticketRows(line);
           return (
             <section key={index} className="border-t border-dashed border-[var(--border)] pt-2">
               <h4 className="text-base font-bold">
                 <span className="mr-2">{line.count} ×</span>
                 {translateTicketPart(lang, "dish", dish)}
               </h4>
+              {removals.length > 0 ? (
+                <p
+                  data-testid={"kitchen-sin-" + order.id + "-" + index}
+                  className="mt-1 flex flex-wrap gap-1.5 pl-4"
+                >
+                  {removals.map((removal, removalIndex) => (
+                    <span
+                      key={removalIndex}
+                      className="inline-block rounded-md bg-[#fdecea] px-2 py-0.5 text-sm font-extrabold uppercase tracking-wide text-[#b02a12] ring-2 ring-[#d92d20]"
+                    >
+                      {translateTicketPart(lang, "value", removal.value)}
+                    </span>
+                  ))}
+                </p>
+              ) : null}
               <dl className="mt-1 space-y-0.5 pl-4 text-sm">
-                {details.map(([field, value]) => (
-                  <div key={field} className="flex gap-2">
+                {rows.map((row) => (
+                  <div key={row.field} className="flex gap-2">
                     <dt className="shrink-0 font-semibold text-[var(--dim)]">
-                      {translateTicketPart(lang, "field", field)}:
+                      {translateTicketPart(lang, "field", row.field)}:
                     </dt>
-                    <dd>{translateTicketPart(lang, "value", value)}</dd>
+                    <dd>
+                      <TicketValue value={row.value} lang={lang} />
+                    </dd>
                   </div>
                 ))}
               </dl>
               {/* Cambio de artículo de esta línea: ofrecer el cambio
                   si una opción se acabó, y el estado/resolución del
-                  cambio cuando ya se ofreció. */}
-              <KitchenLineSwap order={order} lineIndex={index} now={now} />
+                  cambio cuando ya se ofreció. Las herramientas se
+                  despliegan con «Resolver problema». */}
+              <KitchenLineSwap
+                order={order}
+                lineIndex={index}
+                now={now}
+                toolsOpen={problemOpen}
+              />
             </section>
           );
         })}
@@ -778,7 +963,7 @@ function KitchenTicket({
                     onClick={() => onAccept(order, minutes)}
                     className={
                       "min-h-12 flex-1 rounded-xl px-3 text-base font-bold disabled:opacity-50 " +
-                      (minutes === 15
+                      (minutes === (busyMode ? 30 : 15)
                         ? "bg-[var(--accent)] text-white"
                         : "bg-[var(--space-surface-alt)]")
                     }
@@ -835,7 +1020,84 @@ function KitchenTicket({
               >
                 {t("Confirmar recogida")}
               </label>
+              {/* Revisión de la bolsa (Etapa 2): cada línea se
+                  marca al meterla en la bolsa; sin todas las
+                  marcas (y el número correcto) no se confirma. */}
+              <p className="mt-2 text-sm font-bold">
+                {t("Revisión de la bolsa")}
+              </p>
               <p className="mt-0.5 text-sm font-medium text-[var(--dim)]">
+                {t("Marca cada artículo al meterlo en la bolsa.")}
+              </p>
+              <ul className="mt-2 space-y-1.5">
+                {order.lines.map((line, index) => {
+                  const { dish, rows } = ticketRows(line);
+                  const checked = checkedLines.includes(index);
+                  return (
+                    <li key={index}>
+                      <button
+                        type="button"
+                        data-testid={
+                          "pickup-check-" + order.id + "-" + index
+                        }
+                        aria-pressed={checked}
+                        onClick={() =>
+                          setCheckedLines((current) =>
+                            checked
+                              ? current.filter((value) => value !== index)
+                              : [...current, index],
+                          )
+                        }
+                        className={
+                          "flex min-h-12 w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left " +
+                          (checked
+                            ? "bg-[#e8f7ee] ring-1 ring-[#06c167]"
+                            : "bg-[var(--space-surface-alt)]")
+                        }
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={
+                            "flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-2 text-sm font-extrabold " +
+                            (checked
+                              ? "border-[#06c167] bg-[#06c167] text-white"
+                              : "border-[var(--border)] bg-white text-transparent")
+                          }
+                        >
+                          ✓
+                        </span>
+                        <span className="min-w-0 text-sm">
+                          <span className="font-bold">
+                            {line.count} ×{" "}
+                            {translateTicketPart(lang, "dish", dish)}
+                          </span>
+                          {rows.length > 0 ? (
+                            <span className="block truncate font-medium text-[var(--dim)]">
+                              {rows
+                                .map(
+                                  (row) =>
+                                    translateTicketPart(
+                                      lang,
+                                      "field",
+                                      row.field,
+                                    ) +
+                                    ": " +
+                                    translateTicketPart(
+                                      lang,
+                                      "value",
+                                      row.value,
+                                    ),
+                                )
+                                .join(" · ")}
+                            </span>
+                          ) : null}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="mt-2.5 text-sm font-medium text-[var(--dim)]">
                 {t("Escribe el número del pedido tal como se ve en la comanda para confirmar que entregas la bolsa correcta.")}
               </p>
               <div className="mt-2 flex gap-2">
@@ -854,7 +1116,7 @@ function KitchenTicket({
                 />
                 <button
                   type="button"
-                  disabled={busy || verifyValue.trim() === ""}
+                  disabled={busy || verifyValue.trim() === "" || !allLinesChecked}
                   onClick={confirmPickup}
                   className="min-h-12 shrink-0 rounded-xl bg-[var(--accent)] px-4 font-bold text-white disabled:opacity-40"
                 >
@@ -886,6 +1148,9 @@ function KitchenTicket({
               disabled={busy}
               onClick={() => {
                 setExpanded(true);
+                setCheckedLines([]);
+                setVerifyValue("");
+                setVerifyError(false);
                 setVerifyOpen(true);
               }}
               className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
@@ -915,6 +1180,29 @@ function KitchenTicket({
               })}
             </span>
           ) : null}
+        </button>
+        {/* «Resolver problema» (Etapa 2): la puerta única a las
+            herramientas de línea de esta comanda — ofrecer un
+            cambio cuando algo se acabó y marcar el platillo
+            agotado. Despliega lo que ya vive junto a cada línea;
+            no duplica ningún flujo. */}
+        <button
+          type="button"
+          data-testid={"kitchen-resolver-" + order.id}
+          aria-expanded={problemOpen}
+          onClick={toggleProblem}
+          className={
+            "flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 px-4 font-bold " +
+            (problemOpen
+              ? "border-[#b02a12] bg-[#fdecea] text-[#b02a12]"
+              : "border-[#b02a12] text-[#b02a12]")
+          }
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 9v4M12 17h.01" />
+            <path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+          </svg>
+          {t("Resolver problema")}
         </button>
         {waCustomerUrl ? (
           <a
@@ -1084,16 +1372,24 @@ function PrintTicketModal({
           </div>
           <div className="mt-4 space-y-3 border-t-2 border-dashed border-black pt-3">
             {order.lines.map((line, index) => {
-              const { dish, details } = ticketLine(line);
+              const { dish, rows, removals } = ticketRows(line);
               return (
                 <div key={index}>
                   <p className="text-lg font-bold">
                     {line.count} × {translateTicketPart(lang, "dish", dish)}
                   </p>
-                  {details.map(([field, value]) => (
-                    <p key={field} className="pl-4 text-base">
-                      {translateTicketPart(lang, "field", field)}:{" "}
-                      {translateTicketPart(lang, "value", value)}
+                  {removals.map((removal, removalIndex) => (
+                    <p key={"sin-" + removalIndex} className="pl-4 text-base">
+                      {translateTicketPart(lang, "field", removal.field)}:{" "}
+                      <b className="font-extrabold uppercase underline decoration-2">
+                        {translateTicketPart(lang, "value", removal.value)}
+                      </b>
+                    </p>
+                  ))}
+                  {rows.map((row) => (
+                    <p key={row.field} className="pl-4 text-base">
+                      {translateTicketPart(lang, "field", row.field)}:{" "}
+                      <TicketValue value={row.value} lang={lang} print />
                     </p>
                   ))}
                   <p className="pl-4 text-base">
@@ -1611,25 +1907,40 @@ function StaffPushControl({
 // reactivarlo», o la reactiva en un toque. Edita los mismos datos
 // que el Portal; el menú del cliente se actualiza al momento.
 
-type SoldOutMark = { mode: "today" | "until"; expiresAt: number | null };
+type SoldOutMark = {
+  mode: "today" | "hour" | "close" | "until";
+  expiresAt: number | null;
+};
 
 function soldOutChipText(
   t: (spanish: string, vars?: Record<string, string | number>) => string,
   off: SoldOutMark,
+  lang: "es" | "fr" | "en",
 ): string {
-  return off.mode === "today"
-    ? t("Agotado por hoy")
-    : t("Agotado hasta reactivarlo");
+  if (off.mode === "today") return t("Agotado por hoy");
+  if (off.mode === "close") return t("Agotado hasta el cierre");
+  if (off.mode === "hour") {
+    return off.expiresAt != null
+      ? t("Agotado hasta las {hora}", {
+          hora: clockTime(new Date(off.expiresAt).toISOString(), lang),
+        })
+      : t("Agotado por hoy");
+  }
+  return t("Agotado hasta reactivarlo");
 }
 
 function KitchenAvailability({
   branch: homeBranch,
+  lockedBranch,
   onNotice,
 }: {
   branch: Branch;
+  // Sucursal fija de la cuenta (Etapa 2): sin selector, la
+  // disponibilidad queda atada a la sucursal de la cuenta.
+  lockedBranch?: boolean;
   onNotice: (message: string) => void;
 }) {
-  const { t, tx, terr } = useLang();
+  const { t, tx, terr, lang } = useLang();
   const staffToken = loadStaffToken("cocina") ?? undefined;
   const queryClient = useQueryClient();
   // La sucursal que se está editando: por defecto la del tablero (la
@@ -1650,6 +1961,15 @@ function KitchenAvailability({
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  // «Agotado hasta una hora»: la fila que está eligiendo la hora y
+  // la hora escrita (una sola a la vez en toda la pestaña).
+  const [hourPickKey, setHourPickKey] = useState<string | null>(null);
+  const [hourValue, setHourValue] = useState("");
+  // Con sucursal fija, la sucursal de la cuenta manda siempre: el
+  // estado local se sincroniza y el selector no se pinta.
+  useEffect(() => {
+    if (lockedBranch) setBranch(homeBranch);
+  }, [lockedBranch, homeBranch]);
 
   const availability = useQuery({
     queryKey: ["cocina-disponibilidad", branch],
@@ -1669,7 +1989,8 @@ function KitchenAvailability({
       itemKey: string;
       group?: string;
       option?: string;
-      mode: "today" | "until" | "on";
+      mode: "today" | "hour" | "close" | "until" | "on";
+      untilTime?: string;
       label: string;
     }) =>
       api.setKitchenSoldOut({
@@ -1680,9 +2001,11 @@ function KitchenAvailability({
         group: input.group,
         option: input.option,
         mode: input.mode,
+        untilTime: input.untilTime,
       }),
     onSuccess: (_data, input) => {
       setError("");
+      setHourPickKey(null);
       onNotice(
         input.mode === "on"
           ? t("{name} está disponible otra vez en esta sucursal.", {
@@ -1692,9 +2015,18 @@ function KitchenAvailability({
             ? t("{name}: agotado por hoy en esta sucursal.", {
                 name: input.label,
               })
-            : t("{name}: agotado en esta sucursal hasta reactivarlo.", {
-                name: input.label,
-              }),
+            : input.mode === "close"
+              ? t("{name}: agotado hasta el cierre en esta sucursal.", {
+                  name: input.label,
+                })
+              : input.mode === "hour"
+                ? t("{name}: agotado hasta las {hora} en esta sucursal.", {
+                    name: input.label,
+                    hora: input.untilTime ?? "",
+                  })
+                : t("{name}: agotado en esta sucursal hasta reactivarlo.", {
+                    name: input.label,
+                  }),
       );
       void queryClient.invalidateQueries({
         queryKey: ["cocina-disponibilidad"],
@@ -1728,7 +2060,51 @@ function KitchenAvailability({
     label: string,
     group?: string,
     option?: string,
-  ) => (
+  ) => {
+    const rowKey = target + "|" + itemKey + "|" + (group ?? "") + "|" + (option ?? "");
+    if (hourPickKey === rowKey) {
+      return (
+        <span className="flex flex-wrap items-center gap-2">
+          <label className="text-sm font-bold" htmlFor={"cocina-hora-" + rowKey}>
+            {t("Se reactiva a las")}
+          </label>
+          <input
+            id={"cocina-hora-" + rowKey}
+            data-testid="cocina-soldout-hour-input"
+            type="time"
+            value={hourValue}
+            onChange={(event) => setHourValue(event.target.value)}
+            className="min-h-11 rounded-xl bg-[var(--space-surface-alt)] px-3 font-bold outline-none focus:ring-2 focus:ring-black"
+          />
+          <button
+            type="button"
+            disabled={busy || !/^\d{2}:\d{2}$/.test(hourValue)}
+            onClick={() =>
+              setSoldOut.mutate({
+                target,
+                itemKey,
+                group,
+                option,
+                mode: "hour",
+                untilTime: hourValue,
+                label,
+              })
+            }
+            className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+          >
+            {t("Marcar agotado")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setHourPickKey(null)}
+            className="min-h-11 rounded-full px-3 font-bold underline underline-offset-2"
+          >
+            {t("Cancelar")}
+          </button>
+        </span>
+      );
+    }
+    return (
     <span className="flex flex-wrap gap-2">
       <button
         type="button"
@@ -1743,6 +2119,27 @@ function KitchenAvailability({
       <button
         type="button"
         disabled={busy}
+        onClick={() => {
+          setHourValue("");
+          setHourPickKey(rowKey);
+        }}
+        className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+      >
+        {t("Agotado hasta una hora")}
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() =>
+          setSoldOut.mutate({ target, itemKey, group, option, mode: "close", label })
+        }
+        className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+      >
+        {t("Agotado hasta el cierre")}
+      </button>
+      <button
+        type="button"
+        disabled={busy}
         onClick={() =>
           setSoldOut.mutate({ target, itemKey, group, option, mode: "until", label })
         }
@@ -1751,7 +2148,8 @@ function KitchenAvailability({
         {t("Agotado hasta reactivarlo")}
       </button>
     </span>
-  );
+    );
+  };
   const reactivateButton = (
     target: "item" | "option",
     itemKey: string,
@@ -1773,6 +2171,14 @@ function KitchenAvailability({
 
   return (
     <section className="mt-4">
+      {lockedBranch ? (
+        <p className="flex flex-wrap items-center gap-2 text-sm font-bold">
+          {t("Sucursal")}: {branch}
+          <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold">
+            {t("Sucursal fija de tu cuenta")}
+          </span>
+        </p>
+      ) : (
       <div className="flex flex-wrap items-center gap-2">
         <label className="text-sm font-bold" htmlFor="cocina-dispo-sucursal">
           {t("Sucursal")}
@@ -1801,6 +2207,7 @@ function KitchenAvailability({
           ))}
         </select>
       </div>
+      )}
       <input
         type="search"
         value={query}
@@ -1810,7 +2217,7 @@ function KitchenAvailability({
         className="mt-3 min-h-12 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-base outline-none focus:ring-2 focus:ring-black"
       />
       <p className="mt-2 text-sm text-[var(--dim)]">
-        {t("Lo que marques agotado aquí deja de venderse en ESTA sucursal al momento. «Por hoy» se reactiva solo mañana.")}
+        {t("Lo que marques agotado aquí deja de venderse en ESTA sucursal al momento. «Por hoy» se reactiva solo mañana; también puedes agotarlo hasta una hora de hoy o hasta el cierre.")}
       </p>
       {error ? (
         <p
@@ -1861,7 +2268,7 @@ function KitchenAvailability({
                   {item.off ? (
                     <span className="flex flex-wrap items-center gap-2">
                       <span className="rounded-full bg-[#fdecea] px-3 py-1.5 text-sm font-bold text-[#b02a12]">
-                        {soldOutChipText(t, item.off)}
+                        {soldOutChipText(t, item.off, lang)}
                       </span>
                       {reactivateButton("item", item.key, tx(item.name))}
                     </span>
@@ -1915,7 +2322,7 @@ function KitchenAvailability({
                               <b>{tx(option.option)}</b>
                               {option.off ? (
                                 <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#b02a12]">
-                                  {soldOutChipText(t, option.off)}
+                                  {soldOutChipText(t, option.off, lang)}
                                 </span>
                               ) : null}
                             </span>
@@ -1958,10 +2365,15 @@ function KitchenLineSwap({
   order,
   lineIndex,
   now,
+  toolsOpen,
 }: {
   order: Order;
   lineIndex: number;
   now: number;
+  // Las herramientas de la línea (ofrecer cambio / marcar agotado)
+  // se despliegan con el botón «Resolver problema» de la comanda
+  // (Etapa 2); los estados del cambio se ven siempre.
+  toolsOpen?: boolean;
 }) {
   const { t, tx, terr } = useLang();
   const staffToken = loadStaffToken("cocina") ?? undefined;
@@ -1971,8 +2383,31 @@ function KitchenLineSwap({
   const [formOpen, setFormOpen] = useState(false);
   const [selectionIdx, setSelectionIdx] = useState(0);
   const [picked, setPicked] = useState<string[]>([]);
-  const [markMode, setMarkMode] = useState<"today" | "until" | null>(null);
+  const [markMode, setMarkMode] = useState<
+    "today" | "hour" | "close" | "until" | null
+  >(null);
+  const [markUntilTime, setMarkUntilTime] = useState("");
   const [error, setError] = useState("");
+  // Marcar el PLATILLO agotado cuando la línea no trae opciones
+  // (no hay cambio que ofrecer): la hora del modo «hasta una hora».
+  const [dishHourOpen, setDishHourOpen] = useState(false);
+  const [dishHourValue, setDishHourValue] = useState("");
+  const [dishMarked, setDishMarked] = useState(false);
+
+  // ¿Quién entró en esta tablet? Los reembolsos son solo del
+  // encargado (Etapa 2): con sesión de cocina, los botones de
+  // reembolsar se ven desactivados con su nota; con sesión de
+  // admin (o en el arranque, sin cuentas) quedan activos y el
+  // servidor decide.
+  const sessionQuery = useQuery({
+    queryKey: ["staff-session", "cocina", staffToken ?? ""],
+    queryFn: () => api.getStaffSession({ token: staffToken ?? "" }),
+    enabled: !!staffToken,
+    ...STAFF_CACHE,
+  });
+  const sessionRole = sessionQuery.data?.session?.role ?? null;
+  const canRefund =
+    !staffToken || sessionRole === null || sessionRole === "admin";
 
   const availability = useQuery({
     queryKey: ["cocina-disponibilidad", order.branch],
@@ -2015,10 +2450,35 @@ function KitchenLineSwap({
         selectionIndex: selectionIdx,
         offeredOptions: picked,
         soldOutMode: markMode ?? undefined,
+        soldOutUntilTime:
+          markMode === "hour" ? markUntilTime : undefined,
       }),
     onSuccess: () => {
       setError("");
       setFormOpen(false);
+      invalidate();
+    },
+    onError,
+  });
+  // Marcar el platillo completo agotado desde la comanda (líneas
+  // sin opciones que cambiar): la misma acción de disponibilidad.
+  const markDish = useMutation({
+    mutationFn: (input: {
+      mode: "today" | "hour" | "close" | "until";
+      untilTime?: string;
+    }) =>
+      api.setKitchenSoldOut({
+        staffToken,
+        branch: order.branch as Branch,
+        target: "item",
+        itemKey: line?.itemKey ?? "",
+        mode: input.mode,
+        untilTime: input.untilTime,
+      }),
+    onSuccess: () => {
+      setError("");
+      setDishHourOpen(false);
+      setDishMarked(true);
       invalidate();
     },
     onError,
@@ -2046,7 +2506,8 @@ function KitchenLineSwap({
     },
     onError,
   });
-  const busy = offer.isPending || refund.isPending || resolve.isPending;
+  const busy =
+    offer.isPending || refund.isPending || resolve.isPending || markDish.isPending;
 
   if (!line) return null;
   const dishName = tx(ticketLine(line).dish);
@@ -2156,12 +2617,17 @@ function KitchenLineSwap({
           </p>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !canRefund}
             onClick={() => refund.mutate()}
             className="mt-2 min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
           >
             {t("Reembolsar artículo")}
           </button>
+          {!canRefund ? (
+            <p className="mt-1.5 text-xs font-semibold text-[#b02a12]">
+              {t("Solo el encargado puede reembolsar")}
+            </p>
+          ) : null}
         </div>
       ) : null}
       {swap?.state === "refunded" ? (
@@ -2201,16 +2667,21 @@ function KitchenLineSwap({
             </button>
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || !canRefund}
               onClick={() => resolve.mutate("refund")}
               className="min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
             >
               {t("Reembolsar el artículo y completar sin él")}
             </button>
           </div>
+          {!canRefund ? (
+            <p className="mt-2 text-xs font-semibold text-[#8a5a00]">
+              {t("Reembolsar es solo del encargado: pídele que lo haga desde su sesión.")}
+            </p>
+          ) : null}
         </div>
       ) : null}
-      {canOffer && !formOpen ? (
+      {canOffer && !formOpen && toolsOpen ? (
         <button
           type="button"
           onClick={() => {
@@ -2218,12 +2689,106 @@ function KitchenLineSwap({
             setSelectionIdx(0);
             setPicked([]);
             setMarkMode(null);
+            setMarkUntilTime("");
             setError("");
           }}
           className="mt-2 min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-bold"
         >
           {t("Ofrecer cambio")}
         </button>
+      ) : null}
+      {toolsOpen && line.itemKey && !swap && !formOpen ? (
+        <div
+          data-testid={"kitchen-dish-soldout-" + order.id + "-" + lineIndex}
+          className="mt-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3"
+        >
+          {dishMarked ? (
+            <p className="text-sm font-bold text-[#0d6e35]">
+              {t("Platillo marcado agotado en esta sucursal.")}
+            </p>
+          ) : (
+            <>
+              <p className="text-sm font-bold">
+                {t("Marcar este platillo como agotado en esta sucursal:")}
+              </p>
+              {dishHourOpen ? (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <label
+                    className="text-sm font-bold"
+                    htmlFor={"dish-hour-" + order.id + "-" + lineIndex}
+                  >
+                    {t("Se reactiva a las")}
+                  </label>
+                  <input
+                    id={"dish-hour-" + order.id + "-" + lineIndex}
+                    type="time"
+                    value={dishHourValue}
+                    onChange={(event) => setDishHourValue(event.target.value)}
+                    className="min-h-11 rounded-xl bg-[var(--space-surface-alt)] px-3 font-bold outline-none focus:ring-2 focus:ring-black"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || !/^\d{2}:\d{2}$/.test(dishHourValue)}
+                    onClick={() =>
+                      markDish.mutate({
+                        mode: "hour",
+                        untilTime: dishHourValue,
+                      })
+                    }
+                    className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+                  >
+                    {t("Marcar agotado")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDishHourOpen(false)}
+                    className="min-h-11 rounded-full px-3 font-bold underline underline-offset-2"
+                  >
+                    {t("Cancelar")}
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => markDish.mutate({ mode: "today" })}
+                    className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+                  >
+                    {t("Agotado por hoy")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setDishHourValue("");
+                      setDishHourOpen(true);
+                    }}
+                    className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+                  >
+                    {t("Agotado hasta una hora")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => markDish.mutate({ mode: "close" })}
+                    className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+                  >
+                    {t("Agotado hasta el cierre")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => markDish.mutate({ mode: "until" })}
+                    className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+                  >
+                    {t("Agotado hasta reactivarlo")}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
       ) : null}
       {formOpen ? (
         <div className="mt-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
@@ -2318,6 +2883,36 @@ function KitchenLineSwap({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={markMode === "hour"}
+                  onClick={() =>
+                    setMarkMode(markMode === "hour" ? null : "hour")
+                  }
+                  className={
+                    "min-h-11 rounded-full px-4 font-bold " +
+                    (markMode === "hour"
+                      ? "bg-black text-white"
+                      : "bg-[var(--space-surface-alt)]")
+                  }
+                >
+                  {t("Agotado hasta una hora")}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={markMode === "close"}
+                  onClick={() =>
+                    setMarkMode(markMode === "close" ? null : "close")
+                  }
+                  className={
+                    "min-h-11 rounded-full px-4 font-bold " +
+                    (markMode === "close"
+                      ? "bg-black text-white"
+                      : "bg-[var(--space-surface-alt)]")
+                  }
+                >
+                  {t("Agotado hasta el cierre")}
+                </button>
+                <button
+                  type="button"
                   aria-pressed={markMode === "until"}
                   onClick={() =>
                     setMarkMode(markMode === "until" ? null : "until")
@@ -2332,6 +2927,26 @@ function KitchenLineSwap({
                   {t("Agotado hasta reactivarlo")}
                 </button>
               </div>
+              {markMode === "hour" ? (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <label
+                    className="text-sm font-bold"
+                    htmlFor={"swap-hour-" + order.id + "-" + lineIndex}
+                  >
+                    {t("Se reactiva a las")}
+                  </label>
+                  <input
+                    id={"swap-hour-" + order.id + "-" + lineIndex}
+                    data-testid={
+                      "swap-soldout-hour-" + order.id + "-" + lineIndex
+                    }
+                    type="time"
+                    value={markUntilTime}
+                    onChange={(event) => setMarkUntilTime(event.target.value)}
+                    className="min-h-11 rounded-xl bg-[var(--space-surface-alt)] px-3 font-bold outline-none focus:ring-2 focus:ring-black"
+                  />
+                </div>
+              ) : null}
               {error ? (
                 <p
                   className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
@@ -2343,7 +2958,12 @@ function KitchenLineSwap({
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={busy || picked.length === 0}
+                  disabled={
+                    busy ||
+                    picked.length === 0 ||
+                    (markMode === "hour" &&
+                      !/^\d{2}:\d{2}$/.test(markUntilTime))
+                  }
                   onClick={() => offer.mutate()}
                   className="min-h-12 flex-1 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
                 >
@@ -2644,6 +3264,96 @@ function KitchenDisplay({
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  // Sucursal fija de la cuenta (Etapa 2): con una cuenta de cocina
+  // atada a una sucursal, el tablero entero — comandas,
+  // disponibilidad, avisos push — trabaja en ESA sucursal, no en
+  // la que la tienda tenga elegida. El admin nunca queda atado.
+  const sessionQuery = useQuery({
+    queryKey: ["staff-session", "cocina", staffToken ?? ""],
+    queryFn: () => api.getStaffSession({ token: staffToken ?? "" }),
+    enabled: !!staffToken,
+    ...STAFF_CACHE,
+  });
+  const boundBranch: Branch | null =
+    sessionQuery.data?.session?.role === "cocina" &&
+    sessionQuery.data?.session?.branch &&
+    (BRANCHES as readonly string[]).includes(
+      sessionQuery.data.session.branch,
+    )
+      ? (sessionQuery.data.session.branch as Branch)
+      : null;
+  const effectiveBranch: Branch = boundBranch ?? branch;
+  // Estado de la sucursal del tablero (pausa y «Modo ocupado»): lo
+  // lee de los mismos ajustes públicos que usa la tienda, y las
+  // acciones de cocina los escriben (setKitchenPaused/Busy).
+  const branchSettingsQuery = useQuery({
+    queryKey: ["branch-settings"],
+    queryFn: () => api.getBranchSettings({}),
+    refetchInterval: 15000,
+    ...STAFF_CACHE,
+  });
+  const mySettings =
+    branchSettingsQuery.data?.branches.find(
+      (settings) => settings.branch === effectiveBranch,
+    ) ?? null;
+  const branchPaused = mySettings?.paused ?? false;
+  const branchBusy = mySettings?.busy ?? false;
+  // El aviso de «no recibiendo» para la sucursal efectiva: cuando
+  // es la de la tienda, manda el que ya calcula la app; con
+  // sucursal fija se calcula aquí con los mismos textos.
+  const effectiveNotice: string | null = (() => {
+    if (effectiveBranch === branch) return branchNotice;
+    if (!mySettings) return null;
+    const status = branchStatusAt(mySettings);
+    if (status.state === "pausada") {
+      return t("Esta sucursal está cerrada por el momento.");
+    }
+    if (status.state === "desactivada") {
+      return t("Esta sucursal no está recibiendo pedidos por ahora.");
+    }
+    if (status.state === "fuera-de-horario") {
+      return status.today.closed
+        ? t("Hoy esta sucursal está cerrada.")
+        : t(
+            "Esta sucursal está fuera de su horario ahora (hoy abre {open}–{close}).",
+            { open: status.today.open, close: status.today.close },
+          );
+    }
+    return null;
+  })();
+  const [pauseConfirm, setPauseConfirm] = useState(false);
+  const setPaused = useMutation({
+    mutationFn: (paused: boolean) =>
+      api.setKitchenPaused({ staffToken, branch: effectiveBranch, paused }),
+    onSuccess: () => {
+      setError("");
+      setPauseConfirm(false);
+      void queryClient.invalidateQueries({ queryKey: ["branch-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["menu"] });
+    },
+    onError: (mutationError) => {
+      setError(
+        mutationError instanceof Error
+          ? mutationError.message
+          : t("No se guardó el cambio. Vuelve a intentarlo."),
+      );
+    },
+  });
+  const setBusyMode = useMutation({
+    mutationFn: (busy: boolean) =>
+      api.setKitchenBusy({ staffToken, branch: effectiveBranch, busy }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["branch-settings"] });
+    },
+    onError: (mutationError) => {
+      setError(
+        mutationError instanceof Error
+          ? mutationError.message
+          : t("No se guardó el cambio. Vuelve a intentarlo."),
+      );
+    },
+  });
   // Estado de la conexión del tablero: el sondeo de cocina (cada
   // ~4 s) y los eventos en línea/fuera de línea del navegador. La
   // barra de estado lo muestra y, si cae con el tablero abierto,
@@ -2761,8 +3471,13 @@ function KitchenDisplay({
   const seenIdsRef = useRef<Set<number> | null>(null);
 
   const kitchen = useQuery({
-    queryKey: ["kitchen", branch],
-    queryFn: () => api.listKitchenOrders({ staffToken, branch, limit: 100 }),
+    queryKey: ["kitchen", effectiveBranch],
+    queryFn: () =>
+      api.listKitchenOrders({
+        staffToken,
+        branch: effectiveBranch,
+        limit: 100,
+      }),
     // Reintento corto (1 en vez de los 3 de siempre): el sondeo
     // corre cada 4 s, así que una falla se ve en el indicador de
     // conexión en pocos segundos en vez de esconderse tras los
@@ -3348,7 +4063,7 @@ function KitchenDisplay({
           <path d="M12 21s-7-5.5-7-11a7 7 0 1 1 14 0c0 5.5-7 11-7 11z" />
           <circle cx="12" cy="10" r="2.6" />
         </svg>
-        {branch}
+        {effectiveBranch}
       </span>
       <span
         data-testid="kitchen-connection"
@@ -3384,10 +4099,10 @@ function KitchenDisplay({
       </span>
       <span
         data-testid="kitchen-receiving"
-        data-receiving={branchNotice == null ? "true" : "false"}
+        data-receiving={effectiveNotice == null ? "true" : "false"}
         className={
           "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-bold " +
-          (branchNotice == null
+          (effectiveNotice == null
             ? "bg-[#e8f7ee] text-[#0d6e35]"
             : "bg-[#fdf3e3] text-[#8a5a00]")
         }
@@ -3395,14 +4110,99 @@ function KitchenDisplay({
         <span
           className={
             "h-2 w-2 shrink-0 rounded-full " +
-            (branchNotice == null ? "bg-[#06c167]" : "bg-[#e8a33d]")
+            (effectiveNotice == null ? "bg-[#06c167]" : "bg-[#e8a33d]")
           }
           aria-hidden="true"
         />
-        {branchNotice == null
+        {effectiveNotice == null
           ? t("Recibiendo pedidos")
           : t("Pedidos en pausa")}
       </span>
+      {branchBusy ? (
+        <span
+          data-testid="kitchen-busy-chip"
+          className="inline-flex items-center gap-1.5 rounded-full bg-[#fdf3e3] px-3 py-1.5 text-sm font-bold text-[#8a5a00]"
+        >
+          <span
+            className="h-2 w-2 shrink-0 rounded-full bg-[#e8a33d]"
+            aria-hidden="true"
+          />
+          {t("Modo ocupado")}
+        </span>
+      ) : null}
+    </div>
+  );
+  // Controles de la sucursal desde la cocina (Etapa 2): pausar /
+  // reanudar los pedidos nuevos (con confirmación: pausar corta la
+  // entrada de pedidos) y el «Modo ocupado» (la cocina propone 30
+  // minutos por defecto al aceptar). Los pedidos ya aceptados no
+  // se tocan: siguen su curso aunque la sucursal esté en pausa.
+  const branchControls = (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      {branchPaused ? (
+        <button
+          type="button"
+          data-testid="kitchen-resume-btn"
+          disabled={setPaused.isPending}
+          onClick={() => setPaused.mutate(false)}
+          className="min-h-11 rounded-full bg-[#06c167] px-4 font-bold text-white disabled:opacity-50"
+        >
+          {t("Reanudar pedidos")}
+        </button>
+      ) : pauseConfirm ? (
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-bold text-[#8a5a00]">
+            {t("¿Pausar los pedidos nuevos de esta sucursal?")}
+          </span>
+          <button
+            type="button"
+            data-testid="kitchen-pause-confirm"
+            disabled={setPaused.isPending}
+            onClick={() => setPaused.mutate(true)}
+            className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+          >
+            {t("Sí, pausar")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPauseConfirm(false)}
+            className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-bold"
+          >
+            {t("Cancelar")}
+          </button>
+        </span>
+      ) : (
+        <button
+          type="button"
+          data-testid="kitchen-pause-btn"
+          onClick={() => setPauseConfirm(true)}
+          className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-bold"
+        >
+          {t("Pausar pedidos")}
+        </button>
+      )}
+      <button
+        type="button"
+        data-testid="kitchen-busy-toggle"
+        aria-pressed={branchBusy}
+        disabled={setBusyMode.isPending}
+        onClick={() => setBusyMode.mutate(!branchBusy)}
+        className={
+          "min-h-11 rounded-full px-4 font-bold disabled:opacity-50 " +
+          (branchBusy
+            ? "bg-[#e8a33d] text-black"
+            : "bg-[var(--space-surface-alt)]")
+        }
+      >
+        {t("Modo ocupado")}
+        {": "}
+        {branchBusy ? t("activado") : t("desactivado")}
+      </button>
+      {boundBranch ? (
+        <span className="rounded-full bg-[var(--space-surface-alt)] px-3 py-1.5 text-xs font-bold">
+          {t("Sucursal fija de tu cuenta")}
+        </span>
+      ) : null}
     </div>
   );
   // Las comandas de cada etapa, con la regla de siempre: dentro
@@ -3466,6 +4266,7 @@ function KitchenDisplay({
       order={order}
       now={now}
       busy={actionBusy}
+      busyMode={branchBusy}
       couriers={couriers}
       onAccept={(o, minutes) => accept.mutate({ order: o, minutes })}
       onReady={(o) => markReady.mutate(o)}
@@ -3558,7 +4359,7 @@ function KitchenDisplay({
         <div>
           <h2 className="text-3xl font-extrabold tracking-tight">{t("Cocina")}</h2>
           <p className="mt-0.5 text-sm font-medium text-[var(--dim)]">
-            {branch}
+            {effectiveBranch}
           </p>
         </div>
         <button
@@ -3586,6 +4387,7 @@ function KitchenDisplay({
       {section === "pedidos" ? (
         <>
           {statusBar}
+          {branchControls}
           {soundBannerEl}
         </>
       ) : section === "sonido" ? (
@@ -3648,14 +4450,14 @@ function KitchenDisplay({
               {t("«Probar sonido» suena el aviso elegido tal como suena cuando entra un pedido nuevo.")}
             </p>
           </section>
-          <StaffPushControl area="cocina" branch={branch} />
+          <StaffPushControl area="cocina" branch={effectiveBranch} />
           <KitchenSoundSettings staffToken={staffToken} />
         </>
       ) : null}
-      {section === "pedidos" && branchNotice ? (
+      {section === "pedidos" && effectiveNotice ? (
         <p className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
           {t("{notice} Los pedidos nuevos quedan rechazados hasta que la sucursal vuelva a estar abierta en el portal.", {
-            notice: terr(branchNotice),
+            notice: terr(effectiveNotice),
           })}
         </p>
       ) : null}
@@ -3687,7 +4489,11 @@ function KitchenDisplay({
         </p>
       ) : null}
       {section === "disponibilidad" ? (
-        <KitchenAvailability branch={branch} onNotice={setNotice} />
+        <KitchenAvailability
+          branch={effectiveBranch}
+          lockedBranch={boundBranch != null}
+          onNotice={setNotice}
+        />
       ) : null}
       {section === "pedidos" ? (
         <>
@@ -11103,6 +11909,22 @@ function AdminStaff({
     },
     onError: fail,
   });
+  // Sucursal fija del trabajador (Etapa 2): una cuenta de cocina
+  // atada solo opera en su sucursal; sin fijar (null) trabaja en
+  // todas. El admin nunca queda atado.
+  const setBranch = useMutation({
+    mutationFn: (args: { id: number; branch: Branch | null }) =>
+      api.setStaffUserBranch({
+        staffToken,
+        id: args.id,
+        branch: args.branch,
+      }),
+    onSuccess: () => {
+      setError("");
+      refresh();
+    },
+    onError: fail,
+  });
   const changePassword = useMutation({
     mutationFn: (args: { id: number; username: string }) =>
       api.setStaffUserPassword({
@@ -11235,6 +12057,44 @@ function AdminStaff({
                       {user.active ? t("Desactivar") : t("Activar")}
                     </button>
                   </div>
+                  {user.role === "cocina" ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor={"staff-branch-" + user.id}
+                        className="text-sm font-semibold"
+                      >
+                        {t("Sucursal fija")}
+                      </label>
+                      <select
+                        id={"staff-branch-" + user.id}
+                        data-testid={"staff-branch-" + user.id}
+                        value={user.branch ?? ""}
+                        disabled={setBranch.isPending}
+                        onChange={(event) =>
+                          setBranch.mutate({
+                            id: user.id,
+                            branch:
+                              event.target.value === ""
+                                ? null
+                                : (event.target.value as Branch),
+                          })
+                        }
+                        className="min-h-11 cursor-pointer rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 font-semibold outline-none focus:ring-2 focus:ring-black disabled:opacity-50"
+                      >
+                        <option value="">
+                          {t("Todas las sucursales")}
+                        </option>
+                        {BRANCHES.map((candidate) => (
+                          <option key={candidate} value={candidate}>
+                            {candidate}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-xs font-medium text-[var(--dim)]">
+                        {t("Con sucursal fija, su cocina solo opera en esa sucursal.")}
+                      </span>
+                    </div>
+                  ) : null}
                 </li>
               ))}
             </ul>
