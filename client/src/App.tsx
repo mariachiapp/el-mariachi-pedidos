@@ -568,9 +568,7 @@ function OrderHelpCard({
         className="mt-6 rounded-2xl border border-[var(--border)] p-4"
       >
         {header}
-        <p className="mt-3 text-sm text-[var(--dim)]">
-          {t("Cargando tu queja…")}
-        </p>
+        <CreamRows className="mt-3" count={2} />
       </section>
     );
   }
@@ -1193,12 +1191,13 @@ function CancelOrderSheet({
   useLockPageScroll(true);
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center"
+      className="backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center"
+      style={{ "--backdrop-bg": "rgba(0, 0, 0, 0.6)" } as React.CSSProperties}
       role="dialog"
       aria-modal="true"
       aria-labelledby="cancel-order-title"
     >
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl">
+      <div className="sheet-in max-h-full w-full max-w-md overflow-y-auto rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl">
         <h3 id="cancel-order-title" className="text-xl font-extrabold">
           {title}
         </h3>
@@ -2469,6 +2468,7 @@ function BuilderDialog({
   onApplyPromo,
   onClose,
   onAdd,
+  onAddFlight,
   isFavorite,
   onToggleFavorite,
   onShare,
@@ -2485,6 +2485,11 @@ function BuilderDialog({
   onApplyPromo: (promo: PublicPromotionData) => void;
   onClose: () => void;
   onAdd: () => void;
+  // El vuelo del platillo a la bolsa: la ficha avisa DESPUÉS de
+  // agregar, con la foto y el rectángulo del botón tocado (la
+  // ficha se cierra al agregar, así que la posición se captura
+  // antes). El padre anima el clon; el agregado nunca espera.
+  onAddFlight?: (photo: string, fromRect: DOMRect) => void;
   // «Me encanta» (guardar en Mis favoritos de este dispositivo) y
   // compartir la recomendación del platillo con los amigos.
   isFavorite: boolean;
@@ -2531,7 +2536,7 @@ function BuilderDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-40 bg-[var(--surface)]" role="dialog" aria-modal="true" aria-label={title}>
+    <div className="sheet-in fixed inset-0 z-40 bg-[var(--surface)]" role="dialog" aria-modal="true" aria-label={title}>
       <div className="mx-auto flex h-full w-full max-w-2xl flex-col">
         <div className="relative shrink-0">
           <img
@@ -2912,7 +2917,17 @@ function BuilderDialog({
           <button
             type="button"
             disabled={!status.valid}
-            onClick={onAdd}
+            onClick={(event) => {
+              // Primero se agrega (la ficha se cierra al momento)
+              // y luego sale el vuelo desde donde estaba el botón:
+              // su posición se captura antes de que se desmonte.
+              const rect = event.currentTarget.getBoundingClientRect();
+              const photo = itemData
+                ? variantPhoto(itemData, draft.variant)
+                : tacosImg;
+              onAdd();
+              onAddFlight?.(photo, rect);
+            }}
             className="flex min-h-14 flex-1 items-center justify-between rounded-lg bg-[var(--accent)] px-4 text-base font-semibold text-white disabled:opacity-40"
           >
             <span>{status.hint}</span>
@@ -3282,11 +3297,7 @@ function OrderFeedbackCard({
   );
 
   if (feedbackQuery.isPending) {
-    return (
-      <p className="mt-6 text-sm text-[var(--dim)]">
-        {t("Cargando tu opinión…")}
-      </p>
-    );
+    return <CreamRows className="mt-6" count={2} />;
   }
 
   if (existing && !formOpen) {
@@ -3687,9 +3698,10 @@ function LegalSheet({ onClose }: { onClose: () => void }) {
         type="button"
         aria-label={t("Cerrar")}
         onClick={onClose}
-        className="absolute inset-0 h-full w-full cursor-default bg-black/40"
+        className="backdrop-in absolute inset-0 h-full w-full cursor-default bg-black/40"
+        style={{ "--backdrop-bg": "rgba(0, 0, 0, 0.4)" } as React.CSSProperties}
       />
-      <div className="relative flex max-h-[88vh] w-full max-w-lg flex-col rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl">
+      <div className="sheet-in relative flex max-h-[88vh] w-full max-w-lg flex-col rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl">
         <div className="flex items-start justify-between gap-3">
           <h3 className="text-xl font-bold">
             {tab === "terms"
@@ -4595,7 +4607,7 @@ function MyCreditPanel({
         )}
       </p>
       {creditQuery.isPending ? (
-        <SkeletonRows className="mt-4" count={3} />
+        <CreamRows className="mt-4" count={3} />
       ) : creditQuery.isError || !credit ? (
         <p
           role="alert"
@@ -4723,7 +4735,7 @@ function CreditScreenView({
     };
   })();
   return (
-    <main className="mt-5">
+    <main className="customer-main mt-5">
       <button
         type="button"
         onClick={onBack}
@@ -4844,7 +4856,7 @@ function CreditScreenView({
             <CreditHistoryList movements={credit.movements} />
           )
         ) : (
-          <SkeletonRows className="mt-2" count={3} />
+          <CreamRows className="mt-2" count={3} />
         )}
       </section>
 
@@ -5208,7 +5220,7 @@ function ProfileView({
   const sectionTitle = "text-xl font-bold";
 
   return (
-    <main className="mt-5">
+    <main className="customer-main mt-5">
       {/* Encabezado: con sesión, su foto (o su inicial), su nombre y
           su correo; sin sesión, el estado «Invitado» dicho en claro.
           El nombre y el teléfono que el dispositivo guardó para
@@ -5487,11 +5499,13 @@ function ProfileView({
         ) : (
           <>
             {cards.length === 0 ? (
-              <p className="mt-3 text-sm text-[var(--dim)]">
-                {walletLoading
-                  ? t("Cargando…")
-                  : t("Todavía no tienes tarjetas guardadas. Agrega una y paga tus próximos pedidos sin escribirla cada vez.")}
-              </p>
+              walletLoading ? (
+                <CreamBar className="mt-3 h-12 w-full rounded-xl" />
+              ) : (
+                <p className="mt-3 text-sm text-[var(--dim)]">
+                  {t("Todavía no tienes tarjetas guardadas. Agrega una y paga tus próximos pedidos sin escribirla cada vez.")}
+                </p>
+              )
             ) : (
               <ul className="mt-3 space-y-3">
                 {cards.map((card) => (
@@ -6389,7 +6403,7 @@ function CartPanel({
     walletCards.find((card) => card.id === selectedCardId) ?? null;
 
   return (
-    <div className="fixed inset-0 z-40 bg-[var(--surface)]" role="dialog" aria-modal="true" aria-label={t("Tu pedido")}>
+    <div className="sheet-in fixed inset-0 z-40 bg-[var(--surface)]" role="dialog" aria-modal="true" aria-label={t("Tu pedido")}>
       <div className="mx-auto flex h-full w-full max-w-2xl flex-col">
         <div className="flex shrink-0 items-center gap-3 px-5 pt-4">
           <button
@@ -8349,6 +8363,168 @@ export function SkeletonRows({
   );
 }
 
+// ---- Esqueletos cálidos de las vistas del cliente ----
+// Mientras algo del cliente carga (el menú, el seguimiento, el
+// crédito, la billetera), la espera se ve con bloques crema con
+// la forma del contenido real que laten suave — nunca un texto
+// «Cargando…» pelón ni un hueco blanco o oscuro. Los tonos son
+// los de la app: la crema de las fotos (#f7f5f1) y un crema más
+// hondo para las barras.
+export function CreamBar({ className }: { className?: string }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={"skeleton-pulse rounded-lg bg-[#efe6d4] " + (className ?? "")}
+    />
+  );
+}
+
+export function CreamRows({
+  count = 3,
+  className = "",
+}: {
+  count?: number;
+  className?: string;
+}) {
+  return (
+    <div aria-hidden="true" className={"space-y-3 " + className}>
+      {Array.from({ length: count }, (_, index) => (
+        <CreamBar key={index} className="h-16 w-full rounded-xl" />
+      ))}
+    </div>
+  );
+}
+
+// Esqueleto del menú en su primera carga: la fila de categorías
+// (círculos) y la cuadrícula de tarjetas con su foto cuadrada,
+// su nombre y su precio, como las de verdad.
+export function MenuSkeleton() {
+  return (
+    <div aria-hidden="true" className="menu-skeleton py-2">
+      <div className="flex gap-4 overflow-hidden">
+        {Array.from({ length: 5 }, (_, index) => (
+          <div key={index} className="flex w-16 shrink-0 flex-col items-center gap-1.5">
+            <div className="skeleton-pulse h-16 w-16 rounded-full bg-[#f6efe1]" />
+            <div className="skeleton-pulse h-2.5 w-10 rounded bg-[#efe6d4]" />
+          </div>
+        ))}
+      </div>
+      <div className="-mx-1 mt-6 grid grid-cols-2 gap-x-3 gap-y-6">
+        {Array.from({ length: 6 }, (_, index) => (
+          <div key={index}>
+            <div className="skeleton-pulse aspect-square w-full rounded-[14px] bg-[#f6efe1]" />
+            <div className="skeleton-pulse mt-3 h-3.5 w-4/5 rounded bg-[#efe6d4]" />
+            <div className="skeleton-pulse mt-1.5 h-3.5 w-2/5 rounded bg-[#efe6d4]" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// Esqueleto del seguimiento: la tarjeta de la mascota y las
+// líneas del estado, mientras llega el pedido consultado.
+export function TrackingSkeleton() {
+  return (
+    <div aria-hidden="true" className="tracking-skeleton mt-4">
+      <div className="skeleton-pulse h-44 w-full rounded-2xl bg-[#f6efe1]" />
+      <CreamBar className="mt-4 h-4 w-2/3" />
+      <CreamBar className="mt-2 h-4 w-1/2" />
+      <CreamBar className="mt-2 h-4 w-3/5" />
+    </div>
+  );
+}
+
+// ---- El platillo que vuela a la bolsa ----
+// Al agregar desde la ficha, un clon chico de la foto del
+// platillo vuela en arco hasta el botón de la bolsa del
+// encabezado y la bolsa rebota al aterrizar. Es puro adorno:
+// el agregado ya ocurrió y nada espera a la animación. Con
+// movimiento reducido no vuela nada (el padre ni lo lanza).
+export type BagFlight = {
+  id: number;
+  photo: string;
+  initial: string;
+  from: { x: number; y: number; size: number };
+};
+
+export function FlyToBagClone({
+  flight,
+  onLand,
+}: {
+  flight: BagFlight;
+  onLand: (id: number) => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    const target = document.getElementById("cart-bag-button");
+    if (!el || !target) {
+      onLand(flight.id);
+      return;
+    }
+    const targetRect = target.getBoundingClientRect();
+    const dx =
+      targetRect.x + targetRect.width / 2 - (flight.from.x + flight.from.size / 2);
+    const dy =
+      targetRect.y + targetRect.height / 2 - (flight.from.y + flight.from.size / 2);
+    const dist = Math.hypot(dx, dy);
+    const arc = Math.min(140, 60 + dist * 0.18);
+    let done = false;
+    const land = () => {
+      if (done) return;
+      done = true;
+      onLand(flight.id);
+    };
+    const anim = el.animate(
+      [
+        { transform: "translate(0px, 0px) scale(1)", opacity: 1 },
+        {
+          transform:
+            "translate(" + dx * 0.5 + "px, " + (dy * 0.5 - arc) + "px) scale(0.55)",
+          opacity: 1,
+          offset: 0.55,
+        },
+        {
+          transform: "translate(" + dx + "px, " + dy + "px) scale(0.1)",
+          opacity: 0.3,
+        },
+      ],
+      { duration: 620, easing: "cubic-bezier(.25,.7,.35,1)", fill: "forwards" },
+    );
+    anim.onfinish = land;
+    const fallback = window.setTimeout(land, 950);
+    return () => {
+      window.clearTimeout(fallback);
+      anim.onfinish = null;
+      anim.cancel();
+    };
+    // Solo al montar: el vuelo es de una sola vez por clon.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <div
+      ref={ref}
+      aria-hidden="true"
+      className="fly-clone"
+      style={{
+        left: flight.from.x,
+        top: flight.from.y,
+        width: flight.from.size,
+        height: flight.from.size,
+      }}
+    >
+      {flight.photo ? (
+        <img src={flight.photo} alt="" />
+      ) : (
+        <span className="flex h-full w-full items-center justify-center bg-[var(--accent)] text-2xl font-extrabold text-white">
+          {flight.initial}
+        </span>
+      )}
+    </div>
+  );
+}
+
 // Las cuatro columnas del tablero de cocina: las usan el tablero
 // (en ./staff-views) y su esqueleto aquí.
 export const KITCHEN_COLUMNS = [
@@ -8720,7 +8896,7 @@ function MenuRow({
 }) {
   const { t, tx } = useLang();
   return (
-    <article className="flex w-full items-stretch gap-4 py-4 text-left">
+    <article className="card-press flex w-full items-stretch gap-4 py-4 text-left">
       <button
         type="button"
         onClick={onOpen}
@@ -8827,7 +9003,7 @@ function MenuCard({
 }) {
   const { t, tx } = useLang();
   return (
-    <article className="min-w-0">
+    <article className="card-press min-w-0">
       <div className="relative">
         <button
           type="button"
@@ -9003,14 +9179,15 @@ function LocationSheet({
       : [location.city, location.postalCode].filter(Boolean).join(", ");
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
+      className="backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
+      style={{ "--backdrop-bg": "rgba(0, 0, 0, 0.5)" } as React.CSSProperties}
       role="dialog"
       aria-modal="true"
       aria-labelledby="location-sheet-title"
       onClick={onClose}
     >
       <div
-        className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl"
+        className="sheet-in max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-center gap-2">
@@ -11603,6 +11780,38 @@ export function App() {
     }
   }, [cartQuantity, cartSubtotal]);
 
+  // Los vuelos del platillo a la bolsa: a lo más DOS clones en el
+  // aire (un agregado rápido tras otro descarta el más viejo, que
+  // desaparece sin más) y la bolsa rebota cuando uno aterriza.
+  // Con movimiento reducido no se lanza ninguno: el distintivo
+  // sigue marcando la cantidad como siempre.
+  const [bagFlights, setBagFlights] = useState<BagFlight[]>([]);
+  const [bagBouncing, setBagBouncing] = useState(false);
+  const bagFlightSeq = useRef(0);
+  const launchBagFlight = (photo: string, fromRect: DOMRect, initial: string) => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!document.getElementById("cart-bag-button")) return;
+    const size = 64;
+    const id = ++bagFlightSeq.current;
+    setBagFlights((prev) => [
+      ...prev.slice(-1),
+      {
+        id,
+        photo,
+        initial,
+        from: {
+          x: fromRect.x + fromRect.width / 2 - size / 2,
+          y: fromRect.y + fromRect.height / 2 - size / 2,
+          size,
+        },
+      },
+    ]);
+  };
+  const landBagFlight = (id: number) => {
+    setBagFlights((prev) => prev.filter((flight) => flight.id !== id));
+    setBagBouncing(true);
+  };
+
   const openDish = (product: number, variant?: string) => {
     setDraft(freshDraft(product, menu, variant));
   };
@@ -12107,13 +12316,22 @@ export function App() {
             </button>
             <button
               type="button"
+              id="cart-bag-button"
               onClick={() => setCartOpen(true)}
+              onAnimationEnd={(event) => {
+                // Solo el rebote del propio botón lo apaga (el pop
+                // del distintivo de adentro también burbujea).
+                if (event.target === event.currentTarget) setBagBouncing(false);
+              }}
               aria-label={
                 cartQuantity > 0
                   ? t("Abrir el carrito, {n} artículos", { n: cartQuantity })
                   : t("Abrir el carrito")
               }
-              className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
+              className={
+                "relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]" +
+                (bagBouncing ? " bag-bounce" : "")
+              }
             >
               <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M4 7h16l-1.2 12.2a1.8 1.8 0 0 1-1.8 1.6H7a1.8 1.8 0 0 1-1.8-1.6L4 7z" />
@@ -12274,7 +12492,7 @@ export function App() {
         </header>
 
         {view === "menu" ? (
-          <main>
+          <main className="customer-main">
             {/* Encabezado de marca estilo app internacional: el
                 saludo, el logotipo grande de la empresa (el que el
                 dueño entregó para la app; si sube otro en Marketing,
@@ -12340,9 +12558,6 @@ export function App() {
                   ? t("Puedes programar tu recogida o tu entrega dentro del horario.")
                   : t("Prueba con otra sucursal.")}
               </p>
-            ) : null}
-            {menuQuery.isPending && menuItems.length === 0 ? (
-              <p className="mt-4 text-[var(--dim)]">{t("Cargando el menú…")}</p>
             ) : null}
             {menuQuery.isError ? (
               <p className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]" role="alert">
@@ -12718,7 +12933,10 @@ export function App() {
             </h2>
 
             {visibleProducts.length > 0 ? (
-              <div className="-mx-1 mt-3 grid grid-cols-2 gap-x-3 gap-y-6">
+              <div
+                key={searching ? "__resultados" : category}
+                className="grid-in -mx-1 mt-3 grid grid-cols-2 gap-x-3 gap-y-6"
+              >
                 {visibleProducts.flatMap(({ entry, index }) => {
                   const itemData = availableItems[index];
                   const percentPromo = percentPromoFor(entry.key);
@@ -12784,13 +13002,15 @@ export function App() {
                   ];
                 })}
               </div>
-            ) : !menuQuery.isPending ? (
+            ) : menuQuery.isPending ? (
+              <MenuSkeleton />
+            ) : (
               <p className="py-6 text-[var(--dim)]">
                 {searching
                   ? t("Nada coincide con tu búsqueda. Prueba con «tacos», «pozole» o «flan».")
                   : t("En esta sucursal no hay platillos de esta categoría por ahora. Prueba con otra categoría u otra sucursal.")}
               </p>
-            ) : null}
+            )}
 
             {/* Banner de oferta de Marketing al final de Inicio: el
                 dueño escribe la insignia, el título y el texto, y
@@ -12841,7 +13061,7 @@ export function App() {
         ) : null}
 
         {view === "pedido" ? (
-          <main className="mt-5">
+          <main className="customer-main mt-5">
             <h2 className="text-2xl font-bold">{t("Pedidos")}</h2>
             {reorderNotice ? (
               <div className="mt-3 flex items-start gap-3 rounded-xl bg-[var(--space-surface-alt)] px-4 py-3">
@@ -12857,7 +13077,7 @@ export function App() {
               </div>
             ) : null}
             {trackingKey && tracking.isPending && !trackedOrder ? (
-              <p className="mt-3 text-[var(--dim)]">{t("Consultando el estado de tu pedido…")}</p>
+              <TrackingSkeleton />
             ) : null}
             {/* Animación de la mascota: sigue el estado real del
                 pedido (client/src/mascot.tsx); todo el seguimiento
@@ -13895,6 +14115,13 @@ export function App() {
           onApplyPromo={setAppliedPromo}
           onClose={() => setDraft(null)}
           onAdd={addDraftToCart}
+          onAddFlight={(photo, rect) =>
+            launchBagFlight(
+              photo,
+              rect,
+              (menu[draft.product]?.name ?? "•").trim().charAt(0).toUpperCase() || "•",
+            )
+          }
           isFavorite={favoriteKeys.includes(menu[draft.product]?.key ?? "")}
           onToggleFavorite={() =>
             toggleFavorite(menu[draft.product]?.key ?? "")
@@ -14022,14 +14249,21 @@ export function App() {
           clearFieldError={clearCartFieldError}
         />
       ) : null}
+      {/* Los platillos volando a la bolsa: clones fijos sobre
+          todo (z-90), sin recibir toques; al aterrizar, la bolsa
+          del encabezado rebota. */}
+      {bagFlights.map((flight) => (
+        <FlyToBagClone key={flight.id} flight={flight} onLand={landBagFlight} />
+      ))}
       {checkoutLink ? (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
+          className="backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
+          style={{ "--backdrop-bg": "rgba(0, 0, 0, 0.5)" } as React.CSSProperties}
           role="dialog"
           aria-modal="true"
           aria-labelledby="checkout-link-title"
         >
-          <div className="w-full max-w-md rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl">
+          <div className="sheet-in w-full max-w-md rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl">
             <h2 id="checkout-link-title" className="text-xl font-bold">
               {t("Tu pedido ya entró a cocina")}
             </h2>
@@ -14064,12 +14298,13 @@ export function App() {
       ) : null}
       {bankRedirect ? (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
+          className="backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
+          style={{ "--backdrop-bg": "rgba(0, 0, 0, 0.5)" } as React.CSSProperties}
           role="dialog"
           aria-modal="true"
           aria-labelledby="bank-redirect-title"
         >
-          <div className="w-full max-w-md rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl">
+          <div className="sheet-in w-full max-w-md rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl">
             <h2 id="bank-redirect-title" className="text-xl font-bold">
               {t("Tu banco pide confirmar el pago")}
             </h2>
@@ -14122,14 +14357,15 @@ export function App() {
       ) : null}
       {shareTarget ? (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
+          className="backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
+          style={{ "--backdrop-bg": "rgba(0, 0, 0, 0.5)" } as React.CSSProperties}
           role="dialog"
           aria-modal="true"
           aria-labelledby="share-dish-title"
           onClick={() => setShareTarget(null)}
         >
           <div
-            className="w-full max-w-md rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl"
+            className="sheet-in w-full max-w-md rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">

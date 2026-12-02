@@ -189,6 +189,129 @@
   animation: cart-pop 260ms ease;
 }
 
+/* ---- Movimiento pro (vistas del cliente) ----
+   Transiciones suaves entre vistas del cliente, hojas que suben
+   con su fondo atenuándose, respuesta de las tarjetas al toque
+   y el vuelo del platillo a la bolsa al agregarlo. Todo anima
+   solo transform/opacity y todo se apaga con movimiento
+   reducido. Las vistas del personal no usan estas clases: su
+   apertura instantánea queda como estaba. */
+@keyframes view-in-soft {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .customer-main {
+    animation: view-in-soft 240ms ease-out;
+  }
+}
+
+/* Hojas y paneles del cliente (la ficha del platillo, el
+   carrito, las hojas con fondo): suben suave mientras el fondo
+   se atenúa hasta su tono final (--backdrop-bg). */
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes backdrop-in {
+  from {
+    background-color: rgba(0, 0, 0, 0);
+  }
+  to {
+    background-color: var(--backdrop-bg, rgba(0, 0, 0, 0.5));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sheet-in {
+    animation: sheet-in 260ms ease-out;
+  }
+  .backdrop-in {
+    animation: backdrop-in 220ms ease-out both;
+  }
+}
+
+/* La cuadrícula de platillos al cambiar de categoría o buscar:
+   entra con el mismo fundido corto, sin mover el resto. */
+@keyframes grid-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .grid-in {
+    animation: grid-in 220ms ease-out;
+  }
+}
+
+/* Respuesta de las tarjetas al toque: la tarjeta entera se
+   hunde un poco mientras el dedo está encima; los botones de
+   adentro conservan su propia respuesta de siempre. */
+.card-press {
+  transition: transform 160ms ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .card-press:active {
+    transform: scale(0.98);
+  }
+}
+
+/* Rebote de la bolsa cuando aterriza un platillo volando. */
+@keyframes bag-bounce {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.16);
+  }
+  65% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bag-bounce {
+    animation: bag-bounce 380ms ease;
+  }
+}
+
+/* El platillo que vuela a la bolsa: un clon fijo de su foto (o
+   un punto rojo con su inicial) que el JS mueve con WAAPI sobre
+   la app; aquí solo va su presentación. Nunca recibe toques. */
+.fly-clone {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+  will-change: transform, opacity;
+}
+.fly-clone img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 /* Celebración del Crédito Mariachi: cuando el 3% cae mientras el
    cliente está en la app, la pastilla del encabezado pulsa una vez
    y una insignia «+$X.XX» sube y se desvanece sobre ella. CSS puro:
@@ -485,6 +608,18 @@
   }
   .cart-pop {
     animation: none;
+  }
+  .sheet-in,
+  .backdrop-in,
+  .grid-in,
+  .bag-bounce {
+    animation: none;
+  }
+  .card-press {
+    transition: none;
+  }
+  .card-press:active {
+    transform: none;
   }
   .credit-chip-celebrate {
     animation: none;
