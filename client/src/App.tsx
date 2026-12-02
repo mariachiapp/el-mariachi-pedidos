@@ -7744,6 +7744,23 @@ export function clockTime(iso: string, lang: Lang): string {
 // tablero y solo se desbloqueaba tocando dentro de él: si nadie
 // tocaba el tablero tras abrirlo, el timbre nunca sonaba aunque el
 // aviso visual sí saliera.
+//
+// LA FALLA DE 2026-12-01 («ya no suena la cocina»): el desbloqueo
+// solo llamaba a resume() cuando el estado era exactamente
+// «suspended», pero en iPhone el sistema pasa el contexto a
+// «interrupted» (una llamada, Siri, el bloqueo de pantalla, cambiar
+// de app) y en ese estado resume() nunca se intentaba: ni los
+// toques ni el ciclo del aviso lo recuperaban, y la cocina quedaba
+// en silencio hasta recargar la página. Ahora resume() se intenta
+// siempre que el contexto no esté «running», el estado se publica
+// a quien lo escuche (el tablero muestra si el sonido está listo o
+// pide el toque en una banda roja grande) y el armado se reintenta
+// con cada toque, cada tecla y cada vez que la página vuelve a
+// verse. Segunda vía de silencio, también tapada: si la app se abre
+// directo en Cocina (icono de inicio, aviso push) sin ningún toque
+// previo, el contexto nace suspendido y antes solo lo avisaba un
+// texto gris pequeño; ahora la banda roja de activación es un botón
+// grande que late cuando hay un pedido esperando sin sonido.
 let sharedKitchenAudio: AudioContext | null = null;
 
 // Forma mínima del bloqueo de vigilia de pantalla (Screen Wake Lock)
@@ -7754,6 +7771,40 @@ export interface WakeLockSentinelLike {
   addEventListener: (type: "release", listener: () => void) => void;
 }
 
+// Estado del contexto de audio compartido, publicado a quien lo
+// escuche (el tablero de cocina pinta su indicador y su banda de
+// activación con esto, en vivo, sin sondear): «none» si aún no se
+// crea, o el estado del propio contexto («suspended», «running»,
+// «interrupted» en iPhone, «closed»).
+const kitchenAudioStateListeners = new Set<(state: string) => void>();
+let lastKitchenAudioState = "none";
+
+export function kitchenAudioState(): string {
+  return sharedKitchenAudio ? sharedKitchenAudio.state : "none";
+}
+
+function notifyKitchenAudioState(): void {
+  const state = kitchenAudioState();
+  if (state === lastKitchenAudioState) return;
+  lastKitchenAudioState = state;
+  for (const listener of [...kitchenAudioStateListeners]) {
+    try {
+      listener(state);
+    } catch {
+      // Un oyente roto no calla a los demás.
+    }
+  }
+}
+
+export function subscribeKitchenAudioState(
+  listener: (state: string) => void,
+): () => void {
+  kitchenAudioStateListeners.add(listener);
+  return () => {
+    kitchenAudioStateListeners.delete(listener);
+  };
+}
+
 export function unlockKitchenAudio(): AudioContext | null {
   try {
     if (!sharedKitchenAudio) {
@@ -7761,14 +7812,55 @@ export function unlockKitchenAudio(): AudioContext | null {
         window.AudioContext ??
         (window as unknown as { webkitAudioContext?: typeof AudioContext })
           .webkitAudioContext;
-      if (Ctor) sharedKitchenAudio = new Ctor();
+      if (Ctor) {
+        sharedKitchenAudio = new Ctor();
+        try {
+          sharedKitchenAudio.addEventListener(
+            "statechange",
+            notifyKitchenAudioState,
+          );
+        } catch {
+          // Sin eventos de estado: el tablero sincroniza por su pulso.
+        }
+      }
     }
-    if (sharedKitchenAudio && sharedKitchenAudio.state === "suspended") {
+    // resume() se intenta SIEMPRE que el contexto no esté sonando:
+    // «suspended» (sin toque aún) e «interrupted» (iPhone lo usa tras
+    // una llamada, Siri o el bloqueo) se recuperan igual; filtrar
+    // solo «suspended» dejó la cocina en silencio en 2026-12-01.
+    if (sharedKitchenAudio && sharedKitchenAudio.state !== "running") {
       void sharedKitchenAudio.resume();
     }
+    notifyKitchenAudioState();
     return sharedKitchenAudio;
   } catch {
     return sharedKitchenAudio;
+  }
+}
+
+// Armado del sonido: UNA sola instalación para toda la app. Cada
+// toque y cada tecla en cualquier pantalla crean/reanudan el
+// contexto (el gesto es lo que el navegador exige), y cada vez que
+// la página vuelve a verse se reintenta: si el sistema lo había
+// interrumpido mientras la tablet estaba bloqueada o en otra app,
+// el primer toque — o la propia vuelta, cuando el sistema lo
+// permite — lo deja sonando otra vez.
+let kitchenAudioArmingInstalled = false;
+
+export function installKitchenAudioArming(): void {
+  if (kitchenAudioArmingInstalled) return;
+  kitchenAudioArmingInstalled = true;
+  try {
+    const arm = () => {
+      unlockKitchenAudio();
+    };
+    window.addEventListener("pointerdown", arm, { passive: true });
+    window.addEventListener("keydown", arm);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") arm();
+    });
+  } catch {
+    // Sin ventana (pruebas): el armado simplemente no aplica.
   }
 }
 
@@ -7838,7 +7930,7 @@ function scheduleAlertBeep(
 
 export function playKitchenChime(audio: AudioContext) {
   try {
-    if (audio.state === "suspended") void audio.resume();
+    if (audio.state !== "running") void audio.resume();
     // Con el contexto aún suspendido (nadie ha tocado la pantalla en
     // esta sesión) no se programa nada: los tonos quedarían en cola y
     // sonarían todos juntos al desbloquear. El ciclo del aviso lo
@@ -7873,7 +7965,7 @@ export function playKitchenChime(audio: AudioContext) {
 // cocina le asigna una entrega directamente.
 export function playCourierChime(audio: AudioContext) {
   try {
-    if (audio.state === "suspended") void audio.resume();
+    if (audio.state !== "running") void audio.resume();
     if (audio.state !== "running") return;
     const output = alertOutputChain(audio);
     const start = audio.currentTime;
@@ -7892,6 +7984,216 @@ export function playCourierChime(audio: AudioContext) {
     });
   } catch {
     // Sin sonido disponible: el aviso visual verde sigue funcionando.
+  }
+}
+
+// ---------- Sonidos de aviso a elegir (Cocina, migración 0041) ----------
+//
+// El dueño elige en Cocina qué suena cuando entra una comanda
+// nueva: el timbre fuerte de siempre («fuerte», el predeterminado)
+// u otro de los timbres generados aquí mismo con WebAudio — sin
+// archivos, todos por la MISMA cadena fuerte (ganancia 0.9 con
+// limitador) y con el mismo ciclo de repetición del tablero — o su
+// propio archivo («propio»), que suena con un elemento de audio a
+// volumen completo. La elección vive en el servidor: todos los
+// aparatos de cocina suenan igual.
+export type KitchenSoundKey =
+  | "fuerte"
+  | "campana"
+  | "alarma"
+  | "melodia"
+  | "timbre"
+  | "propio";
+
+// Un golpe de campana: fundamental con sus parciales inarmónicos
+// (×2, ×2.74, ×3.76, ×5.4) en senoidal, cada uno cayendo a su ritmo
+// — los altos se apagan antes, como una campana de verdad.
+function scheduleBellStrike(
+  audio: AudioContext,
+  output: AudioNode,
+  at: number,
+) {
+  const base = 1175;
+  const partials: Array<{ ratio: number; peak: number; decay: number }> = [
+    { ratio: 1, peak: 0.8, decay: 1.05 },
+    { ratio: 2, peak: 0.45, decay: 0.7 },
+    { ratio: 2.74, peak: 0.32, decay: 0.5 },
+    { ratio: 3.76, peak: 0.18, decay: 0.36 },
+    { ratio: 5.4, peak: 0.08, decay: 0.24 },
+  ];
+  for (const partial of partials) {
+    const gain = audio.createGain();
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(partial.peak, at + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + partial.decay);
+    gain.connect(output);
+    const osc = audio.createOscillator();
+    osc.type = "sine";
+    osc.frequency.value = base * partial.ratio;
+    osc.connect(gain);
+    osc.start(at);
+    osc.stop(at + partial.decay + 0.05);
+  }
+}
+
+export function playBellChime(audio: AudioContext) {
+  try {
+    if (audio.state !== "running") void audio.resume();
+    if (audio.state !== "running") return;
+    const output = alertOutputChain(audio);
+    const start = audio.currentTime;
+    // Tres golpes de campana por llamada (~2,2 s con la cola).
+    [0, 0.55, 1.1].forEach((offset) => {
+      scheduleBellStrike(audio, output, start + offset);
+    });
+  } catch {
+    // Sin sonido disponible: el aviso visual sigue funcionando.
+  }
+}
+
+export function playAlarmChime(audio: AudioContext) {
+  try {
+    if (audio.state !== "running") void audio.resume();
+    if (audio.state !== "running") return;
+    const output = alertOutputChain(audio);
+    const start = audio.currentTime;
+    // Sirena de dos tonos: ocho pitidos cuadrados que alternan
+    // 950/1319 Hz cada ~0,21 s (~1,7 s por llamada). Inconfundible
+    // entre ruido, a propósito.
+    for (let index = 0; index < 8; index += 1) {
+      scheduleAlertBeep(
+        audio,
+        output,
+        index % 2 === 0 ? 950 : 1319,
+        start + index * 0.21,
+        0.17,
+      );
+    }
+  } catch {
+    // Sin sonido disponible: el aviso visual sigue funcionando.
+  }
+}
+
+// Una nota suave: senoidal con su octava discreta y caída
+// exponencial (suena a cristal, no a pitido). Base de «Melodía» y
+// de «Timbre».
+function scheduleSoftNote(
+  audio: AudioContext,
+  output: AudioNode,
+  frequency: number,
+  at: number,
+  peak: number,
+  decay: number,
+) {
+  const gain = audio.createGain();
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(peak, at + 0.015);
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + decay);
+  gain.connect(output);
+  const fundamental = audio.createOscillator();
+  fundamental.type = "sine";
+  fundamental.frequency.value = frequency;
+  fundamental.connect(gain);
+  fundamental.start(at);
+  fundamental.stop(at + decay + 0.05);
+  const octave = audio.createOscillator();
+  octave.type = "sine";
+  octave.frequency.value = frequency * 2;
+  const octaveGain = audio.createGain();
+  octaveGain.gain.value = 0.25;
+  octave.connect(octaveGain);
+  octaveGain.connect(gain);
+  octave.start(at);
+  octave.stop(at + decay + 0.05);
+}
+
+export function playMelodyChime(audio: AudioContext) {
+  try {
+    if (audio.state !== "running") void audio.resume();
+    if (audio.state !== "running") return;
+    const output = alertOutputChain(audio);
+    const start = audio.currentTime;
+    // Cuatro notas ascendentes (Mi–Sol–Do–Mi), agradables pero con
+    // cuerpo: pico 0.85 por la cadena fuerte, ~1,1 s por llamada.
+    [659.26, 783.99, 1046.5, 1318.5].forEach((frequency, index) => {
+      scheduleSoftNote(audio, output, frequency, start + index * 0.17, 0.85, 0.55);
+    });
+  } catch {
+    // Sin sonido disponible: el aviso visual sigue funcionando.
+  }
+}
+
+export function playDoorbellChime(audio: AudioContext) {
+  try {
+    if (audio.state !== "running") void audio.resume();
+    if (audio.state !== "running") return;
+    const output = alertOutputChain(audio);
+    const start = audio.currentTime;
+    // El «din-don» de toda la vida: Mi largo, luego Do más largo.
+    scheduleSoftNote(audio, output, 659.26, start, 0.9, 0.7);
+    scheduleSoftNote(audio, output, 523.25, start + 0.45, 0.9, 1.0);
+  } catch {
+    // Sin sonido disponible: el aviso visual sigue funcionando.
+  }
+}
+
+// El sonido propio del dueño suena con UN elemento de audio
+// reutilizado, a volumen completo. Como todo audio en el navegador,
+// necesita el mismo armado por toque que el contexto (la banda de
+// activación de Cocina lo suena una vez al tocarla, y ese toque ya
+// lo deja listo); el ciclo del tablero lo repite en la misma
+// cadencia de ~4 s mientras el pedido siga sin atender.
+let customKitchenAudioEl: HTMLAudioElement | null = null;
+
+export function playCustomKitchenSound(url: string) {
+  try {
+    if (!customKitchenAudioEl) customKitchenAudioEl = new Audio();
+    const el = customKitchenAudioEl;
+    const absolute = new URL(url, window.location.href).href;
+    if (el.src !== absolute) el.src = url;
+    el.volume = 1;
+    try {
+      el.currentTime = 0;
+    } catch {
+      // Aún sin metadatos: play() arranca de todos modos.
+    }
+    void el.play().catch(() => {
+      // Sin permiso de sonido todavía: el aviso visual sigue.
+    });
+  } catch {
+    // Sin audio disponible: el aviso visual sigue funcionando.
+  }
+}
+
+// Toca el sonido de aviso elegido: el timbre generado que toque o,
+// con «propio», el archivo del dueño. Lo usan el ciclo de aviso del
+// tablero, la banda de activación (como confirmación al armar) y el
+// botón «Escuchar» de cada opción en Cocina.
+export function playKitchenAlertSound(
+  audio: AudioContext | null,
+  sound: KitchenSoundKey,
+  customUrl: string | null,
+) {
+  if (sound === "propio") {
+    if (customUrl) playCustomKitchenSound(customUrl);
+    return;
+  }
+  if (!audio) return;
+  switch (sound) {
+    case "campana":
+      playBellChime(audio);
+      return;
+    case "alarma":
+      playAlarmChime(audio);
+      return;
+    case "melodia":
+      playMelodyChime(audio);
+      return;
+    case "timbre":
+      playDoorbellChime(audio);
+      return;
+    default:
+      playKitchenChime(audio);
   }
 }
 
@@ -9692,19 +9994,17 @@ export function App() {
   };
   const L = makeLangApi(lang, changeLang);
   const { t, tx, terr } = L;
-  // Sonido de cocina: cualquier toque en cualquier parte de la app
-  // crea y reanuda el contexto de audio compartido del timbre de
-  // pedido nuevo. Los navegadores exigen un toque previo para dejar
-  // sonar una página; si el desbloqueo dependiera de tocar dentro
-  // del tablero, el primer pedido tras abrir la app llegaría en
-  // silencio. Con este toque global, abrir «Cocina» ya deja el
-  // timbre listo.
+  // Sonido de cocina: la app arma el contexto de audio compartido
+  // con cualquier toque o tecla en cualquier pantalla y al volver a
+  // verse la página (ver installKitchenAudioArming): los navegadores
+  // exigen un gesto previo para dejar sonar una página, y en iPhone
+  // el sistema además INTERRUMPE el contexto al bloquear la tablet o
+  // recibir una llamada — sin reintento, la cocina quedaba en
+  // silencio aunque el aviso visual saliera. Con el armado global,
+  // abrir «Cocina» ya deja el timbre listo y cualquier toque lo
+  // recupera.
   useEffect(() => {
-    const onPointerDown = () => {
-      unlockKitchenAudio();
-    };
-    window.addEventListener("pointerdown", onPointerDown);
-    return () => window.removeEventListener("pointerdown", onPointerDown);
+    installKitchenAudioArming();
   }, []);
   const [view, setView] = useState<View>("menu");
   // De dónde se abrió la pantalla «Crédito Mariachi»: su «Volver»
