@@ -1828,6 +1828,67 @@ export const FIELDS = {
       "name": "lang"
     }
   },
+  "downloadMonthlyStatementPdf": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "year": {
+      "name": "year",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "month": {
+      "name": "month",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    }
+  },
+  "listMonthlyStatements": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "downloadStoredStatementPdf": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "statementId": {
+      "name": "statementId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "generateMonthlyStatements": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "year": {
+      "name": "year",
+      "type": "number",
+      "step": "any"
+    },
+    "month": {
+      "name": "month",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "setStatementEmailRecipients": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "recipients": {
+      "name": "recipients",
+      "required": true
+    }
+  },
   "submitOrderFeedback": {
     "key": {
       "name": "key",
