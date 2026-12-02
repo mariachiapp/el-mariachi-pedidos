@@ -5851,6 +5851,11 @@ Object.assign(STRINGS, {
       en: "First save the full connection (Account SID, Auth Token and Twilio number).",
     },
   "Últimos SMS": { fr: "Derniers SMS", en: "Latest SMS" },
+  "Mostrando {a} de {b} SMS del historial.": {
+    fr: "Affichage de {a} sur {b} SMS de l'historique.",
+    en: "Showing {a} of {b} SMS in the history.",
+  },
+  "Ver más SMS": { fr: "Voir plus de SMS", en: "Show more SMS" },
   "Todavía no se ha intentado mandar ningún SMS. Cuando entre un pedido con los avisos encendidos, o mandes una prueba, cada intento aparecerá aquí con su resultado.":
     {
       fr: "Aucun SMS n'a encore été tenté. Quand une commande entrera avec les avis activés, ou que tu enverras un test, chaque tentative apparaîtra ici avec son résultat.",
@@ -6680,6 +6685,18 @@ Object.assign(MENU_TEXT, {
 
 Object.assign(STRINGS, {
   "Pagado en línea": { fr: "Payée en ligne", en: "Paid online" },
+  "Pago en línea sin confirmar · Completado": {
+    fr: "Paiement en ligne non confirmé · Terminée",
+    en: "Online payment unconfirmed · Completed",
+  },
+  "Todas las sucursales": {
+    fr: "Toutes les succursales",
+    en: "All locations",
+  },
+  "Incluye los pedidos pagados en línea y los de pagar al recoger. Los pagos en línea que nunca se confirmaron no cuentan como ventas, salvo que la cocina haya completado el pedido: ese sí cuenta, marcado «sin confirmar». El TPS y la TVQ son los de cada pedido, ya redondeados al cobrar.": {
+    fr: "Comprend les commandes payées en ligne et celles à payer au comptoir. Les paiements en ligne jamais confirmés ne comptent pas comme des ventes, sauf si la cuisine a terminé la commande : celle-là compte, marquée « non confirmé ». La TPS et la TVQ sont celles de chaque commande, déjà arrondies à l'encaissement.",
+    en: "Includes orders paid online and pay-at-pickup orders. Online payments that were never confirmed do not count as sales, unless the kitchen completed the order: that one counts, marked “unconfirmed”. GST and QST are each order's own, already rounded when charged.",
+  },
   "Pago al recibir": {
     fr: "Payer à la livraison",
     en: "Pay on delivery",
