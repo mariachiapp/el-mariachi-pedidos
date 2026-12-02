@@ -7736,3 +7736,88 @@ Object.assign(STRINGS, {
     en: "Need more time?",
   },
 });
+// Etapa 2 de cocina (2026-12-02): «Resolver problema», agotados
+// hasta una hora / hasta el cierre, pausa y «Modo ocupado» desde
+// cocina, sucursal fija del trabajador, reembolsos del encargado y
+// revisión de la bolsa.
+Object.assign(STRINGS, {
+  "Resolver problema": { fr: "Résoudre un problème", en: "Fix a problem" },
+  "Revisión de la bolsa": { fr: "Vérification du sac", en: "Bag check" },
+  "Marca cada artículo al meterlo en la bolsa.": {
+    fr: "Coche chaque article en le mettant dans le sac.",
+    en: "Check each item as you put it in the bag.",
+  },
+  "Agotado hasta las {hora}": {
+    fr: "Épuisé jusqu'à {hora}",
+    en: "Sold out until {hora}",
+  },
+  "Agotado hasta el cierre": {
+    fr: "Épuisé jusqu'à la fermeture",
+    en: "Sold out until closing",
+  },
+  "Agotado hasta una hora": {
+    fr: "Épuisé jusqu'à une heure précise",
+    en: "Sold out until a set time",
+  },
+  "Se reactiva a las": { fr: "De retour à", en: "Back at" },
+  "Marcar agotado": { fr: "Marquer épuisé", en: "Mark sold out" },
+  "Sucursal fija de tu cuenta": {
+    fr: "Succursale fixe de ton compte",
+    en: "Your account's fixed branch",
+  },
+  "Lo que marques agotado aquí deja de venderse en ESTA sucursal al momento. «Por hoy» se reactiva solo mañana; también puedes agotarlo hasta una hora de hoy o hasta el cierre.": {
+    fr: "Ce que tu marques épuisé ici cesse de se vendre dans CETTE succursale aussitôt. « Pour aujourd'hui » revient tout seul demain ; tu peux aussi l'épuiser jusqu'à une heure précise aujourd'hui ou jusqu'à la fermeture.",
+    en: "Whatever you mark sold out here stops selling at THIS branch right away. “For today” comes back on its own tomorrow; you can also sell it out until a set time today or until closing.",
+  },
+  "{name}: agotado hasta el cierre en esta sucursal.": {
+    fr: "{name} : épuisé jusqu'à la fermeture dans cette succursale.",
+    en: "{name}: sold out until closing at this branch.",
+  },
+  "{name}: agotado hasta las {hora} en esta sucursal.": {
+    fr: "{name} : épuisé jusqu'à {hora} dans cette succursale.",
+    en: "{name}: sold out until {hora} at this branch.",
+  },
+  "Solo el encargado puede reembolsar": {
+    fr: "Seul le responsable peut rembourser",
+    en: "Only the manager can refund",
+  },
+  "Reembolsar es solo del encargado: pídele que lo haga desde su sesión.": {
+    fr: "Le remboursement est réservé au responsable : demande-lui de le faire depuis sa session.",
+    en: "Refunding is the manager's job: ask them to do it from their session.",
+  },
+  "Solo el encargado puede reembolsar: pide a un administrador que lo haga.": {
+    fr: "Seul le responsable peut rembourser : demande à un administrateur de le faire.",
+    en: "Only the manager can refund: ask an administrator to do it.",
+  },
+  "Marcar este platillo como agotado en esta sucursal:": {
+    fr: "Marquer ce plat comme épuisé dans cette succursale :",
+    en: "Mark this dish as sold out at this branch:",
+  },
+  "Platillo marcado agotado en esta sucursal.": {
+    fr: "Plat marqué épuisé dans cette succursale.",
+    en: "Dish marked sold out at this branch.",
+  },
+  "Pausar pedidos": { fr: "Mettre les commandes en pause", en: "Pause orders" },
+  "Reanudar pedidos": { fr: "Reprendre les commandes", en: "Resume orders" },
+  "¿Pausar los pedidos nuevos de esta sucursal?": {
+    fr: "Mettre en pause les nouvelles commandes de cette succursale ?",
+    en: "Pause new orders for this branch?",
+  },
+  "Sí, pausar": { fr: "Oui, mettre en pause", en: "Yes, pause" },
+  "Modo ocupado": { fr: "Mode occupé", en: "Busy mode" },
+  activado: { fr: "activé", en: "on" },
+  desactivado: { fr: "désactivé", en: "off" },
+  "Sucursal fija": { fr: "Succursale fixe", en: "Fixed branch" },
+  "Con sucursal fija, su cocina solo opera en esa sucursal.": {
+    fr: "Avec une succursale fixe, sa cuisine ne fonctionne que dans cette succursale.",
+    en: "With a fixed branch, their kitchen only operates at that branch.",
+  },
+  "Elige la hora a la que se reactiva.": {
+    fr: "Choisis l'heure à laquelle il revient.",
+    en: "Pick the time it comes back.",
+  },
+  "Esa hora ya pasó hoy: elige una hora más tarde o usa «Agotado por hoy».": {
+    fr: "Cette heure est déjà passée aujourd'hui : choisis une heure plus tard ou utilise « Épuisé pour aujourd'hui ».",
+    en: "That time already passed today: pick a later time or use “Sold out for today”.",
+  },
+});

@@ -45,6 +45,34 @@ export const FIELDS = {
       }
     }
   },
+  "setKitchenPaused": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "paused": {
+      "name": "paused",
+      "required": true,
+      "type": "checkbox"
+    }
+  },
+  "setKitchenBusy": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "busy": {
+      "name": "busy",
+      "required": true,
+      "type": "checkbox"
+    }
+  },
   "getSiteContent": {
     "lang": {
       "name": "lang"
@@ -1477,6 +1505,9 @@ export const FIELDS = {
     "mode": {
       "name": "mode",
       "required": true
+    },
+    "untilTime": {
+      "name": "untilTime"
     }
   },
   "offerItemSwap": {
@@ -1506,6 +1537,9 @@ export const FIELDS = {
     },
     "soldOutMode": {
       "name": "soldOutMode"
+    },
+    "soldOutUntilTime": {
+      "name": "soldOutUntilTime"
     }
   },
   "answerItemSwap": {
@@ -2123,6 +2157,20 @@ export const FIELDS = {
       "name": "active",
       "required": true,
       "type": "checkbox"
+    }
+  },
+  "setStaffUserBranch": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch"
     }
   },
   "setStaffUserPassword": {
