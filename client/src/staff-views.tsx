@@ -12951,6 +12951,381 @@ const SMS_EVENT_SWITCHES: {
 ];
 
 
+// ---------- WhatsApp oficial (Meta, coexistencia) ----------
+//
+// El botón que corre el registro incrustado oficial de Meta
+// (Embedded Signup) en modo coexistencia: el número del dueño sigue
+// en su app WhatsApp Business (clientes, catálogo y chats intactos)
+// y la plataforma queda conectada al mismo número para los avisos
+// futuros. El asistente de «agregar número» de la consola de Meta
+// no sirve aquí (expulsa los números que ya están en la app): este
+// es el camino oficial.
+//
+// El navegador solo junta las dos mitades del registro — el código
+// que devuelve FB.login y los identificadores que Meta anuncia en
+// el evento de sesión (WA_EMBEDDED_SIGNUP) — y se las pasa a la
+// acción del servidor, que es quien intercambia el código por el
+// token con el secreto de la app. El token nunca toca el navegador.
+
+type FbSdk = {
+  init: (opts: Record<string, unknown>) => void;
+  login: (
+    cb: (res: { authResponse?: { code?: string } | null }) => void,
+    opts: Record<string, unknown>,
+  ) => void;
+};
+
+declare global {
+  interface Window {
+    FB?: FbSdk;
+    fbAsyncInit?: () => void;
+  }
+}
+
+let fbSdkPromise: Promise<FbSdk> | null = null;
+
+// Carga el SDK de Facebook una sola vez y lo inicia con la app de
+// Meta del negocio. Si la red o Meta fallan, rechaza con un mensaje
+// claro en vez de dejar el botón colgado.
+function loadFbSdk(appId: string): Promise<FbSdk> {
+  if (window.FB) return Promise.resolve(window.FB);
+  if (fbSdkPromise) return fbSdkPromise;
+  fbSdkPromise = new Promise<FbSdk>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      fbSdkPromise = null;
+      reject(new Error("sdk-timeout"));
+    }, 20000);
+    window.fbAsyncInit = () => {
+      try {
+        window.FB!.init({
+          appId,
+          autoLogAppEvents: true,
+          xfbml: true,
+          version: "v21.0",
+        });
+        window.clearTimeout(timer);
+        resolve(window.FB!);
+      } catch {
+        window.clearTimeout(timer);
+        fbSdkPromise = null;
+        reject(new Error("sdk-init"));
+      }
+    };
+    const script = document.createElement("script");
+    script.src = "https://connect.facebook.net/en_US/sdk.js";
+    script.async = true;
+    script.defer = true;
+    script.crossOrigin = "anonymous";
+    script.onerror = () => {
+      window.clearTimeout(timer);
+      fbSdkPromise = null;
+      reject(new Error("sdk-load"));
+    };
+    document.body.appendChild(script);
+  });
+  return fbSdkPromise;
+}
+
+function AdminWhatsappConnect({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, lang } = useLang();
+  const queryClient = useQueryClient();
+  const configQuery = useQuery({
+    queryKey: ["whatsapp-connect-config"],
+    queryFn: () => api.getWhatsappConnectConfig({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  const statusQuery = useQuery({
+    queryKey: ["whatsapp-connection-status"],
+    queryFn: () => api.getWhatsappConnectionStatus({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  const config = configQuery.data ?? null;
+  const connection = statusQuery.data?.status ?? null;
+
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [messageKind, setMessageKind] = useState<"ok" | "error" | "info">(
+    "info",
+  );
+  const codeRef = useRef<string>("");
+  const sessionRef = useRef<{ wabaId: string; phoneNumberId: string } | null>(
+    null,
+  );
+  const finishingRef = useRef(false);
+
+  const completeMutation = useMutation({
+    mutationFn: (input: { code: string; wabaId: string; phoneNumberId: string }) =>
+      api.completeWhatsappEmbeddedSignup({ staffToken, ...input }),
+    onSuccess: (result) => {
+      setBusy(false);
+      finishingRef.current = false;
+      void queryClient.invalidateQueries({
+        queryKey: ["whatsapp-connection-status"],
+      });
+      if (result.status.status === "conectado") {
+        setMessageKind("ok");
+        setMessage(
+          t(
+            "¡Listo! Tu número de WhatsApp quedó conectado a la plataforma de Meta y tu app de WhatsApp sigue igual que siempre.",
+          ),
+        );
+        onNotice(t("WhatsApp oficial conectado."));
+      } else if (result.secretMissing) {
+        setMessageKind("error");
+        setMessage(
+          t(
+            "Meta confirmó tu número, pero falta un paso en el servidor: todavía no está guardado el secreto de la app de Meta, así que la conexión quedó pendiente. Avísale a Muse para terminarla.",
+          ),
+        );
+      } else {
+        setMessageKind("error");
+        setMessage(
+          t(
+            "Meta confirmó tu número, pero el intercambio final falló. La conexión quedó pendiente: inténtalo de nuevo en un momento.",
+          ),
+        );
+      }
+    },
+    onError: (error) => {
+      setBusy(false);
+      finishingRef.current = false;
+      setMessageKind("error");
+      setMessage(
+        t("No se pudo terminar la conexión: ") +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    },
+  });
+  const completeRef = useRef(completeMutation.mutate);
+  completeRef.current = completeMutation.mutate;
+
+  // Cuando ya están las dos mitades (código + identificadores que
+  // anuncia Meta), se cierra el registro en el servidor, una vez.
+  const tryFinish = () => {
+    const code = codeRef.current;
+    const session = sessionRef.current;
+    if (!code || !session || finishingRef.current) return;
+    finishingRef.current = true;
+    setMessageKind("info");
+    setMessage(t("Meta confirmó tu número. Terminando la conexión…"));
+    completeRef.current({
+      code,
+      wabaId: session.wabaId,
+      phoneNumberId: session.phoneNumberId,
+    });
+  };
+  const tryFinishRef = useRef(tryFinish);
+  tryFinishRef.current = tryFinish;
+
+  // El evento de sesión del registro incrustado llega por
+  // postMessage desde facebook.com: trae la cuenta y el número
+  // confirmados, o el aviso de cancelación o de error.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!event.origin.endsWith("facebook.com")) return;
+      let data: unknown = event.data;
+      if (typeof data === "string") {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          return;
+        }
+      }
+      const msg = data as {
+        type?: string;
+        event?: string;
+        data?: {
+          waba_id?: string;
+          phone_number_id?: string;
+          error_message?: string;
+        };
+      } | null;
+      if (!msg || msg.type !== "WA_EMBEDDED_SIGNUP") return;
+      if (
+        msg.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING" ||
+        msg.event === "FINISH"
+      ) {
+        const wabaId = msg.data?.waba_id ?? "";
+        const phoneNumberId = msg.data?.phone_number_id ?? "";
+        if (wabaId && phoneNumberId) {
+          sessionRef.current = { wabaId, phoneNumberId };
+          tryFinishRef.current();
+        }
+      } else if (msg.event === "CANCEL") {
+        setBusy(false);
+        setMessageKind("info");
+        setMessage(
+          t(
+            "Cancelaste el registro en Meta. Tu WhatsApp no cambió en nada; puedes intentarlo cuando quieras.",
+          ),
+        );
+      } else if (msg.event === "ERROR") {
+        setBusy(false);
+        setMessageKind("error");
+        setMessage(
+          t("Meta devolvió un error en el registro: ") +
+            (msg.data?.error_message ?? t("error desconocido.")),
+        );
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [t]);
+
+  const launch = async () => {
+    if (!config || !config.configId || busy) return;
+    setBusy(true);
+    setMessageKind("info");
+    setMessage(t("Abriendo el registro de Meta…"));
+    codeRef.current = "";
+    sessionRef.current = null;
+    finishingRef.current = false;
+    let fb: FbSdk;
+    try {
+      fb = await loadFbSdk(config.appId);
+    } catch {
+      setBusy(false);
+      setMessageKind("error");
+      setMessage(
+        t(
+          "No se pudo cargar el registro de Meta. Revisa tu conexión a internet e inténtalo de nuevo.",
+        ),
+      );
+      return;
+    }
+    fb.login(
+      (response) => {
+        const code = response.authResponse?.code ?? "";
+        if (code) {
+          codeRef.current = code;
+          tryFinishRef.current();
+        } else {
+          setBusy(false);
+          setMessageKind("info");
+          setMessage(
+            t(
+              "El registro de Meta se cerró sin terminar. Tu WhatsApp no cambió en nada.",
+            ),
+          );
+        }
+      },
+      {
+        config_id: config.configId,
+        response_type: "code",
+        override_default_response_type: true,
+        extras: {
+          setup: {},
+          featureType: "whatsapp_business_app_onboarding",
+          sessionInfoVersion: "3",
+        },
+      },
+    );
+  };
+
+  const connectedAtText = connection?.connectedAt
+    ? new Date(connection.connectedAt).toLocaleString(
+        lang === "en" ? "en-CA" : lang === "fr" ? "fr-CA" : "es-MX",
+      )
+    : null;
+
+  return (
+    <section aria-label={t("WhatsApp oficial")} className="mt-5">
+      <h3 className="text-lg font-bold">{t("WhatsApp oficial (Meta)")}</h3>
+      <p className="mt-1 text-sm text-[var(--muted)]">
+        {t(
+          "Conecta tu número de siempre a la plataforma oficial de WhatsApp sin dejar tu app: tus clientes, tu catálogo y tus chats se quedan en tu app WhatsApp Business, y esta app podrá mandar los avisos de pedido también por WhatsApp. La conexión se hace una sola vez, con el registro oficial de Meta, y se confirma dentro de tu app de WhatsApp.",
+        )}
+      </p>
+
+      {configQuery.isPending || statusQuery.isPending ? (
+        <p className="mt-3 text-sm text-[var(--muted)]">
+          {t("Cargando la conexión de WhatsApp…")}
+        </p>
+      ) : configQuery.isError || statusQuery.isError || !config || !connection ? (
+        <div className="mt-3">
+          <p className="text-sm font-semibold text-[#a31621]">
+            {t("No se pudo cargar la conexión de WhatsApp.")}
+          </p>
+          <button
+            type="button"
+            className="mt-2 min-h-11 rounded-lg border border-[var(--border)] px-4 text-sm font-semibold"
+            onClick={() => {
+              void configQuery.refetch();
+              void statusQuery.refetch();
+            }}
+          >
+            {t("Reintentar")}
+          </button>
+        </div>
+      ) : (
+        <div className="mt-3">
+          {connection.status === "conectado" ? (
+            <p className="rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]">
+              {t("Conectado")}
+              {connection.displayPhone
+                ? ": " + connection.displayPhone
+                : ""}
+              {connectedAtText ? " · " + connectedAtText : ""}
+            </p>
+          ) : connection.status === "pendiente_token" ? (
+            <p className="rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
+              {t(
+                "Conexión pendiente: Meta ya confirmó tu número, pero falta terminar el paso final en el servidor. Avísale a Muse.",
+              )}
+            </p>
+          ) : (
+            <p className="text-sm font-semibold">
+              {t("Todavía no está conectado.")}
+            </p>
+          )}
+
+          {config.configId === "" ? (
+            <p className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
+              {t(
+                "Falta la configuración de Meta: todavía no está creada la configuración de registro de la app «Mariachi Delivery» en el panel de Meta, así que el botón de conexión no puede abrirse aún. Avísale a Muse para prepararla.",
+              )}
+            </p>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void launch()}
+              className="mt-3 min-h-12 rounded-lg bg-[#a31621] px-5 text-[15px] font-bold text-white disabled:opacity-50"
+            >
+              {busy
+                ? t("Conectando…")
+                : connection.status === "conectado"
+                  ? t("Volver a conectar mi número de WhatsApp")
+                  : t("Conectar mi número de WhatsApp")}
+            </button>
+          )}
+
+          {message ? (
+            <p
+              aria-live="polite"
+              className={
+                "mt-3 rounded-lg px-4 py-3 text-sm font-semibold " +
+                (messageKind === "ok"
+                  ? "bg-[#e8f7ee] text-[#0d6e35]"
+                  : messageKind === "error"
+                    ? "bg-[#fdecec] text-[#a31621]"
+                    : "bg-[#eef3fb] text-[#274b8f]")
+              }
+            >
+              {message}
+            </p>
+          ) : null}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
   const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, lang, terr } = useLang();
@@ -15829,6 +16204,7 @@ function AdminPortal({
                 {notice}
               </p>
             ) : null}
+            <AdminWhatsappConnect onNotice={setNotice} />
             <AdminSms onNotice={setNotice} />
           </div>
         ) : null}
