@@ -16,6 +16,7 @@ import Stripe from "stripe";
 import { and, eq, isNull } from "drizzle-orm";
 import {
   Actions,
+  backfillOrderCodes,
   claimUniquePromoCode,
   ensureExpressDelivery,
   notifyOrderSms,
@@ -362,6 +363,10 @@ const runStatementSweep = () => {
     "releves-" + randomUUID(),
   );
   void runMonthlyStatementsAutomation(ctx);
+  // Códigos públicos de pedido: el mismo barrido rellena los de
+  // los pedidos anteriores a la función que aún no tengan el suyo
+  // (sin pendientes, no hace nada).
+  void backfillOrderCodes(ctx).catch(() => undefined);
 };
 setTimeout(runStatementSweep, 5 * 60 * 1000);
 setInterval(runStatementSweep, 60 * 60 * 1000);

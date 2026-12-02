@@ -177,6 +177,25 @@ export type AdminPromotionData = ApiResponse<
 type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito";
 
 export const money = (cents: number) => "$" + (cents / 100).toFixed(2);
+
+// La identificación que se muestra de un pedido: su código
+// público («C9D8E»), que es como el cliente lo dicta y la cocina
+// lo busca. El número consecutivo solo aparece si el pedido aún
+// no tiene código (los viejos, hasta que el servidor se lo asigna)
+// y como referencia secundaria pequeña en el detalle del Portal.
+export function orderCodeLabel(order: {
+  id: number;
+  code?: string | null;
+}): string {
+  return order.code ?? "#" + order.id;
+}
+
+// El código deletreado para la voz de la cocina («C 9 D 8 E»):
+// la síntesis de voz lo lee letra por letra en vez de intentar
+// pronunciarlo como palabra o número.
+export function spellOrderCode(code: string): string {
+  return code.split("").join(" ");
+}
 const simplify = (value: string) =>
   value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
@@ -216,11 +235,11 @@ export function kitchenWhatsAppNotice(
   const { t } = L;
   const firstName = order.name.trim().split(/\s+/)[0] ?? "";
   const head = t(
-    "Hola{first}, te escribimos de Pozolería El Mariachi ({branch}) por tu pedido #{id}: ",
+    "Hola{first}, te escribimos de Pozolería El Mariachi ({branch}) por tu pedido {code}: ",
     {
       first: firstName ? " " + firstName : "",
       branch: order.branch,
-      id: order.id,
+      code: orderCodeLabel(order),
     },
   );
   const address = order.deliveryAddress ?? t("tu dirección");
@@ -355,8 +374,8 @@ function customerWhatsAppNotice(order: Order, L: LangApi): string {
             : t("Recibido");
   return (
     t(
-      "Hola, soy {name}. Hice el pedido #{id} en la app de Pozolería El Mariachi ({branch}):\n{lines}\nTotal: {total}",
-      { name: order.name, id: order.id, branch: order.branch, lines, total: money(order.total) },
+      "Hola, soy {name}. Hice el pedido {code} en la app de Pozolería El Mariachi ({branch}):\n{lines}\nTotal: {total}",
+      { name: order.name, code: orderCodeLabel(order), branch: order.branch, lines, total: money(order.total) },
     ) +
     (order.fulfillment === "entrega"
       ? t("\nEntrega a domicilio: {address}", {
@@ -525,9 +544,9 @@ function OrderHelpCard({
     <a
       key={phone.href}
       href={phone.href}
-      aria-label={t("Llamar a El Mariachi al {phone} por tu pedido #{id}", {
+      aria-label={t("Llamar a El Mariachi al {phone} por tu pedido {code}", {
         phone: phone.display,
-        id: order.id,
+        code: orderCodeLabel(order),
       })}
       className="flex min-h-11 items-center justify-center gap-2 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold"
     >
@@ -691,8 +710,8 @@ function OrderHelpCard({
           type="button"
           onClick={send}
           disabled={submit.isPending}
-          aria-label={t("Enviar mi queja al restaurante por mi pedido #{id}", {
-            id: order.id,
+          aria-label={t("Enviar mi queja al restaurante por mi pedido {code}", {
+            code: orderCodeLabel(order),
           })}
           className="flex min-h-11 items-center justify-center gap-2 rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
         >
@@ -1103,7 +1122,7 @@ function OrderCancelControl({
       </button>
       {sheetOpen ? (
         <CancelOrderSheet
-          title={t("Cancelar el pedido #{id}", { id: order.id })}
+          title={t("Cancelar el pedido {code}", { code: orderCodeLabel(order) })}
           error={error}
           busy={cancel.isPending}
           canConfirm={canConfirm}
@@ -4490,11 +4509,17 @@ type CreditMovementData = NonNullable<
 // La lista de movimientos del libro de crédito (ganado, gastado,
 // devoluciones, retiros y ajustes), compartida por el bloque del
 // Perfil y por la pantalla «Crédito Mariachi»: fecha, pedido y
-// monto con signo, igual en los dos sitios.
+// monto con signo, igual en los dos sitios. Los movimientos van
+// AGRUPADOS POR MES (cabecera plegable con el mes, el movimiento
+// neto del mes y, si el saldo actual viene dado, el saldo al
+// cierre de ese mes): el mes más reciente abierto y los demás
+// cerrados, para que el historial no llene la pantalla.
 function CreditHistoryList({
   movements,
+  balance,
 }: {
   movements: CreditMovementData[];
+  balance?: number;
 }) {
   const { t, lang } = useLang();
   const typeLabel = (type: string): string =>
@@ -4507,44 +4532,173 @@ function CreditHistoryList({
           : type === "earn_clawback"
             ? t("Crédito retirado por reembolso")
             : t("Ajuste del restaurante");
+  // Mes de Montréal (año-mes) de un instante, para agrupar igual
+  // que el resto de la app aunque el teléfono esté en otra zona.
+  const monthKeyOf = (iso: string): string => {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Toronto",
+      year: "numeric",
+      month: "2-digit",
+    }).formatToParts(new Date(iso));
+    const get = (type: string) =>
+      parts.find((part) => part.type === type)?.value ?? "";
+    return get("year") + "-" + get("month");
+  };
+  const groups: {
+    key: string;
+    label: string;
+    net: number;
+    closing: number | null;
+    items: CreditMovementData[];
+  }[] = [];
+  // Se agrupa por clave de mes con un mapa: el historial llega
+  // del más nuevo al más viejo, pero dos movimientos del mismo
+  // mes podrían venir separados por otro mes si sus registros
+  // se crearon en distinto orden; el mapa los junta igual.
+  const groupByKey = new Map<string, (typeof groups)[number]>();
+  for (const movement of movements) {
+    const key = monthKeyOf(movement.createdAt);
+    let group = groupByKey.get(key);
+    if (!group) {
+      const rawLabel = new Date(movement.createdAt).toLocaleDateString(
+        localeFor(lang),
+        {
+          month: "long",
+          year: "numeric",
+          timeZone: "America/Toronto",
+        },
+      );
+      group = {
+        key,
+        label: rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1),
+        net: 0,
+        closing: null,
+        items: [],
+      };
+      groupByKey.set(key, group);
+      groups.push(group);
+    }
+    group.items.push(movement);
+    group.net += movement.amount;
+  }
+  // Del mes más reciente al más viejo, siempre: el orden de
+  // llegada de los movimientos no debe cambiar cuál mes se
+  // presenta primero (y nace abierto).
+  groups.sort((a, b) => (a.key < b.key ? 1 : -1));
+  // Saldo al cierre de cada mes: el del mes más reciente es el
+  // saldo actual; el de cada mes anterior sale restando los
+  // movimientos de los meses más nuevos.
+  if (balance != null) {
+    let running = balance;
+    for (const group of groups) {
+      group.closing = running;
+      running -= group.net;
+    }
+  }
+  const [openMonths, setOpenMonths] = useState<ReadonlySet<string>>(
+    () => new Set(groups[0] ? [groups[0].key] : []),
+  );
+  const toggleMonth = (key: string) =>
+    setOpenMonths((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   return (
-    <ul className="divide-y divide-[var(--border)]">
-      {movements.map((movement) => (
-        <li key={movement.id} className="flex gap-3 py-2.5">
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold">
-              {typeLabel(movement.type)}
-              {movement.orderId != null
-                ? t(" · Pedido #{id}", { id: movement.orderId })
-                : ""}
-            </p>
-            <p className="text-xs text-[var(--dim)]">
-              {new Date(movement.createdAt).toLocaleString(localeFor(lang), {
-                day: "numeric",
-                month: "short",
-                year: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </p>
-            {movement.reason ? (
-              <p className="mt-0.5 text-xs text-[var(--dim)]">
-                {movement.reason}
-              </p>
+    <div>
+      {groups.map((group) => {
+        const open = openMonths.has(group.key);
+        return (
+          <div
+            key={group.key}
+            data-testid={"credit-month-" + group.key}
+            className="border-b border-[var(--border)]"
+          >
+            <button
+              type="button"
+              onClick={() => toggleMonth(group.key)}
+              aria-expanded={open}
+              className="flex w-full items-center gap-3 py-3 text-left"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block font-bold">{group.label}</span>
+                <span className="block text-xs text-[var(--dim)]">
+                  {group.items.length === 1
+                    ? t("1 movimiento")
+                    : t("{n} movimientos", { n: group.items.length })}
+                  {group.closing != null
+                    ? t(" · Saldo al cierre {amount}", {
+                        amount: money(group.closing),
+                      })
+                    : ""}
+                </span>
+              </span>
+              <span
+                className={
+                  "shrink-0 text-sm font-bold tabular-nums " +
+                  (group.net >= 0 ? "text-[#0a6b38]" : "text-[var(--dim)]")
+                }
+              >
+                {group.net >= 0 ? "+" : "−"}
+                {money(Math.abs(group.net))}
+              </span>
+              <span aria-hidden="true" className="shrink-0 text-[var(--dim)]">
+                {open ? "▾" : "▸"}
+              </span>
+            </button>
+            {open ? (
+              <ul className="divide-y divide-[var(--border)]">
+                {group.items.map((movement) => (
+                  <li key={movement.id} className="flex gap-3 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold">
+                        {typeLabel(movement.type)}
+                        {movement.orderId != null
+                          ? t(" · Pedido {code}", {
+                              code:
+                                movement.orderCode ??
+                                "#" + movement.orderId,
+                            })
+                          : ""}
+                      </p>
+                      <p className="text-xs text-[var(--dim)]">
+                        {new Date(movement.createdAt).toLocaleString(
+                          localeFor(lang),
+                          {
+                            day: "numeric",
+                            month: "short",
+                            year: "numeric",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          },
+                        )}
+                      </p>
+                      {movement.reason ? (
+                        <p className="mt-0.5 text-xs text-[var(--dim)]">
+                          {movement.reason}
+                        </p>
+                      ) : null}
+                    </div>
+                    <p
+                      className={
+                        "shrink-0 text-sm font-bold tabular-nums " +
+                        (movement.amount >= 0
+                          ? "text-[#0a6b38]"
+                          : "text-[var(--dim)]")
+                      }
+                    >
+                      {movement.amount >= 0 ? "+" : "−"}
+                      {money(Math.abs(movement.amount))}
+                    </p>
+                  </li>
+                ))}
+              </ul>
             ) : null}
           </div>
-          <p
-            className={
-              "shrink-0 text-sm font-bold tabular-nums " +
-              (movement.amount >= 0 ? "text-[#0a6b38]" : "text-[var(--dim)]")
-            }
-          >
-            {movement.amount >= 0 ? "+" : "−"}
-            {money(Math.abs(movement.amount))}
-          </p>
-        </li>
-      ))}
-    </ul>
+        );
+      })}
+    </div>
   );
 }
 
@@ -4658,7 +4812,7 @@ function MyCreditPanel({
             </p>
           ) : (
             <div className="mt-4">
-              <CreditHistoryList movements={credit.movements} />
+              <CreditHistoryList movements={credit.movements} balance={credit.balance} />
             </div>
           )}
         </>
@@ -4854,7 +5008,7 @@ function CreditScreenView({
               )}
             </p>
           ) : (
-            <CreditHistoryList movements={credit.movements} />
+            <CreditHistoryList movements={credit.movements} balance={credit.balance} />
           )
         ) : (
           <CreamRows className="mt-2" count={3} />
@@ -5735,7 +5889,7 @@ function ProfileView({
                   >
                     <div className="flex items-baseline justify-between gap-3">
                       <p className="font-semibold">
-                        {t("Pedido")} #{order.id}
+                        {t("Pedido")} {orderCodeLabel(order)}
                       </p>
                       <p className="font-semibold">{money(order.total)}</p>
                     </div>
@@ -12966,7 +13120,7 @@ export function App() {
                 className="mt-3 flex w-full items-center justify-between gap-3 rounded-xl bg-black px-4 py-3 text-left text-white"
               >
                 <span className="text-sm">
-                  <b>{t("Pedido #{id}", { id: trackedOrder.id })}</b> ·{" "}
+                  <b>{t("Pedido {code}", { code: orderCodeLabel(trackedOrder) })}</b> ·{" "}
                   {trackedIsDelivery
                     ? (trackedHeadline?.title ?? t("Recibido"))
                     : (trackedStages[trackedOrder.stage] ?? t("Recibido"))}
@@ -13614,7 +13768,9 @@ export function App() {
                 <dl className="mt-5 space-y-2 text-sm">
                   <div className="flex justify-between gap-3">
                     <dt className="text-[var(--dim)]">{t("Pedido")}</dt>
-                    <dd className="font-semibold">#{trackedOrder.id}</dd>
+                    <dd className="font-semibold">
+                      {orderCodeLabel(trackedOrder)}
+                    </dd>
                   </div>
                   {trackedIsDelivery ? (
                     <>
@@ -13850,8 +14006,8 @@ export function App() {
                         href={waUrl}
                         target="_blank"
                         rel="noreferrer"
-                        aria-label={t("Avisar al restaurante por WhatsApp de tu pedido #{id}: se abre WhatsApp con el resumen ya escrito", {
-                          id: trackedOrder.id,
+                        aria-label={t("Avisar al restaurante por WhatsApp de tu pedido {code}: se abre WhatsApp con el resumen ya escrito", {
+                          code: orderCodeLabel(trackedOrder),
                         })}
                         className="flex min-h-14 w-full items-center justify-center gap-2.5 rounded-xl bg-[#25d366] px-4 text-base font-bold text-[#06351d]"
                       >
@@ -13993,8 +14149,8 @@ export function App() {
                           <button
                             type="button"
                             onClick={() => reorderOrder(order)}
-                            aria-label={t("Volver a pedir el pedido #{id}: se carga en tu carrito tal como lo pediste", {
-                              id: order.id,
+                            aria-label={t("Volver a pedir el pedido {code}: se carga en tu carrito tal como lo pediste", {
+                              code: orderCodeLabel(order),
                             })}
                             className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-black px-4 font-bold text-white"
                           >
@@ -14067,11 +14223,11 @@ export function App() {
                           aria-expanded={open}
                           aria-label={
                             open
-                              ? t("Ocultar los detalles del pedido #{id}", {
-                                  id: order.id,
+                              ? t("Ocultar los detalles del pedido {code}", {
+                                  code: orderCodeLabel(order),
                                 })
-                              : t("Ver los detalles del pedido #{id}", {
-                                  id: order.id,
+                              : t("Ver los detalles del pedido {code}", {
+                                  code: orderCodeLabel(order),
                                 })
                           }
                           className="flex w-full items-center gap-3 px-4 py-3 text-left"
@@ -14081,7 +14237,9 @@ export function App() {
                               {summary}
                             </span>
                             <span className="mt-0.5 block text-sm text-[var(--dim)]">
-                              {"#" + order.id}
+                              {t("Pedido {code}", {
+                                code: orderCodeLabel(order),
+                              })}
                               {" · "}
                               {new Date(order.createdAt).toLocaleString(
                                 localeFor(lang),
@@ -14275,8 +14433,8 @@ export function App() {
                                 <button
                                   type="button"
                                   onClick={() => reorderOrder(order)}
-                                  aria-label={t("Volver a pedir el pedido #{id}: se carga en tu carrito tal como lo pediste", {
-                                    id: order.id,
+                                  aria-label={t("Volver a pedir el pedido {code}: se carga en tu carrito tal como lo pediste", {
+                                    code: orderCodeLabel(order),
                                   })}
                                   className="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-black px-4 font-bold text-white"
                                 >

@@ -21,6 +21,14 @@ uniqueIndex,
 // el servidor ({label, count, cents}); los montos van en centavos CAD.
 export const orders = sqliteTable("orders", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  // Código público del pedido (migración 0047): 5 caracteres sin
+  // ambigüedades (sin 0/O ni 1/I) generados al crear el pedido, con
+  // índice único en la base. Es el identificador que ven el cliente,
+  // la cocina y el Portal («Pedido C9D8E»); el id consecutivo queda
+  // como referencia interna/secundaria. Null solo en pedidos
+  // anteriores a la función hasta que el relleno del arranque les
+  // asigna el suyo.
+  code: text("code"),
   // Clave generada por el cliente para que un reintento no duplique el pedido.
   orderKey: text("order_key").notNull().unique(),
   branch: text("branch").notNull(),
@@ -1078,6 +1086,9 @@ export const monthlyStatements = sqliteTable("monthly_statements", {
   periodEnd: text("period_end").notNull(),
   figuresJson: text("figures_json").notNull(),
   pdfBlobKey: text("pdf_blob_key").notNull(),
+  // Versión del formato del documento con que se emitió (migración
+  // 0046): si es anterior a la vigente, el barrido lo reemite.
+  formatVersion: integer("format_version").notNull().default(1),
   emailStatus: text("email_status").notNull().default("pending"),
   emailDetail: text("email_detail").notNull().default(""),
   generatedAt: integer("generated_at", { mode: "timestamp_ms" })

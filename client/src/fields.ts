@@ -1155,6 +1155,26 @@ export const FIELDS = {
       "name": "branch"
     }
   },
+  "searchOrders": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "query": {
+      "name": "query",
+      "required": true
+    }
+  },
+  "getAdminOrderDetail": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
   "advanceStage": {
     "staffToken": {
       "name": "staffToken"

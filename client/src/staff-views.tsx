@@ -82,12 +82,14 @@ import {
   minutesSince,
   money,
   optionGroupsForItem,
+  orderCodeLabel,
   playCourierChime,
   playKitchenAlertSound,
   playKitchenChime,
   productPhoto,
   saveStaffToken,
   speakKitchenAnnouncement,
+  spellOrderCode,
   subscribeKitchenAudioState,
   unlockKitchenAudio,
   useLockPageScroll,
@@ -362,7 +364,7 @@ function KitchenCard({
     >
       <div className="flex min-w-0 items-start justify-between gap-2">
         <p className="text-3xl font-extrabold leading-none tracking-tight">
-          #{order.id}
+          {orderCodeLabel(order)}
         </p>
         <span className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
           <span
@@ -634,13 +636,13 @@ function KitchenTicket({
       ? whatsappLink(
           assignedCourier.phone,
           t(
-            "Hola {name}, te escribo de la cocina de Pozolería El Mariachi ({branch}): el pedido #{id} ya está listo y te está esperando en la sucursal para entregarlo en {address}. ¿Ya vienes en camino?",
+            "Hola {name}, te escribo de la cocina de Pozolería El Mariachi ({branch}): el pedido {code} ya está listo y te está esperando en la sucursal para entregarlo en {address}. ¿Ya vienes en camino?",
             {
               name:
                 assignedCourier.name.trim().split(/\s+/)[0] ??
                 assignedCourier.name,
               branch: order.branch,
-              id: order.id,
+              code: orderCodeLabel(order),
               address: order.deliveryAddress ?? "",
             },
           ),
@@ -706,7 +708,7 @@ function KitchenTicket({
             (showDetails ? "text-4xl" : "text-2xl")
           }
         >
-          #{order.id}
+          {orderCodeLabel(order)}
         </p>
         <span className="flex shrink-0 flex-wrap items-center justify-end gap-2">
           <span
@@ -861,9 +863,9 @@ function KitchenTicket({
                   key={minutes}
                   type="button"
                   disabled={busy}
-                  aria-label={t("Agregar {n} minutos al pedido #{id}", {
+                  aria-label={t("Agregar {n} minutos al pedido {code}", {
                     n: minutes,
-                    id: order.id,
+                    code: orderCodeLabel(order),
                   })}
                   onClick={() => onExtend(order, minutes)}
                   className="min-h-10 rounded-full border-2 border-[var(--text)] px-3 text-sm font-bold disabled:opacity-40"
@@ -1000,8 +1002,8 @@ function KitchenTicket({
         <figure className="mt-3">
           <img
             src={order.deliveryPhotoUrl}
-            alt={t("Foto de confirmación de la entrega del pedido #{id}", {
-              id: order.id,
+            alt={t("Foto de confirmación de la entrega del pedido {code}", {
+              code: orderCodeLabel(order),
             })}
             className="max-h-44 w-full rounded-xl border border-[var(--border)] object-cover"
           />
@@ -1063,7 +1065,7 @@ function KitchenTicket({
             <div className="mt-1.5 flex gap-2">
               <select
                 id={"kitchen-courier-" + order.id}
-                aria-label={t("Repartidor para el pedido #{id}", { id: order.id })}
+                aria-label={t("Repartidor para el pedido {code}", { code: orderCodeLabel(order) })}
                 {...FIELDS.assignDelivery.courierId}
                 value={String(
                   assignCourierId ??
@@ -1245,10 +1247,10 @@ function KitchenTicket({
             target="_blank"
             rel="noreferrer"
             aria-label={t(
-              "Avisar por WhatsApp a {name} (pedido #{id}): {hint}. Se abre WhatsApp con el mensaje ya escrito.",
+              "Avisar por WhatsApp a {name} (pedido {code}): {hint}. Se abre WhatsApp con el mensaje ya escrito.",
               {
                 name: order.name,
-                id: order.id,
+                code: orderCodeLabel(order),
                 hint: waNotice.hint.toLowerCase(),
               },
             )}
@@ -1273,11 +1275,11 @@ function KitchenTicket({
               <a
                 href={"tel:" + assignedCourier.phone.replace(/[^0-9+]/g, "")}
                 aria-label={t(
-                  "Llamar al repartidor {name} al {phone} por el pedido #{id}",
+                  "Llamar al repartidor {name} al {phone} por el pedido {code}",
                   {
                     name: assignedCourier.name,
                     phone: assignedCourier.phone,
-                    id: order.id,
+                    code: orderCodeLabel(order),
                   },
                 )}
                 className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-black px-4 font-bold text-white"
@@ -1298,8 +1300,8 @@ function KitchenTicket({
                   target="_blank"
                   rel="noreferrer"
                   aria-label={t(
-                    "Escribir por WhatsApp al repartidor {name} por el pedido #{id}: se abre WhatsApp con el mensaje ya escrito.",
-                    { name: assignedCourier.name, id: order.id },
+                    "Escribir por WhatsApp al repartidor {name} por el pedido {code}: se abre WhatsApp con el mensaje ya escrito.",
+                    { name: assignedCourier.name, code: orderCodeLabel(order) },
                   )}
                   className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-[#128c4a] bg-white px-4 font-bold text-[#0d6e35]"
                 >
@@ -1353,7 +1355,7 @@ function PrintTicketModal({
             {t("Comanda de cocina")}
           </h2>
           <p className="mt-3 text-center text-5xl font-extrabold">
-            #{order.id}
+            {orderCodeLabel(order)}
           </p>
           <p className="mt-1 text-center text-sm">
             {new Date(order.createdAt).toLocaleString(localeFor(lang), {
@@ -3611,18 +3613,38 @@ function KitchenDisplay({
       if (order.deliveryMode !== "expres") continue;
       const kind = tracker.observe(order.id, order.expressStatus);
       if (!kind) continue;
+      // El aviso se refiere al pedido por su código público; la
+      // voz lo deletrea («C 9 D 8 E») para que se entienda letra
+      // por letra, y la banda visual lo muestra normal.
+      const label = orderCodeLabel(order);
+      const spokenLabel = order.code
+        ? spellOrderCode(order.code)
+        : String(order.id);
       const text =
         kind === "courier_coming"
-          ? t("Ya viene el repartidor del pedido número {n}", {
-              n: order.id,
+          ? t("Ya viene el repartidor del pedido {code}", {
+              code: label,
             })
           : kind === "another_courier_coming"
-            ? t("Ya viene otro repartidor del pedido número {n}", {
-                n: order.id,
+            ? t("Ya viene otro repartidor del pedido {code}", {
+                code: label,
               })
             : t(
-                "El repartidor canceló el pedido número {n}, buscando otro repartidor",
-                { n: order.id },
+                "El repartidor canceló el pedido {code}, buscando otro repartidor",
+                { code: label },
+              );
+      const spokenText =
+        kind === "courier_coming"
+          ? t("Ya viene el repartidor del pedido {code}", {
+              code: spokenLabel,
+            })
+          : kind === "another_courier_coming"
+            ? t("Ya viene otro repartidor del pedido {code}", {
+                code: spokenLabel,
+              })
+            : t(
+                "El repartidor canceló el pedido {code}, buscando otro repartidor",
+                { code: spokenLabel },
               );
       setExpressBanner({ text, warn: kind === "courier_canceled" });
       if (expressBannerTimerRef.current) {
@@ -3635,7 +3657,7 @@ function KitchenDisplay({
       if (soundOn) {
         const audio = unlockKitchenAudio();
         if (audio) playCourierChime(audio);
-        speakKitchenAnnouncement(text, lang);
+        speakKitchenAnnouncement(spokenText, lang);
       }
     }
   }, [kitchen.data, orders, soundOn, t, lang]);
@@ -3673,14 +3695,29 @@ function KitchenDisplay({
         ) {
           return;
         }
+        // Igual que los avisos exprés: banda con el código del
+        // pedido y voz que lo deletrea.
+        const label = orderCodeLabel(order);
+        const spokenLabel = order.code
+          ? spellOrderCode(order.code)
+          : String(order.id);
         const text =
           line.swap.state === "accepted"
-            ? t("El cliente aceptó el cambio del pedido número {n}", {
-                n: order.id,
+            ? t("El cliente aceptó el cambio del pedido {code}", {
+                code: label,
               })
             : t(
-                "El cliente pidió ayuda o reembolso en el pedido número {n}",
-                { n: order.id },
+                "El cliente pidió ayuda o reembolso en el pedido {code}",
+                { code: label },
+              );
+        const spokenText =
+          line.swap.state === "accepted"
+            ? t("El cliente aceptó el cambio del pedido {code}", {
+                code: spokenLabel,
+              })
+            : t(
+                "El cliente pidió ayuda o reembolso en el pedido {code}",
+                { code: spokenLabel },
               );
         setExpressBanner({
           text,
@@ -3696,7 +3733,7 @@ function KitchenDisplay({
         if (soundOn) {
           const audio = unlockKitchenAudio();
           if (audio) playKitchenChime(audio);
-          speakKitchenAnnouncement(text, lang);
+          speakKitchenAnnouncement(spokenText, lang);
         }
       });
     }
@@ -4770,7 +4807,7 @@ function KitchenDisplay({
                 key={order.id}
                 className="flex flex-wrap items-center gap-2 px-4 py-3"
               >
-                <span className="font-extrabold">#{order.id}</span>
+                <span className="font-extrabold">{orderCodeLabel(order)}</span>
                 <span className="text-sm text-[var(--dim)]">
                   {order.branch}
                   {" · "}
@@ -4801,7 +4838,7 @@ function KitchenDisplay({
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-center md:p-6"
           role="dialog"
           aria-modal="true"
-          aria-label={t("Pedido #{id}", { id: detailOrder.id })}
+          aria-label={t("Pedido {code}", { code: orderCodeLabel(detailOrder) })}
         >
           <button
             type="button"
@@ -4815,7 +4852,7 @@ function KitchenDisplay({
           >
             <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-4 py-3">
               <p className="text-xl font-extrabold">
-                {t("Pedido #{id}", { id: detailOrder.id })}
+                {t("Pedido {code}", { code: orderCodeLabel(detailOrder) })}
               </p>
               <button
                 type="button"
@@ -4863,7 +4900,7 @@ function KitchenDisplay({
                 : t("¡Pedido nuevo!")}
             </p>
             <p className="mt-4 text-[6rem] font-extrabold leading-none">
-              #{alertHeadline.id}
+              {orderCodeLabel(alertHeadline)}
             </p>
             <p className="mt-3 text-3xl font-bold">{alertHeadline.name}</p>
             <p className="mt-2 text-lg font-semibold text-white/90">
@@ -5044,7 +5081,7 @@ function CourierDeliveryCard({
             (showDetails ? "text-3xl" : "text-2xl")
           }
         >
-          #{order.id}
+          {orderCodeLabel(order)}
         </p>
         <span className="flex shrink-0 flex-wrap items-center justify-end gap-2">
           <span className="rounded-full bg-[var(--accent)] px-3 py-1.5 text-sm font-bold text-white">
@@ -5056,9 +5093,9 @@ function CourierDeliveryCard({
               aria-expanded={expanded}
               aria-label={t(
                 expanded
-                  ? "Ocultar la información del pedido #{id}"
-                  : "Ver toda la información del pedido #{id}",
-                { id: order.id },
+                  ? "Ocultar la información del pedido {code}"
+                  : "Ver toda la información del pedido {code}",
+                { code: orderCodeLabel(order) },
               )}
               onClick={() => setExpanded((value) => !value)}
               className="flex min-h-12 items-center gap-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-bold"
@@ -5231,8 +5268,8 @@ function CourierDeliveryCard({
           href={mapsUrl}
           target="_blank"
           rel="noreferrer"
-          aria-label={t("Abrir en Google Maps la ruta a la dirección del pedido #{id}", {
-            id: order.id,
+          aria-label={t("Abrir en Google Maps la ruta a la dirección del pedido {code}", {
+            code: orderCodeLabel(order),
           })}
           className={
             "pressable mt-3 flex w-full items-center justify-center gap-2 rounded-xl px-4 font-bold " +
@@ -5292,8 +5329,8 @@ function CourierDeliveryCard({
             {order.deliveryPhotoUrl ? (
               <img
                 src={order.deliveryPhotoUrl}
-                alt={t("Foto de confirmación de la entrega del pedido #{id}", {
-                  id: order.id,
+                alt={t("Foto de confirmación de la entrega del pedido {code}", {
+                  code: orderCodeLabel(order),
                 })}
                 className="mt-2 w-full rounded-xl border border-[var(--border)] object-cover"
               />
@@ -5329,8 +5366,8 @@ function CourierDeliveryCard({
                   type="button"
                   disabled={busy || arrivedBusy}
                   onClick={() => onArrivedNotice?.(order)}
-                  aria-label={t("Avisar por SMS que ya llegué al domicilio del pedido #{id}", {
-                    id: order.id,
+                  aria-label={t("Avisar por SMS que ya llegué al domicilio del pedido {code}", {
+                    code: orderCodeLabel(order),
                   })}
                   className="min-h-12 w-full rounded-xl border-2 border-black px-4 font-bold disabled:opacity-50"
                 >
@@ -5355,8 +5392,8 @@ function CourierDeliveryCard({
                   <div className="mt-2 flex items-center gap-3">
                     <img
                       src={order.deliveryPhotoUrl ?? ""}
-                      alt={t("Foto de confirmación de la entrega del pedido #{id}", {
-                        id: order.id,
+                      alt={t("Foto de confirmación de la entrega del pedido {code}", {
+                        code: orderCodeLabel(order),
                       })}
                       className="h-16 w-16 shrink-0 rounded-lg object-cover"
                     />
@@ -5381,9 +5418,9 @@ function CourierDeliveryCard({
                   type="button"
                   disabled={busy || photoBusy}
                   onClick={() => photoInputRef.current?.click()}
-                  aria-label={t("{action} de confirmación de la entrega del pedido #{id}", {
+                  aria-label={t("{action} de confirmación de la entrega del pedido {code}", {
                     action: hasPhoto ? t("Cambiar la foto") : t("Tomar la foto"),
-                    id: order.id,
+                    code: orderCodeLabel(order),
                   })}
                   className="mt-2.5 min-h-12 w-full rounded-xl bg-black px-4 font-bold text-white disabled:opacity-50"
                 >
@@ -5398,8 +5435,8 @@ function CourierDeliveryCard({
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
                   capture="environment"
-                  aria-label={t("Elegir la foto de confirmación de la entrega del pedido #{id}", {
-                    id: order.id,
+                  aria-label={t("Elegir la foto de confirmación de la entrega del pedido {code}", {
+                    code: orderCodeLabel(order),
                   })}
                   className="hidden"
                   onChange={(event) => {
@@ -7155,6 +7192,455 @@ function AdminDemandForecast({ branches }: { branches: string[] }) {
 }
 
 
+// ============================================================
+// Historial de pedidos del Portal (Reportes): la lista ya no es
+// una columna interminable de comandas: se agrupa por día con
+// encabezados plegables (fecha, cuántos pedidos y total del
+// día), las filas son compactas (código, hora, cliente,
+// sucursal, modalidad, total y estado de pago) y tocar una fila
+// abre el detalle completo del pedido. Arriba, una búsqueda por
+// código público o por número consecutivo que consulta TODOS
+// los pedidos (no solo los recientes) vía searchOrders.
+// ============================================================
+
+type ReportOrderRowData = SalesReportData["orders"][number];
+
+type TFunction = ReturnType<typeof useLang>["t"];
+
+function paymentStatusText(paymentStatus: string, t: TFunction): string {
+  return paymentStatus === "pagado"
+    ? t("Pagado en línea")
+    : paymentStatus === "procesando"
+      ? t("Pago en línea sin confirmar · Completado")
+      : t("Pagar al recoger");
+}
+
+function fullOrderPaymentText(
+  order: {
+    cancelledAt: string | null;
+    deliveryMode: string | null;
+    paymentStatus: string;
+  },
+  t: TFunction,
+): string {
+  if (order.cancelledAt != null) {
+    return order.deliveryMode === "expres"
+      ? t("Cancelado · Cobrado (Exprés)")
+      : t("Cancelado");
+  }
+  return paymentStatusText(order.paymentStatus, t);
+}
+
+function ReportOrderCompactRow({
+  order,
+  onOpen,
+}: {
+  order: ReportOrderRowData;
+  onOpen: () => void;
+}) {
+  const { t } = useLang();
+  const code = order.code ?? "#" + order.id;
+  return (
+    <button
+      type="button"
+      data-testid={"report-order-row-" + order.id}
+      aria-label={t("Ver el detalle del pedido {code}", { code })}
+      onClick={onOpen}
+      className="pressable flex w-full items-center gap-3 px-3 py-2.5 text-left"
+    >
+      <span className="w-[4.5rem] shrink-0 font-extrabold tracking-wide">
+        {code}
+      </span>
+      <span className="w-14 shrink-0 text-sm font-semibold text-[var(--dim)]">
+        {order.time}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-bold">{order.name}</span>
+        <span className="block truncate text-xs font-medium text-[var(--dim)]">
+          {order.branch} ·{" "}
+          {order.fulfillment === "entrega"
+            ? t("A domicilio")
+            : t("Para recoger")}
+          {" · "}
+          {order.cancelled
+            ? t("Cancelado · Cobrado (Exprés)")
+            : paymentStatusText(order.paymentStatus, t)}
+        </span>
+      </span>
+      <span className="shrink-0 font-extrabold">{money(order.total)}</span>
+      <span aria-hidden="true" className="shrink-0 text-[var(--dim)]">
+        ›
+      </span>
+    </button>
+  );
+}
+
+function FullOrderCompactRow({
+  order,
+  onOpen,
+}: {
+  order: Order;
+  onOpen: () => void;
+}) {
+  const { t, lang } = useLang();
+  const code = orderCodeLabel(order);
+  return (
+    <button
+      type="button"
+      data-testid={"search-order-row-" + order.id}
+      aria-label={t("Ver el detalle del pedido {code}", { code })}
+      onClick={onOpen}
+      className="pressable flex w-full items-center gap-3 px-3 py-2.5 text-left"
+    >
+      <span className="w-[4.5rem] shrink-0 font-extrabold tracking-wide">
+        {code}
+      </span>
+      <span className="w-14 shrink-0 text-sm font-semibold text-[var(--dim)]">
+        {clockTime(order.createdAt, lang)}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-bold">{order.name}</span>
+        <span className="block truncate text-xs font-medium text-[var(--dim)]">
+          {order.branch} ·{" "}
+          {order.fulfillment === "entrega"
+            ? t("A domicilio")
+            : t("Para recoger")}
+          {" · "}
+          {fullOrderPaymentText(order, t)}
+        </span>
+      </span>
+      <span className="shrink-0 font-extrabold">{money(order.total)}</span>
+      <span aria-hidden="true" className="shrink-0 text-[var(--dim)]">
+        ›
+      </span>
+    </button>
+  );
+}
+
+function GroupedReportOrders({
+  orders,
+  dayLabel,
+  onOpenOrder,
+}: {
+  orders: ReportOrderRowData[];
+  dayLabel: (date: string) => string;
+  onOpenOrder: (id: number) => void;
+}) {
+  const { t } = useLang();
+  const groups = useMemo(() => {
+    const byDate = new Map<string, ReportOrderRowData[]>();
+    for (const order of orders) {
+      const list = byDate.get(order.date) ?? [];
+      list.push(order);
+      byDate.set(order.date, list);
+    }
+    return [...byDate.entries()]
+      .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+      .map(([date, dayOrders]) => ({
+        date,
+        orders: [...dayOrders].reverse(),
+        total: dayOrders.reduce((sum, order) => sum + order.total, 0),
+      }));
+  }, [orders]);
+  // Solo el día más reciente nace abierto; el resto, plegado,
+  // para que la página no se vea llena.
+  const [openDates, setOpenDates] = useState<ReadonlySet<string>>(
+    () => new Set(groups.length > 0 && groups[0] ? [groups[0].date] : []),
+  );
+  const toggleDate = (date: string) => {
+    setOpenDates((current) => {
+      const next = new Set(current);
+      if (next.has(date)) next.delete(date);
+      else next.add(date);
+      return next;
+    });
+  };
+  return (
+    <div className="mt-3 space-y-2">
+      {groups.map((group) => {
+        const open = openDates.has(group.date);
+        return (
+          <section
+            key={group.date}
+            data-testid={"report-day-group-" + group.date}
+            className="overflow-hidden rounded-2xl border border-[var(--border)]"
+          >
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => toggleDate(group.date)}
+              className="flex w-full items-center gap-3 bg-[var(--space-surface-alt)] px-3 py-2.5 text-left"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-extrabold capitalize">
+                  {dayLabel(group.date)}
+                </span>
+                <span className="block text-xs font-semibold text-[var(--dim)]">
+                  {group.orders.length === 1
+                    ? t("1 pedido")
+                    : t("{n} pedidos", { n: group.orders.length })}
+                </span>
+              </span>
+              <span className="shrink-0 font-extrabold">
+                {money(group.total)}
+              </span>
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className={
+                  "h-4 w-4 shrink-0 transition-transform " +
+                  (open ? "rotate-180" : "")
+                }
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+            {open ? (
+              <ul className="divide-y divide-[var(--border)]">
+                {group.orders.map((order) => (
+                  <li key={order.id}>
+                    <ReportOrderCompactRow
+                      order={order}
+                      onOpen={() => onOpenOrder(order.id)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+// Detalle completo de un pedido para el encargado: líneas con
+// sus opciones, totales con impuestos, pago, reembolsos,
+// cambios, crédito y datos de entrega. El número consecutivo
+// queda como referencia secundaria pequeña («#62») para
+// resolver referencias viejas; el identificador principal es
+// el código.
+function AdminOrderDetailModal({
+  order,
+  onClose,
+}: {
+  order: Order;
+  onClose: () => void;
+}) {
+  const { t, lang } = useLang();
+  const isDelivery = order.fulfillment === "entrega";
+  const stageText =
+    order.cancelledAt != null
+      ? t("Cancelado")
+      : order.stage === 0
+        ? t("Recibido")
+        : order.stage === 1
+          ? t("En preparación")
+          : order.stage === 2
+            ? t("Listo")
+            : t("Completado");
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("Detalle del pedido")}
+    >
+      <div
+        data-testid="admin-order-detail"
+        className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-t-3xl bg-[var(--surface)] p-5 sm:rounded-3xl"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-3xl font-extrabold leading-none tracking-tight">
+              {orderCodeLabel(order)}
+            </p>
+            <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
+              #{order.id} · {order.branch}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("Cerrar")}
+            className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-xl font-bold"
+          >
+            ×
+          </button>
+        </div>
+        <dl className="mt-4 space-y-1.5 text-sm">
+          <div className="flex gap-2">
+            <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+              {t("Cliente")}
+            </dt>
+            <dd className="font-bold">
+              {order.name} · {order.phone}
+            </dd>
+          </div>
+          <div className="flex gap-2">
+            <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+              {t("Fecha y hora")}
+            </dt>
+            <dd>
+              {new Date(order.createdAt).toLocaleString(
+                lang === "fr"
+                  ? "fr-CA"
+                  : lang === "en"
+                    ? "en-CA"
+                    : "es-MX",
+                { timeZone: "America/Toronto" },
+              )}
+            </dd>
+          </div>
+          <div className="flex gap-2">
+            <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+              {t("Estado")}
+            </dt>
+            <dd>
+              {stageText}
+              {order.pickupTime
+                ? " · " +
+                  t("Hora elegida: {time}", { time: order.pickupTime })
+                : ""}
+            </dd>
+          </div>
+          <div className="flex gap-2">
+            <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+              {t("Pago")}
+            </dt>
+            <dd>{fullOrderPaymentText(order, t)}</dd>
+          </div>
+          {isDelivery ? (
+            <>
+              <div className="flex gap-2">
+                <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+                  {t("Dirección")}
+                </dt>
+                <dd>
+                  {order.deliveryAddress ?? ""}
+                  {order.deliveryUnit
+                    ? t(" · Depto {unit}", { unit: order.deliveryUnit })
+                    : ""}
+                  {order.deliveryMode === "expres"
+                    ? " · " + t("Exprés")
+                    : " · " + t("Delivery básico")}
+                </dd>
+              </div>
+              {order.deliveryNotes ? (
+                <div className="flex gap-2">
+                  <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+                    {t("Notas")}
+                  </dt>
+                  <dd>{order.deliveryNotes}</dd>
+                </div>
+              ) : null}
+              {order.courierName ? (
+                <div className="flex gap-2">
+                  <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+                    {t("Repartidor")}
+                  </dt>
+                  <dd>{order.courierName}</dd>
+                </div>
+              ) : null}
+            </>
+          ) : null}
+          {order.cancelledAt != null ? (
+            <div className="flex gap-2">
+              <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+                {t("Cancelado")}
+              </dt>
+              <dd>{clockTime(order.cancelledAt, lang)}</dd>
+            </div>
+          ) : null}
+        </dl>
+        <div className="mt-4 space-y-3">
+          {order.lines.map((line, index) => {
+            const { dish, rows, removals } = ticketRows(line);
+            return (
+              <section
+                key={index}
+                className="border-t border-dashed border-[var(--border)] pt-2"
+              >
+                <h4 className="text-base font-bold">
+                  <span className="mr-2">{line.count} ×</span>
+                  {translateTicketPart(lang, "dish", dish)}
+                  <span className="float-right">
+                    {money(line.cents * line.count)}
+                  </span>
+                </h4>
+                {removals.length > 0 ? (
+                  <p className="mt-1 flex flex-wrap gap-1.5 pl-4">
+                    {removals.map((removal, removalIndex) => (
+                      <span
+                        key={removalIndex}
+                        className="inline-block rounded-md bg-[#fdecea] px-2 py-0.5 text-sm font-extrabold uppercase tracking-wide text-[#b02a12] ring-2 ring-[#d92d20]"
+                      >
+                        {translateTicketPart(lang, "value", removal.value)}
+                      </span>
+                    ))}
+                  </p>
+                ) : null}
+                <dl className="mt-1 space-y-0.5 pl-4 text-sm">
+                  {rows.map((row) => (
+                    <div key={row.field} className="flex gap-2">
+                      <dt className="shrink-0 font-semibold text-[var(--dim)]">
+                        {translateTicketPart(lang, "field", row.field)}:
+                      </dt>
+                      <dd>
+                        <TicketValue value={row.value} lang={lang} />
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+                {line.swap ? (
+                  <p className="mt-1 pl-4 text-sm font-semibold text-[var(--dim)]">
+                    {line.swap.state === "accepted" && line.swap.chosenOption
+                      ? t(
+                          "Cambio confirmado por el cliente · {dish} con {option}",
+                          {
+                            dish: translateTicketPart(lang, "dish", dish),
+                            option: line.swap.chosenOption,
+                          },
+                        )
+                      : line.swap.state === "accepted"
+                        ? t("Cambio aceptado")
+                        : line.swap.state === "rejected"
+                          ? t("Cambio rechazado")
+                          : t("Cambio ofrecido, esperando respuesta")}
+                  </p>
+                ) : null}
+              </section>
+            );
+          })}
+        </div>
+        <div className="mt-4 border-t-2 border-dashed border-[var(--border)] pt-3">
+          <ReceiptBreakdown
+            subtotal={order.subtotal}
+            discount={order.discount}
+            couponCode={order.couponCode}
+            discountSource={order.discountSource}
+            deliveryFee={order.deliveryFee}
+            deliveryKm={order.deliveryKm}
+            showDelivery={order.deliveryFee > 0}
+            tps={order.tps}
+            tvq={order.tvq}
+            tip={order.tip}
+            total={order.total}
+            itemRemovals={order.itemRemovals}
+            creditUsed={order.creditUsed}
+            creditEarned={order.creditEarned}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AdminReports() {
   const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, lang, terr } = useLang();
@@ -7165,6 +7651,36 @@ function AdminReports() {
   // ven solo los pedidos de esa sucursal. Los totales del periodo
   // no cambian (ya traen su desglose por sucursal).
   const [branchFilter, setBranchFilter] = useState<string>("");
+  // Búsqueda de pedidos por código público o número consecutivo:
+  // consulta el servidor (searchOrders) para encontrar también
+  // pedidos viejos fuera del periodo. Mientras hay resultados,
+  // la lista del periodo se reemplaza por ellos.
+  const [searchInput, setSearchInput] = useState("");
+  const [searchResults, setSearchResults] = useState<Order[] | null>(null);
+  const [searchError, setSearchError] = useState("");
+  const [detailOrder, setDetailOrder] = useState<Order | null>(null);
+  const [detailError, setDetailError] = useState("");
+  const searchMutation = useMutation({
+    mutationFn: (query: string) =>
+      api.searchOrders({ staffToken, query }),
+    onSuccess: (data) => {
+      setSearchResults(data.orders);
+      setSearchError("");
+    },
+    onError: (err) => {
+      setSearchResults(null);
+      setSearchError(terr(err.message));
+    },
+  });
+  const detailMutation = useMutation({
+    mutationFn: (id: number) =>
+      api.getAdminOrderDetail({ staffToken, id }),
+    onSuccess: (data) => {
+      setDetailOrder(data.order);
+      setDetailError("");
+    },
+    onError: (err) => setDetailError(terr(err.message)),
+  });
   const [pdfError, setPdfError] = useState("");
   // El PDF generado vive como archivo real en memoria (nombre .pdf
   // y tipo application/pdf): el teléfono lo guarda con su nombre y
@@ -7580,103 +8096,126 @@ function AdminReports() {
               <h4 className="mt-6 font-bold">
                 {t("Pedidos del periodo ({n})", { n: filteredOrders.length })}
               </h4>
-              <label className="mt-3 block">
-                <span className="text-xs font-semibold text-[var(--dim)]">
-                  {t("Sucursal")}
-                </span>
-                <select
-                  value={branchFilter}
-                  onChange={(event) => setBranchFilter(event.target.value)}
-                  className="mt-1 min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--space-surface)] px-3 text-sm"
+              {/* Buscar un pedido por su código o su número, en
+                  todo el historial (no solo en este periodo). */}
+              <form
+                className="mt-3 flex gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const query = searchInput.trim();
+                  if (query) searchMutation.mutate(query);
+                }}
+              >
+                <label className="min-w-0 flex-1">
+                  <span className="sr-only">{t("Buscar pedido")}</span>
+                  <input
+                    value={searchInput}
+                    onChange={(event) => setSearchInput(event.target.value)}
+                    placeholder={t("Código del pedido (ej. C9D8E) o su número")}
+                    autoCapitalize="characters"
+                    autoCorrect="off"
+                    className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--space-surface)] px-3 text-sm uppercase"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={searchMutation.isPending || !searchInput.trim()}
+                  className="min-h-11 shrink-0 rounded-xl bg-[var(--accent)] px-4 font-bold text-white disabled:opacity-50"
                 >
-                  <option value="">{t("Todas las sucursales")}</option>
-                  {BRANCHES.map((branchName) => (
-                    <option key={branchName} value={branchName}>
-                      {branchShortName(branchName)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <ul className="mt-2 divide-y divide-[var(--border)] border-y border-[var(--border)]">
-                {visibleOrders.map((order) => (
-                  <li key={order.id} className="py-2.5">
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-bold">#{order.id}</span>
-                      <span className="min-w-0 flex-1 truncate text-sm text-[var(--dim)]">
-                        {order.date} · {order.time} ·{" "}
-                        {branchShortName(order.branch)} ·{" "}
-                        {order.fulfillment === "entrega"
-                          ? t("A domicilio")
-                          : t("Para recoger")}{" "}
-                        ·{" "}
-                        {order.cancelled
-                          ? t("Cancelado · Cobrado (Exprés)")
-                          : order.paymentStatus === "pagado"
-                            ? t("Pagado en línea")
-                            : order.paymentStatus === "procesando"
-                              ? t("Pago en línea sin confirmar · Completado")
-                              : t("Pagar al recoger")}
-                      </span>
-                      <span className="font-bold">{money(order.total)}</span>
-                    </div>
-                    <p className="mt-0.5 text-xs text-[var(--dim)]">
-                      {t("Subtotal {amount}", { amount: money(order.subtotal) })}
-                      {order.discount > 0
-                        ? order.discountSource === "welcome"
-                          ? t(" · Descuento de bienvenida −{amount}", {
-                              amount: money(order.discount),
-                            })
-                          : t(" · Descuento −{amount}", {
-                              amount: money(order.discount),
-                            })
-                        : ""}
-                      {order.deliveryFee > 0
-                        ? t(" · Envío {amount}", {
-                            amount: money(order.deliveryFee),
-                          })
-                        : ""}
-                      {t(" · TPS {tps} · TVQ {tvq}", {
-                        tps: money(order.tps),
-                        tvq: money(order.tvq),
-                      })}
-                      {order.tip > 0
-                        ? t(" · Propina {amount}", { amount: money(order.tip) })
-                        : ""}
-                      {order.itemRefunds > 0
-                        ? t(" · Reembolso por artículo no disponible −{amount}", {
-                            amount: money(order.itemRefunds),
-                          })
-                        : ""}
-                      {order.swapDiffRefunds > 0
-                        ? t(" · Reembolso por diferencia de cambio −{amount}", {
-                            amount: money(order.swapDiffRefunds),
-                          })
-                        : ""}
-                      {order.swapAbsorbed > 0
-                        ? t(" · Diferencia absorbida por la casa {amount}", {
-                            amount: money(order.swapAbsorbed),
-                          })
-                        : ""}
-                      {order.creditUsed > 0
-                        ? t(" · Pagado con Crédito Mariachi {amount}", {
-                            amount: money(order.creditUsed),
-                          })
-                        : ""}
-                      {order.creditEarned > 0
-                        ? t(" · Crédito ganado {amount}", {
-                            amount: money(order.creditEarned),
-                          })
-                        : ""}
-                    </p>
-                  </li>
-                ))}
-              </ul>
-              {filteredOrders.length > visibleOrders.length ? (
-                <p className="mt-2 text-sm text-[var(--dim)]">
-                  {t("…y {n} pedidos más: todos vienen en el PDF.", {
-                    n: filteredOrders.length - visibleOrders.length,
-                  })}
+                  {searchMutation.isPending
+                    ? t("Buscando…")
+                    : t("Buscar")}
+                </button>
+              </form>
+              {searchError ? (
+                <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+                  {searchError}
                 </p>
+              ) : null}
+              {searchResults !== null ? (
+                <div className="mt-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <h5 className="font-bold">
+                      {t("Resultados de la búsqueda")}
+                    </h5>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchResults(null);
+                        setSearchInput("");
+                        setSearchError("");
+                      }}
+                      className="shrink-0 text-sm font-bold text-[var(--accent)]"
+                    >
+                      {t("Limpiar búsqueda")}
+                    </button>
+                  </div>
+                  {searchResults.length === 0 ? (
+                    <p className="mt-2 text-sm text-[var(--dim)]">
+                      {t("Sin resultados para «{query}»", {
+                        query: searchInput.trim(),
+                      })}
+                    </p>
+                  ) : (
+                    <ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)]">
+                      {searchResults.map((order) => (
+                        <li key={order.id}>
+                          <FullOrderCompactRow
+                            order={order}
+                            onOpen={() => setDetailOrder(order)}
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <label className="mt-3 block">
+                    <span className="text-xs font-semibold text-[var(--dim)]">
+                      {t("Sucursal")}
+                    </span>
+                    <select
+                      value={branchFilter}
+                      onChange={(event) => setBranchFilter(event.target.value)}
+                      className="mt-1 min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--space-surface)] px-3 text-sm"
+                    >
+                      <option value="">{t("Todas las sucursales")}</option>
+                      {BRANCHES.map((branchName) => (
+                        <option key={branchName} value={branchName}>
+                          {branchShortName(branchName)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <GroupedReportOrders
+                    key={period + "|" + anchor + "|" + branchFilter}
+                    orders={visibleOrders}
+                    dayLabel={(date) =>
+                      report?.days.find((day) => day.date === date)?.label ??
+                      date
+                    }
+                    onOpenOrder={(id) => detailMutation.mutate(id)}
+                  />
+                  {filteredOrders.length > visibleOrders.length ? (
+                    <p className="mt-2 text-sm text-[var(--dim)]">
+                      {t("…y {n} pedidos más: todos vienen en el PDF.", {
+                        n: filteredOrders.length - visibleOrders.length,
+                      })}
+                    </p>
+                  ) : null}
+                </>
+              )}
+              {detailError ? (
+                <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+                  {detailError}
+                </p>
+              ) : null}
+              {detailOrder ? (
+                <AdminOrderDetailModal
+                  order={detailOrder}
+                  onClose={() => setDetailOrder(null)}
+                />
               ) : null}
             </>
           ) : null}
@@ -7807,7 +8346,7 @@ function AdminMonthlyStatements({ branches }: { branches: string[] }) {
       setError("");
       setNotice(
         data.generated.length > 0
-          ? t("Se generaron {n} relevés nuevos.", {
+          ? t("Se generaron o reemitieron {n} relevés.", {
               n: data.generated.length,
             })
           : t("Ese mes ya tenía sus relevés: no se duplicó nada."),
@@ -7865,7 +8404,7 @@ function AdminMonthlyStatements({ branches }: { branches: string[] }) {
     <section aria-label={t("Relevé mensual")} className="mt-10">
       <h3 className="text-lg font-bold">{t("Relevé mensual")}</h3>
       <p className="mt-1 text-sm text-[var(--dim)]">
-        {t("El estado de cuenta de cada restaurante para tu contadora, estilo el relevé de Uber Eats: ventas brutas, TPS y TVQ por separado, reembolsos, costo de las entregas Exprés y comisión de Stripe, con el total neto y el detalle día por día. El documento sale en francés.")}
+        {t("El estado de cuenta de cada restaurante para tu contadora, estilo el relevé de Uber Eats: ventas brutas, TPS y TVQ por separado, remises, reembolsos y el total neto (ventas brutas menos los reembolsos), con el detalle día por día. La entrega Exprés que pagan los clientes sale solo como dato informativo: Uber Direct te expide su propia factura por ella. El documento sale en francés.")}
       </p>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -7995,6 +8534,8 @@ function AdminMonthlyStatements({ branches }: { branches: string[] }) {
                     </b>
                     {" · "}
                     {statement.figures.orderCount} {t("Pedidos")}
+                    {" · "}
+                    {t("Formato")} v{statement.formatVersion}
                   </p>
                   <p className="mt-0.5 text-xs text-[var(--dim)]">
                     {emailLine(statement)}
@@ -8156,7 +8697,7 @@ function AdminFeedback() {
                   <div className="min-w-0">
                     <FeedbackStars value={entry.rating} />
                     <p className="mt-1 font-bold leading-snug">
-                      {t("Pedido #{id}", { id: entry.orderId })} ·{" "}
+                      {t("Pedido {code}", { code: entry.orderCode ?? "#" + entry.orderId })} ·{" "}
                       {branchShortName(entry.branch)}
                     </p>
                     <p className="text-sm text-[var(--dim)]">
@@ -8339,7 +8880,7 @@ function AdminComplaints() {
                         : t("Sin detallar qué pasó")}
                     </p>
                     <p className="mt-1 text-sm text-[var(--dim)]">
-                      {t("Pedido #{id}", { id: entry.orderId })} ·{" "}
+                      {t("Pedido {code}", { code: entry.orderCode ?? "#" + entry.orderId })} ·{" "}
                       {branchShortName(entry.branch)} · {entry.customerName} ·{" "}
                       {entry.fulfillment === "entrega"
                         ? t("Entrega a domicilio")
@@ -11327,7 +11868,9 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
                       <p className="min-w-0 font-bold leading-snug">
                         {t(SMS_EVENT_LABELS[entry.event] ?? entry.event)}
                         {entry.orderId != null
-                          ? t(" · Pedido #{id}", { id: entry.orderId })
+                          ? t(" · Pedido {code}", {
+                            code: entry.orderCode ?? "#" + entry.orderId,
+                          })
                           : ""}
                       </p>
                       <span
@@ -11606,6 +12149,177 @@ function branchDotClass(state: string): string {
 // Crédito Mariachi de UN cliente en el Portal: su saldo, su
 // historial de movimientos y el ajuste manual (monto + motivo
 // obligatorio; queda asentado con el usuario que lo hizo).
+// Historial de Crédito Mariachi del Portal agrupado por mes
+// (mismo criterio que la vista del cliente): el mes más
+// reciente nace abierto y los demás plegados; cada encabezado
+// muestra el mes, cuántos movimientos, el neto del mes y el
+// saldo al cierre de ese mes.
+type CreditMovementView =
+  ApiResponse<typeof api, "getCustomerCredit">["movements"][number];
+
+function PortalCreditMovements({
+  movements,
+  balance,
+  typeLabel,
+}: {
+  movements: CreditMovementView[];
+  balance: number;
+  typeLabel: (type: string) => string;
+}) {
+  const { t, lang } = useLang();
+  const groups = useMemo(() => {
+    const keyFormat = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Toronto",
+      year: "numeric",
+      month: "2-digit",
+    });
+    const labelFormat = new Intl.DateTimeFormat(localeFor(lang), {
+      timeZone: "America/Toronto",
+      month: "long",
+      year: "numeric",
+    });
+    const byMonth = new Map<
+      string,
+      { label: string; items: CreditMovementView[] }
+    >();
+    for (const movement of movements) {
+      const date = new Date(movement.createdAt);
+      const key = keyFormat.format(date);
+      const group = byMonth.get(key) ?? {
+        label: labelFormat.format(date),
+        items: [],
+      };
+      group.items.push(movement);
+      byMonth.set(key, group);
+    }
+    let running = balance;
+    return [...byMonth.entries()]
+      .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+      .map(([key, group]) => {
+        const net = group.items.reduce((sum, item) => sum + item.amount, 0);
+        const closing = running;
+        running -= net;
+        return {
+          key,
+          label:
+            group.label.charAt(0).toUpperCase() + group.label.slice(1),
+          items: group.items,
+          net,
+          closing,
+        };
+      });
+  }, [movements, balance, lang]);
+  const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(
+    () => new Set(groups.length > 0 && groups[0] ? [groups[0].key] : []),
+  );
+  const toggleKey = (key: string) => {
+    setOpenKeys((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+  return (
+    <div className="mt-2 space-y-2">
+      {groups.map((group) => {
+        const open = openKeys.has(group.key);
+        return (
+          <section
+            key={group.key}
+            data-testid={"portal-credit-month-" + group.key}
+            className="overflow-hidden rounded-xl border border-[var(--border)]"
+          >
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => toggleKey(group.key)}
+              className="flex w-full items-center gap-3 bg-[var(--space-surface-alt)] px-3 py-2 text-left"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-extrabold">
+                  {group.label}
+                </span>
+                <span className="block text-xs font-semibold text-[var(--dim)]">
+                  {group.items.length === 1
+                    ? t("1 movimiento")
+                    : t("{n} movimientos", { n: group.items.length })}
+                  {t(" · Saldo al cierre {amount}", {
+                    amount: money(group.closing),
+                  })}
+                </span>
+              </span>
+              <span className="shrink-0 text-sm font-extrabold tabular-nums">
+                {group.net >= 0 ? "+" : "−"}
+                {money(Math.abs(group.net))}
+              </span>
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className={
+                  "h-4 w-4 shrink-0 transition-transform " +
+                  (open ? "rotate-180" : "")
+                }
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+            {open ? (
+              <ul className="divide-y divide-[var(--border)] px-3">
+                {group.items.map((movement) => (
+                  <li key={movement.id} className="flex gap-3 py-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold">
+                        {typeLabel(movement.type)}
+                        {movement.orderId != null
+                          ? t(" · Pedido {code}", {
+                              code:
+                                movement.orderCode ??
+                                "#" + movement.orderId,
+                            })
+                          : ""}
+                      </p>
+                      <p className="text-xs text-[var(--dim)]">
+                        {new Date(movement.createdAt).toLocaleString(
+                          localeFor(lang),
+                          {
+                            day: "numeric",
+                            month: "short",
+                            year: "numeric",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          },
+                        )}
+                        {movement.actor
+                          ? t(" · por {actor}", { actor: movement.actor })
+                          : ""}
+                      </p>
+                      {movement.reason ? (
+                        <p className="mt-0.5 text-xs text-[var(--dim)]">
+                          {movement.reason}
+                        </p>
+                      ) : null}
+                    </div>
+                    <p className="shrink-0 text-sm font-bold tabular-nums">
+                      {movement.amount >= 0 ? "+" : "−"}
+                      {money(Math.abs(movement.amount))}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
 function CustomerCreditPanel({
   customerId,
   staffToken,
@@ -11615,7 +12329,7 @@ function CustomerCreditPanel({
   staffToken: string | undefined;
   onNotice: (message: string) => void;
 }) {
-  const { t, terr, lang } = useLang();
+  const { t, terr } = useLang();
   const queryClient = useQueryClient();
   const [amount, setAmount] = useState("");
   const [direction, setDirection] = useState<"sumar" | "restar">("sumar");
@@ -11704,44 +12418,11 @@ function CustomerCreditPanel({
               {t("Sin movimientos de crédito todavía.")}
             </p>
           ) : (
-            <ul className="mt-2 divide-y divide-[var(--border)]">
-              {credit.movements.slice(0, 30).map((movement) => (
-                <li key={movement.id} className="flex gap-3 py-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold">
-                      {typeLabel(movement.type)}
-                      {movement.orderId != null
-                        ? t(" · Pedido #{id}", { id: movement.orderId })
-                        : ""}
-                    </p>
-                    <p className="text-xs text-[var(--dim)]">
-                      {new Date(movement.createdAt).toLocaleString(
-                        localeFor(lang),
-                        {
-                          day: "numeric",
-                          month: "short",
-                          year: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        },
-                      )}
-                      {movement.actor
-                        ? t(" · por {actor}", { actor: movement.actor })
-                        : ""}
-                    </p>
-                    {movement.reason ? (
-                      <p className="mt-0.5 text-xs text-[var(--dim)]">
-                        {movement.reason}
-                      </p>
-                    ) : null}
-                  </div>
-                  <p className="shrink-0 text-sm font-bold tabular-nums">
-                    {movement.amount >= 0 ? "+" : "−"}
-                    {money(Math.abs(movement.amount))}
-                  </p>
-                </li>
-              ))}
-            </ul>
+            <PortalCreditMovements
+              movements={credit.movements}
+              balance={credit.balance}
+              typeLabel={typeLabel}
+            />
           )}
           <div className="mt-3 border-t border-[var(--border)] pt-3">
             <p className="text-sm font-bold">{t("Ajuste manual")}</p>

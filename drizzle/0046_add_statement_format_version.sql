@@ -1,0 +1,17 @@
+-- Relevé mensual, formato v2 (2026-12-02): el dueño revisó el
+-- primer relevé emitido y corrigió el formato. La comisión de
+-- Stripe SALE del documento (no es línea ni se deduce), y el costo
+-- de las entregas Exprés deja de presentarse como gasto deducido:
+-- la entrega Exprés la paga el CLIENTE y Uber Direct le expide su
+-- propia factura al restaurante, así que en el relevé solo queda,
+-- como dato informativo, lo que los clientes pagaron de entrega
+-- Exprés. El total neto pasa a ser: ventas brutas − reembolsos de
+-- artículos − reembolsos de diferencias, sin más deducciones.
+--
+-- `format_version` guarda la versión del formato con que se emitió
+-- cada relevé (los de la migración 0045 nacen en 1). El barrido
+-- automático REEMITE cualquier relevé cuya versión guardada sea
+-- anterior a la vigente: reemplaza su foto de cifras y su PDF y lo
+-- marca para reenvío por correo. Dentro de una misma versión, el
+-- relevé emitido sigue siendo inmutable.
+ALTER TABLE `monthly_statements` ADD COLUMN `format_version` integer DEFAULT 1 NOT NULL;
