@@ -7807,7 +7807,7 @@ function AdminMonthlyStatements({ branches }: { branches: string[] }) {
       setError("");
       setNotice(
         data.generated.length > 0
-          ? t("Se generaron {n} relevés nuevos.", {
+          ? t("Se generaron o reemitieron {n} relevés.", {
               n: data.generated.length,
             })
           : t("Ese mes ya tenía sus relevés: no se duplicó nada."),
@@ -7865,7 +7865,7 @@ function AdminMonthlyStatements({ branches }: { branches: string[] }) {
     <section aria-label={t("Relevé mensual")} className="mt-10">
       <h3 className="text-lg font-bold">{t("Relevé mensual")}</h3>
       <p className="mt-1 text-sm text-[var(--dim)]">
-        {t("El estado de cuenta de cada restaurante para tu contadora, estilo el relevé de Uber Eats: ventas brutas, TPS y TVQ por separado, reembolsos, costo de las entregas Exprés y comisión de Stripe, con el total neto y el detalle día por día. El documento sale en francés.")}
+        {t("El estado de cuenta de cada restaurante para tu contadora, estilo el relevé de Uber Eats: ventas brutas, TPS y TVQ por separado, remises, reembolsos y el total neto (ventas brutas menos los reembolsos), con el detalle día por día. La entrega Exprés que pagan los clientes sale solo como dato informativo: Uber Direct te expide su propia factura por ella. El documento sale en francés.")}
       </p>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -7995,6 +7995,8 @@ function AdminMonthlyStatements({ branches }: { branches: string[] }) {
                     </b>
                     {" · "}
                     {statement.figures.orderCount} {t("Pedidos")}
+                    {" · "}
+                    {t("Formato")} v{statement.formatVersion}
                   </p>
                   <p className="mt-0.5 text-xs text-[var(--dim)]">
                     {emailLine(statement)}
