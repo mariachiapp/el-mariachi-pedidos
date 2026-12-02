@@ -114,6 +114,7 @@ function KitchenTicket({
   onAccept,
   onReady,
   onPickedUp,
+  onExtend,
   onPrint,
   onAssign,
 }: {
@@ -121,9 +122,10 @@ function KitchenTicket({
   now: number;
   busy: boolean;
   couriers: CourierData[];
-  onAccept: (order: Order) => void;
+  onAccept: (order: Order, minutes?: number) => void;
   onReady: (order: Order) => void;
-  onPickedUp: (order: Order) => void;
+  onPickedUp: (order: Order, confirmNumber: number) => void;
+  onExtend: (order: Order, minutes: number) => void;
   onPrint: (order: Order) => void;
   onAssign: (order: Order, courierId: number) => void;
 }) {
@@ -151,6 +153,29 @@ function KitchenTicket({
   const compactable = order.stage >= 2;
   const [expanded, setExpanded] = useState(false);
   const showDetails = !compactable || expanded;
+  // Aceptar un pedido «lo antes posible»: el primer toque abre la
+  // fila de pastillas con los minutos a prometer (10/15/20/25/30,
+  // con 15 destacado como el valor de siempre) y tocar una pastilla
+  // acepta con ese tiempo — un solo toque extra. En los pedidos
+  // programados no hay pastillas: la promesa ya es la hora que el
+  // cliente eligió y el botón acepta directo.
+  const [acceptOpen, setAcceptOpen] = useState(false);
+  // Confirmar la recogida: el botón abre la verificación del
+  // número — el personal escribe el número de la comanda y solo
+  // con la coincidencia exacta se marca recogido (el servidor lo
+  // valida también). Un número equivocado no cambia nada.
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const [verifyValue, setVerifyValue] = useState("");
+  const [verifyError, setVerifyError] = useState(false);
+  const confirmPickup = () => {
+    const value = Number(verifyValue.trim());
+    if (!Number.isInteger(value) || value !== order.id) {
+      setVerifyError(true);
+      return;
+    }
+    setVerifyError(false);
+    onPickedUp(order, value);
+  };
   const itemCount = order.lines.reduce((sum, line) => sum + line.count, 0);
   // ¿La franja de botones lleva algo? En la vista comprimida solo
   // queda «Marcar recogido» (recogida lista); sin ese botón y sin
@@ -159,6 +184,18 @@ function KitchenTicket({
     showDetails || order.stage < 2 || (!isDelivery && order.stage === 2);
   const scheduledPickup = !isDelivery && order.pickupTime !== PICKUP_ASAP;
   const scheduledDelivery = isDelivery && order.pickupTime !== PICKUP_ASAP;
+  const isScheduled = order.pickupTime !== PICKUP_ASAP;
+  // La hora prometida y su cuenta regresiva: en los programados
+  // es la hora del cliente (vale desde que el pedido entra); en
+  // los «lo antes posible» nace al aceptar, con los minutos que
+  // la cocina eligió, y crece con los +5/+10/+15. Se muestra
+  // mientras el pedido no está listo; vencida, la pastilla se
+  // pinta de rojo con los minutos de retraso.
+  const promisedMs = order.promisedAt
+    ? new Date(order.promisedAt).getTime()
+    : null;
+  const remainingMs = promisedMs != null ? promisedMs - now : null;
+  const promiseOverdue = remainingMs != null && remainingMs <= 0;
   const waitingMinutes = minutesSince(order.createdAt, now);
   // Urgencia visual mientras el pedido no está listo: ámbar a los 10
   // minutos de espera y rojo a los 20, como en las tablets de pedidos.
@@ -444,6 +481,62 @@ function KitchenTicket({
           </span>
         </p>
       )}
+      {promisedMs != null && order.stage < 2 ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span
+            data-testid={"kitchen-promise-" + order.id}
+            className={
+              "inline-flex items-center rounded-full px-3 py-1 text-sm font-bold " +
+              (promiseOverdue
+                ? "bg-[#fdecea] text-[#b02a12]"
+                : "bg-[var(--space-surface-alt)]")
+            }
+          >
+            {t("Listo hacia las {time}", {
+              time: clockTime(order.promisedAt ?? "", lang),
+            })}
+          </span>
+          <span
+            data-testid={"kitchen-countdown-" + order.id}
+            className={
+              "inline-flex items-center rounded-full px-2.5 py-1 text-xs font-bold tabular-nums " +
+              (promiseOverdue
+                ? "bg-[#b02a12] text-white"
+                : "bg-black text-white")
+            }
+          >
+            {remainingMs != null && remainingMs > 0
+              ? t("Faltan {n} min", {
+                  n: Math.ceil(remainingMs / 60000),
+                })
+              : t("Vencido hace {n} min", {
+                  n: Math.ceil(Math.abs(remainingMs ?? 0) / 60000),
+                })}
+          </span>
+          {order.stage === 1 ? (
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-bold text-[var(--dim)]">
+                {t("¿Necesitas más tiempo?")}
+              </span>
+              {[5, 10, 15].map((minutes) => (
+                <button
+                  key={minutes}
+                  type="button"
+                  disabled={busy}
+                  aria-label={t("Agregar {n} minutos al pedido #{id}", {
+                    n: minutes,
+                    id: order.id,
+                  })}
+                  onClick={() => onExtend(order, minutes)}
+                  className="min-h-10 rounded-full border-2 border-[var(--text)] px-3 text-sm font-bold disabled:opacity-40"
+                >
+                  {t("+{n} min", { n: minutes })}
+                </button>
+              ))}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <div className="mt-3 space-y-3">
         {order.lines.map((line, index) => {
           const { dish, details } = ticketLine(line);
@@ -668,14 +761,57 @@ function KitchenTicket({
       {hasActions ? (
       <div className="mt-3 space-y-2">
         {order.stage === 0 ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onAccept(order)}
-            className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
-          >
-            {t("Aceptar pedido")}
-          </button>
+          acceptOpen && !isScheduled ? (
+            <div
+              data-testid={"kitchen-accept-times-" + order.id}
+              className="rounded-xl border-2 border-[var(--accent)] p-3"
+            >
+              <p className="text-sm font-bold">
+                {t("¿En cuánto tiempo estará listo?")}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {[10, 15, 20, 25, 30].map((minutes) => (
+                  <button
+                    key={minutes}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onAccept(order, minutes)}
+                    className={
+                      "min-h-12 flex-1 rounded-xl px-3 text-base font-bold disabled:opacity-50 " +
+                      (minutes === 15
+                        ? "bg-[var(--accent)] text-white"
+                        : "bg-[var(--space-surface-alt)]")
+                    }
+                  >
+                    {t("{n} min", { n: minutes })}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setAcceptOpen(false)}
+                  aria-label={t("Cancelar")}
+                  className="flex min-h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[var(--space-surface-alt)] font-bold"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (isScheduled) {
+                  onAccept(order);
+                } else {
+                  setAcceptOpen(true);
+                }
+              }}
+              className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
+            >
+              {t("Aceptar y preparar")}
+            </button>
+          )
         ) : null}
         {order.stage === 1 ? (
           <button
@@ -684,18 +820,79 @@ function KitchenTicket({
             onClick={() => onReady(order)}
             className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
           >
-            {t("Marcar como listo")}
+            {t("Marcar listo")}
           </button>
         ) : null}
         {!isDelivery && order.stage === 2 ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onPickedUp(order)}
-            className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
-          >
-            {t("Marcar recogido")}
-          </button>
+          verifyOpen ? (
+            <div
+              data-testid={"kitchen-pickup-verify-" + order.id}
+              className="rounded-xl border-2 border-[var(--accent)] p-3"
+            >
+              <label
+                htmlFor={"pickup-verify-" + order.id}
+                className="text-base font-bold"
+              >
+                {t("Confirmar recogida")}
+              </label>
+              <p className="mt-0.5 text-sm font-medium text-[var(--dim)]">
+                {t("Escribe el número del pedido tal como se ve en la comanda para confirmar que entregas la bolsa correcta.")}
+              </p>
+              <div className="mt-2 flex gap-2">
+                <input
+                  id={"pickup-verify-" + order.id}
+                  data-testid={"pickup-verify-input-" + order.id}
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={verifyValue}
+                  onChange={(event) => {
+                    setVerifyValue(event.target.value);
+                    setVerifyError(false);
+                  }}
+                  placeholder={t("Número del pedido")}
+                  className="min-h-12 min-w-0 flex-1 rounded-xl bg-[var(--space-surface-alt)] px-3 text-lg font-bold outline-none focus:ring-2 focus:ring-black"
+                />
+                <button
+                  type="button"
+                  disabled={busy || verifyValue.trim() === ""}
+                  onClick={confirmPickup}
+                  className="min-h-12 shrink-0 rounded-xl bg-[var(--accent)] px-4 font-bold text-white disabled:opacity-40"
+                >
+                  {t("Confirmar recogida")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVerifyOpen(false);
+                    setVerifyError(false);
+                  }}
+                  className="min-h-12 shrink-0 rounded-xl px-2 font-bold underline underline-offset-2"
+                >
+                  {t("Cancelar")}
+                </button>
+              </div>
+              {verifyError ? (
+                <p
+                  role="alert"
+                  className="mt-2 text-sm font-semibold text-[#b02a12]"
+                >
+                  {t("El número no coincide: revisa la comanda e inténtalo de nuevo.")}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setExpanded(true);
+                setVerifyOpen(true);
+              }}
+              className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
+            >
+              {t("Confirmar recogida")}
+            </button>
+          )
         ) : null}
         {showDetails ? (
           <>
@@ -2447,6 +2644,30 @@ function KitchenDisplay({
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  // Estado de la conexión del tablero: el sondeo de cocina (cada
+  // ~4 s) y los eventos en línea/fuera de línea del navegador. La
+  // barra de estado lo muestra y, si cae con el tablero abierto,
+  // una franja roja avisa hasta que vuelve — antes una falla de
+  // sondeo no se veía en ninguna parte.
+  const [browserOnline, setBrowserOnline] = useState(
+    () => navigator.onLine,
+  );
+  useEffect(() => {
+    const onOnline = () => setBrowserOnline(true);
+    const onOffline = () => setBrowserOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+  // Pestañas del tablero en el teléfono (Nuevos / En preparación /
+  // Listos para recoger) y el desplegable de Recogidos: en la
+  // tableta las tres etapas trabajan lado a lado y Recogidos
+  // vive al final, a un toque, fuera del flujo principal.
+  const [boardTab, setBoardTab] = useState<0 | 1 | 2>(0);
+  const [pickedUpOpen, setPickedUpOpen] = useState(false);
   const [printTarget, setPrintTarget] = useState<Order | null>(null);
   const [soundOn, setSoundOn] = useState<boolean>(() => {
     try {
@@ -2542,6 +2763,11 @@ function KitchenDisplay({
   const kitchen = useQuery({
     queryKey: ["kitchen", branch],
     queryFn: () => api.listKitchenOrders({ staffToken, branch, limit: 100 }),
+    // Reintento corto (1 en vez de los 3 de siempre): el sondeo
+    // corre cada 4 s, así que una falla se ve en el indicador de
+    // conexión en pocos segundos en vez de esconderse tras los
+    // reintentos silenciosos.
+    retry: 1,
     refetchInterval: 4000,
     // El sondeo sigue aunque la ventana pierda el foco un momento:
     // la detección de pedidos nuevos no espera a que vuelvan a tocar.
@@ -2567,6 +2793,14 @@ function KitchenDisplay({
     () => kitchen.data?.orders ?? [],
     [kitchen.data],
   );
+  // La conexión está viva si el navegador dice que hay red y el
+  // último sondeo de cocina no terminó en error: cada sondeo
+  // exitoso mueve dataUpdatedAt por encima de errorUpdatedAt y
+  // cada falla hace lo contrario.
+  const connectionOnline =
+    browserOnline &&
+    (kitchen.errorUpdatedAt === 0 ||
+      kitchen.dataUpdatedAt >= kitchen.errorUpdatedAt);
 
   // El reloj del tablero: los tiempos de espera se actualizan solos.
   useEffect(() => {
@@ -2757,6 +2991,18 @@ function KitchenDisplay({
     playKitchenAlertSound(audio, soundChoice, soundCustomUrl);
   };
 
+  // «Probar sonido» (sección «Sonido y avisos»): suena el aviso
+  // elegido con el mismo motivo completo y la misma cadena de
+  // volumen que usa un pedido nuevo de verdad — no la vista previa
+  // corta del selector — para que el personal compruebe el volumen
+  // real del aparato. Es un gesto explícito de prueba: suena
+  // aunque el interruptor de silencio del aparato esté apagado.
+  const testSound = () => {
+    const audio = unlockKitchenAudio();
+    setAudioReady(kitchenAudioReady());
+    playKitchenAlertSound(audio, soundChoice, soundCustomUrl);
+  };
+
   // El estado del sonido se sincroniza solo: el contexto compartido
   // puede desbloquearse con un toque fuera del tablero (la app lo
   // reanuda con cualquier toque) y el sistema puede suspenderlo al
@@ -2851,11 +3097,16 @@ function KitchenDisplay({
   };
 
   const accept = useMutation({
-    mutationFn: (order: Order) => api.acceptOrder({ staffToken, id: order.id }),
-    onSuccess: (_data, order) => {
+    mutationFn: (input: { order: Order; minutes?: number }) =>
+      api.acceptOrder({
+        staffToken,
+        id: input.order.id,
+        minutes: input.minutes,
+      }),
+    onSuccess: (_data, input) => {
       setError("");
       setAlertOrders((previous) =>
-        previous.filter((alert) => alert.id !== order.id),
+        previous.filter((alert) => alert.id !== input.order.id),
       );
       void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
     },
@@ -2883,8 +3134,36 @@ function KitchenDisplay({
     },
   });
 
+  // Dar más tiempo a un pedido en preparación: suma los minutos
+  // a la hora prometida y el seguimiento del cliente muestra la
+  // hora nueva en su próximo sondeo.
+  const extend = useMutation({
+    mutationFn: (input: { order: Order; minutes: number }) =>
+      api.extendOrderTime({
+        staffToken,
+        id: input.order.id,
+        minutes: input.minutes as 5 | 10 | 15,
+      }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+    },
+    onError: (mutationError) => {
+      setError(
+        mutationError instanceof Error
+          ? mutationError.message
+          : t("No se guardó el cambio. Vuelve a intentarlo."),
+      );
+    },
+  });
+
   const markPickedUp = useMutation({
-    mutationFn: (order: Order) => api.markOrderPickedUp({ staffToken, id: order.id }),
+    mutationFn: (input: { order: Order; confirmNumber: number }) =>
+      api.markOrderPickedUp({
+        staffToken,
+        id: input.order.id,
+        confirmNumber: input.confirmNumber,
+      }),
     onSuccess: () => {
       setError("");
       void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
@@ -2942,6 +3221,7 @@ function KitchenDisplay({
   const actionBusy =
     accept.isPending ||
     markReady.isPending ||
+    extend.isPending ||
     markPickedUp.isPending ||
     assign.isPending;
   const alertHeadline = alertOrders[alertOrders.length - 1];
@@ -3012,9 +3292,7 @@ function KitchenDisplay({
   // queda escondida dentro del menú — y también en «Sonido y
   // avisos», como parte del estado de esa pantalla. Como solo una
   // sección se pinta a la vez, nunca hay dos copias en el DOM.
-  const soundStateBlock = (
-    <>
-      {soundOn ? (
+  const soundChipEl = soundOn ? (
         <p
           data-testid="kitchen-sound-chip"
           data-audio-state={audioReady ? "running" : "not-running"}
@@ -3029,8 +3307,8 @@ function KitchenDisplay({
           />
           {audioReady ? t("Sonido activado") : t("Sonido sin activar")}
         </p>
-      ) : null}
-      {soundOn && !audioReady ? (
+  ) : null;
+  const soundBannerEl = soundOn && !audioReady ? (
         <button
           type="button"
           data-testid="kitchen-sound-activate"
@@ -3047,8 +3325,157 @@ function KitchenDisplay({
           </svg>
           {t("Toca aquí para activar el sonido")}
         </button>
-      ) : null}
+  ) : null;
+  const soundStateBlock = (
+    <>
+      {soundChipEl}
+      {soundBannerEl}
     </>
+  );
+  // La barra de estado de «Pedidos»: la sucursal, la conexión en
+  // vivo, el estado del sonido (su propio puntito, con el mismo
+  // testid de siempre) y si la sucursal está recibiendo pedidos —
+  // la pastilla sale de los mismos ajustes que pintan el aviso
+  // ámbar de abajo (pausada, desactivada o fuera de horario = no
+  // recibiendo), así que nunca se contradicen.
+  const statusBar = (
+    <div
+      data-testid="kitchen-status-bar"
+      className="mt-3 flex flex-wrap items-center gap-2"
+    >
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--space-surface-alt)] px-3 py-1.5 text-sm font-bold">
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 21s-7-5.5-7-11a7 7 0 1 1 14 0c0 5.5-7 11-7 11z" />
+          <circle cx="12" cy="10" r="2.6" />
+        </svg>
+        {branch}
+      </span>
+      <span
+        data-testid="kitchen-connection"
+        data-state={connectionOnline ? "online" : "offline"}
+        className="inline-flex items-center gap-1.5 rounded-full bg-[var(--space-surface-alt)] px-3 py-1.5 text-sm font-bold"
+      >
+        <span
+          className={
+            "h-2 w-2 shrink-0 rounded-full " +
+            (connectionOnline ? "bg-[#06c167]" : "bg-[#d92d20]")
+          }
+          aria-hidden="true"
+        />
+        {connectionOnline ? t("En línea") : t("Sin conexión")}
+      </span>
+      <span
+        data-testid="kitchen-sound-chip"
+        data-audio-state={audioReady ? "running" : "not-running"}
+        className="inline-flex items-center gap-1.5 rounded-full bg-[var(--space-surface-alt)] px-3 py-1.5 text-sm font-bold"
+      >
+        <span
+          className={
+            "h-2 w-2 shrink-0 rounded-full " +
+            (soundOn && audioReady ? "bg-[#06c167]" : "bg-[#d8cfc4]")
+          }
+          aria-hidden="true"
+        />
+        {!soundOn
+          ? t("Sonido silenciado")
+          : audioReady
+            ? t("Sonido activado")
+            : t("Sonido sin activar")}
+      </span>
+      <span
+        data-testid="kitchen-receiving"
+        data-receiving={branchNotice == null ? "true" : "false"}
+        className={
+          "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-bold " +
+          (branchNotice == null
+            ? "bg-[#e8f7ee] text-[#0d6e35]"
+            : "bg-[#fdf3e3] text-[#8a5a00]")
+        }
+      >
+        <span
+          className={
+            "h-2 w-2 shrink-0 rounded-full " +
+            (branchNotice == null ? "bg-[#06c167]" : "bg-[#e8a33d]")
+          }
+          aria-hidden="true"
+        />
+        {branchNotice == null
+          ? t("Recibiendo pedidos")
+          : t("Pedidos en pausa")}
+      </span>
+    </div>
+  );
+  // Las comandas de cada etapa, con la regla de siempre: dentro
+  // de cada columna van primero los «lo antes posible» y luego
+  // los programados por su hora (de recogida o de entrega, según
+  // el pedido). «Listos» también muestra las entregas ya
+  // entregadas por el repartidor (etapa final 3): para la cocina
+  // son pedidos terminados de preparar. Los de recogida ya
+  // recogidos (también etapa 3) viven en «Recogidos». «Listos» y
+  // «Recogidos» muestran solo las últimas 12 horas, del más
+  // reciente al más viejo.
+  const columnOrdersFor = (stage: number): Order[] => {
+    const filtered = orders
+      .filter((order) =>
+        stage === 3
+          ? isOrderPickedUp(order)
+          : stage === 2
+            ? order.stage >= 2 && !isOrderPickedUp(order)
+            : order.stage === stage,
+      )
+      .filter(
+        (order) =>
+          stage !== 2 && stage !== 3
+            ? true
+            : now -
+                new Date(
+                  (stage === 3
+                    ? (order.pickedUpAt ?? order.readyAt)
+                    : order.readyAt) ?? order.createdAt,
+                ).getTime() <
+              KITCHEN_READY_WINDOW_MS,
+      )
+      .sort((a, b) => {
+        const rank = (order: Order) =>
+          order.pickupTime === PICKUP_ASAP ? "" : order.pickupTime;
+        return rank(a).localeCompare(rank(b)) || a.id - b.id;
+      });
+    if (stage === 2 || stage === 3) filtered.reverse();
+    return filtered;
+  };
+  const pickedUpOrders = columnOrdersFor(3);
+  const hiddenReadyCount = orders.filter(
+    (order) =>
+      order.stage >= 2 &&
+      !isOrderPickedUp(order) &&
+      now - new Date(order.readyAt ?? order.createdAt).getTime() >=
+        KITCHEN_READY_WINDOW_MS,
+  ).length;
+  const hiddenPickedUpCount = orders.filter(
+    (order) =>
+      isOrderPickedUp(order) &&
+      now -
+        new Date(
+          order.pickedUpAt ?? order.readyAt ?? order.createdAt,
+        ).getTime() >=
+        KITCHEN_READY_WINDOW_MS,
+  ).length;
+  const renderTicket = (order: Order) => (
+    <KitchenTicket
+      key={order.id}
+      order={order}
+      now={now}
+      busy={actionBusy}
+      couriers={couriers}
+      onAccept={(o, minutes) => accept.mutate({ order: o, minutes })}
+      onReady={(o) => markReady.mutate(o)}
+      onPickedUp={(o, confirmNumber) =>
+        markPickedUp.mutate({ order: o, confirmNumber })
+      }
+      onExtend={(o, minutes) => extend.mutate({ order: o, minutes })}
+      onPrint={openPrint}
+      onAssign={(o, courierId) => assign.mutate({ order: o, courierId })}
+    />
   );
 
   return (
@@ -3156,9 +3583,14 @@ function KitchenDisplay({
           {soundOn ? t("Sonido activado") : t("Sonido silenciado")}
         </button>
       </div>
-      {section === "pedidos" || section === "sonido"
-        ? soundStateBlock
-        : null}
+      {section === "pedidos" ? (
+        <>
+          {statusBar}
+          {soundBannerEl}
+        </>
+      ) : section === "sonido" ? (
+        soundStateBlock
+      ) : null}
       {section === "pedidos" && wakeLockOn ? (
         <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-[var(--dim)]">
           <span
@@ -3170,6 +3602,52 @@ function KitchenDisplay({
       ) : null}
       {section === "sonido" ? (
         <>
+          <section
+            aria-label={t("Sonido del tablero")}
+            className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--space-surface)] px-4 py-4"
+          >
+            <h3 className="text-lg font-extrabold">
+              {t("Sonido del tablero")}
+            </h3>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {audioReady ? (
+                <span
+                  data-testid="kitchen-sound-armed"
+                  className="inline-flex min-h-12 items-center gap-2 rounded-full bg-[#e8f7ee] px-5 font-bold text-[#0d6e35]"
+                >
+                  <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M5 12.5l4.5 4.5L19 7.5" />
+                  </svg>
+                  {t("Sonido activado")}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="kitchen-sound-activate-btn"
+                  onClick={activateSound}
+                  className="min-h-12 rounded-full bg-[#a31621] px-5 font-bold text-white"
+                >
+                  {t("Activar sonido")}
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="kitchen-sound-test-btn"
+                onClick={testSound}
+                className="min-h-12 rounded-full bg-black px-5 font-bold text-white"
+              >
+                {t("Probar sonido")}
+              </button>
+            </div>
+            {audioReady ? (
+              <p className="mt-2 text-sm font-medium text-[var(--dim)]">
+                {t("El sonido de este aparato ya está activado.")}
+              </p>
+            ) : null}
+            <p className="mt-2 text-sm font-medium text-[var(--dim)]">
+              {t("«Probar sonido» suena el aviso elegido tal como suena cuando entra un pedido nuevo.")}
+            </p>
+          </section>
           <StaffPushControl area="cocina" branch={branch} />
           <KitchenSoundSettings staffToken={staffToken} />
         </>
@@ -3213,9 +3691,9 @@ function KitchenDisplay({
       ) : null}
       {section === "pedidos" ? (
         <>
-      {kitchen.isPending ? (
+      {kitchen.isPending && !kitchen.data ? (
         <KitchenSkeleton />
-      ) : kitchen.isError ? (
+      ) : kitchen.isError && !kitchen.data ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("Sin conexión con cocina.")}{" "}
           <button type="button" className="font-bold underline" onClick={() => void kitchen.refetch()}>
@@ -3223,70 +3701,72 @@ function KitchenDisplay({
           </button>
         </p>
       ) : (
-        <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-2 lg:gap-4 xl:grid-cols-4">
-          {KITCHEN_COLUMNS.map((column) => {
-            // Dentro de cada columna: primero los «lo antes posible» y
-            // luego los programados por su hora (de recogida o de
-            // entrega, según el pedido).
-            const columnOrders = orders
-              // La columna «Listos» también muestra las entregas ya
-              // entregadas por el repartidor (etapa final 3): para la
-              // cocina, las dos son pedidos terminados de preparar.
-              // Los de recogida ya recogidos (también etapa 3) salen
-              // de «Listos» y viven en su propia columna «Recogidos».
-              .filter((order) =>
-                column.stage === 3
-                  ? isOrderPickedUp(order)
-                  : column.stage === 2
-                    ? order.stage >= 2 && !isOrderPickedUp(order)
-                    : order.stage === column.stage,
-              )
-              .filter(
-                (order) =>
-                  column.stage !== 2 && column.stage !== 3
-                    ? true
-                    : now -
-                        new Date(
-                          (column.stage === 3
-                            ? (order.pickedUpAt ?? order.readyAt)
-                            : order.readyAt) ?? order.createdAt,
-                        ).getTime() <
-                      KITCHEN_READY_WINDOW_MS,
-              )
-              .sort((a, b) => {
-                const rank = (order: Order) =>
-                  order.pickupTime === PICKUP_ASAP ? "" : order.pickupTime;
-                return rank(a).localeCompare(rank(b)) || a.id - b.id;
-              });
-            if (column.stage === 2 || column.stage === 3)
-              columnOrders.reverse();
-            const hiddenReady =
-              column.stage === 2
-                ? orders.filter(
-                    (order) =>
-                      order.stage >= 2 &&
-                      !isOrderPickedUp(order) &&
-                      now -
-                        new Date(order.readyAt ?? order.createdAt).getTime() >=
-                        KITCHEN_READY_WINDOW_MS,
-                  ).length
-                : 0;
-            const hiddenPickedUp =
-              column.stage === 3
-                ? orders.filter(
-                    (order) =>
-                      isOrderPickedUp(order) &&
-                      now -
-                        new Date(
-                          order.pickedUpAt ??
-                            order.readyAt ??
-                            order.createdAt,
-                        ).getTime() >=
-                        KITCHEN_READY_WINDOW_MS,
-                  ).length
-                : 0;
-            return (
-              <section key={column.stage} aria-label={t(column.title)}>
+        <>
+          {!connectionOnline ? (
+            <p
+              data-testid="kitchen-offline-banner"
+              role="alert"
+              className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-bold text-[#b02a12]"
+            >
+              {t("Sin conexión: los pedidos nuevos no llegarán hasta que vuelva. La app reintenta sola.")}
+            </p>
+          ) : null}
+          {/* Pestañas de etapas en el teléfono: las tres etapas de
+              trabajo, grandes y con su contador; la activa muestra
+              sus comandas. En la tableta no se ven: ahí las tres
+              columnas trabajan lado a lado. Las tres secciones
+              quedan montadas siempre (en el teléfono se oculta la
+              que no está activa) para que nada del tablero se
+              pierda al cambiar de pestaña. */}
+          <div
+            className="mt-4 grid grid-cols-3 gap-2 md:hidden"
+            role="tablist"
+            aria-label={t("Etapas de la cocina")}
+          >
+            {KITCHEN_COLUMNS.slice(0, 3).map((column) => {
+              const count = columnOrdersFor(column.stage).length;
+              const active = boardTab === column.stage;
+              return (
+                <button
+                  key={column.stage}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-board-tab={column.stage}
+                  onClick={() => setBoardTab(column.stage as 0 | 1 | 2)}
+                  className={
+                    "min-h-14 rounded-2xl px-2 py-2 " +
+                    (active
+                      ? "bg-black text-white"
+                      : "bg-[var(--space-surface-alt)] text-[var(--text)]")
+                  }
+                >
+                  <span className="block text-sm font-extrabold leading-tight">
+                    {t(column.title)}
+                  </span>
+                  <span
+                    className={
+                      "mt-1 inline-block rounded-full px-2 py-0.5 text-xs font-bold tabular-nums " +
+                      (active ? "bg-white/25" : "bg-black/10")
+                    }
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-3 lg:gap-4">
+            {KITCHEN_COLUMNS.slice(0, 3).map((column) => {
+              const columnOrders = columnOrdersFor(column.stage);
+              return (
+              <section
+                key={column.stage}
+                aria-label={t(column.title)}
+                className={
+                  boardTab === column.stage ? undefined : "hidden md:block"
+                }
+              >
                 <h3
                   className={
                     "flex items-center gap-2 text-xl font-extrabold " +
@@ -3302,52 +3782,81 @@ function KitchenDisplay({
                 </h3>
                 <div className="mt-3 space-y-3">
                   {columnOrders.length ? (
-                    columnOrders.map((order) => (
-                      <KitchenTicket
-                        key={order.id}
-                        order={order}
-                        now={now}
-                        busy={actionBusy}
-                        couriers={couriers}
-                        onAccept={(o) => accept.mutate(o)}
-                        onReady={(o) => markReady.mutate(o)}
-                        onPickedUp={(o) => markPickedUp.mutate(o)}
-                        onPrint={openPrint}
-                        onAssign={(o, courierId) =>
-                          assign.mutate({ order: o, courierId })
-                        }
-                      />
-                    ))
+                    columnOrders.map((order) => renderTicket(order))
                   ) : (
                     <p className="text-sm text-[var(--dim)]">{t("Sin pedidos")}</p>
                   )}
-                  {hiddenReady > 0 ? (
+                  {column.stage === 2 && hiddenReadyCount > 0 ? (
                     <p className="text-xs text-[var(--dim)]">
-                      {hiddenReady === 1
+                      {hiddenReadyCount === 1
                         ? t("{n} pedido listo de hace más de 12 horas no se muestra.", {
-                            n: hiddenReady,
+                            n: hiddenReadyCount,
                           })
                         : t("{n} pedidos listos de hace más de 12 horas no se muestran.", {
-                            n: hiddenReady,
-                          })}
-                    </p>
-                  ) : null}
-                  {hiddenPickedUp > 0 ? (
-                    <p className="text-xs text-[var(--dim)]">
-                      {hiddenPickedUp === 1
-                        ? t("{n} pedido recogido de hace más de 12 horas no se muestra.", {
-                            n: hiddenPickedUp,
-                          })
-                        : t("{n} pedidos recogidos de hace más de 12 horas no se muestran.", {
-                            n: hiddenPickedUp,
+                            n: hiddenReadyCount,
                           })}
                     </p>
                   ) : null}
                 </div>
               </section>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+          {/* Recogidos: fuera del flujo principal del tablero, al
+              final y a un toque — su encabezado con contador abre
+              y cierra la lista, con las mismas comandas y acciones
+              de siempre. */}
+          <section aria-label={t("Recogidos")} className="mt-8">
+            <button
+              type="button"
+              aria-expanded={pickedUpOpen}
+              onClick={() => setPickedUpOpen((value) => !value)}
+              className="flex min-h-12 w-full items-center gap-2 text-left text-xl font-extrabold"
+            >
+              {t("Recogidos")}
+              <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold tabular-nums text-[var(--text)]">
+                {pickedUpOrders.length}
+              </span>
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className={
+                  "ml-auto h-5 w-5 shrink-0 " +
+                  (pickedUpOpen ? "rotate-180" : "")
+                }
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+            {pickedUpOpen ? (
+              <div className="mt-3 space-y-3">
+                {pickedUpOrders.length ? (
+                  pickedUpOrders.map((order) => renderTicket(order))
+                ) : (
+                  <p className="text-sm text-[var(--dim)]">
+                    {t("Sin pedidos")}
+                  </p>
+                )}
+                {hiddenPickedUpCount > 0 ? (
+                  <p className="text-xs text-[var(--dim)]">
+                    {hiddenPickedUpCount === 1
+                      ? t("{n} pedido recogido de hace más de 12 horas no se muestra.", {
+                          n: hiddenPickedUpCount,
+                        })
+                      : t("{n} pedidos recogidos de hace más de 12 horas no se muestran.", {
+                          n: hiddenPickedUpCount,
+                        })}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </section>
+        </>
       )}
 
       {kitchen.data && kitchen.data.cancelled.length > 0 ? (
