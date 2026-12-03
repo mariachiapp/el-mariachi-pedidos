@@ -2175,6 +2175,89 @@ const reportTotalsSchema = z.object({
   creditEarned: z.number(),
 });
 
+// La fila de UN pedido en las listas de historial (la del reporte
+// de ventas del Portal y la del historial de Cocina): las dos
+// superficies pintan la MISMA fila compacta, así que el esquema y
+// el armado viven una sola vez aquí.
+const reportOrderRowSchema = z.object({
+  id: z.number(),
+  // Código público del pedido y nombre del cliente: la lista
+  // del Portal los muestra como identificación principal de la
+  // fila (el id queda como referencia interna).
+  code: z.string().nullable(),
+  name: z.string(),
+  date: z.string(),
+  time: z.string(),
+  branch: z.string(),
+  fulfillment: z.string(),
+  paymentStatus: z.string(),
+  // Cancelado por el cliente con el cobro en firme (entrega
+  // exprés): la venta SÍ cuenta (el dinero se quedó) y la fila
+  // lo marca para que se distinga en el Portal y en el PDF.
+  cancelled: z.boolean(),
+  subtotal: z.number(),
+  discount: z.number(),
+  // "welcome" si el descuento fue el de bienvenida del primer
+  // pedido (para distinguirlo de los cupones en el Portal).
+  discountSource: z.string().nullable(),
+  deliveryFee: z.number(),
+  tps: z.number(),
+  tvq: z.number(),
+  tip: z.number(),
+  total: z.number(),
+  // Reembolsos parciales por artículo no disponible (centavos):
+  // dinero DEVUELTO al cliente tras la venta; el total de la
+  // fila sigue siendo el cobrado y esta columna lo aclara.
+  itemRefunds: z.number(),
+  // Devuelto por DIFERENCIAS de precio de cambios aceptados
+  // (centavos): el cliente eligió una alternativa más barata y
+  // la diferencia le volvió tras la venta. Aparte de
+  // itemRefunds, misma lógica de columna aclaratoria.
+  swapDiffRefunds: z.number(),
+  // Diferencias ABSORBIDAS por la casa (centavos): el cliente
+  // eligió una alternativa más cara y no pagó más; la casa
+  // asumió la diferencia. No es dinero devuelto: es costo
+  // asumido, y va en su propia cifra.
+  swapAbsorbed: z.number(),
+  // Crédito Mariachi de este pedido (centavos): lo que pagó
+  // con su crédito (el total de la fila ya lo trae restado) y
+  // lo que ganó al completarse.
+  creditUsed: z.number(),
+  creditEarned: z.number(),
+});
+
+type ReportOrderRow = z.infer<typeof reportOrderRowSchema>;
+
+// Arma la fila de historial de un pedido guardado (fecha y hora
+// en hora de Montréal).
+function toReportOrderRow(row: OrderRow): ReportOrderRow {
+  const fulfillment = row.fulfillment ?? FULFILLMENT_PICKUP;
+  return {
+    id: row.id,
+    code: row.code ?? null,
+    name: row.customerName,
+    date: torontoDateString(row.createdAt),
+    time: torontoTimeString(row.createdAt),
+    branch: row.branch,
+    fulfillment,
+    paymentStatus: row.paymentStatus,
+    cancelled: row.cancelledAt != null,
+    subtotal: row.subtotal,
+    discount: row.discount ?? 0,
+    discountSource: row.discountSource ?? null,
+    deliveryFee: row.deliveryFee,
+    tps: row.tps,
+    tvq: row.tvq,
+    tip: row.tip,
+    total: row.total,
+    itemRefunds: orderItemRefundsCents(row),
+    swapDiffRefunds: orderSwapDiffRefundsCents(row),
+    swapAbsorbed: orderSwapAbsorbedCents(row),
+    creditUsed: row.creditUsed ?? 0,
+    creditEarned: row.creditEarned ?? 0,
+  };
+}
+
 const salesReportSchema = z.object({
   period: z.enum(REPORT_PERIODS),
   startDate: z.string(),
@@ -2189,54 +2272,7 @@ const salesReportSchema = z.object({
   deliveryCount: z.number(),
   days: z.array(reportTotalsSchema.extend({ date: z.string(), label: z.string() })),
   branches: z.array(reportTotalsSchema.extend({ branch: z.string() })),
-  orders: z.array(
-    z.object({
-      id: z.number(),
-      // Código público del pedido y nombre del cliente: la lista
-      // del Portal los muestra como identificación principal de la
-      // fila (el id queda como referencia interna).
-      code: z.string().nullable(),
-      name: z.string(),
-      date: z.string(),
-      time: z.string(),
-      branch: z.string(),
-      fulfillment: z.string(),
-      paymentStatus: z.string(),
-      // Cancelado por el cliente con el cobro en firme (entrega
-      // exprés): la venta SÍ cuenta (el dinero se quedó) y la fila
-      // lo marca para que se distinga en el Portal y en el PDF.
-      cancelled: z.boolean(),
-      subtotal: z.number(),
-      discount: z.number(),
-      // "welcome" si el descuento fue el de bienvenida del primer
-      // pedido (para distinguirlo de los cupones en el Portal).
-      discountSource: z.string().nullable(),
-      deliveryFee: z.number(),
-      tps: z.number(),
-      tvq: z.number(),
-      tip: z.number(),
-      total: z.number(),
-      // Reembolsos parciales por artículo no disponible (centavos):
-      // dinero DEVUELTO al cliente tras la venta; el total de la
-      // fila sigue siendo el cobrado y esta columna lo aclara.
-      itemRefunds: z.number(),
-      // Devuelto por DIFERENCIAS de precio de cambios aceptados
-      // (centavos): el cliente eligió una alternativa más barata y
-      // la diferencia le volvió tras la venta. Aparte de
-      // itemRefunds, misma lógica de columna aclaratoria.
-      swapDiffRefunds: z.number(),
-      // Diferencias ABSORBIDAS por la casa (centavos): el cliente
-      // eligió una alternativa más cara y no pagó más; la casa
-      // asumió la diferencia. No es dinero devuelto: es costo
-      // asumido, y va en su propia cifra.
-      swapAbsorbed: z.number(),
-      // Crédito Mariachi de este pedido (centavos): lo que pagó
-      // con su crédito (el total de la fila ya lo trae restado) y
-      // lo que ganó al completarse.
-      creditUsed: z.number(),
-      creditEarned: z.number(),
-    }),
-  ),
+  orders: z.array(reportOrderRowSchema),
 });
 
 type SalesReport = z.infer<typeof salesReportSchema>;
@@ -2356,30 +2392,7 @@ async function buildSalesReport(
     const fulfillment = row.fulfillment ?? FULFILLMENT_PICKUP;
     if (fulfillment === FULFILLMENT_DELIVERY) deliveryCount += 1;
     else pickupCount += 1;
-    reportOrders.push({
-      id: row.id,
-      code: row.code ?? null,
-      name: row.customerName,
-      date: torontoDateString(row.createdAt),
-      time: torontoTimeString(row.createdAt),
-      branch: row.branch,
-      fulfillment,
-      paymentStatus: row.paymentStatus,
-      cancelled: row.cancelledAt != null,
-      subtotal: row.subtotal,
-      discount: row.discount ?? 0,
-      discountSource: row.discountSource ?? null,
-      deliveryFee: row.deliveryFee,
-      tps: row.tps,
-      tvq: row.tvq,
-      tip: row.tip,
-      total: row.total,
-      itemRefunds: orderItemRefundsCents(row),
-      swapDiffRefunds: orderSwapDiffRefundsCents(row),
-      swapAbsorbed: orderSwapAbsorbedCents(row),
-      creditUsed: row.creditUsed ?? 0,
-      creditEarned: row.creditEarned ?? 0,
-    });
+    reportOrders.push(toReportOrderRow(row));
   }
 
   return {
@@ -14814,6 +14827,92 @@ export const Actions = {
         .orderBy(desc(schema.orders.id))
         .limit(25);
       return { orders: await toOrdersPublic(ctx, rows) };
+    },
+  }),
+
+  listKitchenHistory: defineAction({
+    description:
+      "Historial de pedidos para la sección «Historial» de Cocina: los pedidos de UN rango libre de días de Montréal (desde/hasta) en la sucursal del tablero, con las MISMAS reglas de venta del reporte del Portal — fuera los reembolsados y los pagos en línea nunca confirmados ni completados; los cancelados con el cobro en firme quedan dentro y marcados — y el resumen del periodo (cuántos pedidos y cuánto se vendió). Una cuenta de cocina con sucursal fija solo ve su sucursal; sin sucursal fija manda la pedida. El rango va acotado en el servidor (un año como máximo) para que la consulta nunca recorra todo el historial.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      branch: z.string().min(1).max(120).optional(),
+      from: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "Elige una fecha válida."),
+      to: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "Elige una fecha válida."),
+    }),
+    response: z.object({
+      orders: z.array(reportOrderRowSchema),
+      totalOrders: z.number(),
+      totalSold: z.number(),
+      branch: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      await ensureOrderCodesBackfilled(ctx);
+      if (!parseReportDate(args.from) || !parseReportDate(args.to)) {
+        throw new Error("Elige fechas válidas.");
+      }
+      if (args.to < args.from) {
+        throw new Error(
+          "La fecha final no puede ser anterior a la inicial.",
+        );
+      }
+      if (addDaysToReportDate(args.from, 366) < args.to) {
+        throw new Error(
+          "El periodo es demasiado largo: elige como máximo un año.",
+        );
+      }
+      const db = ctx.db<typeof schema>();
+      const bound = await kitchenBoundBranch(ctx, args.staffToken);
+      const branch =
+        bound ??
+        (args.branch &&
+        (BRANCHES as readonly string[]).includes(args.branch)
+          ? args.branch
+          : null);
+      const startUtc = torontoDayStartUtc(args.from);
+      const endUtc = torontoDayStartUtc(addDaysToReportDate(args.to, 1));
+      // El MISMO filtro de venta que buildSalesReport: los
+      // reembolsados no son venta y quedan fuera; de los
+      // cancelados solo quedan los cobrados (exprés), marcados
+      // en su fila; los «procesando» solo entran si la cocina
+      // los completó (se filtran tras la consulta, como ahí).
+      const filters = [
+        gte(schema.orders.createdAt, startUtc),
+        lt(schema.orders.createdAt, endUtc),
+        ne(schema.orders.paymentStatus, "reembolsado"),
+        or(
+          isNull(schema.orders.cancelledAt),
+          eq(schema.orders.paymentStatus, "pagado"),
+        ),
+      ];
+      if (branch) filters.push(eq(schema.orders.branch, branch));
+      const fetched = await db
+        .select()
+        .from(schema.orders)
+        .where(and(...filters))
+        .orderBy(asc(schema.orders.createdAt), asc(schema.orders.id));
+      const rows = fetched.filter(
+        (row) =>
+          row.paymentStatus !== "procesando" ||
+          row.pickedUpAt != null ||
+          row.deliveredAt != null ||
+          row.stage >= DELIVERY_FINAL_STAGE,
+      );
+      const orders = rows.map(toReportOrderRow);
+      // El resumen del periodo cuadra con los encabezados por día
+      // de la lista agrupada (el mismo componente del Portal, que
+      // suma TODAS las filas listadas): un cancelado cobrado SÍ
+      // fue venta (el dinero se quedó) y cuenta en ambos sitios.
+      return {
+        orders,
+        totalOrders: orders.length,
+        totalSold: orders.reduce((sum, order) => sum + order.total, 0),
+        branch,
+      };
     },
   }),
 

@@ -12500,7 +12500,15 @@ export function App() {
   // La lista visible de «Pedidos»: la UNIÓN en memoria de los dos
   // historiales (primero los del dispositivo, luego los de la cuenta
   // que no estén ya, sin duplicar por id). Sin sesión, la cuenta no
-  // aporta nada y quedan solo los del dispositivo.
+  // aporta nada y quedan solo los del dispositivo. La unión se
+  // ORDENA una sola vez aquí, global, del más nuevo al más viejo:
+  // sin esta ordenación los dos bloques quedaban pegados y los
+  // pedidos recientes de la cuenta salían DEBAJO de los viejos del
+  // dispositivo (auditoría 2026-12-03). Todo lo que consume esta
+  // lista — el historial, «Volver a pedir» y los recientes del
+  // Perfil — hereda el orden correcto. Los `createdAt` son ISO en
+  // UTC (`toISOString()`), comparables como texto sin riesgo; el
+  // desempate es el id, también descendente.
   const myOrdersList = useMemo(() => {
     const seen = new Set<number>();
     const union: MyOrderData[] = [];
@@ -12509,6 +12517,9 @@ export function App() {
       seen.add(order.id);
       union.push(order);
     }
+    union.sort(
+      (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id,
+    );
     return union;
   }, [deviceOrdersList, accountOrdersList]);
   // Saludo personal de Inicio: solo con sesión y nombre conocido

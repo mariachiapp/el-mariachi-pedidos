@@ -1190,6 +1190,22 @@ export const FIELDS = {
       "required": true
     }
   },
+  "listKitchenHistory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "branch": {
+      "name": "branch"
+    },
+    "from": {
+      "name": "from",
+      "required": true
+    },
+    "to": {
+      "name": "to",
+      "required": true
+    }
+  },
   "getAdminOrderDetail": {
     "staffToken": {
       "name": "staffToken"
