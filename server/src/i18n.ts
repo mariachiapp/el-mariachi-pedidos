@@ -7273,6 +7273,10 @@ Object.assign(STRINGS, {
     fr: "Prêt dans ~{min} min",
     en: "Ready in ~{min} min",
   },
+  "Comida lista en ~{min} min": {
+    fr: "Repas prêt dans ~{min} min",
+    en: "Food ready in ~{min} min",
+  },
   "Preparación ~{min} min": {
     fr: "Préparation ~{min} min",
     en: "Prep ~{min} min",
