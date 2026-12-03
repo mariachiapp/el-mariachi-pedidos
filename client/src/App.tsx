@@ -3054,6 +3054,156 @@ type AddressSuggestion = ApiResponse<
 // con su tasa, el total de impuestos junto, la propina con su
 // porcentaje y el total. La propina no paga impuestos: se suma al
 // final, después de TPS y TVQ.
+// ---- Crédito Mariachi al pagar: moneda, conteo y vuelo ----
+// La monedita dorada del bloque «Usar mi crédito»: un disco con
+// degradado dorado y el «$» al centro, en CSS puro (sin emoji ni
+// imágenes). Es el único toque dorado de la app a propósito: el
+// crédito se lee como dinero de verdad junto al rojo de marca.
+export function CreditCoin({ size = 40 }: { size?: number }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-credit-coin=""
+      className="flex shrink-0 select-none items-center justify-center rounded-full font-extrabold"
+      style={{
+        width: size,
+        height: size,
+        fontSize: Math.round(size * 0.52),
+        color: "#7c5203",
+        background:
+          "radial-gradient(circle at 32% 30%, #ffe9a8, #f6c453 45%, #d99a16 78%, #b97e0c)",
+        boxShadow:
+          "inset 0 0 0 2px rgba(255,255,255,0.55), inset 0 -3px 6px rgba(146,94,0,0.45), 0 2px 6px rgba(146,94,0,0.35)",
+        textShadow: "0 1px 0 rgba(255,255,255,0.5)",
+      }}
+    >
+      $
+    </span>
+  );
+}
+
+// Un monto que CUENTA de su valor anterior al nuevo cuando cambia
+// (el total del resumen y el del botón «Ordenar ahora» al aplicar
+// crédito): el cliente VE cómo el crédito le resta a su cuenta en
+// vez de que el número salte. Con movimiento reducido el cambio es
+// instantáneo. Nunca bloquea: es rAF puro y dura ~650 ms.
+export function AnimatedMoney({
+  value,
+  duration = 650,
+}: {
+  value: number;
+  duration?: number;
+}) {
+  const [display, setDisplay] = useState(value);
+  const displayRef = useRef(value);
+  const rafRef = useRef(0);
+  useEffect(() => {
+    const from = displayRef.current;
+    if (from === value) return;
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      displayRef.current = value;
+      setDisplay(value);
+      return;
+    }
+    const start = performance.now();
+    const tick = (now: number) => {
+      const progress = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const current = Math.round(from + (value - from) * eased);
+      displayRef.current = current;
+      setDisplay(current);
+      if (progress < 1) rafRef.current = requestAnimationFrame(tick);
+    };
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafRef.current);
+  }, [value, duration]);
+  return <>{money(display)}</>;
+}
+
+// El vuelo de la monedita: al aplicarse crédito, una moneda sale
+// de la tarjeta del crédito y vuela en arco hasta el renglón del
+// Total del resumen, encogiéndose al aterrizar. Es puro adorno
+// (el descuento ya ocurrió); sigue el mismo patrón que el vuelo
+// del platillo a la bolsa (WAAPI, posición fija, una sola vez).
+export type CreditCoinFlightState = {
+  id: number;
+  from: { x: number; y: number };
+};
+
+export function CreditCoinFlight({
+  flight,
+  onDone,
+}: {
+  flight: CreditCoinFlightState;
+  onDone: (id: number) => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    const target = document.getElementById("cart-credit-total");
+    if (!el || !target) {
+      onDone(flight.id);
+      return;
+    }
+    const targetRect = target.getBoundingClientRect();
+    const dx = targetRect.x + targetRect.width / 2 - flight.from.x;
+    const dy = targetRect.y + targetRect.height / 2 - flight.from.y;
+    const dist = Math.hypot(dx, dy);
+    const arc = Math.min(90, 30 + dist * 0.15);
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      onDone(flight.id);
+    };
+    const anim = el.animate(
+      [
+        { transform: "translate(0px, 0px) scale(1)", opacity: 1 },
+        {
+          transform:
+            "translate(" +
+            dx * 0.5 +
+            "px, " +
+            (dy * 0.5 - arc) +
+            "px) scale(0.72)",
+          opacity: 1,
+          offset: 0.55,
+        },
+        {
+          transform: "translate(" + dx + "px, " + dy + "px) scale(0.15)",
+          opacity: 0.25,
+        },
+      ],
+      { duration: 680, easing: "cubic-bezier(.25,.7,.35,1)", fill: "forwards" },
+    );
+    anim.onfinish = finish;
+    const fallback = window.setTimeout(finish, 1000);
+    return () => {
+      window.clearTimeout(fallback);
+      anim.onfinish = null;
+      anim.cancel();
+    };
+    // Solo al montar: el vuelo es de una sola vez por moneda.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <div
+      ref={ref}
+      aria-hidden="true"
+      data-credit-coin-flight=""
+      className="credit-coin-flight"
+      style={{ left: flight.from.x - 15, top: flight.from.y - 15 }}
+    >
+      <CreditCoin size={30} />
+    </div>
+  );
+}
+
 export function ReceiptBreakdown({
   subtotal,
   discount = 0,
@@ -3068,6 +3218,7 @@ export function ReceiptBreakdown({
   tip = 0,
   tipPercent = null,
   total,
+  totalValue = null,
   itemRemovals = 0,
   creditUsed = 0,
   creditEarned = 0,
@@ -3088,6 +3239,11 @@ export function ReceiptBreakdown({
   tip?: number;
   tipPercent?: number | null;
   total: number;
+  // Valor del renglón «Total» ya renderizado por el padre (en el
+  // checkout: el monto que cuenta al aplicar crédito, con el ancla
+  // a la que vuela la monedita). Sin él se pinta money(total) como
+  // siempre; la vista de impresión lo ignora.
+  totalValue?: ReactNode;
   // Lo retirado del cobro por artículos no disponibles en un
   // pedido sin pago en línea (línea + su parte de impuestos, ya
   // calculado por el servidor): se muestra como renglón negativo
@@ -3229,7 +3385,9 @@ export function ReceiptBreakdown({
             <dt className={row.isTotal || row.strong ? "" : "text-[var(--dim)]"}>
               {row.label}
             </dt>
-            <dd className="shrink-0 text-right">{row.value}</dd>
+            <dd className="shrink-0 text-right">
+              {row.isTotal && totalValue != null ? totalValue : row.value}
+            </dd>
           </div>
         ))}
       </dl>
@@ -6263,7 +6421,7 @@ function CartPanel({
   embeddedPayRef: React.MutableRefObject<EmbeddedPayFn | null>;
   embeddedPhase: EmbeddedPhase;
   onEmbeddedPhase: (phase: EmbeddedPhase) => void;
-  onEmbeddedPaid: () => void;
+  onEmbeddedPaid: (status: string) => void;
   onEmbeddedUnavailable: () => void;
   onEmbeddedFallback: () => void;
   saveCard: boolean;
@@ -6578,6 +6736,47 @@ function CartPanel({
   // completarse: 3% de los productos ya con descuentos y con el
   // crédito usado restado.
   const creditApplied = totals.creditApplied;
+  // La monedita que vuela al Total: cuando el crédito APLICADO
+  // sube (tocar «Usar todo» o escribir un monto mayor), una moneda
+  // sale de la tarjeta del crédito hacia el renglón del Total
+  // mientras éste cuenta hacia abajo. Al bajar el crédito no vuela
+  // nada (el total solo cuenta de vuelta). Con movimiento reducido
+  // no hay vuelo. Un respiro de 900 ms entre vuelos evita la
+  // lluvia de monedas al escribir el monto tecla a tecla.
+  const creditCardRef = useRef<HTMLDivElement | null>(null);
+  const [coinFlight, setCoinFlight] = useState<CreditCoinFlightState | null>(
+    null,
+  );
+  const coinFlightSeq = useRef(0);
+  const prevCreditApplied = useRef(creditApplied);
+  const lastCoinAt = useRef(0);
+  useEffect(() => {
+    const prev = prevCreditApplied.current;
+    prevCreditApplied.current = creditApplied;
+    if (creditApplied <= prev) return;
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+    const now = performance.now();
+    if (now - lastCoinAt.current < 900) return;
+    const card = creditCardRef.current;
+    const target = document.getElementById("cart-credit-total");
+    if (!card || !target) return;
+    lastCoinAt.current = now;
+    const coinEl = card.querySelector("[data-credit-coin]");
+    const rect = (coinEl ?? card).getBoundingClientRect();
+    setCoinFlight({
+      id: ++coinFlightSeq.current,
+      from: {
+        x: rect.x + rect.width / 2,
+        y: rect.y + rect.height / 2,
+      },
+    });
+  }, [creditApplied]);
   const creditEarnEstimate = checkoutAccount
     ? Math.round(
         (Math.max(0, subtotal - discount - totals.creditOnProducts) * 3) /
@@ -7122,44 +7321,90 @@ function CartPanel({
                   </p>
                 ) : null}
                 {checkoutAccount && creditAvailable > 0 ? (
-                  <div className="mt-3 rounded-lg bg-[#fdf3f3] px-4 py-3">
-                    <p className="text-sm font-bold">
-                      {t("Tienes {amount} CAD de Crédito Mariachi disponibles", {
-                        amount: money(creditAvailable),
-                      })}
-                    </p>
-                    <label
-                      htmlFor="cart-credit-choice"
-                      className="mt-2 block text-sm font-semibold"
-                    >
-                      {t("Usar mi crédito")}
-                    </label>
-                    <select
+                  <div
+                    ref={creditCardRef}
+                    className="mt-3 rounded-[18px] bg-white p-4 shadow-[0_2px_14px_rgba(0,0,0,0.07)] ring-1 ring-black/5"
+                  >
+                    <div className="flex items-center gap-3">
+                      <CreditCoin size={42} />
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold leading-tight">
+                          {t("Crédito Mariachi")}
+                        </p>
+                        <p className="text-xs leading-tight text-[var(--dim)]">
+                          {t("Úsalo como dinero en este pedido")}
+                        </p>
+                      </div>
+                      <div className="ml-auto shrink-0 text-right">
+                        <p className="text-xl font-extrabold leading-tight tabular-nums">
+                          {money(creditAvailable)}
+                        </p>
+                        <p className="text-xs leading-tight text-[var(--dim)]">
+                          {t("disponibles")}
+                        </p>
+                      </div>
+                    </div>
+                    <div
                       id="cart-credit-choice"
-                      value={creditChoice}
-                      onChange={(event) =>
-                        setCreditChoice(
-                          event.target.value as "none" | "all" | "custom",
-                        )
-                      }
-                      className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+                      role="radiogroup"
+                      aria-label={t("Usar mi crédito")}
+                      className="mt-3 grid grid-cols-3 gap-1 rounded-full bg-[var(--space-surface-alt)] p-1"
                     >
-                      <option value="none">{t("No usar mi crédito")}</option>
-                      <option value="all">
-                        {t("Usar todo mi crédito disponible")}
-                      </option>
-                      <option value="custom">{t("Escribir un monto")}</option>
-                    </select>
+                      {(
+                        [
+                          { value: "none", label: t("No usar") },
+                          { value: "all", label: t("Usar todo") },
+                          { value: "custom", label: t("Otro monto") },
+                        ] as const
+                      ).map((option) => {
+                        const selected = creditChoice === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            data-credit-choice={option.value}
+                            onClick={() => setCreditChoice(option.value)}
+                            className={
+                              "min-h-11 rounded-full px-1 text-sm font-bold transition-colors " +
+                              (selected
+                                ? "bg-[var(--accent)] text-white shadow"
+                                : "text-[var(--dim)]")
+                            }
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                     {creditChoice === "custom" ? (
-                      <input
-                        id="cart-credit-amount"
-                        aria-label={t("Monto de crédito a usar")}
-                        value={creditCustom}
-                        onChange={(event) => setCreditCustom(event.target.value)}
-                        inputMode="decimal"
-                        placeholder="0.00"
-                        className="mt-2 min-h-12 w-full rounded-lg bg-[var(--space-surface)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
-                      />
+                      <div className="relative mt-3">
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 font-bold text-[var(--dim)]"
+                        >
+                          $
+                        </span>
+                        <input
+                          id="cart-credit-amount"
+                          aria-label={t("Monto de crédito a usar")}
+                          value={creditCustom}
+                          onChange={(event) => setCreditCustom(event.target.value)}
+                          inputMode="decimal"
+                          placeholder="0.00"
+                          className="min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] py-2 pl-8 pr-4 font-semibold outline-none focus:ring-2 focus:ring-black"
+                        />
+                      </div>
+                    ) : null}
+                    {creditChoice === "custom" &&
+                    creditRequested > creditApplied ? (
+                      <p className="mt-2 text-sm font-semibold text-[#8a5a00]">
+                        {t(
+                          "En este pedido solo se aplican {amount} de crédito.",
+                          { amount: money(creditApplied) },
+                        )}
+                      </p>
                     ) : null}
                     {creditApplied > 0 ? (
                       <p className="mt-2 text-sm text-[var(--dim)]">
@@ -7198,6 +7443,11 @@ function CartPanel({
                   tip={totals.tip}
                   tipPercent={tipPercent}
                   total={totals.total}
+                  totalValue={
+                    <span id="cart-credit-total" className="inline-block tabular-nums">
+                      <AnimatedMoney value={totals.total} />
+                    </span>
+                  }
                   creditUsed={creditApplied}
                 />
                 </div>
@@ -8016,7 +8266,9 @@ function CartPanel({
                           : t("Enviando…")
                       : t("Ordenar ahora")}
               </span>
-              <span className="tabular-nums">{money(totals.total)}</span>
+              <span className="tabular-nums">
+                <AnimatedMoney value={totals.total} />
+              </span>
             </button>
             <p className="mt-2 text-center text-xs text-[var(--dim)]">
               {embeddedActive
@@ -8039,6 +8291,17 @@ function CartPanel({
           cartCount={cartCount}
           cartTotalText={money(totals.total)}
           onClose={() => setMenuPanelOpen(false)}
+        />
+      ) : null}
+      {coinFlight ? (
+        <CreditCoinFlight
+          key={coinFlight.id}
+          flight={coinFlight}
+          onDone={(id) =>
+            setCoinFlight((current) =>
+              current && current.id === id ? null : current,
+            )
+          }
         />
       ) : null}
     </div>
@@ -8353,6 +8616,93 @@ export function playExpressImminentChime(audio: AudioContext) {
   } catch {
     // Sin sonido disponible: el aviso visual sigue funcionando.
   }
+}
+
+// ---------- Sonido de compra confirmada (solo cliente) ----------
+//
+// El «ka-ching» del cliente: cuando su pedido queda confirmado
+// (y pagado, cuando el pago es en línea), suena UNA vez un
+// tintineo corto y limpio, estilo la confirmación de compra de
+// Apple Pay: un ding de registro (Mi6) y el brillo de una moneda
+// encima (La6 con su destello en Mi7), todo senoidal y suave en
+// ~0,5 s. Nada de archivos: se sintetiza con WebAudio sobre el
+// MISMO contexto compartido de la app, que el toque en «Ordenar
+// ahora» ya creó y reanudó (el armado global escucha cualquier
+// toque; submitOrder además lo desbloquea al arrancar). Su cadena
+// de salida es SUAVE a propósito — ganancia moderada con el
+// limitador de la casa — jamás el volumen de alerta de cocina.
+// Si el audio no está disponible o el contexto no corre, no suena
+// nada y el pedido sigue igual: esto es puro adorno.
+function purchaseOutputChain(audio: AudioContext): AudioNode {
+  const master = audio.createGain();
+  master.gain.value = 0.5;
+  const limiter = audio.createDynamicsCompressor();
+  limiter.threshold.value = -12;
+  limiter.knee.value = 18;
+  limiter.ratio.value = 12;
+  limiter.attack.value = 0.002;
+  limiter.release.value = 0.2;
+  master.connect(limiter);
+  limiter.connect(audio.destination);
+  return master;
+}
+
+function scheduleChimeTone(
+  audio: AudioContext,
+  output: AudioNode,
+  frequency: number,
+  at: number,
+  duration: number,
+  peak: number,
+) {
+  const gain = audio.createGain();
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(peak, at + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + duration);
+  gain.connect(output);
+  const osc = audio.createOscillator();
+  osc.type = "sine";
+  osc.frequency.value = frequency;
+  osc.connect(gain);
+  osc.start(at);
+  osc.stop(at + duration + 0.05);
+}
+
+export function playPurchaseSuccessChime() {
+  try {
+    const audio = unlockKitchenAudio();
+    if (!audio) return;
+    if (audio.state !== "running") void audio.resume();
+    if (audio.state !== "running") return;
+    const output = purchaseOutputChain(audio);
+    const start = audio.currentTime + 0.01;
+    // El ding de la caja y, un instante después, el tono alto con
+    // su brillo: dos tonos ascendentes que se apagan en ~0,45 s.
+    scheduleChimeTone(audio, output, 1319, start, 0.22, 0.5);
+    scheduleChimeTone(audio, output, 1760, start + 0.09, 0.34, 0.42);
+    scheduleChimeTone(audio, output, 2637, start + 0.09, 0.2, 0.14);
+  } catch {
+    // Sin sonido disponible: la confirmación visual sigue igual.
+  }
+}
+
+// Una sola vez por pedido: cada camino de confirmación (pedido al
+// recoger, tarjeta guardada pagada, pago incrustado confirmado,
+// crédito que cubre todo) llama con la llave del pedido y el
+// registro descarta cualquier repetición.
+const purchaseChimeKeys = new Set<string>();
+
+export function playPurchaseSuccessChimeOnce(orderKey: string) {
+  if (purchaseChimeKeys.has(orderKey)) return;
+  purchaseChimeKeys.add(orderKey);
+  if (purchaseChimeKeys.size > 100) {
+    // El registro se mantiene chico: fuera las llaves más viejas.
+    for (const old of purchaseChimeKeys) {
+      if (purchaseChimeKeys.size <= 100) break;
+      purchaseChimeKeys.delete(old);
+    }
+  }
+  playPurchaseSuccessChime();
 }
 
 // ---------- Sonidos de aviso a elegir (Cocina, migración 0041) ----------
@@ -12423,6 +12773,9 @@ export function App() {
       accountToken?: string;
     }) => api.createOrder(args),
     onSuccess: (_data, variables) => {
+      // Pedido confirmado por el servidor (se paga al recoger o
+      // al recibir): suena el tintineo de compra, una sola vez.
+      playPurchaseSuccessChimeOnce(variables.key);
       rememberOrder(variables);
       saveProfileSilently({
         name: variables.name,
@@ -12542,6 +12895,12 @@ export function App() {
       if (data.outcome === "requires_action" && data.redirectUrl) {
         setBankRedirect({ url: data.redirectUrl });
       }
+      // Cobro confirmado («paid»): tintineo de compra. Si el banco
+      // aún pide verificación («requires_action») el pago no está
+      // cerrado y no suena nada.
+      if (data.outcome === "paid") {
+        playPurchaseSuccessChimeOnce(variables.key);
+      }
       rememberOrder(variables);
       saveProfileSilently({
         name: variables.name,
@@ -12627,6 +12986,7 @@ export function App() {
         // El Crédito Mariachi cubrió todo el pedido: nació pagado
         // sin intento de Stripe. Se va al seguimiento como con
         // cualquier pago confirmado.
+        playPurchaseSuccessChimeOnce(variables.key);
         setCart([]);
         setAppliedPromo(null);
         setTipPercent(0);
@@ -12772,6 +13132,13 @@ export function App() {
   };
 
   const submitOrder = async () => {
+    // El toque en «Ordenar ahora» ES el gesto que iOS exige para
+    // el audio: el contexto compartido se crea/reanuda aquí mismo,
+    // dentro de la cadena del toque, para que el tintineo de
+    // compra confirmada pueda sonar cuando el éxito llegue,
+    // segundos después (el armado global también lo hace con
+    // cualquier toque; esto es la garantía directa en el botón).
+    unlockKitchenAudio();
     // Disponibilidad fresca ANTES de pagar: si algo del carrito se
     // agotó en esta sucursal desde que se armó (una guarnición, una
     // carne o el platillo completo), el pago se detiene y el
@@ -15192,9 +15559,21 @@ export function App() {
           embeddedPayRef={embeddedPayRef}
           embeddedPhase={embeddedPhase}
           onEmbeddedPhase={setEmbeddedPhase}
-          onEmbeddedPaid={() => {
+          onEmbeddedPaid={(status) => {
             const key = embeddedKeyRef.current;
-            if (key) confirmEmbeddedCardPayment.mutate({ key });
+            if (key) {
+              // Stripe.js ya confirmó el cargo en el propio panel:
+              // si el cargo pasó («succeeded» o «processing») suena
+              // el tintineo de compra, una vez por pedido. Si el
+              // banco aún pide su verificación («requires_action»)
+              // el pago no está cerrado y no suena nada. La
+              // confirmación del servidor va detrás en todos los
+              // casos, sin repetir el sonido.
+              if (status === "succeeded" || status === "processing") {
+                playPurchaseSuccessChimeOnce(key);
+              }
+              confirmEmbeddedCardPayment.mutate({ key });
+            }
           }}
           onEmbeddedUnavailable={() => setEmbeddedUnavailable(true)}
           onEmbeddedFallback={() => {
