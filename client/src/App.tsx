@@ -54,7 +54,7 @@ const CourierArea = lazy(
 );
 import { api, type ApiResponse } from "./api";
 import type { CourierSharingState } from "./staff-views";
-import { MascotTracking } from "./mascot";
+import { MascotMini, MascotTracking } from "./mascot";
 import { PhoneInput, isValidPhoneValue } from "./phone-input";
 import {
   EmbeddedPaymentSection,
@@ -196,6 +196,20 @@ export function orderCodeLabel(order: {
 // pronunciarlo como palabra o número.
 export function spellOrderCode(code: string): string {
   return code.split("").join(" ");
+}
+
+// El nombre CORTO de una sucursal para el selector de Inicio:
+// la dirección completa («4565 rue Bélanger») se envolvía en dos
+// renglones y se veía tosca junto a la pastilla del crédito; el
+// selector muestra solo el nombre del rumbo («Bélanger»), que
+// nunca se envuelve ni se corta. Se deriva quitando el número
+// cívico inicial y la palabra del tipo de vía (rue, boulevard…).
+// La dirección completa sigue viviendo en la hoja de sucursales.
+export function shortBranchName(branch: string): string {
+  const match = branch.match(
+    /^\s*\d+\s+(?:boulevard|boul\.?|rue|avenue|av\.?|chemin|blvd\.?)\s+(.+)$/i,
+  );
+  return match?.[1] ?? branch;
 }
 const simplify = (value: string) =>
   value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
@@ -12839,32 +12853,42 @@ export function App() {
           {/* Sucursal y vitrina del crédito en UN solo renglón:
               comparten la fila (la sucursal a la izquierda, la
               pastilla a la derecha) para aprovechar el ancho y que
-              el logotipo no baje tanto. El nombre de la sucursal se
-              lee COMPLETO siempre: si no cabe en un renglón, baja a
-              un segundo renglón dentro de su bloque — jamás se
-              corta con puntos suspensivos. */}
+              el logotipo no baje tanto. El selector muestra el
+              nombre CORTO de la sucursal (jamás se envuelve ni se
+              corta) con su pin y la flecha pegada al texto; la
+              notita del tiempo de cocina va debajo, en letra
+              pequeña. La dirección completa vive en la hoja de
+              sucursales. */}
           <div className="mt-3 flex items-center justify-between gap-x-3">
-            <div className="min-w-0 flex-1">
-              <label htmlFor="branch" className="block text-xs font-medium text-[var(--dim)]">
-                {fulfillment === "entrega" ? t("Tu pedido sale de") : t("Recoger en")}
-                {homeEstimateText ? (
-                  <>
-                    {" · "}
-                    <span className="whitespace-nowrap font-semibold text-[var(--accent)]">
+            <div className="min-w-0 shrink">
+              <label htmlFor="branch" className="sr-only">
+                {t("Sucursal")}
+              </label>
+              <div className="relative max-w-full rounded-lg focus-within:ring-2 focus-within:ring-black/30">
+                {/* El nombre visible se pinta aparte porque el texto
+                    de un <select> cerrado no puede envolverse: el
+                    navegador lo recorta. El select nativo va
+                    invisible encima de todo el bloque y sigue siendo
+                    el control real (abre el selector del sistema,
+                    conserva su etiqueta y su foco). */}
+                <span aria-hidden="true" className="block whitespace-nowrap py-0.5">
+                  <span className="flex items-center gap-1">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[18px] w-[18px] shrink-0 text-[var(--accent)]" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 21s-7-5.4-7-11a7 7 0 0 1 14 0c0 5.6-7 11-7 11z" />
+                      <circle cx="12" cy="10" r="2.6" />
+                    </svg>
+                    <span data-branch-name="1" className="text-[15px] font-bold leading-tight">
+                      {shortBranchName(branch)}
+                    </span>
+                    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0 text-[var(--dim)]" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  </span>
+                  {homeEstimateText ? (
+                    <span data-branch-note="1" className="mt-0.5 block pl-[22px] text-xs font-semibold leading-tight text-[var(--accent)]">
                       {homeEstimateText}
                     </span>
-                  </>
-                ) : null}
-              </label>
-              <div className="relative mt-0.5 max-w-full rounded-md focus-within:ring-2 focus-within:ring-black/30">
-                {/* El nombre visible se pinta aparte porque el texto
-                    de un <select> cerrado no puede envolverse a un
-                    segundo renglón: el navegador lo recorta. El select
-                    nativo va invisible encima de todo el bloque y
-                    sigue siendo el control real (abre el selector del
-                    sistema, conserva su etiqueta y su foco). */}
-                <span aria-hidden="true" className="block pr-6 text-base font-semibold leading-snug">
-                  {branch}
+                  ) : null}
                 </span>
                 <select
                   id="branch"
@@ -12880,9 +12904,6 @@ export function App() {
                     </option>
                   ))}
                 </select>
-                <svg aria-hidden="true" viewBox="0 0 24 24" className="pointer-events-none absolute right-0 top-1/2 h-4 w-4 -translate-y-1/2" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M6 9l6 6 6-6" />
-                </svg>
               </div>
             </div>
             {/* La vitrina del Crédito Mariachi, junto a la sucursal:
@@ -13084,41 +13105,63 @@ export function App() {
               </div>
             </div>
 
-            {/* El recuadro del pedido en curso solo se muestra mientras
+            {/* La tarjeta del pedido en curso solo se muestra mientras
                 el pedido sigue activo. En recogida desaparece al llegar
                 a «Listo para recoger»; en entrega se queda visible en
                 «Listo» y en «En camino» y desaparece solo cuando el
-                repartidor lo entrega. El detalle queda en «Pedidos». */}
+                repartidor lo entrega. El detalle queda en «Pedidos».
+                Es una tarjeta BLANCA del mismo lenguaje visual de la
+                app (antes era un rectángulo negro que chocaba con el
+                diseño claro): pastilla roja con el estado, el código
+                discreto, la hora en grande y la sucursal con el total
+                en letra tranquila; la flecha roja sustituye al «Ver»
+                subrayado. En el hueco a la derecha de la hora va el
+                mismo chef del seguimiento en chiquito (MascotMini en
+                client/src/mascot.tsx), con la pose y el floteo suave
+                del estado real del pedido. Tocar la tarjeta abre el
+                seguimiento. */}
             {showTrackedBanner && trackedOrder ? (
               <button
                 type="button"
+                data-active-order-banner="1"
                 onClick={() => setView("pedido")}
-                className="mt-3 flex w-full items-center justify-between gap-3 rounded-xl bg-black px-4 py-3 text-left text-white"
+                className="card-press mt-3 flex w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left shadow-[0_2px_16px_rgba(0,0,0,0.06)]"
               >
-                <span className="text-sm">
-                  <b>{t("Pedido {code}", { code: orderCodeLabel(trackedOrder) })}</b> ·{" "}
-                  {trackedIsDelivery
-                    ? (trackedHeadline?.title ?? t("Recibido"))
-                    : (trackedStages[trackedOrder.stage] ?? t("Recibido"))}
-                  <span className="block text-white/70">
-                    {trackedOrder.fulfillment === "entrega"
-                      ? (trackedHeadline?.detail ?? "") +
-                        " · " +
-                        money(trackedOrder.total)
-                      : trackedOrder.branch +
-                        " · " +
-                        money(trackedOrder.total) +
-                        " · " +
-                        (trackedOrder.pickupTime === PICKUP_ASAP
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2">
+                    <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                      {trackedIsDelivery
+                        ? (trackedHeadline?.title ?? t("Recibido"))
+                        : (trackedStages[trackedOrder.stage] ?? t("Recibido"))}
+                    </span>
+                    <span className="truncate text-xs font-medium text-[var(--dim)]">
+                      {t("Pedido {code}", { code: orderCodeLabel(trackedOrder) })}
+                    </span>
+                  </span>
+                  <span className="mt-1.5 block truncate text-base font-bold leading-snug">
+                    {trackedTimeText ??
+                      (trackedIsDelivery
+                        ? (trackedHeadline?.detail ?? "")
+                        : trackedOrder.pickupTime === PICKUP_ASAP
                           ? t("Lo antes posible")
                           : t("Recoger a las {time}", {
                               time: trackedOrder.pickupTime ?? "",
                             }))}
                   </span>
+                  <span className="block truncate text-[13px] text-[var(--dim)]">
+                    {trackedIsDelivery && trackedTimeText
+                      ? (trackedHeadline?.detail ?? "") +
+                        " · " +
+                        money(trackedOrder.total)
+                      : trackedOrder.branch +
+                        " · " +
+                        money(trackedOrder.total)}
+                  </span>
                 </span>
-                <span className="shrink-0 text-sm font-semibold underline underline-offset-2">
-                  {t("Ver")}
-                </span>
+                <MascotMini order={trackedOrder} />
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 shrink-0 text-[var(--accent)]" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M9 6l6 6-6 6" />
+                </svg>
               </button>
             ) : null}
 

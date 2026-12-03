@@ -332,6 +332,60 @@ function SceneTransform({
   );
 }
 
+// ---------- Miniatura para la tarjeta del pedido en curso ----------
+
+// Pose y movimiento de cada escena: EL MISMO mapeo que usa
+// MascotTracking en sus escenas (la escena la decide
+// realSceneFor, compartida por ambas vistas). La escena
+// «transform» no existe fuera del seguimiento: la tarjeta
+// muestra siempre la escena real del pedido.
+function mascotPoseFor(scene: Exclude<SceneKey, "transform">): {
+  src: string;
+  animClass: string;
+} {
+  switch (scene) {
+    case "received":
+      return { src: recibidoImg, animClass: "mascot-img-bob" };
+    case "preparing":
+      return { src: preparandoImg, animClass: "mascot-img-prep" };
+    case "ready":
+      return { src: listoImg, animClass: "mascot-img-bob-slow" };
+    case "onway":
+      return { src: caminoImg, animClass: "mascot-img-drive" };
+    case "delivered":
+      return { src: entregadoImg, animClass: "mascot-img-wave" };
+    case "pickedup":
+      return { src: listoImg, animClass: "mascot-img-bob-slow" };
+  }
+}
+
+// El mismo chef del seguimiento, en chiquito y elegante, para
+// la tarjeta del pedido en curso en Inicio: ocupa el hueco a
+// la derecha de la hora, antes de la flecha. La pose sigue el
+// estado real del pedido y se mueve con la misma clase CSS
+// del seguimiento (floteo suave; theme.css solo anima esas
+// clases si el sistema NO pide movimiento reducido, así que
+// con movimiento reducido la pose se ve estática). Es
+// decorativa: el texto de la tarjeta ya anuncia el estado,
+// así que va oculta a los lectores de pantalla.
+export function MascotMini({ order }: { order: Order }) {
+  const { src, animClass } = mascotPoseFor(realSceneFor(order));
+  return (
+    <span
+      aria-hidden="true"
+      className="flex h-[56px] w-16 shrink-0 items-center justify-center"
+    >
+      <img
+        src={src}
+        alt=""
+        draggable={false}
+        data-active-order-mascot="1"
+        className={`max-h-[56px] w-auto max-w-full object-contain ${animClass}`}
+      />
+    </span>
+  );
+}
+
 // ---------- Componente principal ----------
 
 export function MascotTracking({ order }: { order: Order }) {
