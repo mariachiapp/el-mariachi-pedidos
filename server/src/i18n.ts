@@ -1587,6 +1587,18 @@ Object.assign(STRINGS, {
     en: "Use all my available credit",
   },
   "Escribir un monto": { fr: "Écrire un montant", en: "Enter an amount" },
+  "No usar": { fr: "Ne pas utiliser", en: "Don't use" },
+  "Usar todo": { fr: "Tout utiliser", en: "Use all" },
+  "Otro monto": { fr: "Autre montant", en: "Other amount" },
+  "disponibles": { fr: "disponibles", en: "available" },
+  "Úsalo como dinero en este pedido": {
+    fr: "Utilise-le comme de l'argent dans cette commande",
+    en: "Use it like money on this order",
+  },
+  "En este pedido solo se aplican {amount} de crédito.": {
+    fr: "Seulement {amount} de crédit s'appliquent à cette commande.",
+    en: "Only {amount} of credit applies to this order.",
+  },
   "Monto de crédito a usar": {
     fr: "Montant de crédit à utiliser",
     en: "Credit amount to use",
