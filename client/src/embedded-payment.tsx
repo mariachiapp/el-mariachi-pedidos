@@ -181,7 +181,10 @@ function EmbeddedSkeleton() {
 function EmbeddedForm(props: {
   amountCents: number;
   payRef: MutableRefObject<EmbeddedPayFn | null>;
-  onPaid: () => void;
+  // El estado final del PaymentIntent al confirmar («succeeded»,
+  // «processing» o «requires_action»): la App decide con él, p.
+  // ej. el tintineo de compra solo suena si el cargo ya pasó.
+  onPaid: (status: string) => void;
   onPhase: (phase: EmbeddedPhase) => void;
   onFallback: () => void;
   onValidationError?: () => void;
@@ -328,7 +331,7 @@ function EmbeddedForm(props: {
         // verificar): la App lo confirma en el servidor y va al
         // seguimiento, como en los demás pagos.
         onPhase("verifying");
-        onPaid();
+        onPaid(status);
         return;
       }
       onPhase("ready");
@@ -441,7 +444,7 @@ export function EmbeddedPaymentSection(props: {
   amountCents: number;
   lang: Lang;
   payRef: MutableRefObject<EmbeddedPayFn | null>;
-  onPaid: () => void;
+  onPaid: (status: string) => void;
   onPhase: (phase: EmbeddedPhase) => void;
   onUnavailable: () => void;
   onFallback: () => void;

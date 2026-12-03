@@ -343,6 +343,17 @@
   object-fit: cover;
 }
 
+/* La monedita del Crédito Mariachi que vuela de la tarjeta del
+   crédito al renglón del Total cuando el cliente aplica su saldo:
+   posición fija sobre todo, sin capturar toques; el movimiento lo
+   pone WAAPI desde el componente (como .fly-clone). */
+.credit-coin-flight {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
 /* Celebración del Crédito Mariachi: cuando el 3% cae mientras el
    cliente está en la app, la pastilla del encabezado pulsa una vez
    y una insignia «+$X.XX» sube y se desvanece sobre ella. CSS puro:
