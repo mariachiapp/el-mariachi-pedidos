@@ -12961,11 +12961,15 @@ const SMS_EVENT_SWITCHES: {
 // no sirve aquí (expulsa los números que ya están en la app): este
 // es el camino oficial.
 //
-// El navegador solo junta las dos mitades del registro — el código
-// que devuelve FB.login y los identificadores que Meta anuncia en
-// el evento de sesión (WA_EMBEDDED_SIGNUP) — y se las pasa a la
-// acción del servidor, que es quien intercambia el código por el
-// token con el secreto de la app. El token nunca toca el navegador.
+// El navegador le pasa a la acción del servidor el código que
+// devuelve FB.login y, si llegaron, los identificadores que Meta
+// anuncia en el evento de sesión (WA_EMBEDDED_SIGNUP). El código
+// SOLO basta: en producción (2026-12-02) el flujo terminó sin
+// anunciar identificadores utilizables y el panel se quedaba en
+// «Conectando…» para siempre; cuando faltan, el servidor los
+// descubre con el token. El servidor es quien intercambia el
+// código por el token con el secreto de la app. El token nunca
+// toca el navegador.
 
 type FbSdk = {
   init: (opts: Record<string, unknown>) => void;
@@ -13059,8 +13063,11 @@ function AdminWhatsappConnect({
   const finishingRef = useRef(false);
 
   const completeMutation = useMutation({
-    mutationFn: (input: { code: string; wabaId: string; phoneNumberId: string }) =>
-      api.completeWhatsappEmbeddedSignup({ staffToken, ...input }),
+    mutationFn: (input: {
+      code: string;
+      wabaId?: string;
+      phoneNumberId?: string;
+    }) => api.completeWhatsappEmbeddedSignup({ staffToken, ...input }),
     onSuccess: (result) => {
       setBusy(false);
       finishingRef.current = false;
@@ -13080,6 +13087,13 @@ function AdminWhatsappConnect({
         setMessage(
           t(
             "Meta confirmó tu número, pero falta un paso en el servidor: todavía no está guardado el secreto de la app de Meta, así que la conexión quedó pendiente. Avísale a Muse para terminarla.",
+          ),
+        );
+      } else if (result.discoveryFailed) {
+        setMessageKind("error");
+        setMessage(
+          t(
+            "Meta confirmó tu registro, pero no pudimos encontrar tu número dentro de tu cuenta de Meta, así que la conexión quedó pendiente y no se guardó ninguna otra cuenta. Avísale a Muse.",
           ),
         );
       } else {
@@ -13104,19 +13118,23 @@ function AdminWhatsappConnect({
   const completeRef = useRef(completeMutation.mutate);
   completeRef.current = completeMutation.mutate;
 
-  // Cuando ya están las dos mitades (código + identificadores que
-  // anuncia Meta), se cierra el registro en el servidor, una vez.
+  // Con el código basta para cerrar el registro en el servidor,
+  // una vez: si el evento de sesión ya anunció los identificadores
+  // van incluidos; si no llegaron (o llegan tarde), el servidor
+  // los descubre con el token. Esperar el evento dejaba el panel
+  // colgado en «Conectando…» cuando Meta no lo anunciaba.
   const tryFinish = () => {
     const code = codeRef.current;
-    const session = sessionRef.current;
-    if (!code || !session || finishingRef.current) return;
+    if (!code || finishingRef.current) return;
     finishingRef.current = true;
     setMessageKind("info");
     setMessage(t("Meta confirmó tu número. Terminando la conexión…"));
+    const session = sessionRef.current;
     completeRef.current({
       code,
-      wabaId: session.wabaId,
-      phoneNumberId: session.phoneNumberId,
+      ...(session
+        ? { wabaId: session.wabaId, phoneNumberId: session.phoneNumberId }
+        : {}),
     });
   };
   const tryFinishRef = useRef(tryFinish);
