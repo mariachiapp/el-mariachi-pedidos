@@ -2088,6 +2088,13 @@ type MyOrderData = ApiResponse<typeof api, "getMyOrders">["orders"][number];
 export type BranchSettingsData =
   ApiResponse<typeof api, "getBranchSettings">["branches"][number];
 
+// Estimación pública del tiempo de cocina de una sucursal (acción
+// getKitchenEstimates): los minutos que un pedido «lo antes posible»
+// tardaría hoy en estar listo según la carga real de la cocina, o
+// null (con su estado) cuando la sucursal no está abierta.
+export type KitchenEstimateData =
+  ApiResponse<typeof api, "getKitchenEstimates">["estimates"][number];
+
 // Convierte el platillo del servidor a la entrada de catálogo que usan
 // el constructor y la cotización del cliente, para la sucursal
 // elegida: las opciones (carnes y demás) marcadas no disponibles solo
@@ -5933,6 +5940,7 @@ function CartPanel({
   quoteBusy,
   quoteError,
   slots,
+  kitchenEstimate,
   branchNotice,
   message,
   cartProblems,
@@ -6014,6 +6022,11 @@ function CartPanel({
   quoteBusy: boolean;
   quoteError: string | null;
   slots: string[];
+  // Tiempo real de cocina de la sucursal del carrito (acción
+  // getKitchenEstimates): la recogida «lo antes posible» muestra
+  // «Listo en ~N min» y la nota del Delivery básico se afina con
+  // la preparación viva. Null mientras carga.
+  kitchenEstimate: KitchenEstimateData | null;
   branchNotice: string | null;
   message: string;
   // Problemas de disponibilidad detectados antes de pagar y cómo
@@ -6854,6 +6867,18 @@ function CartPanel({
                       <span className="block text-[var(--dim)]">
                         {t("{branch}, Montréal · Sin costo", { branch })}
                       </span>
+                      {/* Tiempo real de cocina junto a la recogida
+                          «lo antes posible»: el mismo número que el
+                          cliente vio en Inicio. Con hora programada
+                          manda la hora que eligió y no se muestra. */}
+                      {pickupTime === PICKUP_ASAP &&
+                      kitchenEstimate?.minutes != null ? (
+                        <span className="block font-semibold text-[#a31621]">
+                          {t("Listo en ~{min} min", {
+                            min: kitchenEstimate.minutes,
+                          })}
+                        </span>
+                      ) : null}
                     </span>
                   </label>
                   <label className="flex min-h-12 cursor-pointer items-center gap-3 py-3">
@@ -7085,8 +7110,32 @@ function CartPanel({
                                   km: deliveryQuote.km.toFixed(1),
                                 })}
                               </span>
+                              {/* El margen histórico de 45 a 80 era
+                                  preparación típica (15) + 30 a 65 de
+                                  trayecto y espera del repartidor:
+                                  con la preparación viva de la cocina,
+                                  la ventana se mueve con esos mismos
+                                  30/65. Sin estimación (sucursal no
+                                  abierta) se queda la frase de
+                                  siempre. */}
                               <span className="block text-xs text-[var(--dim)]">
-                                {t("El tiempo puede ser de 45 a 80 minutos")}
+                                {kitchenEstimate?.minutes != null
+                                  ? t(
+                                      "El tiempo puede ser de {low} a {high} minutos",
+                                      {
+                                        low:
+                                          Math.round(
+                                            (kitchenEstimate.minutes + 30) /
+                                              5,
+                                          ) * 5,
+                                        high:
+                                          Math.round(
+                                            (kitchenEstimate.minutes + 65) /
+                                              5,
+                                          ) * 5,
+                                      },
+                                    )
+                                  : t("El tiempo puede ser de 45 a 80 minutos")}
                               </span>
                             </span>
                             <b className="ml-auto shrink-0">
@@ -9419,6 +9468,7 @@ function LocationSheet({
   myLocation,
   savedAddresses,
   currentBranch,
+  estimates,
   query,
   onQueryChange,
   suggestions,
@@ -9436,6 +9486,10 @@ function LocationSheet({
   myLocation: CustomerLocation | null;
   savedAddresses: CustomerLocation[];
   currentBranch: Branch;
+  // Tiempo real de cocina por sucursal (acción getKitchenEstimates):
+  // cada sucursal de la lista muestra el suyo, o su estado si no
+  // está abierta. Null mientras carga la primera vez.
+  estimates: KitchenEstimateData[] | null;
   query: string;
   onQueryChange: (value: string) => void;
   suggestions: AddressSuggestion[];
@@ -9467,6 +9521,28 @@ function LocationSheet({
     location.source === "gps"
       ? t("La ubicación de tu teléfono")
       : [location.city, location.postalCode].filter(Boolean).join(", ");
+  // Línea del tiempo de cocina bajo cada sucursal: su estimación
+  // cuando está abierta; su estado (sin número inventado) cuando
+  // no. `closed` decide el color: rojo suave para los estados,
+  // rojo de marca para el tiempo.
+  const branchEstimateLine = (
+    option: Branch,
+  ): { text: string; closed: boolean } | null => {
+    const estimate = estimates?.find((entry) => entry.branch === option);
+    if (!estimate) return null;
+    if (estimate.state === "pausada")
+      return { text: t("Cerrada por el momento"), closed: true };
+    if (estimate.state === "desactivada")
+      return { text: t("No disponible"), closed: true };
+    if (estimate.state === "fuera-de-horario")
+      return { text: t("Fuera de horario"), closed: true };
+    if (estimate.minutes != null)
+      return {
+        text: t("Listo en ~{min} min", { min: estimate.minutes }),
+        closed: false,
+      };
+    return null;
+  };
   return (
     <div
       className="backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
@@ -9608,6 +9684,18 @@ function LocationSheet({
                   <span className="block truncate text-sm text-[var(--dim)]">
                     {BRANCH_CITY_LINES[option]}
                   </span>
+                  {branchEstimateLine(option) ? (
+                    <span
+                      className={
+                        "block truncate text-sm font-semibold " +
+                        (branchEstimateLine(option)?.closed
+                          ? "text-[#b02a12]"
+                          : "text-[#a31621]")
+                      }
+                    >
+                      {branchEstimateLine(option)?.text}
+                    </span>
+                  ) : null}
                 </span>
                 {km !== null ? (
                   <span className="shrink-0 text-right">
@@ -11003,6 +11091,29 @@ export function App() {
     }
     return null;
   }, [branchStatus, t]);
+
+  // Tiempo real de cocina de cada sucursal, calculado por el
+  // servidor con la carga verdadera de la cocina (acción
+  // getKitchenEstimates): el cliente ve «Listo en ~N min» antes de
+  // pedir, y una sucursal en pausa muestra su estado en vez de un
+  // número. Se revisa al mismo ritmo que el estado de las
+  // sucursales (cada minuto y al cambiar de sucursal, por la clave).
+  const kitchenEstimatesQuery = useQuery({
+    queryKey: ["kitchen-estimates"],
+    queryFn: () => api.getKitchenEstimates({}),
+    refetchInterval: 60000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const kitchenEstimates = useMemo(
+    () => kitchenEstimatesQuery.data?.estimates ?? null,
+    [kitchenEstimatesQuery.data],
+  );
+  const currentKitchenEstimate = useMemo(
+    () =>
+      kitchenEstimates?.find((estimate) => estimate.branch === branch) ??
+      null,
+    [kitchenEstimates, branch],
+  );
 
   // Menú vigente: lo sirve el servidor desde la base de datos, tal como
   // el dueño lo dejó en el portal del restaurante. La vista del cliente
@@ -12743,6 +12854,28 @@ export function App() {
             <div className="min-w-0 flex-1">
               <label htmlFor="branch" className="block text-xs font-medium text-[var(--dim)]">
                 {fulfillment === "entrega" ? t("Tu pedido sale de") : t("Recoger en")}
+                {/* El tiempo real de cocina va EN la misma línea de
+                    la etiqueta: no agrega ningún renglón ni empuja
+                    el logotipo; el nombre de la sucursal, completo
+                    como siempre, va debajo. En pausa se lee el
+                    estado en vez de un tiempo. */}
+                {currentKitchenEstimate?.state === "pausada" ? (
+                  <span className="whitespace-nowrap font-semibold text-[#b02a12]">
+                    {" · "}
+                    {t("Cerrada por el momento")}
+                  </span>
+                ) : currentKitchenEstimate?.minutes != null ? (
+                  <span className="whitespace-nowrap font-semibold text-[#a31621]">
+                    {" · "}
+                    {fulfillment === "entrega"
+                      ? t("Preparación ~{min} min", {
+                          min: currentKitchenEstimate.minutes,
+                        })
+                      : t("Listo en ~{min} min", {
+                          min: currentKitchenEstimate.minutes,
+                        })}
+                  </span>
+                ) : null}
               </label>
               <div className="relative mt-0.5 max-w-full rounded-md focus-within:ring-2 focus-within:ring-black/30">
                 {/* El nombre visible se pinta aparte porque el texto
@@ -14597,6 +14730,7 @@ export function App() {
           quoteBusy={quoteBusy}
           quoteError={currentQuoteError}
           slots={branchSlots}
+          kitchenEstimate={currentKitchenEstimate}
           branchNotice={branchNotice}
           message={cartMessage}
           cartProblems={cartProblems}
@@ -14747,6 +14881,7 @@ export function App() {
           myLocation={myLocation}
           savedAddresses={savedAddresses}
           currentBranch={branch}
+          estimates={kitchenEstimates}
           query={locQuery}
           onQueryChange={setLocQuery}
           suggestions={locSuggestions}
