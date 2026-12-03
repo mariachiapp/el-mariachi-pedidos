@@ -2558,7 +2558,7 @@ function BuilderDialog({
         : tx(entry.name);
   // Foto de la cabecera de la ficha: la de la presentación elegida
   // (o la del platillo); la cabecera la muestra COMPLETA, sin
-  // recorte, sobre un fondo desenfocado de la misma foto.
+  // recorte, centrada sobre fondo blanco.
   const sheetPhoto = itemData ? variantPhoto(itemData, draft.variant) : tacosImg;
 
   const setVariant = (variant: string) => {
@@ -2586,22 +2586,14 @@ function BuilderDialog({
   return (
     <div className="sheet-in fixed inset-0 z-40 bg-[var(--surface)]" role="dialog" aria-modal="true" aria-label={title}>
       <div className="mx-auto flex h-full w-full max-w-2xl flex-col">
-        <div className="relative h-52 shrink-0 overflow-hidden sm:h-64">
-          {/* Fondo: la misma foto a «cover», muy desenfocada y un
-              poco atenuada, para que el área nunca tenga franjas
-              duras sea cual sea la forma de la foto. El scale evita
-              que el desenfoque deje ver el borde transparente. */}
-          <img
-            src={sheetPhoto}
-            alt=""
-            aria-hidden="true"
-            draggable={false}
-            data-sheet-photo="backdrop"
-            className="absolute inset-0 h-full w-full scale-125 object-cover blur-2xl brightness-[0.88]"
-          />
-          {/* La foto nítida va COMPLETA y centrada («contain»): un
-              vaso alto se ve entero, una foto ancha también, sin que
-              el dueño tenga que subir tamaños distintos. */}
+        <div className="relative h-52 shrink-0 overflow-hidden bg-white sm:h-64">
+          {/* La foto va COMPLETA y centrada («contain») sobre el
+              fondo blanco del área: un vaso alto se ve entero, una
+              foto ancha también, y los lados que sobren quedan en
+              blanco limpio, sin que el dueño tenga que subir
+              tamaños distintos. (El fondo desenfocado con la misma
+              foto se probó y el dueño lo rechazó: se veía como una
+              mancha a los lados.) */}
           <img
             src={sheetPhoto}
             alt={t("Foto de {name}", { name: tx(entry.name) })}
@@ -5939,11 +5931,204 @@ export function jumpToCheckoutAnchor(id: string): void {
   }, 60);
 }
 
+// Foto PROPIA de una línea del carrito para su miniatura: la de la
+// presentación elegida si tiene una, si no la del platillo (la
+// subida en el Portal o la de referencia de su clave). Las fotos
+// genéricas de categoría NO cuentan como foto del platillo: sin
+// foto propia, la línea muestra el icono de su categoría.
+function ownLinePhoto(
+  item: MenuItemData | undefined,
+  variant: string,
+): string | null {
+  if (!item) return null;
+  const variantOwn = item.variants.find(
+    (candidate) => candidate.label === variant,
+  )?.photoUrl;
+  return variantOwn ?? item.photoUrl ?? DISH_PHOTOS[item.key] ?? null;
+}
+
+// Miniatura de una línea de «Tu pedido»: la foto del platillo en
+// miniatura (cuadrada, «cover» como la cuadrícula) o, si el
+// platillo no tiene foto propia, su icono de categoría sobre el
+// fondo suave de la app. Nunca una imagen rota.
+function CartLineThumb({
+  photo,
+  category,
+}: {
+  photo: string | null;
+  category: string;
+}) {
+  if (photo) {
+    return (
+      <img
+        src={photo}
+        alt=""
+        loading="lazy"
+        draggable={false}
+        data-cart-thumb="photo"
+        className="h-14 w-14 shrink-0 rounded-xl object-cover ring-1 ring-black/5"
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      data-cart-thumb="placeholder"
+      className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-[var(--space-surface-alt)] text-[var(--dim)] [&>svg]:h-7 [&>svg]:w-7"
+    >
+      <CategoryIcon name={category} />
+    </span>
+  );
+}
+
+// Una fila del menú completo del carrito (la arma el panel del
+// carrito con el índice del menú de trabajo y, en los tacos, la
+// presentación que la fila representa).
+type CartMenuRow = {
+  id: string;
+  name: string;
+  meta: string;
+  priceText: string;
+  photo: string;
+  onPick: () => void;
+};
+
+// El menú completo SIN salir del carrito (idea del dueño): un
+// panel sobre el carrito con las categorías en vertical — la
+// misma identidad de Inicio (icono de categoría en círculo, filas
+// con foto, nombre, precio y el «+» negro en círculo blanco de la
+// fila) —; tocar una categoría despliega sus platillos
+// (acordeón, una abierta a la vez) y tocar un platillo abre su
+// ficha de siempre; al agregarlo, el cliente vuelve a este panel
+// con el pie ya actualizado (cuántos lleva y el total). El botón
+// del pie («Ver mi pedido») cierra el panel y deja el carrito
+// exactamente como estaba, con lo agregado ya en el resumen.
+function CartMenuPanel({
+  groups,
+  branchLine,
+  cartCount,
+  cartTotalText,
+  onClose,
+}: {
+  groups: { category: string; rows: CartMenuRow[] }[];
+  branchLine: string;
+  cartCount: number;
+  cartTotalText: string;
+  onClose: () => void;
+}) {
+  const { t, tx } = useLang();
+  const [openCategory, setOpenCategory] = useState<string | null>(
+    groups[0]?.category ?? null,
+  );
+  return (
+    <div
+      className="sheet-in absolute inset-0 z-20 flex flex-col bg-[var(--surface)]"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("Menú completo")}
+      data-cart-menu-panel="true"
+    >
+      <div className="flex shrink-0 items-center gap-3 border-b border-[var(--border)] px-4 py-3">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t("Cerrar el menú")}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-lg font-bold leading-tight">
+            {t("Menú completo")}
+          </h3>
+          <p className="truncate text-xs text-[var(--dim)]">{branchLine}</p>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">
+        {groups.map((group) => {
+          const open = openCategory === group.category;
+          return (
+            <section
+              key={group.category}
+              className="border-b border-[var(--border)] last:border-b-0"
+              data-panel-category={group.category}
+            >
+              <button
+                type="button"
+                aria-expanded={open}
+                onClick={() =>
+                  setOpenCategory(open ? null : group.category)
+                }
+                className="flex min-h-14 w-full items-center gap-3 py-2 text-left"
+              >
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] [&>svg]:h-6 [&>svg]:w-6">
+                  <CategoryIcon name={group.category} />
+                </span>
+                <span className="min-w-0 flex-1 text-base font-bold">
+                  {tx(group.category)}
+                </span>
+                <span className="shrink-0 text-xs font-medium text-[var(--dim)]">
+                  {group.rows.length}
+                </span>
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  className={
+                    "h-5 w-5 shrink-0 text-[var(--dim)] transition-transform " +
+                    (open ? "rotate-180" : "")
+                  }
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </button>
+              {open ? (
+                <div className="divide-y divide-[var(--border)]">
+                  {group.rows.map((row) => (
+                    <MenuRow
+                      key={row.id}
+                      name={row.name}
+                      meta={row.meta}
+                      price={row.priceText}
+                      photo={row.photo}
+                      photoAlt={t("Foto de {name}", { name: row.name })}
+                      onOpen={() => row.onPick()}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </section>
+          );
+        })}
+      </div>
+      <div className="shrink-0 border-t border-[var(--border)] bg-[var(--surface)] px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex min-h-12 w-full items-center justify-between gap-3 rounded-xl bg-[var(--accent)] px-4 font-bold text-white"
+        >
+          <span>
+            {t("Ver mi pedido")} · {cartCount}
+          </span>
+          <span>{cartTotalText}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function CartPanel({
   cart,
   setCart,
   menu,
   menuItems,
+  categories,
   onOpenDish,
   branch,
   name,
@@ -6023,9 +6208,13 @@ function CartPanel({
   // Platillos tal como los devolvió getMenu (con su foto) para las
   // tarjetas de sugerencia; el menú de trabajo (`menu`) no trae foto.
   menuItems: MenuItemData[];
+  // Las secciones visibles del menú en su orden real (las mismas
+  // que pinta Inicio) para el menú completo vertical del carrito.
+  categories: string[];
   // Abre el constructor de un platillo (para las sugerencias que
-  // necesitan elegir carne u opciones antes de entrar al carrito).
-  onOpenDish: (product: number) => void;
+  // necesitan elegir carne u opciones antes de entrar al carrito,
+  // y para las filas del menú completo del carrito).
+  onOpenDish: (product: number, variant?: string) => void;
   branch: Branch;
   name: string;
   setName: (value: string) => void;
@@ -6415,6 +6604,58 @@ function CartPanel({
   const selectedCard =
     walletCards.find((card) => card.id === selectedCardId) ?? null;
 
+  // Menú completo sin salir del carrito: el panel va abierto o
+  // cerrado sobre este mismo panel; las filas se arman con las
+  // secciones visibles en su orden real y con el menú de trabajo
+  // de ESTA sucursal (lo no disponible o agotado ya viene fuera,
+  // igual que en el menú principal). Los tacos se despliegan por
+  // presentación, como en Inicio.
+  const [menuPanelOpen, setMenuPanelOpen] = useState(false);
+  const panelGroups = categories
+    .map((category) => {
+      const rows: CartMenuRow[] = [];
+      menu.forEach((entry, index) => {
+        if (entry.category !== category) return;
+        const itemData = menuItems.find((item) => item.key === entry.key);
+        if (!itemData) return;
+        if (entry.kind === "tacos") {
+          for (const [label, cents] of Object.entries(entry.variants)) {
+            rows.push({
+              id: entry.key + "|" + label,
+              name:
+                label === "1 taco"
+                  ? tx(label)
+                  : t("Combo {variant}", { variant: tx(label) }),
+              meta: tx(itemData.description || describeDish(entry, label)),
+              priceText: money(cents),
+              photo: variantPhoto(itemData, label),
+              onPick: () => onOpenDish(index, label),
+            });
+          }
+        } else {
+          const prices = Object.values(entry.variants);
+          const minPrice = Math.min(...prices);
+          rows.push({
+            id: entry.key,
+            name: tx(entry.name),
+            meta: tx(
+              itemData.description ||
+                describeDish(entry, Object.keys(entry.variants)[0] ?? ""),
+            ),
+            priceText:
+              prices.length > 1
+                ? t("Desde {price}", { price: money(minPrice) })
+                : money(minPrice),
+            photo: productPhoto(itemData),
+            onPick: () => onOpenDish(index),
+          });
+        }
+      });
+      return { category, rows };
+    })
+    .filter((group) => group.rows.length > 0);
+  const cartCount = cart.reduce((sum, line) => sum + line.count, 0);
+
   return (
     <div className="sheet-in fixed inset-0 z-40 bg-[var(--surface)]" role="dialog" aria-modal="true" aria-label={t("Tu pedido")}>
       <div className="mx-auto flex h-full w-full max-w-2xl flex-col">
@@ -6465,8 +6706,18 @@ function CartPanel({
                   const dishText = translateTicketPart(lang, "dish", dish);
                   const lineDiscount = lineDiscountAt(index);
                   const lineTotal = pricedLine.cents * line.count;
+                  const lineEntry = menu[line.product];
+                  const lineItem = lineEntry
+                    ? menuItems.find((item) => item.key === lineEntry.key)
+                    : undefined;
                   return (
                     <section key={index} className="py-4">
+                      <div className="flex gap-3">
+                        <CartLineThumb
+                          photo={ownLinePhoto(lineItem, line.variant)}
+                          category={lineEntry?.category ?? ""}
+                        />
+                        <div className="min-w-0 flex-1">
                       <div className="flex items-start justify-between gap-3">
                         <h3 className="font-semibold">{dishText}</h3>
                         {lineDiscount > 0 ? (
@@ -6544,19 +6795,21 @@ function CartPanel({
                           {t("Eliminar")}
                         </button>
                       </div>
+                        </div>
+                      </div>
                     </section>
                   );
                 })}
               </div>
 
-              {suggestionKeys.length > 0 ? (
-                <section
-                  className="mt-6"
-                  aria-label={t("Completa tu pedido")}
-                >
-                  <h3 className="text-base font-bold">
-                    {t("Completa tu pedido")}
-                  </h3>
+              <section
+                className="mt-6"
+                aria-label={t("Completa tu pedido")}
+              >
+                <h3 className="text-base font-bold">
+                  {t("Completa tu pedido")}
+                </h3>
+                {suggestionKeys.length > 0 ? (
                   <div className="mt-3 flex gap-3 overflow-x-auto pb-1">
                     {suggestionKeys.map((key) => {
                       const product = menu.findIndex(
@@ -6605,8 +6858,27 @@ function CartPanel({
                       );
                     })}
                   </div>
-                </section>
-              ) : null}
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setMenuPanelOpen(true)}
+                  className="mt-3 flex min-h-12 w-full items-center justify-between gap-3 rounded-xl bg-[var(--space-surface-alt)] px-4 font-semibold"
+                >
+                  <span>{t("Ver todo el menú")}</span>
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    className="h-5 w-5 shrink-0 text-[var(--dim)]"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M9 6l6 6-6 6" />
+                  </svg>
+                </button>
+              </section>
 
               <fieldset className="mt-6">
                 <legend className="text-base font-bold">{t("Propina")}</legend>
@@ -7705,6 +7977,15 @@ function CartPanel({
           </div>
         ) : null}
       </div>
+      {menuPanelOpen ? (
+        <CartMenuPanel
+          groups={panelGroups}
+          branchLine={"El Mariachi · " + branch}
+          cartCount={cartCount}
+          cartTotalText={money(totals.total)}
+          onClose={() => setMenuPanelOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -14790,53 +15071,19 @@ export function App() {
         </div>
       </nav>
 
-      {draft ? (
-        <BuilderDialog
-          draft={draft}
-          setDraft={setDraft}
-          menu={menu}
-          items={availableItems}
-          promo={percentPromoFor(menu[draft.product]?.key ?? "")}
-          promoApplied={
-            appliedPromo != null &&
-            percentPromoFor(menu[draft.product]?.key ?? "")?.code ===
-              appliedPromo.code
-          }
-          onApplyPromo={setAppliedPromo}
-          onClose={() => setDraft(null)}
-          onAdd={addDraftToCart}
-          onAddFlight={(photo, rect) =>
-            launchBagFlight(
-              photo,
-              rect,
-              (menu[draft.product]?.name ?? "•").trim().charAt(0).toUpperCase() || "•",
-            )
-          }
-          isFavorite={favoriteKeys.includes(menu[draft.product]?.key ?? "")}
-          onToggleFavorite={() =>
-            toggleFavorite(menu[draft.product]?.key ?? "")
-          }
-          onShare={() => {
-            const entry = menu[draft.product];
-            const itemData = availableItems[draft.product];
-            if (!entry) return;
-            openShare({
-              name: tx(entry.name),
-              description: tx(
-                itemData?.description ||
-                  describeDish(entry, draft.variant),
-              ),
-              priceText: money(entry.variants[draft.variant] ?? 0),
-            });
-          }}
-        />
-      ) : null}
+      {/* La ficha del platillo (BuilderDialog) se pinta DESPUÉS del
+          panel del carrito, más abajo en este mismo árbol: ambos
+          viven en z-40 y, con el mismo nivel, manda el orden del
+          documento. Antes la ficha quedaba DEBAJO del carrito y
+          abrir un platillo desde «Completa tu pedido» o desde el
+          menú completo del carrito la dejaba invisible. */}
       {cartOpen ? (
         <CartPanel
           cart={cart}
           setCart={setCart}
           menu={menu}
           menuItems={menuItems}
+          categories={categories}
           onOpenDish={openDish}
           branch={branch}
           name={name}
@@ -14937,6 +15184,47 @@ export function App() {
           setGuestEmail={setGuestEmail}
           fieldErrors={cartFieldErrors}
           clearFieldError={clearCartFieldError}
+        />
+      ) : null}
+      {draft ? (
+        <BuilderDialog
+          draft={draft}
+          setDraft={setDraft}
+          menu={menu}
+          items={availableItems}
+          promo={percentPromoFor(menu[draft.product]?.key ?? "")}
+          promoApplied={
+            appliedPromo != null &&
+            percentPromoFor(menu[draft.product]?.key ?? "")?.code ===
+              appliedPromo.code
+          }
+          onApplyPromo={setAppliedPromo}
+          onClose={() => setDraft(null)}
+          onAdd={addDraftToCart}
+          onAddFlight={(photo, rect) =>
+            launchBagFlight(
+              photo,
+              rect,
+              (menu[draft.product]?.name ?? "•").trim().charAt(0).toUpperCase() || "•",
+            )
+          }
+          isFavorite={favoriteKeys.includes(menu[draft.product]?.key ?? "")}
+          onToggleFavorite={() =>
+            toggleFavorite(menu[draft.product]?.key ?? "")
+          }
+          onShare={() => {
+            const entry = menu[draft.product];
+            const itemData = availableItems[draft.product];
+            if (!entry) return;
+            openShare({
+              name: tx(entry.name),
+              description: tx(
+                itemData?.description ||
+                  describeDish(entry, draft.variant),
+              ),
+              priceText: money(entry.variants[draft.variant] ?? 0),
+            });
+          }}
         />
       ) : null}
       {/* Los platillos volando a la bolsa: clones fijos sobre

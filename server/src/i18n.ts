@@ -1293,6 +1293,10 @@ export const STRINGS: Record<string, Pair> = {
     en: "Add dishes from the menu to start your order.",
   },
   "Ver el menú": { fr: "Voir le menu", en: "View the menu" },
+  "Ver todo el menú": { fr: "Voir tout le menu", en: "See the full menu" },
+  "Menú completo": { fr: "Menu complet", en: "Full menu" },
+  "Cerrar el menú": { fr: "Fermer le menu", en: "Close the menu" },
+  "Ver mi pedido": { fr: "Voir ma commande", en: "View my order" },
   "¿Cómo quieres tu pedido?": {
     fr: "Comment veux-tu ta commande ?",
     en: "How do you want your order?",
