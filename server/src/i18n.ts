@@ -7265,6 +7265,18 @@ Object.assign(STRINGS, {
     fr: "Le délai peut être de 45 à 80 minutes",
     en: "Delivery time can be 45 to 80 minutes",
   },
+  "El tiempo puede ser de {low} a {high} minutos": {
+    fr: "Le délai peut être de {low} à {high} minutes",
+    en: "Delivery time can be {low} to {high} minutes",
+  },
+  "Listo en ~{min} min": {
+    fr: "Prêt dans ~{min} min",
+    en: "Ready in ~{min} min",
+  },
+  "Preparación ~{min} min": {
+    fr: "Préparation ~{min} min",
+    en: "Prep ~{min} min",
+  },
   "Llega en ~{min} min": {
     fr: "Arrivée dans ~{min} min",
     en: "Arrives in ~{min} min",

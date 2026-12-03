@@ -7602,6 +7602,154 @@ async function loadBranchSettings(
   return rowToSettings(row);
 }
 
+// ---------- Tiempo real de cocina para el cliente ----------
+//
+// Estimación PÚBLICA de cuánto tardaría hoy un pedido «lo antes
+// posible» en estar listo en una sucursal. Se calcula SOLO con
+// señales reales de la propia cocina:
+//
+//   base = la mediana de lo que la cocina tardó HOY de verdad
+//          (aceptado → listo) en los pedidos cuanto antes ya
+//          terminados de la sucursal, si hay al menos 3 muestras
+//          (recortada a 8–40 min); sin muestras bastantes, la base
+//          es 15, la promesa por defecto de la propia cocina al
+//          aceptar (sus pastillas son 10/15/20/25/30).
+//   cola = lo que falta para la promesa MÁS lejana de los pedidos
+//          ya en preparación (la cocina ya se comprometió a esa
+//          hora: un pedido nuevo no sale antes de que ese
+//          compromiso se cumpla), más 5 min por cada pedido
+//          recibido que aún espera aceptación (trabajo que va por
+//          delante en la fila).
+//   bruto = max(base, promesa restante) + 5 × esperando;
+//          con el «Modo ocupado» encendido se suman 10.
+//   minutos = bruto redondeado a 5, entre 10 y 60.
+//
+// Solo cuentan los pedidos de HOY (día de Montréal), «lo antes
+// posible», sin cancelar, sin marca de prueba y con el pago ya
+// resuelto (un pago en línea aún sin confirmar no es trabajo de
+// cocina todavía). Una sucursal que no está abierta (en pausa,
+// desactivada o fuera de horario) NO devuelve número: devuelve su
+// estado, y el cliente ve ese estado en vez de un tiempo
+// inventado. No viaja ningún dato del personal ni de los pedidos:
+// solo el número, el estado, el modo ocupado y cuántos pedidos
+// activos hay.
+const KITCHEN_ESTIMATE_DEFAULT_BASE = 15;
+const KITCHEN_ESTIMATE_MIN_SAMPLES = 3;
+const KITCHEN_ESTIMATE_WAITING_MINUTES = 5;
+const KITCHEN_ESTIMATE_BUSY_MINUTES = 10;
+
+interface KitchenEstimate {
+  branch: string;
+  state: "abierta" | "pausada" | "desactivada" | "fuera-de-horario";
+  busy: boolean;
+  minutes: number | null;
+  activeOrders: number;
+}
+
+const kitchenEstimateSchema = z.object({
+  branch: z.string(),
+  state: z.enum(["abierta", "pausada", "desactivada", "fuera-de-horario"]),
+  busy: z.boolean(),
+  minutes: z.number().nullable(),
+  activeOrders: z.number(),
+});
+
+function medianOf(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? (sorted[mid] as number)
+    : ((sorted[mid - 1] as number) + (sorted[mid] as number)) / 2;
+}
+
+async function buildKitchenEstimate(
+  ctx: Ctx,
+  branch: string,
+  settings: BranchSettingsData,
+  now: Date,
+): Promise<KitchenEstimate> {
+  const status = branchStatusAt(settings, now);
+  const db = ctx.db<typeof schema>();
+  const dayStart = torontoDayStartUtc(torontoDateString(now));
+  // El trabajo de cocina que cuenta para la estimación: pedidos de
+  // hoy, cuanto antes, vivos y ya cobrados o por cobrar en tienda.
+  const workFilter = and(
+    eq(schema.orders.branch, branch),
+    gte(schema.orders.createdAt, dayStart),
+    isNull(schema.orders.cancelledAt),
+    eq(schema.orders.isTest, 0),
+    ne(schema.orders.paymentStatus, "procesando"),
+    or(
+      isNull(schema.orders.pickupTime),
+      eq(schema.orders.pickupTime, PICKUP_ASAP),
+    ),
+  );
+  const active = await db
+    .select({
+      stage: schema.orders.stage,
+      promisedAt: schema.orders.promisedAt,
+    })
+    .from(schema.orders)
+    .where(and(workFilter, inArray(schema.orders.stage, [0, 1])));
+  if (status.state !== "abierta") {
+    return {
+      branch,
+      state: status.state,
+      busy: settings.busy,
+      minutes: null,
+      activeOrders: active.length,
+    };
+  }
+  let waiting = 0;
+  let promisedRemaining = 0;
+  for (const row of active) {
+    if (row.stage === 0) waiting += 1;
+    if (row.stage === 1 && row.promisedAt) {
+      promisedRemaining = Math.max(
+        promisedRemaining,
+        (row.promisedAt.getTime() - now.getTime()) / 60000,
+      );
+    }
+  }
+  const finished = await db
+    .select({
+      acceptedAt: schema.orders.acceptedAt,
+      readyAt: schema.orders.readyAt,
+    })
+    .from(schema.orders)
+    .where(
+      and(
+        workFilter,
+        gte(schema.orders.stage, 2),
+        isNotNull(schema.orders.acceptedAt),
+        isNotNull(schema.orders.readyAt),
+      ),
+    );
+  const durations: number[] = [];
+  for (const row of finished) {
+    if (!row.acceptedAt || !row.readyAt) continue;
+    const minutes =
+      (row.readyAt.getTime() - row.acceptedAt.getTime()) / 60000;
+    if (minutes > 0 && minutes <= 120) durations.push(minutes);
+  }
+  const base =
+    durations.length >= KITCHEN_ESTIMATE_MIN_SAMPLES
+      ? Math.min(40, Math.max(8, medianOf(durations)))
+      : KITCHEN_ESTIMATE_DEFAULT_BASE;
+  let raw =
+    Math.max(base, promisedRemaining) +
+    waiting * KITCHEN_ESTIMATE_WAITING_MINUTES;
+  if (settings.busy) raw += KITCHEN_ESTIMATE_BUSY_MINUTES;
+  const minutes = Math.min(60, Math.max(10, Math.round(raw / 5) * 5));
+  return {
+    branch,
+    state: status.state,
+    busy: settings.busy,
+    minutes,
+    activeOrders: active.length,
+  };
+}
+
 const orderRequestSchema = z.object({
   key: z.string().min(8).max(80),
   branch: z.enum(BRANCHES),
@@ -10890,6 +11038,34 @@ export const Actions = {
           return { branch, ...data };
         }),
       };
+    },
+  }),
+
+  getKitchenEstimates: defineAction({
+    description:
+      "Devuelve, para cada sucursal, la estimación pública de cuánto tardaría hoy un pedido «lo antes posible» en estar listo, calculada en el servidor solo con señales reales de la cocina: la mediana de los tiempos reales de preparación de hoy (aceptado → listo) como base, la promesa más lejana de los pedidos ya en preparación, 5 minutos por cada pedido que espera aceptación y 10 más si el «Modo ocupado» está encendido; redondeada a 5 y entre 10 y 60. Una sucursal en pausa, desactivada o fuera de horario devuelve su estado y ningún número (minutes null): jamás un tiempo inventado. No expone datos del personal ni de los pedidos.",
+    request: z.object({}),
+    response: z.object({ estimates: z.array(kitchenEstimateSchema) }),
+    async handler(ctx): Promise<{ estimates: KitchenEstimate[] }> {
+      const now = new Date();
+      const rows = await loadBranchRows(ctx);
+      const estimates: KitchenEstimate[] = [];
+      for (const branch of BRANCHES) {
+        const row = rows.find((candidate) => candidate.branch === branch);
+        const settings = row
+          ? rowToSettings(row)
+          : {
+              active: true,
+              paused: false,
+              busy: false,
+              whatsappPhone: "",
+              hours: defaultWeekHours(),
+            };
+        estimates.push(
+          await buildKitchenEstimate(ctx, branch, settings, now),
+        );
+      }
+      return { estimates };
     },
   }),
 
