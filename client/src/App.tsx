@@ -9445,6 +9445,78 @@ export function BranchStatusBadge({ state }: { state: string }) {
   );
 }
 
+// Toast flotante del aviso de ubicación: cuando el cliente fija su
+// ubicación y la app lo cambia a su sucursal más cercana, el aviso
+// aparece como una tarjeta blanca flotante en la parte baja de la
+// pantalla (sobre la navegación inferior, y sobre la barra «Ver el
+// carrito» cuando ésta se ve), se queda ~4 segundos y se desvanece
+// SOLO, sin que el contenido de la página se mueva. Antes era un
+// letrero verde fijo dentro del Inicio que había que quitar con un
+// tache y afeaba la vista. La × queda solo como atajo para cerrarlo
+// antes de tiempo. El componente vive en la raíz y no se monta
+// mientras la hoja de «Direcciones» está abierta: la hoja muestra
+// su propia línea de estado con el mismo texto, y al cerrarla el
+// toast arranca su ciclo completo.
+function LocationToast({
+  text,
+  aboveCartBar,
+  onClose,
+}: {
+  text: string;
+  aboveCartBar: boolean;
+  onClose: () => void;
+}) {
+  const { t } = useLang();
+  const [leaving, setLeaving] = useState(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    const fadeTimer = window.setTimeout(() => setLeaving(true), 4000);
+    const removeTimer = window.setTimeout(() => onCloseRef.current(), 4350);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(removeTimer);
+    };
+  }, [text]);
+  const dismiss = () => {
+    setLeaving(true);
+    window.setTimeout(() => onCloseRef.current(), 180);
+  };
+  return (
+    <div
+      role="status"
+      data-location-toast=""
+      className={
+        "location-toast pointer-events-none fixed inset-x-0 z-40 px-4" +
+        (leaving ? " location-toast-leaving" : "")
+      }
+      style={{
+        bottom: aboveCartBar
+          ? "calc(8.25rem + env(safe-area-inset-bottom, 0px))"
+          : "calc(4.25rem + env(safe-area-inset-bottom, 0px))",
+      }}
+    >
+      <div className="pointer-events-auto mx-auto flex w-full max-w-3xl items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 shadow-[0_10px_30px_rgba(0,0,0,0.16)]">
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6 shrink-0 text-[#a31621]" fill="currentColor" stroke="none">
+          <path d="M12 22s-7-5.8-7-11a7 7 0 0 1 14 0c0 5.2-7 11-7 11z" />
+          <circle cx="12" cy="11" r="2.6" fill="#fff" />
+        </svg>
+        <p className="min-w-0 flex-1 text-sm font-semibold">{text}</p>
+        <button
+          type="button"
+          onClick={dismiss}
+          aria-label={t("Cerrar el aviso")}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--dim)]"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function LocationSheet({
   myLocation,
   savedAddresses,
@@ -10417,6 +10489,11 @@ export function App() {
   );
   const [locationOpen, setLocationOpen] = useState(false);
   const [locationNotice, setLocationNotice] = useState("");
+  // Número de serie del aviso de ubicación: cada vez que se fija una
+  // ubicación sube, y el toast flotante de Inicio usa ese número como
+  // llave para reiniciar su entrada y su temporizador de desvanecido
+  // aunque el texto nuevo sea idéntico al anterior.
+  const [locationNoticeSeq, setLocationNoticeSeq] = useState(0);
   // Buscador de la hoja de «Direcciones»: su propio texto y su propia
   // lista de sugerencias, separados de los del carrito.
   const [locQuery, setLocQuery] = useState("");
@@ -11235,22 +11312,25 @@ export function App() {
     }
     const nearest = branchesByDistance(location.lat, location.lng)[0];
     if (!nearest) return;
+    // El aviso usa el nombre CORTO de la sucursal: es el texto del
+    // toast flotante de Inicio (y de la línea de estado de la hoja).
     if (nearest.branch !== branch) {
       changeBranch(nearest.branch);
       setLocationNotice(
-        t("Cambiamos a tu sucursal más cercana: {branch}, a {km} km de ti.", {
-          branch: nearest.branch,
+        t("Sucursal cambiada a tu más cercana: {branch} · a {km} km de ti", {
+          branch: shortBranchName(nearest.branch),
           km: formatKm(nearest.km),
         }),
       );
     } else {
       setLocationNotice(
-        t("Ya estás en tu sucursal más cercana: {branch}, a {km} km de ti.", {
-          branch: nearest.branch,
+        t("Ya estás en tu sucursal más cercana: {branch} · a {km} km de ti", {
+          branch: shortBranchName(nearest.branch),
           km: formatKm(nearest.km),
         }),
       );
     }
+    setLocationNoticeSeq((seq) => seq + 1);
   };
   // Quita la ubicación vigente (las direcciones guardadas se quedan).
   const clearLocation = () => {
@@ -13044,22 +13124,12 @@ export function App() {
                 </button>
               </p>
             ) : null}
-            {locationNotice ? (
-              <p
-                role="status"
-                className="mt-4 flex items-start justify-between gap-3 rounded-lg bg-[#e7f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]"
-              >
-                <span>{locationNotice}</span>
-                <button
-                  type="button"
-                  onClick={() => setLocationNotice("")}
-                  aria-label={t("Cerrar el aviso")}
-                  className="shrink-0 font-bold"
-                >
-                  ✕
-                </button>
-              </p>
-            ) : null}
+            {/* El aviso de ubicación ya NO vive aquí en flujo (era
+                un letrero verde fijo que había que quitar con un
+                tache): ahora es el toast flotante LocationToast,
+                junto a la navegación inferior, que se desvanece
+                solo. La hoja de «Direcciones» conserva su propia
+                línea de estado con el mismo texto. */}
             {branchNotice ? (
               <p
                 role="status"
@@ -14646,6 +14716,21 @@ export function App() {
             </button>
           </div>
         </div>
+      ) : null}
+
+      {/* Toast flotante del aviso de ubicación: aparece cuando la
+          app cambia sola a la sucursal más cercana y se desvanece
+          solo a los ~4 segundos. No se monta mientras la hoja de
+          «Direcciones» está abierta (ella muestra el mismo aviso
+          en su línea de estado); la llave por serie reinicia su
+          ciclo si el cliente fija otra ubicación enseguida. */}
+      {locationNotice && !locationOpen ? (
+        <LocationToast
+          key={locationNoticeSeq}
+          text={locationNotice}
+          aboveCartBar={cartQuantity > 0 && !cartOpen && !draft}
+          onClose={() => setLocationNotice("")}
+        />
       ) : null}
 
       <nav

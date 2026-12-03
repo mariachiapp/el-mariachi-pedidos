@@ -7170,6 +7170,17 @@ Object.assign(STRINGS, {
     fr: "Tu es déjà à ta succursale la plus proche : {branch}, à {km} km de chez toi.",
     en: "You're already at your nearest branch: {branch}, {km} km from you.",
   },
+  // Versión breve del aviso de ubicación, con el nombre CORTO de la
+  // sucursal: es el texto del toast flotante de Inicio (y de la línea
+  // de estado dentro de la hoja de «Direcciones»).
+  "Sucursal cambiada a tu más cercana: {branch} · a {km} km de ti": {
+    fr: "Succursale changée pour la plus proche : {branch} · à {km} km de chez toi",
+    en: "Switched to your nearest branch: {branch} · {km} km from you",
+  },
+  "Ya estás en tu sucursal más cercana: {branch} · a {km} km de ti": {
+    fr: "Tu es déjà à ta succursale la plus proche : {branch} · à {km} km de chez toi",
+    en: "You're already at your nearest branch: {branch} · {km} km from you",
+  },
   "No pudimos ubicar esa dirección. Prueba de nuevo o usa tu ubicación actual.": {
     fr: "Impossible de localiser cette adresse. Réessaie ou utilise ta position actuelle.",
     en: "We couldn't locate that address. Try again or use your current location.",
