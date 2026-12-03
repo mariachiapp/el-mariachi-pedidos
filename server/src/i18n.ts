@@ -4069,6 +4069,7 @@ Object.assign(STRINGS, {
     },
   "Creando el pago…": { fr: "Création du paiement…", en: "Creating the payment…" },
   "Pagar con tarjeta": { fr: "Payer par carte", en: "Pay by card" },
+  "Ordenar ahora": { fr: "Commander maintenant", en: "Order now" },
   "Enviar pedido": { fr: "Envoyer la commande", en: "Place order" },
   "Al enviar, aparece el botón para ir a la página segura de Stripe y pagar. Al terminar, vuelve aquí: tu pedido se confirma solo.":
     {

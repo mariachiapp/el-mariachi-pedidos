@@ -6412,307 +6412,6 @@ function CartPanel({
             </div>
           ) : (
             <>
-              <fieldset className="mt-5" id={CHECKOUT_ANCHORS.fulfillment}>
-                <legend className="text-base font-bold">{t("Entrega o recogida")}</legend>
-                <div className="mt-2 divide-y divide-[var(--border)]">
-                  <label className="flex min-h-12 cursor-pointer items-center gap-3 py-3">
-                    <input
-                      type="radio"
-                      name="entrega"
-                      checked={!isDelivery}
-                      onChange={() => setFulfillment("recoger")}
-                      className="h-5 w-5 shrink-0 accent-black"
-                    />
-                    <span className="text-sm">
-                      <b className="text-base">{t("Recoger en tienda")}</b>
-                      <span className="block text-[var(--dim)]">
-                        {t("{branch}, Montréal · Sin costo", { branch })}
-                      </span>
-                    </span>
-                  </label>
-                  <label className="flex min-h-12 cursor-pointer items-center gap-3 py-3">
-                    <input
-                      type="radio"
-                      name="entrega"
-                      checked={isDelivery}
-                      onChange={() => setFulfillment("entrega")}
-                      className="h-5 w-5 shrink-0 accent-black"
-                    />
-                    <span className="text-sm">
-                      <b className="text-base">{t("Entrega a domicilio")}</b>
-                      <span className="block text-[var(--dim)]">
-                        {t("{price} por kilómetro desde la sucursal que elegiste.", {
-                          price: "$" + (DELIVERY_CENTS_PER_KM / 100).toFixed(2),
-                        })}
-                      </span>
-                    </span>
-                  </label>
-                </div>
-                {isDelivery ? (
-                  <div className="mt-2 space-y-4">
-                    <div className="relative">
-                      <label htmlFor="delivery-address" className="text-sm font-semibold">
-                        {t("Dirección de entrega")}
-                      </label>
-                      <input
-                        id="delivery-address"
-                        aria-label={t("Dirección de entrega")}
-                        {...FIELDS.createOrder.deliveryAddress}
-                        value={deliveryAddress}
-                        onChange={(event) => {
-                          setDeliveryAddress(event.target.value);
-                          clearFieldError("address");
-                        }}
-                        onFocus={() => {
-                          if (addressSuggestions.length > 0) {
-                            setSuggestionsOpen(true);
-                          }
-                        }}
-                        onBlur={() => {
-                          // Se cierra con un respiro para que el toque
-                          // sobre una sugerencia alcance a registrarse.
-                          window.setTimeout(() => setSuggestionsOpen(false), 200);
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === "Escape") setSuggestionsOpen(false);
-                        }}
-                        autoComplete="off"
-                        role="combobox"
-                        aria-expanded={suggestionsOpen && addressSuggestions.length > 0}
-                        aria-controls="address-suggestions"
-                        aria-autocomplete="list"
-                        placeholder="Ej. 3675 rue Masson"
-                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
-                      />
-                      {fieldErrors.address ? (
-                        <p
-                          role="alert"
-                          className="mt-1 text-sm font-semibold text-[#b02a12]"
-                        >
-                          {fieldErrors.address}
-                        </p>
-                      ) : null}
-                      <p className="mt-1 text-sm text-[var(--dim)]">
-                        {t("Empieza a escribir y toca tu dirección en la lista: el código postal se llena solo.")}
-                      </p>
-                      {suggestionsOpen && addressSuggestions.length > 0 ? (
-                        <ul
-                          id="address-suggestions"
-                          role="listbox"
-                          aria-label={t("Direcciones sugeridas")}
-                          className="absolute inset-x-0 top-full z-10 mt-1 max-h-72 overflow-y-auto rounded-lg bg-[var(--surface)] shadow-lg ring-1 ring-black/10"
-                        >
-                          {addressSuggestions.map((suggestion) => (
-                            <li key={suggestion.placeId} role="option" aria-selected={false}>
-                              <button
-                                type="button"
-                                aria-label={
-                                  t("Usar la dirección {label}", {
-                                    label: suggestion.label,
-                                  }) +
-                                  (suggestion.postalCode
-                                    ? t(", código postal {code}", {
-                                        code: suggestion.postalCode,
-                                      })
-                                    : "")
-                                }
-                                onClick={() => onPickAddress(suggestion)}
-                                className="flex min-h-12 w-full flex-col justify-center px-4 py-2 text-left hover:bg-[var(--space-surface-alt)]"
-                              >
-                                <span className="text-sm font-semibold">
-                                  {suggestion.streetAddress}
-                                </span>
-                                <span className="text-sm text-[var(--dim)]">
-                                  {suggestion.city}
-                                  {suggestion.postalCode
-                                    ? " · " + suggestion.postalCode
-                                    : ""}
-                                </span>
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </div>
-                    <div>
-                      <label htmlFor="delivery-postal" className="text-sm font-semibold">
-                        {t("Código postal")}
-                      </label>
-                      <input
-                        id="delivery-postal"
-                        aria-label={t("Código postal")}
-                        {...FIELDS.createOrder.deliveryPostalCode}
-                        value={deliveryPostal}
-                        onChange={(event) => setDeliveryPostal(event.target.value)}
-                        autoComplete="postal-code"
-                        placeholder="H1X 1S9"
-                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="delivery-unit" className="text-sm font-semibold">
-                        {t("Departamento / apartamento")}{" "}
-                        <span className="font-normal text-[var(--dim)]">{t("(opcional)")}</span>
-                      </label>
-                      <input
-                        id="delivery-unit"
-                        aria-label={t("Departamento o apartamento")}
-                        {...FIELDS.createOrder.deliveryUnit}
-                        value={deliveryUnit}
-                        onChange={(event) => setDeliveryUnit(event.target.value)}
-                        autoComplete="address-line2"
-                        placeholder={t("Ej. Apto 4, piso 2")}
-                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
-                      />
-                    </div>
-                    <fieldset>
-                      <legend className="text-sm font-semibold">
-                        {t("¿Cómo te entregamos el pedido?")}
-                      </legend>
-                      <div className="mt-1 divide-y divide-[var(--border)]">
-                        <label className="flex min-h-12 cursor-pointer items-center gap-3 py-2.5">
-                          <input
-                            type="radio"
-                            name="entrega-en-mano"
-                            checked={deliveryHandoff === HANDOFF_DOOR}
-                            onChange={() => setDeliveryHandoff(HANDOFF_DOOR)}
-                            className="h-5 w-5 shrink-0 accent-black"
-                          />
-                          <span className="text-sm">
-                            <b>{HANDOFF_LABELS_I18N[lang][HANDOFF_DOOR]}</b>
-                            <span className="block text-[var(--dim)]">
-                              {t("El repartidor deja tu pedido en la puerta y te avisa.")}
-                            </span>
-                          </span>
-                        </label>
-                        <label className="flex min-h-12 cursor-pointer items-center gap-3 py-2.5">
-                          <input
-                            type="radio"
-                            name="entrega-en-mano"
-                            checked={deliveryHandoff === HANDOFF_IN_PERSON}
-                            onChange={() => setDeliveryHandoff(HANDOFF_IN_PERSON)}
-                            className="h-5 w-5 shrink-0 accent-black"
-                          />
-                          <span className="text-sm">
-                            <b>{HANDOFF_LABELS_I18N[lang][HANDOFF_IN_PERSON]}</b>
-                            <span className="block text-[var(--dim)]">
-                              {t("El repartidor te lo entrega en la mano.")}
-                            </span>
-                          </span>
-                        </label>
-                      </div>
-                    </fieldset>
-                    <div>
-                      <label htmlFor="delivery-access" className="text-sm font-semibold">
-                        {t("Clave de acceso del edificio")}{" "}
-                        <span className="font-normal text-[var(--dim)]">{t("(opcional)")}</span>
-                      </label>
-                      <input
-                        id="delivery-access"
-                        aria-label={t("Clave de acceso del edificio")}
-                        {...FIELDS.createOrder.deliveryAccessCode}
-                        value={deliveryAccessCode}
-                        onChange={(event) => setDeliveryAccessCode(event.target.value)}
-                        autoComplete="off"
-                        placeholder={t("Ej. 4521# o timbre 204")}
-                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="delivery-notes" className="text-sm font-semibold">
-                        {t("Instrucciones para el repartidor")}{" "}
-                        <span className="font-normal text-[var(--dim)]">{t("(opcional)")}</span>
-                      </label>
-                      <textarea
-                        id="delivery-notes"
-                        aria-label={t("Instrucciones para el repartidor")}
-                        {...FIELDS.createOrder.deliveryNotes}
-                        value={deliveryNotes}
-                        onChange={(event) => setDeliveryNotes(event.target.value)}
-                        rows={2}
-                        placeholder={t("Ej. Entrada por el costado, deja el pedido junto a la planta")}
-                        className="mt-1.5 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2.5 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
-                      />
-                    </div>
-                    {deliveryQuote ? (
-                      <fieldset>
-                        <legend className="text-sm font-semibold">
-                          {t("Tipo de entrega")}
-                        </legend>
-                        <div
-                          className="mt-1 divide-y divide-[var(--border)]"
-                          role="radiogroup"
-                          aria-label={t("Tipo de entrega")}
-                        >
-                          <label className="flex min-h-12 cursor-pointer items-center gap-3 py-2.5">
-                            <input
-                              type="radio"
-                              name="delivery-mode"
-                              checked={deliveryMode === "basico"}
-                              onChange={() => setDeliveryMode("basico")}
-                              className="h-5 w-5 shrink-0 accent-black"
-                            />
-                            <span className="min-w-0 text-sm">
-                              <b>{t("Delivery básico")}</b>
-                              <span className="block text-[var(--dim)]">
-                                {t("Con nuestro repartidor · {km} km", {
-                                  km: deliveryQuote.km.toFixed(1),
-                                })}
-                              </span>
-                              <span className="block text-xs text-[var(--dim)]">
-                                {t("El tiempo puede ser de 45 a 80 minutos")}
-                              </span>
-                            </span>
-                            <b className="ml-auto shrink-0">
-                              {money(shippingAllIn(deliveryQuote.fee))}
-                            </b>
-                          </label>
-                          {expressAvailable ? (
-                            <label className="flex min-h-12 cursor-pointer items-center gap-3 py-2.5">
-                              <input
-                                type="radio"
-                                name="delivery-mode"
-                                checked={deliveryMode === "expres"}
-                                onChange={() => setDeliveryMode("expres")}
-                                className="h-5 w-5 shrink-0 accent-black"
-                              />
-                              <span className="min-w-0 text-sm">
-                                <b>{t("Exprés")}</b>
-                                <span className="block text-[var(--dim)]">
-                                  {expressQuote.etaMinutes != null
-                                    ? t("Llega en ~{min} min", {
-                                        min: expressQuote.etaMinutes,
-                                      })
-                                    : t("La opción rápida, con un repartidor externo")}
-                                </span>
-                              </span>
-                              <b className="ml-auto shrink-0">
-                                {money(shippingAllIn(expressQuote.fee))}
-                              </b>
-                            </label>
-                          ) : null}
-                        </div>
-                        <p className="mt-1 text-xs text-[var(--dim)]">
-                          {t("Precios de envío con impuestos incluidos. Si cambias la dirección o la sucursal, se actualizan solos.")}
-                        </p>
-                      </fieldset>
-                    ) : quoteError ? (
-                      <p className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]" role="alert">
-                        {terr(quoteError)}
-                      </p>
-                    ) : quoteBusy ? (
-                      <p className="rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm" aria-live="polite">
-                        {t("Calculando el envío…")}
-                      </p>
-                    ) : (
-                      <p className="text-sm text-[var(--dim)]">
-                        {t("El costo de envío se calcula solo en cuanto escribas tu dirección y tu código postal.")}
-                      </p>
-                    )}
-                  </div>
-                ) : null}
-              </fieldset>
-
               <div className="divide-y divide-[var(--border)]">
                 {cart.map((line, index) => {
                   const pricedLine = priced[index];
@@ -7138,6 +6837,307 @@ function CartPanel({
                   </p>
                 ) : null}
               </div>
+
+              <fieldset className="mt-6" id={CHECKOUT_ANCHORS.fulfillment}>
+                <legend className="text-base font-bold">{t("Entrega o recogida")}</legend>
+                <div className="mt-2 divide-y divide-[var(--border)]">
+                  <label className="flex min-h-12 cursor-pointer items-center gap-3 py-3">
+                    <input
+                      type="radio"
+                      name="entrega"
+                      checked={!isDelivery}
+                      onChange={() => setFulfillment("recoger")}
+                      className="h-5 w-5 shrink-0 accent-black"
+                    />
+                    <span className="text-sm">
+                      <b className="text-base">{t("Recoger en tienda")}</b>
+                      <span className="block text-[var(--dim)]">
+                        {t("{branch}, Montréal · Sin costo", { branch })}
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex min-h-12 cursor-pointer items-center gap-3 py-3">
+                    <input
+                      type="radio"
+                      name="entrega"
+                      checked={isDelivery}
+                      onChange={() => setFulfillment("entrega")}
+                      className="h-5 w-5 shrink-0 accent-black"
+                    />
+                    <span className="text-sm">
+                      <b className="text-base">{t("Entrega a domicilio")}</b>
+                      <span className="block text-[var(--dim)]">
+                        {t("{price} por kilómetro desde la sucursal que elegiste.", {
+                          price: "$" + (DELIVERY_CENTS_PER_KM / 100).toFixed(2),
+                        })}
+                      </span>
+                    </span>
+                  </label>
+                </div>
+                {isDelivery ? (
+                  <div className="mt-2 space-y-4">
+                    <div className="relative">
+                      <label htmlFor="delivery-address" className="text-sm font-semibold">
+                        {t("Dirección de entrega")}
+                      </label>
+                      <input
+                        id="delivery-address"
+                        aria-label={t("Dirección de entrega")}
+                        {...FIELDS.createOrder.deliveryAddress}
+                        value={deliveryAddress}
+                        onChange={(event) => {
+                          setDeliveryAddress(event.target.value);
+                          clearFieldError("address");
+                        }}
+                        onFocus={() => {
+                          if (addressSuggestions.length > 0) {
+                            setSuggestionsOpen(true);
+                          }
+                        }}
+                        onBlur={() => {
+                          // Se cierra con un respiro para que el toque
+                          // sobre una sugerencia alcance a registrarse.
+                          window.setTimeout(() => setSuggestionsOpen(false), 200);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") setSuggestionsOpen(false);
+                        }}
+                        autoComplete="off"
+                        role="combobox"
+                        aria-expanded={suggestionsOpen && addressSuggestions.length > 0}
+                        aria-controls="address-suggestions"
+                        aria-autocomplete="list"
+                        placeholder="Ej. 3675 rue Masson"
+                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                      />
+                      {fieldErrors.address ? (
+                        <p
+                          role="alert"
+                          className="mt-1 text-sm font-semibold text-[#b02a12]"
+                        >
+                          {fieldErrors.address}
+                        </p>
+                      ) : null}
+                      <p className="mt-1 text-sm text-[var(--dim)]">
+                        {t("Empieza a escribir y toca tu dirección en la lista: el código postal se llena solo.")}
+                      </p>
+                      {suggestionsOpen && addressSuggestions.length > 0 ? (
+                        <ul
+                          id="address-suggestions"
+                          role="listbox"
+                          aria-label={t("Direcciones sugeridas")}
+                          className="absolute inset-x-0 top-full z-10 mt-1 max-h-72 overflow-y-auto rounded-lg bg-[var(--surface)] shadow-lg ring-1 ring-black/10"
+                        >
+                          {addressSuggestions.map((suggestion) => (
+                            <li key={suggestion.placeId} role="option" aria-selected={false}>
+                              <button
+                                type="button"
+                                aria-label={
+                                  t("Usar la dirección {label}", {
+                                    label: suggestion.label,
+                                  }) +
+                                  (suggestion.postalCode
+                                    ? t(", código postal {code}", {
+                                        code: suggestion.postalCode,
+                                      })
+                                    : "")
+                                }
+                                onClick={() => onPickAddress(suggestion)}
+                                className="flex min-h-12 w-full flex-col justify-center px-4 py-2 text-left hover:bg-[var(--space-surface-alt)]"
+                              >
+                                <span className="text-sm font-semibold">
+                                  {suggestion.streetAddress}
+                                </span>
+                                <span className="text-sm text-[var(--dim)]">
+                                  {suggestion.city}
+                                  {suggestion.postalCode
+                                    ? " · " + suggestion.postalCode
+                                    : ""}
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                    <div>
+                      <label htmlFor="delivery-postal" className="text-sm font-semibold">
+                        {t("Código postal")}
+                      </label>
+                      <input
+                        id="delivery-postal"
+                        aria-label={t("Código postal")}
+                        {...FIELDS.createOrder.deliveryPostalCode}
+                        value={deliveryPostal}
+                        onChange={(event) => setDeliveryPostal(event.target.value)}
+                        autoComplete="postal-code"
+                        placeholder="H1X 1S9"
+                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="delivery-unit" className="text-sm font-semibold">
+                        {t("Departamento / apartamento")}{" "}
+                        <span className="font-normal text-[var(--dim)]">{t("(opcional)")}</span>
+                      </label>
+                      <input
+                        id="delivery-unit"
+                        aria-label={t("Departamento o apartamento")}
+                        {...FIELDS.createOrder.deliveryUnit}
+                        value={deliveryUnit}
+                        onChange={(event) => setDeliveryUnit(event.target.value)}
+                        autoComplete="address-line2"
+                        placeholder={t("Ej. Apto 4, piso 2")}
+                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                      />
+                    </div>
+                    <fieldset>
+                      <legend className="text-sm font-semibold">
+                        {t("¿Cómo te entregamos el pedido?")}
+                      </legend>
+                      <div className="mt-1 divide-y divide-[var(--border)]">
+                        <label className="flex min-h-12 cursor-pointer items-center gap-3 py-2.5">
+                          <input
+                            type="radio"
+                            name="entrega-en-mano"
+                            checked={deliveryHandoff === HANDOFF_DOOR}
+                            onChange={() => setDeliveryHandoff(HANDOFF_DOOR)}
+                            className="h-5 w-5 shrink-0 accent-black"
+                          />
+                          <span className="text-sm">
+                            <b>{HANDOFF_LABELS_I18N[lang][HANDOFF_DOOR]}</b>
+                            <span className="block text-[var(--dim)]">
+                              {t("El repartidor deja tu pedido en la puerta y te avisa.")}
+                            </span>
+                          </span>
+                        </label>
+                        <label className="flex min-h-12 cursor-pointer items-center gap-3 py-2.5">
+                          <input
+                            type="radio"
+                            name="entrega-en-mano"
+                            checked={deliveryHandoff === HANDOFF_IN_PERSON}
+                            onChange={() => setDeliveryHandoff(HANDOFF_IN_PERSON)}
+                            className="h-5 w-5 shrink-0 accent-black"
+                          />
+                          <span className="text-sm">
+                            <b>{HANDOFF_LABELS_I18N[lang][HANDOFF_IN_PERSON]}</b>
+                            <span className="block text-[var(--dim)]">
+                              {t("El repartidor te lo entrega en la mano.")}
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+                    </fieldset>
+                    <div>
+                      <label htmlFor="delivery-access" className="text-sm font-semibold">
+                        {t("Clave de acceso del edificio")}{" "}
+                        <span className="font-normal text-[var(--dim)]">{t("(opcional)")}</span>
+                      </label>
+                      <input
+                        id="delivery-access"
+                        aria-label={t("Clave de acceso del edificio")}
+                        {...FIELDS.createOrder.deliveryAccessCode}
+                        value={deliveryAccessCode}
+                        onChange={(event) => setDeliveryAccessCode(event.target.value)}
+                        autoComplete="off"
+                        placeholder={t("Ej. 4521# o timbre 204")}
+                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="delivery-notes" className="text-sm font-semibold">
+                        {t("Instrucciones para el repartidor")}{" "}
+                        <span className="font-normal text-[var(--dim)]">{t("(opcional)")}</span>
+                      </label>
+                      <textarea
+                        id="delivery-notes"
+                        aria-label={t("Instrucciones para el repartidor")}
+                        {...FIELDS.createOrder.deliveryNotes}
+                        value={deliveryNotes}
+                        onChange={(event) => setDeliveryNotes(event.target.value)}
+                        rows={2}
+                        placeholder={t("Ej. Entrada por el costado, deja el pedido junto a la planta")}
+                        className="mt-1.5 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2.5 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                      />
+                    </div>
+                    {deliveryQuote ? (
+                      <fieldset>
+                        <legend className="text-sm font-semibold">
+                          {t("Tipo de entrega")}
+                        </legend>
+                        <div
+                          className="mt-1 divide-y divide-[var(--border)]"
+                          role="radiogroup"
+                          aria-label={t("Tipo de entrega")}
+                        >
+                          <label className="flex min-h-12 cursor-pointer items-center gap-3 py-2.5">
+                            <input
+                              type="radio"
+                              name="delivery-mode"
+                              checked={deliveryMode === "basico"}
+                              onChange={() => setDeliveryMode("basico")}
+                              className="h-5 w-5 shrink-0 accent-black"
+                            />
+                            <span className="min-w-0 text-sm">
+                              <b>{t("Delivery básico")}</b>
+                              <span className="block text-[var(--dim)]">
+                                {t("Con nuestro repartidor · {km} km", {
+                                  km: deliveryQuote.km.toFixed(1),
+                                })}
+                              </span>
+                              <span className="block text-xs text-[var(--dim)]">
+                                {t("El tiempo puede ser de 45 a 80 minutos")}
+                              </span>
+                            </span>
+                            <b className="ml-auto shrink-0">
+                              {money(shippingAllIn(deliveryQuote.fee))}
+                            </b>
+                          </label>
+                          {expressAvailable ? (
+                            <label className="flex min-h-12 cursor-pointer items-center gap-3 py-2.5">
+                              <input
+                                type="radio"
+                                name="delivery-mode"
+                                checked={deliveryMode === "expres"}
+                                onChange={() => setDeliveryMode("expres")}
+                                className="h-5 w-5 shrink-0 accent-black"
+                              />
+                              <span className="min-w-0 text-sm">
+                                <b>{t("Exprés")}</b>
+                                <span className="block text-[var(--dim)]">
+                                  {expressQuote.etaMinutes != null
+                                    ? t("Llega en ~{min} min", {
+                                        min: expressQuote.etaMinutes,
+                                      })
+                                    : t("La opción rápida, con un repartidor externo")}
+                                </span>
+                              </span>
+                              <b className="ml-auto shrink-0">
+                                {money(shippingAllIn(expressQuote.fee))}
+                              </b>
+                            </label>
+                          ) : null}
+                        </div>
+                        <p className="mt-1 text-xs text-[var(--dim)]">
+                          {t("Precios de envío con impuestos incluidos. Si cambias la dirección o la sucursal, se actualizan solos.")}
+                        </p>
+                      </fieldset>
+                    ) : quoteError ? (
+                      <p className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]" role="alert">
+                        {terr(quoteError)}
+                      </p>
+                    ) : quoteBusy ? (
+                      <p className="rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm" aria-live="polite">
+                        {t("Calculando el envío…")}
+                      </p>
+                    ) : (
+                      <p className="text-sm text-[var(--dim)]">
+                        {t("El costo de envío se calcula solo en cuanto escribas tu dirección y tu código postal.")}
+                      </p>
+                    )}
+                  </div>
+                ) : null}
+              </fieldset>
 
               <div className="mt-6 space-y-4">
                 <div>
@@ -7636,14 +7636,7 @@ function CartPanel({
                         : payMethod === "tarjeta"
                           ? t("Creando el pago…")
                           : t("Enviando…")
-                      : payMethod === "tarjeta" && selectedCard
-                        ? t("Pagar con {brand} •••• {last4}", {
-                            brand: cardBrandLabel(selectedCard.brand),
-                            last4: selectedCard.last4,
-                          })
-                        : payMethod === "tarjeta"
-                          ? t("Pagar con tarjeta")
-                          : t("Enviar pedido")}
+                      : t("Ordenar ahora")}
               </span>
               <span className="tabular-nums">{money(totals.total)}</span>
             </button>
@@ -10859,6 +10852,34 @@ export function App() {
       setPhone((current) => current || wallet.data.phone);
     }
   }, [wallet.data]);
+  // Checkout de una pantalla: al abrir el carrito, el cliente con
+  // sesión ve su dirección guardada más reciente YA escrita en el
+  // bloque de entrega (y puede cambiarla ahí mismo), para no
+  // escribirla en cada pedido. Solo llena los huecos: nunca pisa lo
+  // que el cliente ya escribió, ni la dirección que trajo un
+  // «Volver a pedir» o un borrador restaurado.
+  const cartAddressPrefilledRef = useRef(false);
+  useEffect(() => {
+    if (!cartOpen) {
+      cartAddressPrefilledRef.current = false;
+      return;
+    }
+    if (cartAddressPrefilledRef.current) return;
+    cartAddressPrefilledRef.current = true;
+    if (!accountToken) return;
+    const saved = savedAddresses[0];
+    if (!saved?.streetAddress) return;
+    setDeliveryAddress((current) => {
+      if (current.trim()) return current;
+      pickedAddressRef.current = saved.streetAddress;
+      return saved.streetAddress;
+    });
+    if (saved.postalCode) {
+      setDeliveryPostal((current) =>
+        current.trim() ? current : saved.postalCode,
+      );
+    }
+  }, [cartOpen, accountToken, savedAddresses]);
   // Guarda los datos del perfil tras cada pedido (sin bloquear nada):
   // así el nombre y el teléfono con los que pide quedan registrados
   // para la próxima, como pidió el dueño.
