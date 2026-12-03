@@ -2097,6 +2097,77 @@ function saveCachedHeroSlides(slides: HeroSlideData[]): void {
 // pedidos hechos antes de que se guardara la foto del carrito.
 type MyOrderData = ApiResponse<typeof api, "getMyOrders">["orders"][number];
 
+// ---------- Revalidación compartida de un pedido anterior ----------
+//
+// Las dos vías de repetición (la foto del carrito guardada en el
+// dispositivo y las líneas guardadas del pedido) revalidan igual
+// contra el menú vigente de la sucursal del pedido: cada línea
+// vuelve a cotizar y solo entra si su etiqueta coincide con la
+// guardada. Las que no entran devuelven su etiqueta guardada, para
+// poder NOMBRARLAS en el aviso: «Lo de siempre» enseña en el
+// carrito qué platillo se quedó fuera hoy, nunca lo cambia en
+// silencio. El panel de «Lo de siempre» y el toque que carga el
+// carrito salen de ESTAS mismas funciones, así el total que el
+// panel promete es el que el carrito cobra.
+
+interface ReorderBuild {
+  lines: LineInput[];
+  skippedLabels: string[];
+}
+
+function buildLinesFromSnapshot(
+  snapshot: ReorderSnapshot,
+  targetMenu: MenuEntry[],
+): ReorderBuild {
+  const lines: LineInput[] = [];
+  const skippedLabels: string[] = [];
+  for (const saved of snapshot.items) {
+    const product = targetMenu.findIndex((entry) => entry.key === saved.key);
+    if (product < 0) {
+      skippedLabels.push(saved.label);
+      continue;
+    }
+    const candidate: LineInput = {
+      product,
+      variant: saved.variant,
+      options: saved.options,
+      count: saved.count,
+      custom: saved.custom,
+    };
+    try {
+      if (priceLine(candidate, targetMenu).label !== saved.label) {
+        skippedLabels.push(saved.label);
+        continue;
+      }
+      lines.push(candidate);
+    } catch {
+      skippedLabels.push(saved.label);
+    }
+  }
+  return { lines, skippedLabels };
+}
+
+function buildLinesFromOrder(
+  order: MyOrderData,
+  targetMenu: MenuEntry[],
+): ReorderBuild {
+  const lines: LineInput[] = [];
+  const skippedLabels: string[] = [];
+  for (const saved of order.lines) {
+    const rebuilt = lineInputFromSavedLine(
+      saved.label,
+      saved.count,
+      targetMenu,
+    );
+    if (rebuilt) {
+      lines.push(rebuilt);
+    } else {
+      skippedLabels.push(saved.label);
+    }
+  }
+  return { lines, skippedLabels };
+}
+
 // Estado y horario de una sucursal tal como los devuelve el servidor
 // (acción getBranchSettings): lo que el dueño dejó en el portal.
 export type BranchSettingsData =
@@ -12575,48 +12646,60 @@ export function App() {
     }
   };
 
+  // Menú vigente de una sucursal para revalidar pedidos
+  // anteriores: los platillos que hoy se venden ahí, convertidos a
+  // entradas de catálogo con las opciones apagadas de esa sucursal.
+  const targetMenuFor = (target: Branch): MenuEntry[] =>
+    menuItems
+      .filter(
+        (item) =>
+          item.available && !item.unavailableBranches.includes(target),
+      )
+      .map((item) => toMenuEntry(item, target));
+
+  // Aviso de «Lo de siempre» cuando parte del pedido de siempre ya
+  // no se puede servir hoy: NOMBRA los platillos que quedaron
+  // fuera (por el nombre de su etiqueta guardada, traducido como
+  // en el historial), para que el cliente vea qué cambió antes de
+  // ordenar — nunca se le cambia su pedido en silencio.
+  const skippedNotice = (labels: string[]): string => {
+    const names = [
+      ...new Set(
+        labels.map((label) =>
+          translateTicketPart(lang, "dish", ticketLine({ label }).dish),
+        ),
+      ),
+    ];
+    return names.length === 1
+      ? t("{name} no está disponible hoy y no se agregó a tu pedido.", {
+          name: names[0] ?? "",
+        })
+      : t("{names} no están disponibles hoy y no se agregaron a tu pedido.", {
+          names: names.join(", "),
+        });
+  };
+
   // «Volver a pedir»: reconstruye el carrito de un pedido anterior y
   // abre el carrito para que el cliente solo revise y confirme. Cada
   // línea se busca por la clave estable de su platillo en el menú
   // vigente de la sucursal de ese pedido y se vuelve a cotizar: solo
   // entra si la etiqueta coincide con la que se guardó al pedirla.
-  const reorderFromSnapshot = (orderKey: string) => {
+  // Con `namedNotice` («Lo de siempre») el aviso del carrito nombra
+  // los platillos que quedaron fuera; sin él, el aviso genérico de
+  // siempre del historial.
+  const reorderFromSnapshot = (
+    orderKey: string,
+    opts?: { namedNotice?: boolean },
+  ) => {
     const snapshot = reorders[orderKey];
     if (!snapshot) return;
     const targetBranch = snapshot.branch as Branch;
-    const targetMenu = menuItems
-      .filter(
-        (item) =>
-          item.available && !item.unavailableBranches.includes(targetBranch),
-      )
-      .map((item) => toMenuEntry(item, targetBranch));
-    const lines: LineInput[] = [];
-    let skipped = 0;
-    for (const saved of snapshot.items) {
-      const product = targetMenu.findIndex(
-        (entry) => entry.key === saved.key,
-      );
-      if (product < 0) {
-        skipped += 1;
-        continue;
-      }
-      const candidate: LineInput = {
-        product,
-        variant: saved.variant,
-        options: saved.options,
-        count: saved.count,
-        custom: saved.custom,
-      };
-      try {
-        if (priceLine(candidate, targetMenu).label !== saved.label) {
-          skipped += 1;
-          continue;
-        }
-        lines.push(candidate);
-      } catch {
-        skipped += 1;
-      }
-    }
+    const targetMenu = targetMenuFor(targetBranch);
+    const { lines, skippedLabels } = buildLinesFromSnapshot(
+      snapshot,
+      targetMenu,
+    );
+    const skipped = skippedLabels.length;
     if (lines.length === 0) {
       setReorderNotice(
         t("Ese pedido ya no se puede repetir: sus platillos ya no están disponibles. Revisa el menú y arma uno nuevo."),
@@ -12643,7 +12726,9 @@ export function App() {
     setCart(lines);
     setCartMessage(
       skipped > 0
-        ? t("Algunos platillos de ese pedido ya no están disponibles y no se agregaron al carrito.")
+        ? opts?.namedNotice
+          ? skippedNotice(skippedLabels)
+          : t("Algunos platillos de ese pedido ya no están disponibles y no se agregaron al carrito.")
         : "",
     );
     setReorderNotice("");
@@ -12660,28 +12745,14 @@ export function App() {
   // domicilio y la propina salen de los datos guardados del propio
   // pedido. Abre el carrito igual que la foto: el cliente solo revisa
   // y confirma.
-  const reorderFromOrder = (order: MyOrderData) => {
+  const reorderFromOrder = (
+    order: MyOrderData,
+    opts?: { namedNotice?: boolean },
+  ) => {
     const targetBranch = order.branch as Branch;
-    const targetMenu = menuItems
-      .filter(
-        (item) =>
-          item.available && !item.unavailableBranches.includes(targetBranch),
-      )
-      .map((item) => toMenuEntry(item, targetBranch));
-    const lines: LineInput[] = [];
-    let skipped = 0;
-    for (const saved of order.lines) {
-      const rebuilt = lineInputFromSavedLine(
-        saved.label,
-        saved.count,
-        targetMenu,
-      );
-      if (rebuilt) {
-        lines.push(rebuilt);
-      } else {
-        skipped += 1;
-      }
-    }
+    const targetMenu = targetMenuFor(targetBranch);
+    const { lines, skippedLabels } = buildLinesFromOrder(order, targetMenu);
+    const skipped = skippedLabels.length;
     if (lines.length === 0) {
       setReorderNotice(
         t("Ese pedido ya no se puede repetir: sus platillos ya no están disponibles. Revisa el menú y arma uno nuevo."),
@@ -12729,7 +12800,9 @@ export function App() {
     setCart(lines);
     setCartMessage(
       skipped > 0
-        ? t("Algunos platillos de ese pedido ya no están disponibles y no se agregaron al carrito.")
+        ? opts?.namedNotice
+          ? skippedNotice(skippedLabels)
+          : t("Algunos platillos de ese pedido ya no están disponibles y no se agregaron al carrito.")
         : "",
     );
     setReorderNotice("");
@@ -12740,14 +12813,94 @@ export function App() {
   // «Volver a pedir» de un pedido del historial: con foto del carrito
   // guardada se usa la foto; sin foto (pedidos de antes de esa
   // función) se reconstruye desde las líneas guardadas del pedido.
-  const reorderOrder = (order: MyOrderData) => {
+  const reorderOrder = (
+    order: MyOrderData,
+    opts?: { namedNotice?: boolean },
+  ) => {
     const orderKey = keyByOrderId.get(order.id);
     if (orderKey != null && reorders[orderKey]) {
-      reorderFromSnapshot(orderKey);
+      reorderFromSnapshot(orderKey, opts);
       return;
     }
-    reorderFromOrder(order);
+    reorderFromOrder(order, opts);
   };
+
+  // «Lo de siempre»: el último pedido TERMINADO del cliente — ni
+  // cancelado ni de prueba; recogido si era para recoger, entregado
+  // si era a domicilio — revalidado contra el menú de HOY de su
+  // sucursal con la misma revalidación de «Volver a pedir». El
+  // panel solo existe si al menos una línea sigue pudiéndose
+  // servir hoy: muestra esas líneas (foto, nombre, cantidad, precio
+  // actual) y el total a precios de hoy, que es el mismo que el
+  // carrito cobra al tocar «Pedir lo de siempre» porque ambos
+  // salen de la misma revalidación. Sin pedidos terminados, no hay
+  // panel. Vive solo en el área de Pedidos: en Inicio no va
+  // ninguna tarjeta de repetición (decisión del dueño, 2026-12-01).
+  const usual = useMemo(() => {
+    const completed = historyOrders
+      .filter(
+        (order) =>
+          !order.cancelledAt &&
+          !order.isTest &&
+          (order.fulfillment === "entrega"
+            ? isOrderDelivered(order)
+            : isOrderPickedUp(order)),
+      )
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const order = completed[0];
+    if (!order) return null;
+    const targetMenu = targetMenuFor(order.branch as Branch);
+    const orderKey = keyByOrderId.get(order.id);
+    const snapshot = orderKey != null ? reorders[orderKey] : undefined;
+    const build = snapshot
+      ? buildLinesFromSnapshot(snapshot, targetMenu)
+      : buildLinesFromOrder(order, targetMenu);
+    if (build.lines.length === 0) return null;
+    // La propina del pedido original: la de su foto si la hay; si
+    // no, el porcentaje que produce la propina guardada del pedido
+    // (la misma recuperación que hace «Volver a pedir»).
+    const tipPercent = snapshot
+      ? snapshot.tipPercent
+      : (TIP_PERCENTS.find((percent) => {
+          try {
+            return tipCentsFor(order.subtotal, percent) === order.tip;
+          } catch {
+            return false;
+          }
+        }) ?? 0);
+    const rows = build.lines.map((line) => {
+      const priced = priceLine(line, targetMenu);
+      const entry = targetMenu[line.product];
+      const itemData = entry
+        ? menuItems.find((item) => item.key === entry.key)
+        : undefined;
+      return {
+        name: translateTicketPart(lang, "dish", ticketLine(priced).dish),
+        count: line.count,
+        cents: priced.cents * line.count,
+        photo: ownLinePhoto(itemData, line.variant),
+        category: entry?.category ?? "",
+      };
+    });
+    const subtotal = rows.reduce((sum, row) => sum + row.cents, 0);
+    let tip = 0;
+    try {
+      tip = tipCentsFor(subtotal, tipPercent);
+    } catch {
+      tip = 0;
+    }
+    return {
+      order,
+      rows,
+      // A domicilio el envío se cotiza al abrir el carrito (según
+      // la dirección y el modo): el panel promete los productos
+      // con sus impuestos y la propina, y el envío va aparte.
+      total: orderTotals(subtotal, tip, 0).total,
+      isDelivery: order.fulfillment === "entrega",
+    };
+    // targetMenuFor se deriva de menuItems (ya en las dependencias).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyOrders, keyByOrderId, reorders, menuItems, lang]);
 
   const createOrder = useMutation({
     mutationFn: (args: {
@@ -14926,6 +15079,90 @@ export function App() {
                     onAccountSession={changeAccountToken}
                   />
                 ) : null}
+              </section>
+            ) : null}
+
+            {/* «Lo de siempre»: el último pedido terminado del
+                cliente, repetible en dos toques — este botón lo
+                carga en el carrito a precios de hoy (nombrando en
+                el carrito lo que hoy ya no se puede servir) y
+                «Ordenar ahora» lo envía. Vive solo aquí, arriba
+                del historial; en Inicio no va ninguna tarjeta de
+                repetición (decisión del dueño, 2026-12-01). */}
+            {usual ? (
+              <section
+                aria-label={t("Lo de siempre")}
+                data-usual-panel=""
+                className="mt-8 rounded-2xl border border-[var(--border)] p-4"
+              >
+                <div className="flex items-baseline justify-between gap-3">
+                  <h3 className="text-xl font-bold">{t("Lo de siempre")}</h3>
+                  <span className="shrink-0 text-sm text-[var(--dim)]">
+                    {shortBranchName(usual.order.branch)}
+                    {" · "}
+                    {usual.isDelivery
+                      ? t("A domicilio")
+                      : t("Para recoger")}
+                  </span>
+                </div>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  {t("Tu último pedido terminado, a precios de hoy: un toque lo carga y solo te queda confirmar.")}
+                </p>
+                <div className="mt-3 space-y-2.5">
+                  {usual.rows.slice(0, 4).map((row, i) => (
+                    <div key={i} className="flex items-center gap-3">
+                      {row.photo ? (
+                        <img
+                          src={row.photo}
+                          alt=""
+                          loading="lazy"
+                          draggable={false}
+                          className="h-10 w-10 shrink-0 rounded-lg object-cover ring-1 ring-black/5"
+                        />
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--space-surface-alt)] text-[var(--dim)] [&>svg]:h-5 [&>svg]:w-5"
+                        >
+                          <CategoryIcon name={row.category} />
+                        </span>
+                      )}
+                      <span className="min-w-0 flex-1 truncate text-sm">
+                        <b>{row.count} ×</b> {row.name}
+                      </span>
+                      <span className="shrink-0 text-sm font-semibold">
+                        {money(row.cents)}
+                      </span>
+                    </div>
+                  ))}
+                  {usual.rows.length > 4 ? (
+                    <p className="text-sm text-[var(--dim)]">
+                      {t("y {n} platillos más", {
+                        n: usual.rows.length - 4,
+                      })}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="mt-3 flex items-baseline justify-between border-t border-[var(--border)] pt-3">
+                  <span className="text-sm font-semibold">{t("Total")}</span>
+                  <span className="text-lg font-bold">
+                    {money(usual.total)}
+                    {usual.isDelivery ? (
+                      <span className="ml-1 text-sm font-normal text-[var(--dim)]">
+                        {t("+ envío")}
+                      </span>
+                    ) : null}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    reorderOrder(usual.order, { namedNotice: true })
+                  }
+                  className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 font-bold text-white"
+                >
+                  {t("Pedir lo de siempre")}
+                </button>
               </section>
             ) : null}
 
