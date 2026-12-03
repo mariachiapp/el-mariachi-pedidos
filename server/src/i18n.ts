@@ -1529,6 +1529,39 @@ Object.assign(STRINGS, {
     fr: "Disponibilité du menu",
     en: "Menu availability",
   },
+  "Historial": { fr: "Historique", en: "History" },
+  "Esta semana": { fr: "Cette semaine", en: "This week" },
+  "Este mes": { fr: "Ce mois-ci", en: "This month" },
+  "Personalizado": { fr: "Personnalisé", en: "Custom" },
+  "Periodo del historial": {
+    fr: "Période de l'historique",
+    en: "History period",
+  },
+  "Total vendido": { fr: "Total vendu", en: "Total sold" },
+  "Sin pedidos en este periodo.": {
+    fr: "Aucune commande dans cette période.",
+    en: "No orders in this period.",
+  },
+  "…y {n} pedidos más en este periodo.": {
+    fr: "…et {n} commandes de plus dans cette période.",
+    en: "…and {n} more orders in this period.",
+  },
+  "Los pedidos de esta sucursal en el periodo elegido, agrupados por día. Toca un pedido para ver su detalle.": {
+    fr: "Les commandes de cette succursale dans la période choisie, regroupées par jour. Touchez une commande pour voir son détail.",
+    en: "This branch's orders in the chosen period, grouped by day. Tap an order to see its detail.",
+  },
+  "Elige fechas válidas.": {
+    fr: "Choisissez des dates valides.",
+    en: "Choose valid dates.",
+  },
+  "La fecha final no puede ser anterior a la inicial.": {
+    fr: "La date de fin ne peut pas être antérieure à la date de début.",
+    en: "The end date cannot be before the start date.",
+  },
+  "El periodo es demasiado largo: elige como máximo un año.": {
+    fr: "La période est trop longue : choisissez un an au maximum.",
+    en: "The period is too long: choose at most one year.",
+  },
   "El cliente aceptó el cambio del pedido número {n}": {
     fr: "Le client a accepté le changement de la commande numéro {n}",
     en: "The customer accepted the swap on order number {n}",
