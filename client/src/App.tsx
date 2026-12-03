@@ -2556,6 +2556,10 @@ function BuilderDialog({
       : entry.kind === "tacos"
         ? tx(draft.variant)
         : tx(entry.name);
+  // Foto de la cabecera de la ficha: la de la presentación elegida
+  // (o la del platillo); la cabecera la muestra COMPLETA, sin
+  // recorte, sobre un fondo desenfocado de la misma foto.
+  const sheetPhoto = itemData ? variantPhoto(itemData, draft.variant) : tacosImg;
 
   const setVariant = (variant: string) => {
     const next = freshDraft(draft.product, menu, variant);
@@ -2582,11 +2586,28 @@ function BuilderDialog({
   return (
     <div className="sheet-in fixed inset-0 z-40 bg-[var(--surface)]" role="dialog" aria-modal="true" aria-label={title}>
       <div className="mx-auto flex h-full w-full max-w-2xl flex-col">
-        <div className="relative shrink-0">
+        <div className="relative h-52 shrink-0 overflow-hidden sm:h-64">
+          {/* Fondo: la misma foto a «cover», muy desenfocada y un
+              poco atenuada, para que el área nunca tenga franjas
+              duras sea cual sea la forma de la foto. El scale evita
+              que el desenfoque deje ver el borde transparente. */}
           <img
-            src={itemData ? variantPhoto(itemData, draft.variant) : tacosImg}
+            src={sheetPhoto}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            data-sheet-photo="backdrop"
+            className="absolute inset-0 h-full w-full scale-125 object-cover blur-2xl brightness-[0.88]"
+          />
+          {/* La foto nítida va COMPLETA y centrada («contain»): un
+              vaso alto se ve entero, una foto ancha también, sin que
+              el dueño tenga que subir tamaños distintos. */}
+          <img
+            src={sheetPhoto}
             alt={t("Foto de {name}", { name: tx(entry.name) })}
-            className="h-52 w-full object-cover sm:h-64"
+            draggable={false}
+            data-sheet-photo="main"
+            className="absolute inset-0 h-full w-full object-contain"
           />
           <button
             type="button"
