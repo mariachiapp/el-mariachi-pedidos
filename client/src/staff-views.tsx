@@ -3749,6 +3749,325 @@ function KitchenSoundSettings({
   );
 }
 
+// ---------- Cocina: historial de pedidos por periodo ----------
+//
+// La sección «Historial»: los pedidos de la sucursal en un
+// periodo — hoy, esta semana (lunes a domingo), este mes o un
+// rango personalizado — agrupados por día como el historial del
+// Portal, con el resumen del periodo (cuántos pedidos y cuánto
+// se vendió). Los datos los acota el servidor
+// (listKitchenHistory, con las reglas de venta del reporte) y la
+// sucursal fija de la cuenta manda, como en el resto del
+// tablero. Tocar un pedido abre su detalle completo. Es una
+// pantalla de consulta: aquí no suena ningún aviso (los avisos
+// viven solo en «Pedidos»).
+
+type KitchenHistoryPeriod = "hoy" | "semana" | "mes" | "personalizado";
+
+const KITCHEN_HISTORY_PERIODS: {
+  value: KitchenHistoryPeriod;
+  label: string;
+}[] = [
+  { value: "hoy", label: "Hoy" },
+  { value: "semana", label: "Esta semana" },
+  { value: "mes", label: "Este mes" },
+  { value: "personalizado", label: "Personalizado" },
+];
+
+// Suma días a una fecha «YYYY-MM-DD» (aritmética de calendario
+// pura, sin husos horarios de por medio).
+function addDaysToYmd(dateStr: string, days: number): string {
+  const [y = 0, m = 0, d = 0] = dateStr.split("-").map(Number);
+  const shifted = new Date(Date.UTC(y, m - 1, d + days));
+  return (
+    shifted.getUTCFullYear() +
+    "-" +
+    String(shifted.getUTCMonth() + 1).padStart(2, "0") +
+    "-" +
+    String(shifted.getUTCDate()).padStart(2, "0")
+  );
+}
+
+// El rango «desde/hasta» de cada periodo, en días de Montréal:
+// hoy = el día; semana = el lunes al domingo de esta semana;
+// mes = el mes completo; personalizado = lo que escribió el
+// personal en los dos campos de fecha.
+function kitchenHistoryRange(
+  period: KitchenHistoryPeriod,
+  customFrom: string,
+  customTo: string,
+): { from: string; to: string } {
+  const today = torontoTodayString();
+  if (period === "hoy") return { from: today, to: today };
+  if (period === "mes") {
+    const [y = 0, m = 0] = today.split("-").map(Number);
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return {
+      from: today.slice(0, 8) + "01",
+      to:
+        today.slice(0, 8) + String(lastDay).padStart(2, "0"),
+    };
+  }
+  if (period === "semana") {
+    const [y = 0, m = 0, d = 0] = today.split("-").map(Number);
+    // 0 = domingo … 6 = sábado; el lunes es el día 1.
+    const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    const sinceMonday = (weekday + 6) % 7;
+    return {
+      from: addDaysToYmd(today, -sinceMonday),
+      to: addDaysToYmd(today, 6 - sinceMonday),
+    };
+  }
+  return { from: customFrom, to: customTo };
+}
+
+function KitchenHistory({
+  branch: homeBranch,
+  lockedBranch,
+}: {
+  branch: Branch;
+  // Sucursal fija de la cuenta (Etapa 2): sin selector, el
+  // historial queda atado a la sucursal de la cuenta.
+  lockedBranch?: boolean;
+}) {
+  const { t, terr, lang } = useLang();
+  const staffToken = loadStaffToken("cocina") ?? undefined;
+  // La sucursal consultada: por defecto la del tablero, con el
+  // mismo selector que «Disponibilidad del menú» cuando la
+  // cuenta no está atada a una sucursal.
+  const [branch, setBranch] = useState<Branch>(homeBranch);
+  useEffect(() => {
+    if (lockedBranch) setBranch(homeBranch);
+  }, [lockedBranch, homeBranch]);
+  const [period, setPeriod] =
+    useState<KitchenHistoryPeriod>("hoy");
+  const [customFrom, setCustomFrom] = useState<string>(() =>
+    torontoTodayString(),
+  );
+  const [customTo, setCustomTo] = useState<string>(() =>
+    torontoTodayString(),
+  );
+  const range = kitchenHistoryRange(period, customFrom, customTo);
+  const rangeValid =
+    /^\d{4}-\d{2}-\d{2}$/.test(range.from) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(range.to) &&
+    range.from <= range.to;
+  const history = useQuery({
+    queryKey: ["kitchen-history", branch, range.from, range.to],
+    queryFn: () =>
+      api.listKitchenHistory({
+        staffToken,
+        branch,
+        from: range.from,
+        to: range.to,
+      }),
+    enabled: rangeValid,
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const orders = useMemo(
+    () => history.data?.orders ?? [],
+    [history.data],
+  );
+  // La pantalla pinta como máximo los 200 más recientes (la
+  // lista del servidor viene ascendente: la cola es lo nuevo),
+  // igual que el historial del Portal; el resumen de arriba es
+  // del periodo COMPLETO, no de lo visible.
+  const visibleOrders = orders.slice(-200);
+  const [detailOrder, setDetailOrder] = useState<Order | null>(null);
+  const [detailError, setDetailError] = useState("");
+  const detailMutation = useMutation({
+    mutationFn: (id: number) =>
+      api.getAdminOrderDetail({ staffToken, id }),
+    onSuccess: (data) => {
+      setDetailOrder(data.order);
+      setDetailError("");
+    },
+    onError: (err) =>
+      setDetailError(
+        err instanceof Error ? terr(err.message) : terr(""),
+      ),
+  });
+  // Etiqueta larga de cada día («lunes 2 de diciembre»): la
+  // fecha «YYYY-MM-DD» se formatea como fecha de calendario,
+  // sin pasar por husos horarios.
+  const dayLabel = (date: string): string => {
+    const [y = 0, m = 0, d = 0] = date.split("-").map(Number);
+    const asDate = new Date(Date.UTC(y, m - 1, d, 12));
+    return new Intl.DateTimeFormat(
+      lang === "fr" ? "fr-CA" : lang === "en" ? "en-CA" : "es-MX",
+      {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        timeZone: "UTC",
+      },
+    ).format(asDate);
+  };
+  return (
+    <section className="mt-4" aria-label={t("Historial")}>
+      {lockedBranch ? (
+        <p className="flex flex-wrap items-center gap-2 text-sm font-bold">
+          {t("Sucursal")}: {branch}
+          <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold">
+            {t("Sucursal fija de tu cuenta")}
+          </span>
+        </p>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <label
+            className="text-sm font-bold"
+            htmlFor="cocina-historial-sucursal"
+          >
+            {t("Sucursal")}
+          </label>
+          <select
+            id="cocina-historial-sucursal"
+            data-testid="kitchen-history-branch"
+            value={branch}
+            onChange={(event) =>
+              setBranch(event.target.value as Branch)
+            }
+            className="min-h-12 cursor-pointer rounded-xl bg-[var(--space-surface-alt)] px-3 py-2 font-semibold outline-none focus:ring-2 focus:ring-black"
+          >
+            {BRANCHES.map((candidate) => (
+              <option key={candidate} value={candidate}>
+                {candidate}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      <div
+        role="group"
+        aria-label={t("Periodo del historial")}
+        className="mt-4 grid grid-cols-2 gap-1 rounded-2xl bg-[var(--space-surface-alt)] p-1 sm:grid-cols-4"
+      >
+        {KITCHEN_HISTORY_PERIODS.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            data-testid={"kitchen-history-period-" + option.value}
+            onClick={() => setPeriod(option.value)}
+            aria-pressed={period === option.value}
+            className={
+              "min-h-10 rounded-xl text-sm font-semibold " +
+              (period === option.value
+                ? "bg-black text-white"
+                : "text-[var(--text)]")
+            }
+          >
+            {t(option.label)}
+          </button>
+        ))}
+      </div>
+      {period === "personalizado" ? (
+        <div className="mt-3 flex flex-wrap items-end gap-3">
+          <label className="block">
+            <span className="text-xs font-semibold text-[var(--dim)]">
+              {t("Desde")}
+            </span>
+            <input
+              type="date"
+              data-testid="kitchen-history-from"
+              value={customFrom}
+              onChange={(event) => setCustomFrom(event.target.value)}
+              className="mt-1 block min-h-11 rounded-xl border border-[var(--border)] bg-[var(--space-surface)] px-3 text-sm"
+            />
+          </label>
+          <label className="block">
+            <span className="text-xs font-semibold text-[var(--dim)]">
+              {t("Hasta")}
+            </span>
+            <input
+              type="date"
+              data-testid="kitchen-history-to"
+              value={customTo}
+              onChange={(event) => setCustomTo(event.target.value)}
+              className="mt-1 block min-h-11 rounded-xl border border-[var(--border)] bg-[var(--space-surface)] px-3 text-sm"
+            />
+          </label>
+          {!rangeValid ? (
+            <p
+              role="alert"
+              className="text-sm font-semibold text-[#b02a12]"
+            >
+              {t("La fecha final no puede ser anterior a la inicial.")}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      <p className="mt-3 text-sm text-[var(--dim)]">
+        {t(
+          "Los pedidos de esta sucursal en el periodo elegido, agrupados por día. Toca un pedido para ver su detalle.",
+        )}
+      </p>
+      {history.data ? (
+        <p
+          data-testid="kitchen-history-summary"
+          className="mt-3 text-base font-extrabold"
+        >
+          {history.data.totalOrders === 1
+            ? t("1 pedido")
+            : t("{n} pedidos", { n: history.data.totalOrders })}
+          {" · "}
+          {t("Total vendido")}
+          {": "}
+          {money(history.data.totalSold)}
+        </p>
+      ) : null}
+      {history.isPending && !history.data ? (
+        <SkeletonRows count={5} />
+      ) : history.isError && !history.data ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("Sin conexión con cocina.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void history.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : orders.length === 0 ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("Sin pedidos en este periodo.")}
+        </p>
+      ) : (
+        <>
+          <GroupedReportOrders
+            key={branch + "|" + range.from + "|" + range.to}
+            orders={visibleOrders}
+            dayLabel={dayLabel}
+            onOpenOrder={(id) => detailMutation.mutate(id)}
+          />
+          {orders.length > visibleOrders.length ? (
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              {t("…y {n} pedidos más en este periodo.", {
+                n: orders.length - visibleOrders.length,
+              })}
+            </p>
+          ) : null}
+        </>
+      )}
+      {detailError ? (
+        <p
+          role="alert"
+          className="mt-2 text-sm font-semibold text-[#b02a12]"
+        >
+          {detailError}
+        </p>
+      ) : null}
+      {detailOrder ? (
+        <AdminOrderDetailModal
+          order={detailOrder}
+          onClose={() => setDetailOrder(null)}
+        />
+      ) : null}
+    </section>
+  );
+}
+
 function KitchenDisplay({
   branch,
   branchNotice,
@@ -3921,13 +4240,15 @@ function KitchenDisplay({
   // Portal (tres rayitas en el teléfono, barra fija en la tablet):
   // «Pedidos» (SOLO el tablero de comandas), «Disponibilidad del
   // menú» (apagar lo que se acabó en esta sucursal, por hoy o hasta
-  // reactivarlo) y «Sonido y avisos» (el timbre a elegir, el sonido
-  // propio y los avisos con pantalla bloqueada). Cada cosa en su
-  // pantalla: el tablero ya no carga con los ajustes encima. Al
-  // entrar a Cocina se abre siempre en «Pedidos». `notice` muestra
-  // el resultado de cada cambio de disponibilidad.
+  // reactivarlo), «Sonido y avisos» (el timbre a elegir, el sonido
+  // propio y los avisos con pantalla bloqueada) e «Historial» (los
+  // pedidos de la sucursal por día, semana, mes o rango libre,
+  // solo consulta). Cada cosa en su pantalla: el tablero ya no
+  // carga con los ajustes encima. Al entrar a Cocina se abre
+  // siempre en «Pedidos». `notice` muestra el resultado de cada
+  // cambio de disponibilidad.
   const [section, setSection] = useState<
-    "pedidos" | "disponibilidad" | "sonido"
+    "pedidos" | "disponibilidad" | "sonido" | "historial"
   >("pedidos");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [notice, setNotice] = useState("");
@@ -4560,7 +4881,9 @@ function KitchenDisplay({
   };
 
   // ---------- Navegación por secciones, como la del Portal ----------
-  const goSection = (next: "pedidos" | "disponibilidad" | "sonido") => {
+  const goSection = (
+    next: "pedidos" | "disponibilidad" | "sonido" | "historial",
+  ) => {
     setSection(next);
     setNotice("");
     setDrawerOpen(false);
@@ -4574,7 +4897,9 @@ function KitchenDisplay({
       ? "Pedidos"
       : section === "disponibilidad"
         ? "Disponibilidad del menú"
-        : "Sonido y avisos";
+        : section === "historial"
+          ? "Historial"
+          : "Sonido y avisos";
   const navItemClass = (isActive: boolean) =>
     "flex min-h-12 w-full items-center gap-4 rounded-lg px-3 text-left text-[15px] " +
     (isActive
@@ -4619,6 +4944,20 @@ function KitchenDisplay({
               <path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" />
             </PortalNavIcon>
             {t("Sonido y avisos")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={() => goSection("historial")}
+            aria-current={section === "historial" ? "page" : undefined}
+            className={navItemClass(section === "historial")}
+          >
+            <PortalNavIcon>
+              <circle cx="12" cy="12" r="8.5" />
+              <path d="M12 7.5V12l3 2" />
+            </PortalNavIcon>
+            {t("Historial")}
           </button>
         </li>
       </ul>
@@ -4828,16 +5167,21 @@ function KitchenDisplay({
     </div>
   );
   // Las comandas de cada etapa, con la regla de siempre: dentro
-  // de cada columna van primero los «lo antes posible» y luego
-  // los programados por su hora (de recogida o de entrega, según
-  // el pedido). «Listos» también muestra las entregas ya
+  // de cada columna de TRABAJO (etapas 0 y 1) van primero los «lo
+  // antes posible» y luego los programados por su hora (de
+  // recogida o de entrega, según el pedido), a igualdad por orden
+  // de llegada. «Listos» también muestra las entregas ya
   // entregadas por el repartidor (etapa final 3): para la cocina
   // son pedidos terminados de preparar. Los de recogida ya
   // recogidos (también etapa 3) viven en «Recogidos». «Listos» y
-  // «Recogidos» muestran solo las últimas 12 horas, del más
-  // reciente al más viejo.
+  // «Recogidos» muestran solo las últimas 12 horas, ordenados de
+  // forma EXPLÍCITA por cuándo quedaron listos / se recogieron
+  // (del más reciente al más viejo): antes se invertía el orden
+  // de la fila de trabajo, así que un pedido creado temprano pero
+  // marcado listo tarde quedaba debajo de uno creado después y
+  // listo antes (auditoría 2026-12-03).
   const columnOrdersFor = (stage: number): Order[] => {
-    const filtered = orders
+    return orders
       .filter((order) =>
         stage === 3
           ? isOrderPickedUp(order)
@@ -4858,12 +5202,19 @@ function KitchenDisplay({
               KITCHEN_READY_WINDOW_MS,
       )
       .sort((a, b) => {
+        if (stage === 2 || stage === 3) {
+          const stamp = (order: Order) =>
+            new Date(
+              (stage === 3
+                ? (order.pickedUpAt ?? order.readyAt)
+                : order.readyAt) ?? order.createdAt,
+            ).getTime();
+          return stamp(b) - stamp(a) || b.id - a.id;
+        }
         const rank = (order: Order) =>
           order.pickupTime === PICKUP_ASAP ? "" : order.pickupTime;
         return rank(a).localeCompare(rank(b)) || a.id - b.id;
       });
-    if (stage === 2 || stage === 3) filtered.reverse();
-    return filtered;
   };
   const pickedUpOrders = columnOrdersFor(3);
   const hiddenReadyCount = orders.filter(
@@ -5129,6 +5480,12 @@ function KitchenDisplay({
           branch={effectiveBranch}
           lockedBranch={boundBranch != null}
           onNotice={setNotice}
+        />
+      ) : null}
+      {section === "historial" ? (
+        <KitchenHistory
+          branch={effectiveBranch}
+          lockedBranch={boundBranch != null}
         />
       ) : null}
       {section === "pedidos" ? (
@@ -7850,7 +8207,16 @@ function GroupedReportOrders({
       .sort((a, b) => (a[0] < b[0] ? 1 : -1))
       .map(([date, dayOrders]) => ({
         date,
-        orders: [...dayOrders].reverse(),
+        // Dentro del día, del más nuevo al más viejo con una
+        // ordenación EXPLÍCITA (hora de Montréal descendente y el
+        // id de desempate): antes se invertía la lista ascendente
+        // del servidor, un supuesto frágil que se voltearía en
+        // silencio si el servidor cambiara su orden (auditoría
+        // 2026-12-03). La fila trae fecha y hora de Montréal, no
+        // el instante completo: hora + id equivale al instante.
+        orders: [...dayOrders].sort(
+          (a, b) => b.time.localeCompare(a.time) || b.id - a.id,
+        ),
         total: dayOrders.reduce((sum, order) => sum + order.total, 0),
       }));
   }, [orders]);
@@ -8381,7 +8747,15 @@ function AdminReports() {
       ? report.orders.filter((order) => order.branch === branchFilter)
       : report.orders
     : [];
-  const visibleOrders = filteredOrders.slice(0, 200);
+  // La lista del servidor viene en orden cronológico ASCENDENTE:
+  // el corte visible se queda con los 200 MÁS RECIENTES (la cola
+  // de la lista), no con los 200 más viejos — antes, en periodos
+  // con más de 200 pedidos, los días nuevos desaparecían de la
+  // pantalla y lo oculto era justo lo nuevo (auditoría
+  // 2026-12-03). La nota «…y N pedidos más» sigue contando los
+  // ocultos de verdad, y el PDF se genera en el servidor con los
+  // datos completos: este corte es solo de pantalla.
+  const visibleOrders = filteredOrders.slice(-200);
 
   return (
     <section aria-label={t("Reportes de ventas")} className="mt-5">
