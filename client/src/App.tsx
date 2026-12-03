@@ -6810,7 +6810,7 @@ function CartPanel({
                   {t("Completa tu pedido")}
                 </h3>
                 {suggestionKeys.length > 0 ? (
-                  <div className="mt-3 flex gap-3 overflow-x-auto pb-1">
+                  <div className="-mx-1 mt-3 flex snap-x snap-proximity gap-3 overflow-x-auto px-1 pb-2 pt-1">
                     {suggestionKeys.map((key) => {
                       const product = menu.findIndex(
                         (entry) => entry.key === key,
@@ -6822,37 +6822,75 @@ function CartPanel({
                       if (!entry || !item) return null;
                       const prices = Object.values(entry.variants);
                       const minPrice = Math.min(...prices);
+                      const name = tx(item.name);
+                      // Tarjeta con el mismo lenguaje de las del menú:
+                      // caja blanca de radio generoso con sombra suave,
+                      // foto cuadrada que llena su marco y el «+» negro
+                      // en círculo blanco colgando de la esquina de la
+                      // foto. El riel deja ver dos tarjetas completas y
+                      // un asomo limpio de la siguiente, con snap suave.
+                      // Todo sigue pasando por addSuggestion: el look
+                      // cambia, el comportamiento no.
                       return (
                         <article
                           key={key}
-                          className="w-36 shrink-0 overflow-hidden rounded-xl bg-[var(--space-surface-alt)]"
+                          className="card-press w-[9.5rem] shrink-0 snap-start rounded-[18px] bg-white p-2.5 pb-3 shadow-[0_2px_14px_rgba(0,0,0,0.07)] ring-1 ring-black/5"
                         >
-                          <img
-                            src={productPhoto(item)}
-                            alt={t("Foto de {name}", {
-                              name: tx(item.name),
-                            })}
-                            className="h-20 w-full object-cover"
-                          />
-                          <div className="p-2.5">
-                            <p className="line-clamp-2 min-h-10 text-sm font-bold leading-snug">
-                              {tx(item.name)}
+                          <div className="relative">
+                            <button
+                              type="button"
+                              aria-label={t("Ver {name}", { name })}
+                              onClick={() => {
+                                if (!busy) addSuggestion(key);
+                              }}
+                              className="block w-full cursor-pointer"
+                            >
+                              <span className="relative block aspect-square overflow-hidden rounded-xl bg-[#f7f5f1] ring-1 ring-black/5">
+                                <img
+                                  src={productPhoto(item)}
+                                  alt={t("Foto de {name}", { name })}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="h-full w-full object-cover object-center"
+                                />
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={t("Agregar {name}", { name })}
+                              disabled={busy}
+                              onClick={() => addSuggestion(key)}
+                              className="absolute -bottom-3.5 right-2 flex h-9 w-9 items-center justify-center rounded-full bg-white text-black shadow-md ring-1 ring-black/10 disabled:opacity-40"
+                            >
+                              <svg
+                                aria-hidden="true"
+                                viewBox="0 0 24 24"
+                                className="h-[18px] w-[18px]"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2.4"
+                                strokeLinecap="round"
+                              >
+                                <path d="M12 5v14M5 12h14" />
+                              </svg>
+                            </button>
+                          </div>
+                          <div
+                            onClick={() => {
+                              if (!busy) addSuggestion(key);
+                            }}
+                            className="mt-5 cursor-pointer px-0.5"
+                          >
+                            <p className="line-clamp-2 min-h-[2.6rem] text-sm font-semibold leading-snug">
+                              {name}
                             </p>
-                            <p className="mt-0.5 text-sm">
+                            <p className="mt-0.5 text-sm font-semibold">
                               {prices.length > 1
                                 ? t("Desde {price}", {
                                     price: money(minPrice),
                                   })
                                 : money(minPrice)}
                             </p>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => addSuggestion(key)}
-                              className="mt-2 min-h-10 w-full rounded-full bg-black px-3 text-sm font-semibold text-white disabled:opacity-40"
-                            >
-                              {t("Agregar")}
-                            </button>
                           </div>
                         </article>
                       );
@@ -6862,9 +6900,26 @@ function CartPanel({
                 <button
                   type="button"
                   onClick={() => setMenuPanelOpen(true)}
-                  className="mt-3 flex min-h-12 w-full items-center justify-between gap-3 rounded-xl bg-[var(--space-surface-alt)] px-4 font-semibold"
+                  className="card-press mt-3 flex min-h-12 w-full items-center gap-3 rounded-[18px] bg-white px-4 py-3 text-left shadow-[0_2px_14px_rgba(0,0,0,0.07)] ring-1 ring-black/5"
                 >
-                  <span>{t("Ver todo el menú")}</span>
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]">
+                    <svg
+                      aria-hidden="true"
+                      viewBox="0 0 24 24"
+                      className="h-5 w-5"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M12 6.5C10.6 4.9 8.6 4.2 5.5 4.2c-.8 0-1.5.1-1.5.1v13.4s.7-.1 1.5-.1c3.1 0 5.1.7 6.5 2.3 1.4-1.6 3.4-2.3 6.5-2.3.8 0 1.5.1 1.5.1V4.3s-.7-.1-1.5-.1c-3.1 0-5.1.7-6.5 2.3z" />
+                      <path d="M12 6.5v13.4" />
+                    </svg>
+                  </span>
+                  <span className="min-w-0 flex-1 font-semibold">
+                    {t("Ver todo el menú")}
+                  </span>
                   <svg
                     aria-hidden="true"
                     viewBox="0 0 24 24"
