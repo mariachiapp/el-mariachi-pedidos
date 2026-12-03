@@ -5882,6 +5882,11 @@ Object.assign(STRINGS, {
       fr: "Meta a confirmé votre numéro, mais l'échange final a échoué. La connexion reste en attente : réessayez dans un moment.",
       en: "Meta confirmed your number, but the final exchange failed. The connection is left pending: try again in a moment.",
     },
+  "Meta confirmó tu registro, pero no pudimos encontrar tu número dentro de tu cuenta de Meta, así que la conexión quedó pendiente y no se guardó ninguna otra cuenta. Avísale a Muse.":
+    {
+      fr: "Meta a confirmé votre inscription, mais nous n'avons pas trouvé votre numéro dans votre compte Meta, donc la connexion reste en attente et aucun autre compte n'a été enregistré. Prévenez Muse.",
+      en: "Meta confirmed your signup, but we could not find your number inside your Meta account, so the connection is left pending and no other account was saved. Let Muse know.",
+    },
   "No se pudo terminar la conexión: ": {
     fr: "Impossible de terminer la connexion : ",
     en: "The connection could not be finished: ",

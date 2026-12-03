@@ -704,12 +704,10 @@ export const FIELDS = {
       "required": true
     },
     "wabaId": {
-      "name": "wabaId",
-      "required": true
+      "name": "wabaId"
     },
     "phoneNumberId": {
-      "name": "phoneNumberId",
-      "required": true
+      "name": "phoneNumberId"
     }
   },
   "getWhatsappConnectionStatus": {

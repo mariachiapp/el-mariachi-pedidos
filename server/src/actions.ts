@@ -9246,6 +9246,17 @@ const WHATSAPP_DEFAULT_APP_ID = "1882876306176711";
 // funcione de fábrica; el entorno puede imponer otra.
 const WHATSAPP_DEFAULT_CONFIG_ID = "1457438123169218";
 const META_GRAPH_BASE = "https://graph.facebook.com/v21.0";
+// El portfolio comercial del restaurante en Meta («Pozoleria el
+// Mariachi»): si el registro no anuncia los identificadores, el
+// servidor descubre la cuenta y el número bajo este negocio.
+const RESTAURANT_BUSINESS_ID = "4444873355584104";
+// La cuenta de PRUEBA que la incorporación de la consola de Meta
+// creó el 2026-12-02 (su número es el +1 (555) 189-2207 de Meta):
+// nunca es la conexión buena y el descubrimiento la salta siempre.
+const WHATSAPP_TEST_WABA_ID = "1208309874867700";
+// El número del restaurante: el descubrimiento solo acepta la
+// cuenta cuyo número termine en estos dígitos.
+const WHATSAPP_RESTAURANT_PHONE_SUFFIX = "5149795528";
 
 // Lee la fila única de la conexión de WhatsApp; la primera vez la
 // crea sin conectar (el mismo patrón que la conexión de SMS).
@@ -9316,6 +9327,130 @@ function toWhatsappStatusView(row: WhatsappSettingsRow) {
     subscribed: row.subscribedApps === 1,
     connectedAt: row.connectedAt ? row.connectedAt.toISOString() : null,
   };
+}
+
+// GET a la Graph API con el token recién intercambiado. Cualquier
+// fallo devuelve null: el descubrimiento nunca rompe el cierre.
+async function metaGraphGet(
+  accessToken: string,
+  path: string,
+): Promise<Record<string, unknown> | null> {
+  try {
+    const res = await fetch(META_GRAPH_BASE + path, {
+      headers: { authorization: "Bearer " + accessToken },
+    });
+    const json = (await res.json().catch(() => null)) as Record<
+      string,
+      unknown
+    > | null;
+    return res.ok && json ? json : null;
+  } catch {
+    return null;
+  }
+}
+
+// Descubre la cuenta (WABA) y el número del restaurante cuando el
+// registro de Meta no los anunció en el evento de sesión — pasó en
+// producción el 2026-12-02: el flujo terminó («Tu cuenta está
+// conectada») sin pantalla de elección de número y sin evento con
+// identificadores utilizables, así que el código solo tiene que
+// bastar. Con el token fresco: (a) los alcances granulares del
+// propio token nombran las cuentas compartidas; (b) si no, se
+// listan las cuentas del negocio del restaurante; (c) de cada
+// candidata (la de PRUEBA se salta siempre) se leen sus números y
+// gana la que tenga el número del restaurante. Sin hallazgo
+// devuelve null: jamás se inventa ni se guarda otra cuenta.
+async function discoverWhatsappAssets(
+  appId: string,
+  appSecret: string,
+  accessToken: string,
+): Promise<{
+  wabaId: string;
+  phoneNumberId: string;
+  displayPhone: string;
+} | null> {
+  const candidates: string[] = [];
+  const pushCandidate = (id: unknown) => {
+    if (
+      typeof id === "string" &&
+      id !== "" &&
+      id !== WHATSAPP_TEST_WABA_ID &&
+      !candidates.includes(id)
+    ) {
+      candidates.push(id);
+    }
+  };
+
+  // (a) Alcances granulares del token: los target_ids de los
+  // permisos de WhatsApp son las cuentas que el dueño compartió.
+  const debug = await metaGraphGet(
+    accessToken,
+    "/debug_token?input_token=" +
+      encodeURIComponent(accessToken) +
+      "&access_token=" +
+      encodeURIComponent(appId + "|" + appSecret),
+  );
+  const debugData = (debug?.data ?? null) as {
+    granular_scopes?: Array<{ scope?: unknown; target_ids?: unknown }>;
+  } | null;
+  for (const entry of debugData?.granular_scopes ?? []) {
+    if (
+      entry.scope === "whatsapp_business_management" ||
+      entry.scope === "whatsapp_business_messaging"
+    ) {
+      const targets = Array.isArray(entry.target_ids) ? entry.target_ids : [];
+      for (const target of targets) pushCandidate(target);
+    }
+  }
+
+  // (b) Respaldo: las cuentas de WhatsApp del negocio, propias
+  // primero y de cliente después.
+  if (candidates.length === 0) {
+    for (const edge of [
+      "owned_whatsapp_business_accounts",
+      "client_whatsapp_business_accounts",
+    ]) {
+      const json = await metaGraphGet(
+        accessToken,
+        "/" + RESTAURANT_BUSINESS_ID + "/" + edge + "?fields=id",
+      );
+      const list = Array.isArray(json?.data) ? json.data : [];
+      for (const item of list) {
+        pushCandidate((item as { id?: unknown }).id);
+      }
+      if (candidates.length > 0) break;
+    }
+  }
+
+  // (c) La cuenta buena es la que tiene el número del restaurante.
+  for (const wabaId of candidates) {
+    const json = await metaGraphGet(
+      accessToken,
+      "/" +
+        encodeURIComponent(wabaId) +
+        "/phone_numbers?fields=id,display_phone_number",
+    );
+    const list = Array.isArray(json?.data) ? json.data : [];
+    for (const item of list) {
+      const entry = item as {
+        id?: unknown;
+        display_phone_number?: unknown;
+      };
+      const display =
+        typeof entry.display_phone_number === "string"
+          ? entry.display_phone_number
+          : "";
+      const digits = display.replace(/[^0-9]/g, "");
+      if (
+        digits.endsWith(WHATSAPP_RESTAURANT_PHONE_SUFFIX) &&
+        typeof entry.id === "string" &&
+        entry.id !== ""
+      ) {
+        return { wabaId, phoneNumberId: entry.id, displayPhone: display };
+      }
+    }
+  }
+  return null;
 }
 
 type KitchenSoundRow = typeof schema.kitchenSoundSettings.$inferSelect;
@@ -12275,17 +12410,18 @@ export const Actions = {
 
   completeWhatsappEmbeddedSignup: defineAction({
     description:
-      "Cierra el registro incrustado de WhatsApp que el dueño corrió en el portal: recibe el código del registro y los identificadores que Meta confirmó (cuenta WABA y número), intercambia el código por el token de acceso AQUÍ en el servidor (con META_APP_SECRET, que solo vive en el entorno: nunca llega del cliente, nunca se guarda en la base, nunca se registra), guarda token e identificadores, pide de regalo el número visible del teléfono y suscribe la app a la cuenta (si la suscripción falla, la conexión igual queda guardada). Sin META_APP_SECRET en el entorno, guarda los identificadores con estado «pendiente_token» y lo dice claro: no finge una conexión completa. El token guardado nunca se devuelve. Solo el administrador.",
+      "Cierra el registro incrustado de WhatsApp que el dueño corrió en el portal: el código del registro BASTA — los identificadores (cuenta WABA y número) son opcionales, porque el flujo de Meta puede terminar sin anunciarlos en el evento de sesión (producción, 2026-12-02). Intercambia el código por el token de acceso AQUÍ en el servidor (con META_APP_SECRET, que solo vive en el entorno: nunca llega del cliente, nunca se guarda en la base, nunca se registra) y, si falta algún identificador, lo descubre con el token fresco: alcances granulares del token o cuentas del negocio, buscando la cuenta que tenga el número del restaurante (la cuenta de prueba de Meta se salta siempre). Guarda token e identificadores, pide de regalo el número visible del teléfono y suscribe la app a la cuenta (si la suscripción falla, la conexión igual queda guardada). Sin META_APP_SECRET, con el intercambio caído o sin descubrimiento posible, guarda lo que haya con estado «pendiente_token» y dice cuál paso faltó (secretMissing, exchangeFailed o discoveryFailed): no finge una conexión completa ni guarda otra cuenta. El token guardado nunca se devuelve. Solo el administrador.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       code: z.string().trim().min(1).max(2000),
-      wabaId: z.string().trim().min(1).max(60),
-      phoneNumberId: z.string().trim().min(1).max(60),
+      wabaId: z.string().trim().max(60).optional().default(""),
+      phoneNumberId: z.string().trim().max(60).optional().default(""),
     }),
     response: z.object({
       status: whatsappStatusViewSchema,
       secretMissing: z.boolean(),
       exchangeFailed: z.boolean(),
+      discoveryFailed: z.boolean(),
     }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
@@ -12293,16 +12429,23 @@ export const Actions = {
       const { appId } = whatsappConnectConfig(current);
       const appSecret = (process.env.META_APP_SECRET ?? "").trim();
       const db = ctx.db<typeof schema>();
+      const providedWabaId = args.wabaId ?? "";
+      const providedPhoneNumberId = args.phoneNumberId ?? "";
 
-      // Sin el secreto de la app no hay intercambio posible: se
-      // guardan los identificadores que Meta ya confirmó en el
-      // registro y el estado queda «pendiente_token», a la vista.
-      if (!appSecret) {
+      // Guarda el estado «pendiente» con lo que se tenga y dice
+      // qué paso faltó: nunca finge una conexión completa.
+      const savePending = async (flags: {
+        secretMissing: boolean;
+        exchangeFailed: boolean;
+        discoveryFailed: boolean;
+        wabaId: string;
+        phoneNumberId: string;
+      }) => {
         await db
           .update(schema.whatsappSettings)
           .set({
-            wabaId: args.wabaId,
-            phoneNumberId: args.phoneNumberId,
+            wabaId: flags.wabaId,
+            phoneNumberId: flags.phoneNumberId,
             status: "pendiente_token",
             subscribedApps: 0,
             connectedAt: null,
@@ -12313,9 +12456,23 @@ export const Actions = {
         const saved = await loadWhatsappSettings(ctx);
         return {
           status: toWhatsappStatusView(saved),
+          secretMissing: flags.secretMissing,
+          exchangeFailed: flags.exchangeFailed,
+          discoveryFailed: flags.discoveryFailed,
+        };
+      };
+
+      // Sin el secreto de la app no hay intercambio posible: se
+      // guardan los identificadores que hayan llegado y el estado
+      // queda «pendiente_token», a la vista.
+      if (!appSecret) {
+        return savePending({
           secretMissing: true,
           exchangeFailed: false,
-        };
+          discoveryFailed: false,
+          wabaId: providedWabaId,
+          phoneNumberId: providedPhoneNumberId,
+        });
       }
 
       // Intercambio del código por el token, contra Meta. El código
@@ -12346,50 +12503,67 @@ export const Actions = {
         // Sin red o Meta caído: queda como intercambio fallido.
       }
       if (!accessToken) {
-        await db
-          .update(schema.whatsappSettings)
-          .set({
-            wabaId: args.wabaId,
-            phoneNumberId: args.phoneNumberId,
-            status: "pendiente_token",
-            subscribedApps: 0,
-            connectedAt: null,
-            updatedAt: new Date(),
-          })
-          .where(eq(schema.whatsappSettings.id, current.id));
-        ctx.invalidateQueries();
-        const saved = await loadWhatsappSettings(ctx);
-        return {
-          status: toWhatsappStatusView(saved),
+        return savePending({
           secretMissing: false,
           exchangeFailed: true,
-        };
+          discoveryFailed: false,
+          wabaId: providedWabaId,
+          phoneNumberId: providedPhoneNumberId,
+        });
+      }
+
+      // Identificadores: los que anunció el registro si llegaron;
+      // los que falten se descubren con el token fresco. El
+      // descubrimiento solo acepta la cuenta con el número del
+      // restaurante: si no aparece, no se guarda ninguna otra.
+      let wabaId = providedWabaId;
+      let phoneNumberId = providedPhoneNumberId;
+      let displayPhone = current.displayPhone;
+      if (!wabaId || !phoneNumberId) {
+        const discovered = await discoverWhatsappAssets(
+          appId,
+          appSecret,
+          accessToken,
+        );
+        if (!discovered) {
+          return savePending({
+            secretMissing: false,
+            exchangeFailed: false,
+            discoveryFailed: true,
+            wabaId,
+            phoneNumberId,
+          });
+        }
+        wabaId = wabaId || discovered.wabaId;
+        phoneNumberId = phoneNumberId || discovered.phoneNumberId;
+        if (discovered.displayPhone) displayPhone = discovered.displayPhone;
       }
 
       // El número tal como lo muestra Meta (+1 514-979-5528), de
       // regalo: si esta lectura falla, la conexión igual se guarda.
-      let displayPhone = current.displayPhone;
-      try {
-        const res = await fetch(
-          META_GRAPH_BASE +
-            "/" +
-            encodeURIComponent(args.phoneNumberId) +
-            "?fields=display_phone_number",
-          { headers: { authorization: "Bearer " + accessToken } },
-        );
-        const json = (await res.json().catch(() => null)) as {
-          display_phone_number?: unknown;
-        } | null;
-        if (
-          res.ok &&
-          json &&
-          typeof json.display_phone_number === "string" &&
-          json.display_phone_number
-        ) {
-          displayPhone = json.display_phone_number;
+      if (!displayPhone) {
+        try {
+          const res = await fetch(
+            META_GRAPH_BASE +
+              "/" +
+              encodeURIComponent(phoneNumberId) +
+              "?fields=display_phone_number",
+            { headers: { authorization: "Bearer " + accessToken } },
+          );
+          const json = (await res.json().catch(() => null)) as {
+            display_phone_number?: unknown;
+          } | null;
+          if (
+            res.ok &&
+            json &&
+            typeof json.display_phone_number === "string" &&
+            json.display_phone_number
+          ) {
+            displayPhone = json.display_phone_number;
+          }
+        } catch {
+          // El número visible es opcional: la conexión manda.
         }
-      } catch {
-        // El número visible es opcional: la conexión manda.
       }
 
       // Suscribir la app a la cuenta para recibir sus eventos. Si
@@ -12398,10 +12572,7 @@ export const Actions = {
       let subscribed = false;
       try {
         const res = await fetch(
-          META_GRAPH_BASE +
-            "/" +
-            encodeURIComponent(args.wabaId) +
-            "/subscribed_apps",
+          META_GRAPH_BASE + "/" + encodeURIComponent(wabaId) + "/subscribed_apps",
           {
             method: "POST",
             headers: { authorization: "Bearer " + accessToken },
@@ -12418,8 +12589,8 @@ export const Actions = {
       await db
         .update(schema.whatsappSettings)
         .set({
-          wabaId: args.wabaId,
-          phoneNumberId: args.phoneNumberId,
+          wabaId,
+          phoneNumberId,
           displayPhone,
           accessToken,
           status: "conectado",
@@ -12434,6 +12605,7 @@ export const Actions = {
         status: toWhatsappStatusView(saved),
         secretMissing: false,
         exchangeFailed: false,
+        discoveryFailed: false,
       };
     },
   }),
