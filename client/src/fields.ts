@@ -3,6 +3,7 @@
 export const FIELDS = {
   "getMenu": {},
   "getBranchSettings": {},
+  "getKitchenEstimates": {},
   "updateBranchSettings": {
     "staffToken": {
       "name": "staffToken"
