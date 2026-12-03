@@ -242,6 +242,37 @@
   }
 }
 
+/* Toast flotante del aviso de ubicación: tarjeta blanca que entra
+   suave desde abajo, se queda unos segundos y se desvanece sola.
+   Flota sobre el contenido (fixed): la página NO se mueve cuando
+   aparece. Con movimiento reducido no hay animación ni transición:
+   simplemente aparece y se retira. */
+@keyframes location-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.location-toast {
+  opacity: 1;
+}
+.location-toast-leaving {
+  opacity: 0;
+  transform: translateY(6px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .location-toast {
+    animation: location-toast-in 260ms ease-out;
+    transition:
+      opacity 320ms ease,
+      transform 320ms ease;
+  }
+}
+
 /* La cuadrícula de platillos al cambiar de categoría o buscar:
    entra con el mismo fundido corto, sin mover el resto. */
 @keyframes grid-in {
