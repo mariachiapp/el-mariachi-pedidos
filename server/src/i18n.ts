@@ -7117,6 +7117,41 @@ Object.assign(STRINGS, {
     en: "Some dishes from that order are no longer available and weren't added to your cart.",
   },
 });
+// «Lo de siempre» (2026-12-03): el último pedido terminado del
+// cliente, repetible en dos toques desde el área de Pedidos (el
+// botón lo carga a precios de hoy y «Ordenar ahora» lo envía).
+// Vive SOLO en Pedidos: en Inicio no va ninguna tarjeta de
+// repetición (decisión del dueño, 2026-12-01).
+Object.assign(STRINGS, {
+  "Lo de siempre": {
+    fr: "Comme d'habitude",
+    en: "The usual",
+  },
+  "Pedir lo de siempre": {
+    fr: "Commander comme d'habitude",
+    en: "Order the usual",
+  },
+  "Tu último pedido terminado, a precios de hoy: un toque lo carga y solo te queda confirmar.": {
+    fr: "Ta dernière commande terminée, aux prix du jour : un toucher la charge et il ne te reste qu'à confirmer.",
+    en: "Your last finished order, at today's prices: one tap loads it and you just confirm.",
+  },
+  "{name} no está disponible hoy y no se agregó a tu pedido.": {
+    fr: "{name} n'est pas disponible aujourd'hui et n'a pas été ajouté à ta commande.",
+    en: "{name} isn't available today and wasn't added to your order.",
+  },
+  "{names} no están disponibles hoy y no se agregaron a tu pedido.": {
+    fr: "{names} ne sont pas disponibles aujourd'hui et n'ont pas été ajoutés à ta commande.",
+    en: "{names} aren't available today and weren't added to your order.",
+  },
+  "+ envío": {
+    fr: "+ livraison",
+    en: "+ delivery",
+  },
+  "y {n} platillos más": {
+    fr: "et {n} plats de plus",
+    en: "and {n} more dishes",
+  },
+});
 Object.assign(STRINGS, {
   // Ubicación del cliente y sucursal más cercana (hoja de «Direcciones»)
   "Direcciones": { fr: "Adresses", en: "Addresses" },
