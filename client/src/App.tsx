@@ -2092,8 +2092,9 @@ export type BranchSettingsData =
 // getKitchenEstimates): los minutos que un pedido «lo antes posible»
 // tardaría hoy en estar listo según la carga real de la cocina, o
 // null (con su estado) cuando la sucursal no está abierta. En el
-// cliente solo se usa DESPUÉS de pedir, en el seguimiento del
-// pedido (corrección del dueño, 2026-12-03).
+// cliente se usa en la notita de Inicio junto a la sucursal y, con
+// el pedido ya hecho, en su seguimiento (decisión del dueño,
+// 2026-12-03) — nunca en la hoja de sucursales ni en el checkout.
 export type KitchenEstimateData =
   ApiResponse<typeof api, "getKitchenEstimates">["estimates"][number];
 
@@ -11019,11 +11020,14 @@ export function App() {
     return null;
   }, [branchStatus, t]);
 
-  // Tiempo real de cocina (acción getKitchenEstimates): desde la
-  // corrección del dueño (2026-12-03) el tiempo SOLO aparece con
-  // el pedido ya hecho, en su seguimiento — en Inicio, la hoja de
-  // sucursales y el checkout ya no se muestra ni se consulta. Por
-  // eso la consulta solo se enciende cuando hay un pedido en
+  // Tiempo real de cocina (acción getKitchenEstimates): el dueño
+  // lo quiere en DOS lugares (decisión del 2026-12-03): la notita
+  // pequeña de Inicio junto a la etiqueta de la sucursal («Listo
+  // en ~N min» en recogida, «Preparación ~N min» en entrega, o el
+  // estado sin número si la cocina está en pausa o cerrada) y, con
+  // el pedido ya hecho, la tarjeta de su seguimiento. En la hoja
+  // de sucursales y en el checkout NO se muestra. Por eso la
+  // consulta se enciende en Inicio y cuando hay un pedido en
   // seguimiento que la necesita: «lo antes posible», sin promesa
   // de la cocina todavía y con la comida aún en preparación.
   const trackedNeedsEstimate =
@@ -11036,7 +11040,7 @@ export function App() {
   const kitchenEstimatesQuery = useQuery({
     queryKey: ["kitchen-estimates"],
     queryFn: () => api.getKitchenEstimates({}),
-    enabled: trackedNeedsEstimate,
+    enabled: trackedNeedsEstimate || view === "menu",
     refetchInterval: 60000,
     gcTime: STAFF_GC_TIME,
   });
@@ -11044,6 +11048,25 @@ export function App() {
     () => kitchenEstimatesQuery.data?.estimates ?? null,
     [kitchenEstimatesQuery.data],
   );
+  // La estimación de la sucursal elegida, para la notita de
+  // Inicio: el número en rojo de marca junto a la etiqueta, o el
+  // estado («Cerrada por el momento») sin número cuando la cocina
+  // no está abierta — jamás un tiempo inventado.
+  const homeKitchenEstimate = useMemo(
+    () =>
+      kitchenEstimates?.find((estimate) => estimate.branch === branch) ??
+      null,
+    [kitchenEstimates, branch],
+  );
+  const homeEstimateText = useMemo(() => {
+    if (!homeKitchenEstimate) return null;
+    if (homeKitchenEstimate.minutes == null) {
+      return t("Cerrada por el momento");
+    }
+    return fulfillment === "entrega"
+      ? t("Preparación ~{min} min", { min: homeKitchenEstimate.minutes })
+      : t("Listo en ~{min} min", { min: homeKitchenEstimate.minutes });
+  }, [homeKitchenEstimate, fulfillment, t]);
   const trackedKitchenEstimate = useMemo(
     () =>
       trackedOrder
@@ -12824,6 +12847,14 @@ export function App() {
             <div className="min-w-0 flex-1">
               <label htmlFor="branch" className="block text-xs font-medium text-[var(--dim)]">
                 {fulfillment === "entrega" ? t("Tu pedido sale de") : t("Recoger en")}
+                {homeEstimateText ? (
+                  <>
+                    {" · "}
+                    <span className="whitespace-nowrap font-semibold text-[var(--accent)]">
+                      {homeEstimateText}
+                    </span>
+                  </>
+                ) : null}
               </label>
               <div className="relative mt-0.5 max-w-full rounded-md focus-within:ring-2 focus-within:ring-black/30">
                 {/* El nombre visible se pinta aparte porque el texto
