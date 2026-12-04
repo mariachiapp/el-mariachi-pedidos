@@ -1997,6 +1997,149 @@ Object.assign(STRINGS, {
     fr: "Cette carte a déjà été échangée.",
     en: "That card was already claimed.",
   },
+  // Programa «Invita a un amigo» (pantalla del cliente, registro,
+  // carrito y Portal).
+  "Invita a un amigo": {
+    fr: "Invite un ami",
+    en: "Invite a friend",
+  },
+  "Crédito por invitar a un amigo": {
+    fr: "Crédit pour avoir invité un ami",
+    en: "Credit for inviting a friend",
+  },
+  "Tu amigo recibe 30% de descuento en su primera orden y tú ganas $5.00 de crédito cuando la complete.": {
+    fr: "Ton ami reçoit 30 % de rabais sur sa première commande et tu gagnes 5,00 $ de crédit quand il la complète.",
+    en: "Your friend gets 30% off their first order and you earn $5.00 of credit when they complete it.",
+  },
+  "Invitar a mis amigos": {
+    fr: "Inviter mes amis",
+    en: "Invite my friends",
+  },
+  "Comparte tu enlace o tu código: tu amigo crea su cuenta, su primer pedido lleva 30% de descuento y, cuando lo complete con $15 o más en productos, ganas $5.00 de Crédito Mariachi.": {
+    fr: "Partage ton lien ou ton code : ton ami crée son compte, sa première commande a 30 % de rabais et, quand il la complète avec 15 $ ou plus de produits, tu gagnes 5,00 $ de Crédit Mariachi.",
+    en: "Share your link or your code: your friend creates their account, their first order gets 30% off and, when they complete it with $15 or more in products, you earn $5.00 of Mariachi Credit.",
+  },
+  "Tu código de invitación": {
+    fr: "Ton code d'invitation",
+    en: "Your invitation code",
+  },
+  "Compartir por SMS": {
+    fr: "Partager par SMS",
+    en: "Share by text",
+  },
+  "Compartir por WhatsApp": {
+    fr: "Partager par WhatsApp",
+    en: "Share by WhatsApp",
+  },
+  "¡Enlace copiado!": { fr: "Lien copié !", en: "Link copied!" },
+  "Te invito a El Mariachi: crea tu cuenta con mi enlace y tu primer pedido lleva 30% de descuento.": {
+    fr: "Je t'invite chez El Mariachi : crée ton compte avec mon lien et ta première commande a 30 % de rabais.",
+    en: "I'm inviting you to El Mariachi: create your account with my link and your first order gets 30% off.",
+  },
+  "Así funciona:": { fr: "Voici comment ça marche :", en: "How it works:" },
+  "Comparte tu enlace o tu código con un amigo.": {
+    fr: "Partage ton lien ou ton code avec un ami.",
+    en: "Share your link or your code with a friend.",
+  },
+  "Tu amigo crea su cuenta y su primer pedido lleva 30% de descuento.": {
+    fr: "Ton ami crée son compte et sa première commande a 30 % de rabais.",
+    en: "Your friend creates their account and their first order gets 30% off.",
+  },
+  "Cuando su primer pedido de $15 o más en productos se completa, ganas $5.00 de crédito.": {
+    fr: "Quand sa première commande de 15 $ ou plus de produits est complétée, tu gagnes 5,00 $ de crédit.",
+    en: "When their first order of $15 or more in products is completed, you earn $5.00 of credit.",
+  },
+  "Amigos registrados": {
+    fr: "Amis inscrits",
+    en: "Friends signed up",
+  },
+  "Ya pidieron": { fr: "Ont déjà commandé", en: "Already ordered" },
+  "Tus invitaciones": { fr: "Tes invitations", en: "Your invitations" },
+  "Todavía no invitas a nadie. Comparte tu enlace y empieza a ganar.": {
+    fr: "Tu n'as encore invité personne. Partage ton lien et commence à gagner.",
+    en: "You haven't invited anyone yet. Share your link and start earning.",
+  },
+  "Se registró": { fr: "Inscrit", en: "Signed up" },
+  "Ya pidió": { fr: "A déjà commandé", en: "Already ordered" },
+  "Ganaste $5": { fr: "Tu as gagné 5 $", en: "You earned $5" },
+  "Fuiste invitado por {name}": {
+    fr: "Tu as été invité par {name}",
+    en: "You were invited by {name}",
+  },
+  "Fuiste invitado por {name}: tu primer pedido tiene 30% de descuento": {
+    fr: "Tu as été invité par {name} : ta première commande a 30 % de rabais",
+    en: "You were invited by {name}: your first order gets 30% off",
+  },
+  "Es el regalo de tu amigo: 30% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.": {
+    fr: "C'est le cadeau de ton ami : 30 % de rabais sur le sous-total de ta première commande, automatique et sans code : il s'applique tout seul quand tu commandes.",
+    en: "It's your friend's gift: 30% off the subtotal of your first order, automatic and with no code: it applies on its own when you order.",
+  },
+  "{name} te invitó: tu descuento de bienvenida del 30% ya va aplicado en este primer pedido.": {
+    fr: "{name} t'a invité : ton rabais de bienvenue de 30 % est déjà appliqué à cette première commande.",
+    en: "{name} invited you: your 30% welcome discount is already applied to this first order.",
+  },
+  "{name} te invitó a El Mariachi": {
+    fr: "{name} t'invite chez El Mariachi",
+    en: "{name} invited you to El Mariachi",
+  },
+  "Crea tu cuenta y tu primer pedido lleva 30% de descuento.": {
+    fr: "Crée ton compte et ta première commande a 30 % de rabais.",
+    en: "Create your account and your first order gets 30% off.",
+  },
+  "Crear mi cuenta": { fr: "Créer mon compte", en: "Create my account" },
+  "Este enlace de invitación es para clientes nuevos: tu cuenta ya existe, así que no se aplicó ninguna invitación.": {
+    fr: "Ce lien d'invitation est pour les nouveaux clients : ton compte existe déjà, alors aucune invitation n'a été appliquée.",
+    en: "This invitation link is for new customers: your account already exists, so no invitation was applied.",
+  },
+  "¿Tienes un código de invitación?": {
+    fr: "Tu as un code d'invitation ?",
+    en: "Do you have an invitation code?",
+  },
+  "Código de invitación (opcional)": {
+    fr: "Code d'invitation (optionnel)",
+    en: "Invitation code (optional)",
+  },
+  "Te invitó {name}": {
+    fr: "{name} t'a invité",
+    en: "{name} invited you",
+  },
+  "Ese código de invitación no existe. Revísalo o sigue sin código.": {
+    fr: "Ce code d'invitation n'existe pas. Vérifie-le ou continue sans code.",
+    en: "That invitation code doesn't exist. Check it or continue without a code.",
+  },
+  "Entra a tu cuenta para invitar a tus amigos.": {
+    fr: "Connecte-toi à ton compte pour inviter tes amis.",
+    en: "Sign in to your account to invite your friends.",
+  },
+  "No se pudo generar tu código de invitación.": {
+    fr: "Ton code d'invitation n'a pas pu être généré.",
+    en: "Your invitation code couldn't be generated.",
+  },
+  "Invitaciones": { fr: "Invitations", en: "Invitations" },
+  "Quién invita": { fr: "Qui invite", en: "Inviter" },
+  "Amigo": { fr: "Ami", en: "Friend" },
+  "Se ligó": { fr: "Lié le", en: "Linked on" },
+  "Primer pedido": { fr: "Première commande", en: "First order" },
+  "Recompensa": { fr: "Récompense", en: "Reward" },
+  "Pagada": { fr: "Payée", en: "Paid" },
+  "Sin pagar": { fr: "Non payée", en: "Unpaid" },
+  "Amigos que ya pidieron": {
+    fr: "Amis qui ont déjà commandé",
+    en: "Friends who already ordered",
+  },
+  "Recompensas pagadas": {
+    fr: "Récompenses payées",
+    en: "Rewards paid",
+  },
+  "Crédito pagado": { fr: "Crédit payé", en: "Credit paid" },
+  "Todavía no hay invitaciones ligadas.": {
+    fr: "Il n'y a encore aucune invitation liée.",
+    en: "No invitations have been linked yet.",
+  },
+  "El programa «Invita a un amigo»: quién invitó a quién, si el amigo ya pidió y si la recompensa de $5 ya se pagó": {
+    fr: "Le programme « Invite un ami » : qui a invité qui, si l'ami a déjà commandé et si la récompense de 5 $ a déjà été payée",
+    en: "The “Invite a friend” program: who invited whom, whether the friend has ordered yet and whether the $5 reward has been paid",
+  },
   "Esa tarjeta fue anulada.": {
     fr: "Cette carte a été annulée.",
     en: "That card was voided.",
