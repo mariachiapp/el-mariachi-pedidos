@@ -17690,14 +17690,336 @@ function AdminNewItem({
 type MenuSectionData =
   ApiResponse<typeof api, "listMenuCategories">["categories"][number];
 
+// Panel de asignación rápida de una sección (Portal → Menú →
+// «Secciones del menú» → «Platillos»): lista TODOS los platillos
+// agrupados por su categoría actual, con casillas para marcar los
+// que se quieren mover a esta sección en una sola operación (acción
+// assignDishesToCategory). Los que ya están aquí se ven marcados con
+// «Ya está aquí» y solo se pueden sacar con su selector «Mover a…»
+// (un platillo vive en exactamente una categoría: no hay estado
+// huérfano). Hoja a pantalla completa en el teléfono, como las
+// demás vistas del personal.
+function AdminSectionDishesPanel({
+  sectionName,
+  sectionNames,
+  items,
+  itemsLoading,
+  onClose,
+  onNotice,
+}: {
+  sectionName: string;
+  sectionNames: string[];
+  items: MenuItemData[];
+  itemsLoading: boolean;
+  onClose: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [failure, setFailure] = useState("");
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["menu-categories"] });
+    void queryClient.invalidateQueries({ queryKey: ["menu"] });
+  };
+  const showError = (err: unknown) =>
+    setFailure(
+      err instanceof Error
+        ? terr(err.message)
+        : t("No se pudieron mover los platillos. Inténtalo de nuevo."),
+    );
+
+  const assign = useMutation({
+    mutationFn: (dishIds: number[]) =>
+      api.assignDishesToCategory({
+        staffToken,
+        category: sectionName,
+        dishIds,
+      }),
+    onSuccess: (data) => {
+      setFailure("");
+      setSelected(new Set());
+      invalidate();
+      onNotice(
+        data.moved === 1
+          ? t("1 platillo se movió a «{name}».", { name: sectionName })
+          : t("{count} platillos se movieron a «{name}».", {
+              count: data.moved,
+              name: sectionName,
+            }),
+      );
+    },
+    onError: showError,
+  });
+
+  const moveOne = useMutation({
+    mutationFn: (args: { dish: MenuItemData; to: string }) =>
+      api.assignDishesToCategory({
+        staffToken,
+        category: args.to,
+        dishIds: [args.dish.id],
+      }),
+    onSuccess: (_data, args) => {
+      setFailure("");
+      setSelected((current) => {
+        if (!current.has(args.dish.id)) return current;
+        const next = new Set(current);
+        next.delete(args.dish.id);
+        return next;
+      });
+      invalidate();
+      onNotice(
+        t("«{dish}» se movió a «{name}».", {
+          dish: tx(args.dish.name),
+          name: args.to,
+        }),
+      );
+    },
+    onError: showError,
+  });
+
+  const busy = assign.isPending || moveOne.isPending;
+
+  // Grupos por categoría actual: primero la sección abierta, luego
+  // las demás en el orden oficial del menú y al final las categorías
+  // que no estén en la tabla. Dentro de cada grupo se conserva el
+  // orden del menú (el orden en que llegan los platillos).
+  const groups = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const matches = (item: MenuItemData) =>
+      !needle ||
+      item.name.toLowerCase().includes(needle) ||
+      item.category.toLowerCase().includes(needle);
+    const map = new Map<string, MenuItemData[]>();
+    for (const item of items) {
+      if (!matches(item)) continue;
+      const list = map.get(item.category) ?? [];
+      list.push(item);
+      map.set(item.category, list);
+    }
+    const orderOf = (name: string) =>
+      name === sectionName
+        ? -1
+        : sectionNames.indexOf(name) === -1
+          ? sectionNames.length
+          : sectionNames.indexOf(name);
+    return [...map.entries()].sort((a, b) => orderOf(a[0]) - orderOf(b[0]));
+  }, [items, query, sectionName, sectionNames]);
+
+  const hereCount = items.filter(
+    (item) => item.category === sectionName,
+  ).length;
+  const otherSections = sectionNames.filter((name) => name !== sectionName);
+
+  const toggle = (id: number, checked: boolean) =>
+    setSelected((current) => {
+      const next = new Set(current);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+  const dishCountText = (count: number) =>
+    count === 0
+      ? t("Sin platillos")
+      : count === 1
+        ? t("1 platillo")
+        : t("{count} platillos", { count });
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("Platillos de «{name}»", { name: sectionName })}
+    >
+      <button
+        type="button"
+        aria-label={t("Cerrar")}
+        onClick={onClose}
+        className="absolute inset-0 hidden h-full w-full cursor-default sm:block"
+      />
+      <div
+        data-testid="section-dishes-panel"
+        className="relative flex h-full w-full flex-col bg-[var(--surface)] shadow-2xl sm:h-auto sm:max-h-[92vh] sm:max-w-lg sm:rounded-3xl"
+      >
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-4 py-3">
+          <div className="min-w-0">
+            <p className="truncate text-lg font-extrabold leading-tight">
+              {t("Platillos de «{name}»", { name: sectionName })}
+            </p>
+            <p className="text-sm text-[var(--dim)]">
+              {dishCountText(hereCount)}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="section-dishes-close"
+            aria-label={t("Cerrar")}
+            onClick={onClose}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="h-6 w-6"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="border-b border-[var(--border)] px-4 py-3">
+          <p className="text-sm text-[var(--dim)]">
+            {t("Un platillo solo puede estar en una categoría; al marcarlo aquí se mueve desde donde esté.")}
+          </p>
+          <input
+            type="search"
+            data-testid="assign-search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("Buscar platillos")}
+            aria-label={t("Buscar platillos")}
+            className="mt-2 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
+          />
+          {failure ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            >
+              {failure}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
+          {itemsLoading ? (
+            <SkeletonRows className="mt-2" count={5} />
+          ) : groups.length === 0 ? (
+            <p className="py-6 text-center text-sm text-[var(--dim)]">
+              {t("Ningún platillo coincide con tu búsqueda.")}
+            </p>
+          ) : (
+            groups.map(([categoryName, list]) => (
+              <section
+                key={categoryName}
+                aria-label={tx(categoryName)}
+                className="mt-2"
+              >
+                <h4 className="py-1 text-sm font-bold uppercase tracking-wide text-[var(--dim)]">
+                  {tx(categoryName)}
+                </h4>
+                <ul className="divide-y divide-[var(--border)]">
+                  {list.map((item) => {
+                    const here = item.category === sectionName;
+                    return (
+                      <li key={item.id} className="py-2.5">
+                        <div className="flex items-center gap-3">
+                          <input
+                            type="checkbox"
+                            data-testid={"assign-dish-" + item.id}
+                            checked={here || selected.has(item.id)}
+                            disabled={here || busy}
+                            onChange={(event) =>
+                              toggle(item.id, event.target.checked)
+                            }
+                            aria-label={tx(item.name)}
+                            className="h-6 w-6 shrink-0 accent-[#a31621] disabled:opacity-60"
+                          />
+                          <img
+                            src={productPhoto(item)}
+                            alt=""
+                            className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold leading-snug">
+                              {tx(item.name)}
+                            </p>
+                            {here ? (
+                              <span className="mt-0.5 inline-block rounded-full bg-[#e8f7ee] px-2.5 py-0.5 text-xs font-bold text-[#0d6e35]">
+                                {t("Ya está aquí")}
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                        {here && otherSections.length > 0 ? (
+                          <div className="mt-2 pl-9">
+                            <label
+                              htmlFor={"move-dish-" + item.id}
+                              className="sr-only"
+                            >
+                              {t("Mover a…")}
+                            </label>
+                            <select
+                              id={"move-dish-" + item.id}
+                              data-testid={"move-dish-" + item.id}
+                              disabled={busy}
+                              value=""
+                              onChange={(event) => {
+                                const to = event.target.value;
+                                if (to) moveOne.mutate({ dish: item, to });
+                              }}
+                              className="min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm font-semibold disabled:opacity-40"
+                            >
+                              <option value="">{t("Mover a…")}</option>
+                              {otherSections.map((name) => (
+                                <option key={name} value={name}>
+                                  {tx(name)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))
+          )}
+        </div>
+
+        <div className="flex items-center gap-3 border-t border-[var(--border)] px-4 py-3">
+          <p className="min-w-0 flex-1 text-sm text-[var(--dim)]">
+            {t("Marca los platillos que quieras traer a esta sección.")}
+          </p>
+          <button
+            type="button"
+            data-testid="assign-apply"
+            disabled={busy || selected.size === 0}
+            onClick={() => assign.mutate([...selected])}
+            className="min-h-11 shrink-0 rounded-full bg-[#a31621] px-4 font-semibold text-white disabled:opacity-40"
+          >
+            {selected.size === 1
+              ? t("Mover 1 platillo aquí")
+              : t("Mover {count} platillos aquí", { count: selected.size })}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AdminMenuSections({
   sections,
+  items,
+  itemsLoading,
   loading,
   error,
   onRetry,
   onNotice,
 }: {
   sections: MenuSectionData[];
+  items: MenuItemData[];
+  itemsLoading: boolean;
   loading: boolean;
   error: boolean;
   onRetry: () => void;
@@ -17710,6 +18032,7 @@ function AdminMenuSections({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [assigning, setAssigning] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
 
   const invalidate = () => {
@@ -17731,7 +18054,7 @@ function AdminMenuSections({
       setNewName("");
       invalidate();
       onNotice(
-        t("Sección «{name}» creada: aparece al final de Inicio. Para llenarla, edita un platillo y elige esta sección.", {
+        t("Sección «{name}» creada: aparece al final de Inicio. Para llenarla, toca «Platillos» en su fila y marca los que quieras mover.", {
           name,
         }),
       );
@@ -17914,6 +18237,21 @@ function AdminMenuSections({
                   <button
                     type="button"
                     disabled={busy}
+                    data-testid={"section-dishes-" + section.name}
+                    onClick={() => {
+                      setAssigning(section.name);
+                      setRenaming(null);
+                      setConfirmDelete(null);
+                    }}
+                    className="min-h-11 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                  >
+                    {section.dishCount === 0
+                      ? t("Agregar platillos")
+                      : t("Platillos")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
                     aria-pressed={section.visible}
                     onClick={() =>
                       setVisible.mutate({
@@ -18058,6 +18396,17 @@ function AdminMenuSections({
           </div>
         </>
       )}
+
+      {assigning && sections.some((section) => section.name === assigning) ? (
+        <AdminSectionDishesPanel
+          sectionName={assigning}
+          sectionNames={sections.map((section) => section.name)}
+          items={items}
+          itemsLoading={itemsLoading}
+          onClose={() => setAssigning(null)}
+          onNotice={onNotice}
+        />
+      ) : null}
     </section>
   );
 }
@@ -18173,6 +18522,8 @@ function AdminMenu({
 
       <AdminMenuSections
         sections={sections}
+        items={items}
+        itemsLoading={loading}
         loading={sectionsQuery.isPending}
         error={sectionsQuery.isError}
         onRetry={() => void sectionsQuery.refetch()}
