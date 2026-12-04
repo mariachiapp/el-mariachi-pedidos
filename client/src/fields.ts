@@ -2838,6 +2838,148 @@ export const FIELDS = {
       "required": true
     }
   },
+  "startGiftCardPayment": {
+    "token": {
+      "name": "token"
+    },
+    "profileKey": {
+      "name": "profileKey",
+      "required": true
+    },
+    "amountCents": {
+      "name": "amountCents",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "buyerName": {
+      "name": "buyerName"
+    },
+    "recipientName": {
+      "name": "recipientName",
+      "required": true
+    },
+    "delivery": {
+      "name": "delivery",
+      "required": true
+    },
+    "recipientPhone": {
+      "name": "recipientPhone"
+    },
+    "message": {
+      "name": "message"
+    },
+    "lang": {
+      "name": "lang"
+    },
+    "saveCard": {
+      "name": "saveCard",
+      "type": "checkbox"
+    }
+  },
+  "createGiftCardCheckout": {
+    "token": {
+      "name": "token"
+    },
+    "profileKey": {
+      "name": "profileKey",
+      "required": true
+    },
+    "amountCents": {
+      "name": "amountCents",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "buyerName": {
+      "name": "buyerName"
+    },
+    "recipientName": {
+      "name": "recipientName",
+      "required": true
+    },
+    "delivery": {
+      "name": "delivery",
+      "required": true
+    },
+    "recipientPhone": {
+      "name": "recipientPhone"
+    },
+    "message": {
+      "name": "message"
+    },
+    "lang": {
+      "name": "lang"
+    }
+  },
+  "confirmGiftCardPayment": {
+    "code": {
+      "name": "code",
+      "required": true
+    },
+    "token": {
+      "name": "token"
+    },
+    "profileKey": {
+      "name": "profileKey",
+      "required": true
+    }
+  },
+  "getGiftCard": {
+    "code": {
+      "name": "code",
+      "required": true
+    }
+  },
+  "claimGiftCard": {
+    "code": {
+      "name": "code",
+      "required": true
+    },
+    "token": {
+      "name": "token",
+      "required": true
+    }
+  },
+  "listMyGiftCards": {
+    "token": {
+      "name": "token"
+    },
+    "profileKey": {
+      "name": "profileKey",
+      "required": true
+    }
+  },
+  "resendGiftCardSms": {
+    "code": {
+      "name": "code",
+      "required": true
+    },
+    "token": {
+      "name": "token"
+    },
+    "profileKey": {
+      "name": "profileKey",
+      "required": true
+    }
+  },
+  "listGiftCardsAdmin": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "search": {
+      "name": "search"
+    }
+  },
+  "voidGiftCard": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "code": {
+      "name": "code",
+      "required": true
+    }
+  },
   "getBroadcastAudiencePreview": {
     "staffToken": {
       "name": "staffToken"
