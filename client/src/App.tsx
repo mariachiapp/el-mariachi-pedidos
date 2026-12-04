@@ -175,7 +175,15 @@ export type AdminPromotionData = ApiResponse<
   typeof api,
   "listPromotions"
 >["promotions"][number];
-type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito";
+type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "reservas";
+
+// Una reserva «Comer en sala» tal como la devuelve el servidor
+// (crear, mis reservas, el enlace del SMS y las listas del
+// personal comparten la misma forma).
+export type ReservationData = ApiResponse<
+  typeof api,
+  "createReservation"
+>["reservation"];
 
 export const money = (cents: number) => "$" + (cents / 100).toFixed(2);
 
@@ -1536,6 +1544,39 @@ function persistOrderKeys(keys: string[]): void {
     );
   } catch {
     // El historial simplemente no queda guardado en este dispositivo.
+  }
+}
+
+// Las claves de acceso de las reservas «Comer en sala» de este
+// dispositivo: la clave ES el acceso a la reserva (como la de un
+// pedido), así que se guardan igual que las claves de pedidos.
+const RESERVATION_KEYS_STORAGE = "mariachi.reservations";
+
+function initialReservationKeys(): string[] {
+  try {
+    const raw = window.localStorage.getItem(RESERVATION_KEYS_STORAGE);
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((value): value is string => typeof value === "string")
+          .slice(0, MAX_DEVICE_ORDERS);
+      }
+    }
+  } catch {
+    // Sin almacenamiento: las reservas de la cuenta igual se ven.
+  }
+  return [];
+}
+
+function persistReservationKeys(keys: string[]): void {
+  try {
+    window.localStorage.setItem(
+      RESERVATION_KEYS_STORAGE,
+      JSON.stringify(keys.slice(0, MAX_DEVICE_ORDERS)),
+    );
+  } catch {
+    // Las reservas simplemente no quedan guardadas en este dispositivo.
   }
 }
 
@@ -5248,6 +5289,7 @@ function ProfileView({
   onShareDish,
   orders,
   onOpenOrders,
+  onOpenReservations,
   onReorder,
   savedAddresses,
   onManageAddresses,
@@ -5271,6 +5313,7 @@ function ProfileView({
   onShareDish: (item: MenuItemData, index: number) => void;
   orders: MyOrderData[];
   onOpenOrders: () => void;
+  onOpenReservations: () => void;
   onReorder: (order: MyOrderData) => void;
   savedAddresses: CustomerLocation[];
   onManageAddresses: () => void;
@@ -5643,6 +5686,29 @@ function ProfileView({
           <span className="text-sm font-semibold">{t("Pedidos")}</span>
         </button>
       </div>
+
+      {/* «Comer en sala»: el acceso a las reservas del cliente. */}
+      <button
+        type="button"
+        onClick={onOpenReservations}
+        data-testid="perfil-mis-reservas"
+        className="mt-3 flex min-h-14 w-full items-center gap-3 rounded-2xl bg-[var(--surface)] px-4 text-left shadow-sm ring-1 ring-black/5"
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-7 w-7 shrink-0 text-[#a31621]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3.5" y="5" width="17" height="16" rx="2.5" />
+          <path d="M3.5 10h17M8 3v4M16 3v4" />
+          <path d="M8 15h3" />
+        </svg>
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold">{t("Mis reservas")}</span>
+          <span className="block text-sm text-[var(--dim)]">
+            {t("Tus mesas reservadas y tus pedidos anticipados")}
+          </span>
+        </span>
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 shrink-0 text-[var(--dim)]" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M9 5l7 7-7 7" />
+        </svg>
+      </button>
 
       {/* Tus datos: nombre, teléfono y correo que llenan sus pedidos. */}
       <section aria-labelledby="perfil-datos" className="mt-8">
@@ -10308,6 +10374,7 @@ function LocationSheet({
   notice,
   onUseCurrentLocation,
   onSelectBranch,
+  onReserveBranch,
   onApplySaved,
   onRemoveSaved,
   onClearLocation,
@@ -10325,6 +10392,7 @@ function LocationSheet({
   notice: string;
   onUseCurrentLocation: () => void;
   onSelectBranch: (branch: Branch) => void;
+  onReserveBranch: (branch: Branch) => void;
   onApplySaved: (location: CustomerLocation) => void;
   onRemoveSaved: (location: CustomerLocation) => void;
   onClearLocation: () => void;
@@ -10506,6 +10574,16 @@ function LocationSheet({
                     <path d="M4.5 12.5l5 5 10-11" />
                   </svg>
                 ) : null}
+              </button>
+              {/* «Comer en sala» en esta sucursal: abre la hoja de
+                  reservar ya puesta en ella. */}
+              <button
+                type="button"
+                onClick={() => onReserveBranch(option)}
+                data-testid={`reservar-mesa-${option}`}
+                className="mb-2 ml-9 min-h-10 rounded-full bg-[#fdf3e3] px-4 text-sm font-bold text-[#7a5a1e]"
+              >
+                {t("Reservar mesa aquí")}
               </button>
             </li>
           ))}
@@ -10844,6 +10922,925 @@ function greetingKeyFor(lang: Lang, hour: number): string {
   return "Buenas noches, {name}";
 }
 
+// ---------- «Comer en sala»: reservas de mesa ----------
+
+// El día de hoy en Montréal como «YYYY-MM-DD» (el calendario de
+// las reservas es el de la ciudad, no el del teléfono).
+function torontoTodayString(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Toronto",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function addDaysToDateString(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const date = new Date(Date.UTC(y ?? 2000, (m ?? 1) - 1, d ?? 1));
+  date.setUTCDate(date.getUTCDate() + days);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+}
+
+// «viernes, 5 de diciembre» en el idioma de la interfaz.
+export function reservationDateLabel(lang: Lang, dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const date = new Date(Date.UTC(y ?? 2000, (m ?? 1) - 1, d ?? 1));
+  return new Intl.DateTimeFormat(localeFor(lang), {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    timeZone: "UTC",
+  }).format(date);
+}
+
+const RESERVATION_STATUS_KEYS: Record<ReservationData["status"], string> = {
+  confirmada: "Confirmada",
+  confirmo_asistencia: "Confirmaste que vienes",
+  llego: "Ya estás en el restaurante",
+  completada: "Completada",
+  no_show: "No se presentó",
+  cancelada: "Cancelada",
+};
+
+const RESERVATION_OCCASION_KEYS = [
+  "Sin ocasión",
+  "Cumpleaños",
+  "Familia",
+  "Pareja",
+  "Negocios",
+  "Grupo",
+] as const;
+
+// La tarjeta de una reserva en «Mis reservas»: resumen completo,
+// su pedido anticipado si lo trae, y las acciones del cliente
+// (confirmar que viene, adelantar/editar el pedido, cancelar)
+// mientras la reserva sigue viva.
+function ReservationCard({
+  reservation,
+  busy,
+  onConfirm,
+  onCancel,
+  onPreorder,
+}: {
+  reservation: ReservationData;
+  busy: boolean;
+  onConfirm: (reservation: ReservationData) => void;
+  onCancel: (reservation: ReservationData) => void;
+  onPreorder: (reservation: ReservationData) => void;
+}) {
+  const { t, lang } = useLang();
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const live =
+    reservation.status === "confirmada" ||
+    reservation.status === "confirmo_asistencia";
+  return (
+    <article className="rounded-2xl bg-[var(--surface)] p-4 shadow-sm ring-1 ring-black/5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="font-bold capitalize">
+            {reservationDateLabel(lang, reservation.date)}
+          </p>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            {reservation.time} · {shortBranchName(reservation.branch)} ·{" "}
+            {t("{n} personas", { n: reservation.partySize })}
+          </p>
+        </div>
+        <span
+          className={
+            "shrink-0 rounded-full px-2.5 py-1 text-xs font-bold " +
+            (live
+              ? "bg-[#e7f7ee] text-[#0a6b38]"
+              : reservation.status === "llego"
+                ? "bg-[#fdf3e3] text-[#7a5a1e]"
+                : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+          }
+        >
+          {t(RESERVATION_STATUS_KEYS[reservation.status])}
+        </span>
+      </div>
+      <p className="mt-2 text-sm">
+        {t("Código de reserva")}:{" "}
+        <span className="font-bold tracking-widest">{reservation.code}</span>
+        {reservation.tableNo ? (
+          <>
+            {" · "}
+            {t("Mesa {table}", { table: reservation.tableNo })}
+          </>
+        ) : null}
+      </p>
+      {reservation.occasion ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          {t("Ocasión")}: {t(reservation.occasion)}
+        </p>
+      ) : null}
+      {reservation.requests ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          {t("Peticiones")}: {reservation.requests}
+        </p>
+      ) : null}
+      {reservation.preorder.length > 0 ? (
+        <div className="mt-3 rounded-xl bg-[var(--space-surface-alt)] px-3 py-2.5">
+          <p className="text-sm font-bold">{t("Tu pedido anticipado")}</p>
+          <ul className="mt-1 space-y-0.5 text-sm">
+            {reservation.preorder.map((line, index) => (
+              <li key={index} className="flex justify-between gap-3">
+                <span className="min-w-0">
+                  {line.count} × {line.label}
+                </span>
+                <span className="shrink-0 tabular-nums">
+                  {money(line.cents * line.count)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1.5 flex justify-between text-sm font-bold">
+            <span>{t("Total")}</span>
+            <span className="tabular-nums">
+              {money(reservation.preorderTotal)}
+            </span>
+          </p>
+          <p className="mt-1 text-xs text-[var(--dim)]">
+            {t("Pagas en el restaurante")}
+          </p>
+        </div>
+      ) : null}
+      {reservation.convertedOrderCode ? (
+        <p className="mt-2 text-sm font-semibold text-[#0a6b38]">
+          {t("Tu pedido ya va en cocina: {code}", {
+            code: reservation.convertedOrderCode,
+          })}
+        </p>
+      ) : null}
+      {live ? (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {reservation.status === "confirmada" ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onConfirm(reservation)}
+              className="min-h-11 rounded-full bg-[#a31621] px-4 font-semibold text-white disabled:opacity-50"
+            >
+              {t("Confirmo que voy")}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onPreorder(reservation)}
+            className="min-h-11 rounded-full border border-[var(--border)] px-4 font-semibold disabled:opacity-50"
+          >
+            {reservation.preorder.length > 0
+              ? t("Editar mi pedido anticipado")
+              : t("Adelantar mi pedido")}
+          </button>
+          {confirmingCancel ? (
+            <>
+              <span className="flex min-h-11 items-center text-sm font-semibold">
+                {t("¿Seguro que cancelas tu reserva?")}
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                data-testid="reserva-cancelar-si"
+                onClick={() => onCancel(reservation)}
+                className="min-h-11 rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+              >
+                {t("Sí, cancelar")}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmingCancel(false)}
+                className="min-h-11 rounded-full border border-[var(--border)] px-4 font-semibold disabled:opacity-50"
+              >
+                {t("Volver")}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="reserva-cancelar"
+              onClick={() => setConfirmingCancel(true)}
+              className="min-h-11 rounded-full px-3 font-semibold text-[#b02a12] disabled:opacity-50"
+            >
+              {t("Cancelar reserva")}
+            </button>
+          )}
+        </div>
+      ) : null}
+    </article>
+  );
+}
+
+// «Mis reservas»: las próximas primero y las anteriores después,
+// con el aviso de que cambiar una reserva es cancelar y hacer
+// otra. Vive en su propia vista; el Perfil y el enlace del SMS
+// llevan aquí.
+function MyReservationsView({
+  profileKey,
+  accountToken,
+  reservationKeys,
+  onBack,
+  onBook,
+  onPreorder,
+}: {
+  profileKey: string;
+  accountToken: string | null;
+  reservationKeys: string[];
+  onBack: () => void;
+  onBook: () => void;
+  onPreorder: (reservation: ReservationData) => void;
+}) {
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [actionError, setActionError] = useState("");
+  const reservationsQuery = useQuery({
+    queryKey: [
+      "my-reservations",
+      profileKey,
+      accountToken ?? "",
+      reservationKeys.join(","),
+    ],
+    queryFn: () =>
+      api.getMyReservations({
+        keys: reservationKeys,
+        profileKey,
+        accountToken: accountToken ?? undefined,
+      }),
+  });
+  const invalidate = () =>
+    queryClient.invalidateQueries({ queryKey: ["my-reservations"] });
+  const confirmMutation = useMutation({
+    mutationFn: (reservation: ReservationData) =>
+      api.confirmReservationAttendance({ accessKey: reservation.accessKey }),
+    onSuccess: invalidate,
+    onError: (error) => setActionError(terr(error.message)),
+  });
+  const cancelMutation = useMutation({
+    mutationFn: (reservation: ReservationData) =>
+      api.cancelReservation({ accessKey: reservation.accessKey }),
+    onSuccess: invalidate,
+    onError: (error) => setActionError(terr(error.message)),
+  });
+  const reservations = reservationsQuery.data?.reservations ?? [];
+  const today = torontoTodayString();
+  const upcoming = reservations.filter((r) => r.date >= today);
+  const past = reservations.filter((r) => r.date < today);
+  const busy = confirmMutation.isPending || cancelMutation.isPending;
+  return (
+    <main className="customer-main mt-5">
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label={t("Volver")}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M15 5l-7 7 7 7" />
+          </svg>
+        </button>
+        <h2 className="flex-1 text-2xl font-bold">{t("Mis reservas")}</h2>
+        <button
+          type="button"
+          onClick={onBook}
+          data-testid="reservas-nueva"
+          className="min-h-11 shrink-0 rounded-full bg-[#a31621] px-4 font-semibold text-white"
+        >
+          {t("Nueva reserva")}
+        </button>
+      </div>
+      <p className="mt-2 text-sm text-[var(--dim)]">
+        {t("Para cambiar tu reserva, cancela esta y haz una nueva: toma menos de un minuto.")}
+      </p>
+      {actionError ? (
+        <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+          {actionError}
+        </p>
+      ) : null}
+      {reservationsQuery.isPending ? (
+        <p className="mt-6 text-[var(--dim)]">{t("Cargando tus reservas…")}</p>
+      ) : reservations.length === 0 ? (
+        <div className="mt-8 rounded-2xl bg-[var(--surface)] p-6 text-center shadow-sm ring-1 ring-black/5">
+          <p className="font-bold">{t("Aún no tienes reservas")}</p>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {t("Reserva tu mesa y, si quieres, adelanta tu pedido: al llegar, tu comida ya va en cocina.")}
+          </p>
+          <button
+            type="button"
+            onClick={onBook}
+            className="mt-4 min-h-12 rounded-full bg-[#a31621] px-6 font-semibold text-white"
+          >
+            {t("Reservar mesa")}
+          </button>
+        </div>
+      ) : (
+        <>
+          {upcoming.length > 0 ? (
+            <section aria-label={t("Próximas")} className="mt-5 space-y-3">
+              <h3 className="text-lg font-bold">{t("Próximas")}</h3>
+              {upcoming.map((reservation) => (
+                <ReservationCard
+                  key={reservation.id}
+                  reservation={reservation}
+                  busy={busy}
+                  onConfirm={(r) => confirmMutation.mutate(r)}
+                  onCancel={(r) => cancelMutation.mutate(r)}
+                  onPreorder={onPreorder}
+                />
+              ))}
+            </section>
+          ) : null}
+          {past.length > 0 ? (
+            <section aria-label={t("Anteriores")} className="mt-6 space-y-3">
+              <h3 className="text-lg font-bold">{t("Anteriores")}</h3>
+              {past.map((reservation) => (
+                <ReservationCard
+                  key={reservation.id}
+                  reservation={reservation}
+                  busy={busy}
+                  onConfirm={(r) => confirmMutation.mutate(r)}
+                  onCancel={(r) => cancelMutation.mutate(r)}
+                  onPreorder={onPreorder}
+                />
+              ))}
+            </section>
+          ) : null}
+        </>
+      )}
+    </main>
+  );
+}
+
+// La hoja de reservar: UNA pantalla — sucursal, día, hora en
+// franjas de 30 minutos dentro del horario real, comensales,
+// ocasión, peticiones y contacto — y al confirmar, la pantalla
+// de éxito con el código y la oferta de adelantar el pedido.
+function ReservationBookSheet({
+  initialBranch,
+  initialName,
+  initialPhone,
+  profileKey,
+  accountToken,
+  onClose,
+  onCreated,
+  onPreorder,
+}: {
+  initialBranch: Branch;
+  initialName: string;
+  initialPhone: string;
+  profileKey: string;
+  accountToken: string | null;
+  onClose: () => void;
+  onCreated: (reservation: ReservationData) => void;
+  onPreorder: (reservation: ReservationData) => void;
+}) {
+  const { t, terr, lang } = useLang();
+  const queryClient = useQueryClient();
+  const today = torontoTodayString();
+  const [selBranch, setSelBranch] = useState<Branch>(initialBranch);
+  const [date, setDate] = useState(today);
+  const [time, setTime] = useState<string | null>(null);
+  const [party, setParty] = useState(2);
+  const [occasion, setOccasion] = useState<string | null>(null);
+  const [requests, setRequests] = useState("");
+  const [formName, setFormName] = useState(initialName);
+  const [formPhone, setFormPhone] = useState(initialPhone);
+  const [formError, setFormError] = useState("");
+  const [created, setCreated] = useState<ReservationData | null>(null);
+  const availabilityQuery = useQuery({
+    queryKey: ["reservation-availability", selBranch, date],
+    queryFn: () =>
+      api.getReservationAvailability({ branch: selBranch, date }),
+  });
+  const availability = availabilityQuery.data;
+  const daysAhead = availability?.settings.daysAhead ?? 30;
+  const maxDate = addDaysToDateString(today, daysAhead);
+  const createMutation = useMutation({
+    mutationFn: () =>
+      api.createReservation({
+        branch: selBranch,
+        date,
+        time: time ?? "",
+        partySize: party,
+        occasion: (occasion ?? undefined) as
+          | "Cumpleaños"
+          | "Familia"
+          | "Pareja"
+          | "Negocios"
+          | "Grupo"
+          | undefined,
+        requests,
+        name: formName.trim(),
+        phone: formPhone,
+        profileKey,
+        accountToken: accountToken ?? undefined,
+        lang,
+      }),
+    onSuccess: (data) => {
+      setCreated(data.reservation);
+      onCreated(data.reservation);
+      void queryClient.invalidateQueries({ queryKey: ["my-reservations"] });
+    },
+    onError: (error) => setFormError(terr(error.message)),
+  });
+  const submit = () => {
+    setFormError("");
+    if (!time) {
+      setFormError(t("Elige una hora para tu reserva."));
+      return;
+    }
+    if (!formName.trim()) {
+      setFormError(t("Escribe tu nombre para la reserva."));
+      return;
+    }
+    if (formPhone.replace(/\D/g, "").length < 10) {
+      setFormError(t("Escribe un teléfono válido con su código de país."));
+      return;
+    }
+    createMutation.mutate();
+  };
+  const chipClass = (active: boolean) =>
+    "min-h-11 rounded-full px-4 font-semibold " +
+    (active
+      ? "bg-[#a31621] text-white"
+      : "bg-[var(--space-surface-alt)] text-[var(--text)]");
+  return (
+    <div
+      className="backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
+      style={{ "--backdrop-bg": "rgba(0, 0, 0, 0.5)" } as React.CSSProperties}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="reserva-sheet-title"
+      onClick={onClose}
+    >
+      <div
+        className="sheet-in max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl"
+        data-testid="reserva-sheet"
+        onClick={(event) => event.stopPropagation()}
+      >
+        {created ? (
+          <div className="py-2 text-center">
+            <span
+              aria-hidden="true"
+              className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-[#e7f7ee]"
+            >
+              <svg viewBox="0 0 24 24" className="h-9 w-9 text-[#0a6b38]" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4.5 12.5l5 5 10-11" />
+              </svg>
+            </span>
+            <h2 id="reserva-sheet-title" className="mt-3 text-2xl font-extrabold">
+              {t("¡Tu mesa está reservada!")}
+            </h2>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              {t("Te mandamos los detalles por SMS.")}
+            </p>
+            <p className="mt-4 text-sm">{t("Código de reserva")}</p>
+            <p
+              data-testid="reserva-codigo"
+              className="text-4xl font-extrabold tracking-[0.2em] text-[#a31621]"
+            >
+              {created.code}
+            </p>
+            <p className="mt-3 font-semibold capitalize">
+              {reservationDateLabel(lang, created.date)} · {created.time}
+            </p>
+            <p className="text-sm text-[var(--dim)]">
+              {shortBranchName(created.branch)} ·{" "}
+              {t("{n} personas", { n: created.partySize })}
+            </p>
+            <div className="mt-5 rounded-2xl bg-[#fdf3e3] p-4 text-left">
+              <p className="font-bold">{t("¿Adelantas tu pedido?")}</p>
+              <p className="mt-1 text-sm text-[#7a5a1e]">
+                {t("Elige ahora lo que van a comer y al llegar tu comida ya va en cocina. Pagas en el restaurante, como siempre.")}
+              </p>
+              <button
+                type="button"
+                data-testid="reserva-adelantar"
+                onClick={() => onPreorder(created)}
+                className="mt-3 min-h-12 w-full rounded-full bg-[#a31621] px-5 font-semibold text-white"
+              >
+                {t("Adelantar mi pedido")}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-3 min-h-12 w-full rounded-full border border-[var(--border)] px-5 font-semibold"
+            >
+              {t("Listo")}
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t("Cerrar")}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+              <h2 id="reserva-sheet-title" className="flex-1 text-center text-xl font-bold">
+                {t("Reserva tu mesa")}
+              </h2>
+              <span className="w-9 shrink-0" aria-hidden="true" />
+            </div>
+
+            <h3 className="mt-4 text-sm font-bold">{t("Sucursal")}</h3>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {BRANCHES.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  onClick={() => {
+                    setSelBranch(option);
+                    setTime(null);
+                  }}
+                  aria-pressed={selBranch === option}
+                  className={chipClass(selBranch === option)}
+                >
+                  {shortBranchName(option)}
+                </button>
+              ))}
+            </div>
+
+            <h3 className="mt-5 text-sm font-bold">{t("Día")}</h3>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="reserva-hoy"
+                onClick={() => {
+                  setDate(today);
+                  setTime(null);
+                }}
+                aria-pressed={date === today}
+                className={chipClass(date === today)}
+              >
+                {t("Hoy")}
+              </button>
+              <button
+                type="button"
+                data-testid="reserva-manana"
+                onClick={() => {
+                  setDate(addDaysToDateString(today, 1));
+                  setTime(null);
+                }}
+                aria-pressed={date === addDaysToDateString(today, 1)}
+                className={chipClass(date === addDaysToDateString(today, 1))}
+              >
+                {t("Mañana")}
+              </button>
+              <input
+                type="date"
+                aria-label={t("Elige el día")}
+                data-testid="reserva-fecha"
+                value={date}
+                min={today}
+                max={maxDate}
+                onChange={(event) => {
+                  if (event.target.value) {
+                    setDate(event.target.value);
+                    setTime(null);
+                  }
+                }}
+                className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold outline-none focus:ring-2 focus:ring-black"
+              />
+            </div>
+            <p className="mt-2 text-sm capitalize text-[var(--dim)]">
+              {reservationDateLabel(lang, date)}
+            </p>
+
+            <h3 className="mt-5 text-sm font-bold">{t("Hora")}</h3>
+            {availabilityQuery.isPending ? (
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                {t("Buscando horarios…")}
+              </p>
+            ) : availability?.closed ? (
+              <p className="mt-2 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+                {t("Esta sucursal está cerrada ese día. Elige otro día u otra sucursal.")}
+              </p>
+            ) : (availability?.slots.length ?? 0) === 0 ? (
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                {t("Ya no quedan horarios para este día.")}
+              </p>
+            ) : (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {availability?.slots.map((slot) => {
+                  const cantFit = slot.remaining < party;
+                  return (
+                    <button
+                      key={slot.time}
+                      type="button"
+                      data-testid={`reserva-hora-${slot.time}`}
+                      disabled={cantFit}
+                      onClick={() => setTime(slot.time)}
+                      aria-pressed={time === slot.time}
+                      className={
+                        "min-h-11 rounded-full px-4 font-semibold tabular-nums " +
+                        (cantFit
+                          ? "cursor-not-allowed bg-[var(--space-surface-alt)] text-[var(--dim)] line-through opacity-60"
+                          : time === slot.time
+                            ? "bg-[#a31621] text-white"
+                            : "bg-[var(--space-surface-alt)]")
+                      }
+                    >
+                      {slot.time}
+                      {cantFit ? ` · ${t("Completo")}` : ""}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <h3 className="mt-5 text-sm font-bold">{t("¿Cuántos vienen?")}</h3>
+            <div className="mt-2 flex items-center gap-4">
+              <button
+                type="button"
+                data-testid="reserva-menos"
+                aria-label={t("Una persona menos")}
+                onClick={() => setParty((n) => Math.max(1, n - 1))}
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-xl font-bold"
+              >
+                −
+              </button>
+              <span
+                data-testid="reserva-personas"
+                className="min-w-24 text-center text-lg font-bold"
+              >
+                {t("{n} personas", { n: party })}
+              </span>
+              <button
+                type="button"
+                data-testid="reserva-mas"
+                aria-label={t("Una persona más")}
+                onClick={() => setParty((n) => Math.min(16, n + 1))}
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-xl font-bold"
+              >
+                +
+              </button>
+            </div>
+
+            <h3 className="mt-5 text-sm font-bold">{t("Ocasión (opcional)")}</h3>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {RESERVATION_OCCASION_KEYS.map((key) => {
+                const value = key === "Sin ocasión" ? null : key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setOccasion(value)}
+                    aria-pressed={occasion === value}
+                    className={chipClass(occasion === value)}
+                  >
+                    {t(key)}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-5">
+              <label htmlFor="reserva-peticiones" className="text-sm font-bold">
+                {t("Peticiones (opcional)")}
+              </label>
+              <textarea
+                id="reserva-peticiones"
+                value={requests}
+                onChange={(event) => setRequests(event.target.value)}
+                maxLength={300}
+                rows={2}
+                placeholder={t("Trona, mesa tranquila, pastel de cumpleaños…")}
+                className="mt-1 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+              />
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label htmlFor="reserva-nombre" className="text-sm font-bold">
+                  {t("Tu nombre")}
+                </label>
+                <input
+                  id="reserva-nombre"
+                  data-testid="reserva-nombre"
+                  value={formName}
+                  onChange={(event) => setFormName(event.target.value)}
+                  autoComplete="name"
+                  className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+                />
+              </div>
+              <div>
+                <label htmlFor="reserva-telefono" className="text-sm font-bold">
+                  {t("Teléfono")}
+                </label>
+                <PhoneInput
+                  id="reserva-telefono"
+                  value={formPhone}
+                  onChange={setFormPhone}
+                  className="mt-1"
+                  inputClassName="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+                />
+                <p className="mt-1 text-xs text-[var(--dim)]">
+                  {t("Te mandamos la confirmación y el recordatorio por SMS.")}
+                </p>
+              </div>
+            </div>
+
+            {formError ? (
+              <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+                {formError}
+              </p>
+            ) : null}
+            <button
+              type="button"
+              data-testid="reserva-confirmar"
+              disabled={createMutation.isPending}
+              onClick={submit}
+              className="mt-4 min-h-14 w-full rounded-full bg-[#a31621] px-5 text-lg font-bold text-white disabled:opacity-50"
+            >
+              {createMutation.isPending
+                ? t("Reservando…")
+                : t("Reservar mesa")}
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// La hoja del pedido anticipado en curso: las líneas armadas con
+// el menú de siempre, con su total y el guardado. Nada se cobra:
+// se paga en el restaurante.
+function PreorderSummarySheet({
+  reservation,
+  lines,
+  menu,
+  saving,
+  error,
+  onSetLines,
+  onSave,
+  onClose,
+}: {
+  reservation: ReservationData;
+  lines: LineInput[];
+  menu: MenuEntry[];
+  saving: boolean;
+  error: string;
+  onSetLines: (lines: LineInput[]) => void;
+  onSave: () => void;
+  onClose: () => void;
+}) {
+  const { t, tx } = useLang();
+  const priced = lines.map((line) => {
+    try {
+      return { line, priced: priceLine(line, menu), error: false };
+    } catch {
+      return { line, priced: null, error: true };
+    }
+  });
+  const total = priced.reduce(
+    (sum, entry) => sum + (entry.priced ? entry.priced.cents * entry.line.count : 0),
+    0,
+  );
+  const setCount = (index: number, count: number) => {
+    if (count <= 0) {
+      onSetLines(lines.filter((_, i) => i !== index));
+    } else {
+      onSetLines(
+        lines.map((line, i) =>
+          i === index ? { ...line, count: Math.min(99, count) } : line,
+        ),
+      );
+    }
+  };
+  return (
+    <div
+      className="backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
+      style={{ "--backdrop-bg": "rgba(0, 0, 0, 0.5)" } as React.CSSProperties}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="preorder-sheet-title"
+      onClick={onClose}
+    >
+      <div
+        className="sheet-in max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-[var(--surface)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-2xl"
+        data-testid="preorder-sheet"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("Cerrar")}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+          <h2 id="preorder-sheet-title" className="flex-1 text-center text-xl font-bold">
+            {t("Tu pedido anticipado")}
+          </h2>
+          <span className="w-9 shrink-0" aria-hidden="true" />
+        </div>
+        <p className="mt-2 text-center text-sm text-[var(--dim)]">
+          {t("Reserva {code}", { code: reservation.code })} ·{" "}
+          {shortBranchName(reservation.branch)} · {reservation.date}{" "}
+          {reservation.time}
+        </p>
+        {lines.length === 0 ? (
+          <p className="mt-6 text-center text-[var(--dim)]">
+            {t("Todavía no agregas platillos: cierra esta hoja y toca el + de lo que quieras comer.")}
+          </p>
+        ) : (
+          <ul className="mt-4 divide-y divide-[var(--border)]">
+            {priced.map((entry, index) => (
+              <li key={index} className="flex items-center gap-3 py-3">
+                <span className="min-w-0 flex-1">
+                  <span className="block font-semibold">
+                    {entry.priced
+                      ? tx(entry.priced.label)
+                      : t("Platillo no disponible")}
+                  </span>
+                  {entry.error ? (
+                    <span className="block text-xs font-semibold text-[#b02a12]">
+                      {t("Este platillo ya no está disponible: quítalo de tu pedido anticipado.")}
+                    </span>
+                  ) : (
+                    <span className="block text-sm text-[var(--dim)] tabular-nums">
+                      {money(entry.priced?.cents ?? 0)}
+                    </span>
+                  )}
+                </span>
+                <span className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label={t("Quitar uno")}
+                    onClick={() => setCount(index, entry.line.count - 1)}
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--space-surface-alt)] font-bold"
+                  >
+                    −
+                  </button>
+                  <span className="min-w-6 text-center font-bold tabular-nums">
+                    {entry.line.count}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t("Agregar uno")}
+                    onClick={() => setCount(index, entry.line.count + 1)}
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--space-surface-alt)] font-bold"
+                  >
+                    +
+                  </button>
+                </span>
+                <span className="w-16 shrink-0 text-right font-bold tabular-nums">
+                  {entry.priced
+                    ? money(entry.priced.cents * entry.line.count)
+                    : "—"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-4 flex justify-between text-lg font-bold">
+          <span>{t("Total")}</span>
+          <span className="tabular-nums">{money(total)}</span>
+        </p>
+        <p className="mt-1 text-sm font-semibold text-[#0a6b38]">
+          {t("Pagas en el restaurante")}
+        </p>
+        {error ? (
+          <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+            {error}
+          </p>
+        ) : null}
+        <button
+          type="button"
+          data-testid="preorder-guardar"
+          disabled={saving || lines.length === 0}
+          onClick={onSave}
+          className="mt-4 min-h-14 w-full rounded-full bg-[#a31621] px-5 text-lg font-bold text-white disabled:opacity-50"
+        >
+          {saving ? t("Guardando…") : t("Guardar pedido anticipado")}
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          className="mt-2 min-h-12 w-full rounded-full px-5 font-semibold"
+        >
+          {t("Seguir eligiendo")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   // Páginas legales públicas (/privacidad y /terminos): documentos
   // sueltos que se sirven sin cuenta y sin la app — Meta pide la
@@ -10905,6 +11902,29 @@ export function App() {
     installKitchenAudioArming();
   }, []);
   const [view, setView] = useState<View>("menu");
+  // «Comer en sala»: las claves de acceso de las reservas de este
+  // dispositivo, la hoja de reservar (sucursal con la que se abre,
+  // o cerrada) y el modo «pedido anticipado» (la reserva que se
+  // está armando con el menú de siempre y su carrito aparte).
+  const [reservationKeys, setReservationKeys] = useState<string[]>(
+    initialReservationKeys,
+  );
+  const [bookBranch, setBookBranch] = useState<Branch | null>(null);
+  const [preorderFor, setPreorderFor] = useState<ReservationData | null>(
+    null,
+  );
+  const [preorderCart, setPreorderCart] = useState<LineInput[]>([]);
+  const [preorderOpen, setPreorderOpen] = useState(false);
+  const [preorderError, setPreorderError] = useState("");
+  const [preorderSaving, setPreorderSaving] = useState(false);
+  const rememberReservationKey = (accessKey: string) => {
+    setReservationKeys((current) => {
+      if (current.includes(accessKey)) return current;
+      const next = [accessKey, ...current].slice(0, MAX_DEVICE_ORDERS);
+      persistReservationKeys(next);
+      return next;
+    });
+  };
   // De dónde se abrió la pantalla «Crédito Mariachi»: su «Volver»
   // regresa a esa vista (Inicio desde la pastilla del encabezado;
   // Perfil desde su bloque de crédito).
@@ -10935,6 +11955,22 @@ export function App() {
       if (params.has("billetera")) {
         setView("perfil");
         void queryClient.invalidateQueries({ queryKey: ["wallet"] });
+      }
+      // Enlace privado de una reserva «Comer en sala»
+      // (?reserva=clave, el del SMS): la clave ES el acceso — se
+      // guarda en este dispositivo y la app abre en «Mis reservas».
+      const sharedReservation = params.get("reserva");
+      if (sharedReservation && sharedReservation.length >= 8) {
+        setReservationKeys((current) => {
+          if (current.includes(sharedReservation)) return current;
+          const next = [sharedReservation, ...current].slice(
+            0,
+            MAX_DEVICE_ORDERS,
+          );
+          persistReservationKeys(next);
+          return next;
+        });
+        setView("reservas");
       }
       // Abrir el seguimiento de un pedido por su clave: la clave ES
       // el acceso — se suma al historial del dispositivo y la app
@@ -10969,7 +12005,8 @@ export function App() {
       } else if (
         targetView !== "cocina" &&
         targetView !== "repartidor" &&
-        !params.has("billetera")
+        !params.has("billetera") &&
+        !params.has("reserva")
       ) {
         // Misma sesión, URL ya limpia (p. ej. el cliente recargó
         // mientras veía su pedido): se reabre el seguimiento del
@@ -13275,6 +14312,32 @@ export function App() {
 
   const addDraftToCart = () => {
     if (!draft) return;
+    // Modo «pedido anticipado» de una reserva: la ficha alimenta
+    // el carrito APARTE de la reserva, nunca el carrito de
+    // pedidos — pedir para llevar y adelantar la mesa son dos
+    // cosas y no se mezclan.
+    if (preorderFor) {
+      const matchPre = preorderCart.find(
+        (line) =>
+          line.product === draft.product &&
+          line.variant === draft.variant &&
+          JSON.stringify(line.options) === JSON.stringify(draft.options) &&
+          JSON.stringify(line.custom) === JSON.stringify(draft.custom),
+      );
+      if (matchPre) {
+        setPreorderCart(
+          preorderCart.map((line) =>
+            line === matchPre
+              ? { ...line, count: Math.min(99, line.count + draft.count) }
+              : line,
+          ),
+        );
+      } else if (preorderCart.length < 100) {
+        setPreorderCart([...preorderCart, draft]);
+      }
+      setDraft(null);
+      return;
+    }
     const match = cart.find(
       (line) =>
         line.product === draft.product &&
@@ -13293,6 +14356,77 @@ export function App() {
     }
     setCartMessage("");
     setDraft(null);
+  };
+
+  // Entrar al modo «pedido anticipado» de una reserva: la app se
+  // pone en la sucursal de la reserva y siembra el carrito aparte
+  // con lo que la reserva ya traía guardado, para editarlo con el
+  // menú y la ficha de siempre.
+  const startPreorder = (reservation: ReservationData) => {
+    setBookBranch(null);
+    if (reservation.branch !== branch) {
+      changeBranch(reservation.branch as Branch);
+    }
+    // La foto guardada trae índices del menú del día en que se
+    // guardó, y esos índices se mueven cuando algo se agota:
+    // como en «Volver a pedir», cada línea se reconstruye contra
+    // el menú vigente de la sucursal de la reserva por su
+    // etiqueta, y la que ya no cotiza igual no entra al carrito
+    // de edición (se le nombra al cliente; su reserva guardada
+    // no se toca hasta que él guarde).
+    const targetMenu = targetMenuFor(reservation.branch as Branch);
+    const seeded: LineInput[] = [];
+    const skipped: string[] = [];
+    for (const line of reservation.preorder) {
+      const rebuilt = lineInputFromSavedLine(
+        line.label,
+        line.count,
+        targetMenu,
+      );
+      if (rebuilt) seeded.push(rebuilt);
+      else skipped.push(line.label);
+    }
+    setPreorderCart(seeded);
+    setPreorderError(
+      skipped.length > 0
+        ? skipped
+            .map((label) =>
+              t("{name} no está disponible hoy y no se agregó a tu pedido.", {
+                name: label,
+              }),
+            )
+            .join(" ")
+        : "",
+    );
+    setPreorderOpen(false);
+    setPreorderFor(reservation);
+    setView("menu");
+  };
+
+  const exitPreorder = () => {
+    setPreorderFor(null);
+    setPreorderCart([]);
+    setPreorderOpen(false);
+    setPreorderError("");
+  };
+
+  const savePreorder = async () => {
+    if (!preorderFor) return;
+    setPreorderSaving(true);
+    setPreorderError("");
+    try {
+      await api.setReservationPreorder({
+        accessKey: preorderFor.accessKey,
+        items: preorderCart,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["my-reservations"] });
+      exitPreorder();
+      setView("reservas");
+    } catch (error) {
+      setPreorderError(error instanceof Error ? terr(error.message) : String(error));
+    } finally {
+      setPreorderSaving(false);
+    }
   };
 
   const submitOrder = async () => {
@@ -13788,7 +14922,9 @@ export function App() {
             <button
               type="button"
               id="cart-bag-button"
-              onClick={() => setCartOpen(true)}
+              onClick={() =>
+                preorderFor ? setPreorderOpen(true) : setCartOpen(true)
+              }
               onAnimationEnd={(event) => {
                 // Solo el rebote del propio botón lo apaga (el pop
                 // del distintivo de adentro también burbujea).
@@ -14553,6 +15689,46 @@ export function App() {
                     {content.offer.badge}
                   </span>
                 ) : null}
+              </section>
+            ) : null}
+            {/* «Comer en sala»: la tarjeta de servicio de las
+                reservas va AL FINAL de Inicio, debajo de todo el
+                contenido de pedidos — pedir sigue siendo lo
+                principal y nada de arriba cambia. */}
+            {!searching ? (
+              <section
+                aria-label={t("Comer en sala")}
+                data-testid="dine-in-card"
+                className="mt-6 flex items-center gap-4 rounded-3xl bg-[var(--surface)] p-5 shadow-sm ring-1 ring-black/5"
+              >
+                <span
+                  aria-hidden="true"
+                  className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-[#fdf3e3]"
+                >
+                  <svg viewBox="0 0 24 24" className="h-8 w-8 text-[#a31621]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M4 17h16" />
+                    <path d="M12 7a8 8 0 0 1 8 8H4a8 8 0 0 1 8-8z" />
+                    <path d="M12 7V5.5" />
+                    <circle cx="12" cy="4" r="1" fill="currentColor" stroke="none" />
+                    <path d="M3 20h18" />
+                  </svg>
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-xl font-extrabold leading-tight">
+                    {t("Comer en sala")}
+                  </h2>
+                  <p className="mt-0.5 text-sm leading-relaxed text-[var(--dim)]">
+                    {t("Reserva tu mesa y adelanta tu pedido: al llegar, tu comida ya va en cocina.")}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="dine-in-book"
+                    onClick={() => setBookBranch(branch)}
+                    className="mt-3 min-h-11 rounded-full bg-[#a31621] px-5 font-semibold text-white"
+                  >
+                    {t("Reserva tu mesa")}
+                  </button>
+                </div>
               </section>
             ) : null}
           </main>
@@ -15626,6 +16802,7 @@ export function App() {
             onShareDish={shareDishFor}
             orders={myOrdersList}
             onOpenOrders={() => setView("pedido")}
+            onOpenReservations={() => setView("reservas")}
             onReorder={reorderOrder}
             savedAddresses={savedAddresses}
             onManageAddresses={() => setLocationOpen(true)}
@@ -15641,13 +16818,24 @@ export function App() {
             onOrderNow={() => setView("menu")}
           />
         ) : null}
+
+        {view === "reservas" ? (
+          <MyReservationsView
+            profileKey={profileKey}
+            accountToken={accountToken}
+            reservationKeys={reservationKeys}
+            onBack={() => setView("menu")}
+            onBook={() => setBookBranch(branch)}
+            onPreorder={startPreorder}
+          />
+        ) : null}
       </div>
 
       {/* Vigilancia de ubicación del repartidor: vive en la raíz
           para seguir reportando aunque se cambie de pestaña. */}
       <CourierLocationSharer onStatusChange={setCourierSharing} />
 
-      {cartQuantity > 0 && !cartOpen && !draft ? (
+      {cartQuantity > 0 && !cartOpen && !draft && !preorderFor ? (
         <div
           className="fixed inset-x-0 z-40 px-4"
           style={{
@@ -15747,7 +16935,7 @@ export function App() {
           documento. Antes la ficha quedaba DEBAJO del carrito y
           abrir un platillo desde «Completa tu pedido» o desde el
           menú completo del carrito la dejaba invisible. */}
-      {cartOpen ? (
+      {cartOpen && !preorderFor ? (
         <CartPanel
           cart={cart}
           setCart={setCart}
@@ -16009,10 +17197,86 @@ export function App() {
             changeBranch(next);
             setLocationOpen(false);
           }}
+          onReserveBranch={(next) => {
+            setLocationOpen(false);
+            setBookBranch(next);
+          }}
           onApplySaved={applyLocation}
           onRemoveSaved={removeSavedAddress}
           onClearLocation={clearLocation}
           onClose={() => setLocationOpen(false)}
+        />
+      ) : null}
+      {/* La hoja de reservar «Comer en sala»: se abre desde la
+          tarjeta de Inicio, desde «Reservar mesa aquí» de una
+          sucursal o desde «Mis reservas». Al crearla, su clave
+          queda guardada en este dispositivo. */}
+      {bookBranch ? (
+        <ReservationBookSheet
+          initialBranch={bookBranch}
+          initialName={name}
+          initialPhone={phone}
+          profileKey={profileKey}
+          accountToken={accountToken}
+          onClose={() => setBookBranch(null)}
+          onCreated={(reservation) =>
+            rememberReservationKey(reservation.accessKey)
+          }
+          onPreorder={(reservation) => {
+            rememberReservationKey(reservation.accessKey);
+            startPreorder(reservation);
+          }}
+        />
+      ) : null}
+      {/* La barra del modo «pedido anticipado»: mientras el
+          cliente arma el pedido de su reserva con el menú, esta
+          barra manda — la del carrito de pedidos no aparece. */}
+      {preorderFor && !preorderOpen && !draft ? (
+        <div
+          className="fixed inset-x-0 z-40 px-4"
+          style={{
+            bottom:
+              "calc(3.5rem + env(safe-area-inset-bottom, 0px) + 0.75rem)",
+          }}
+        >
+          <div className="mx-auto flex w-full max-w-3xl items-center gap-2">
+            <button
+              type="button"
+              data-testid="preorder-bar"
+              onClick={() => setPreorderOpen(true)}
+              className="flex min-h-14 flex-1 items-center justify-between rounded-lg bg-[#a31621] px-4 font-semibold text-white shadow-lg"
+            >
+              <span className="flex h-6 min-w-6 items-center justify-center rounded bg-white/25 px-1 text-sm tabular-nums">
+                {preorderCart.reduce((sum, line) => sum + line.count, 0)}
+              </span>
+              <span>
+                {t("Pedido anticipado · Reserva {code}", {
+                  code: preorderFor.code,
+                })}
+              </span>
+              <span>{t("Revisar")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={exitPreorder}
+              aria-label={t("Salir sin guardar")}
+              className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-[var(--surface)] font-bold shadow-lg ring-1 ring-black/10"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {preorderFor && preorderOpen ? (
+        <PreorderSummarySheet
+          reservation={preorderFor}
+          lines={preorderCart}
+          menu={menu}
+          saving={preorderSaving}
+          error={preorderError}
+          onSetLines={setPreorderCart}
+          onSave={() => void savePreorder()}
+          onClose={() => setPreorderOpen(false)}
         />
       ) : null}
       {shareTarget ? (
