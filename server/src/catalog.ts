@@ -25,7 +25,12 @@ export interface MenuEntry {
   // Clave estable del platillo: lo identifica aunque el dueño le cambie
   // el nombre en el portal del restaurante.
   key: string;
+  // Categoría primaria del platillo.
   category: string;
+  // TODAS las secciones del platillo (migración 0055): puede estar
+  // repetido en varias y se pinta en cada una. Si falta, manda solo
+  // `category` (catálogos fijos y respuestas en caché).
+  categories?: string[];
   name: string;
   kind: DishKind;
   variants: Record<string, number>;

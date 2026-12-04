@@ -11,6 +11,7 @@
 import {
 index,
 integer,
+primaryKey,
 real,
 sqliteTable,
 text,
@@ -293,10 +294,13 @@ export const menuItems = sqliteTable("menu_items", {  id: integer("id").primaryK
 // Secciones del menú administrables desde el Portal (migración
 // 0033): el dueño crea, renombra, reordena, oculta y borra las
 // secciones que ven los clientes en Inicio (Tacos, Combos,
-// Entradas…). Los platillos guardan su sección por NOMBRE en
-// `menu_items.category`; esta tabla solo manda en el orden, la
+// Entradas…). Los platillos guardan sus secciones en la tabla de
+// membresías `menu_item_categories` (migración 0055: un platillo
+// puede estar en varias a la vez) y su categoría primaria en
+// `menu_items.category`; esta tabla manda en el orden, la
 // visibilidad y el catálogo oficial de nombres. Una sección oculta
-// (visible = 0) desaparece de Inicio con todos sus platillos, y un
+// (visible = 0) desaparece de Inicio, y un platillo solo deja de
+// ofrecerse cuando TODAS sus secciones están ocultas; un
 // platillo cuya categoría NO esté en esta tabla se sigue mostrando
 // (su sección va al final): ninguna comida desaparece por accidente.
 export const menuCategories = sqliteTable("menu_categories", {
@@ -311,6 +315,29 @@ export const menuCategories = sqliteTable("menu_categories", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// Membresías de los platillos en las secciones (migración 0055):
+// un platillo puede aparecer en VARIAS secciones a la vez («quiero
+// repetir», Brian 2026-12-04), así que sus secciones viven en esta
+// tabla y no solo en `menu_items.category`, que queda como la
+// categoría PRIMARIA (la que usan los grupos de disponibilidad de
+// cocina, los reportes y la predicción, que necesitan un solo
+// valor). Invariantes: la primaria siempre es una de las membresías,
+// todo platillo tiene al menos una membresía, y si se quita la
+// membresía de la primaria otra membresía la reemplaza.
+export const menuItemCategories = sqliteTable(
+  "menu_item_categories",
+  {
+    itemId: integer("item_id")
+      .notNull()
+      .references(() => menuItems.id),
+    // Nombre de la sección, el mismo texto que guarda menu_categories.
+    category: text("category").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.itemId, table.category] }),
+  ],
+);
 
 // Disponibilidad de cada platillo POR sucursal. El interruptor
 // `available` de `menu_items` es global (oculta el platillo en las

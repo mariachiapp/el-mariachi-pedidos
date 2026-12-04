@@ -17692,13 +17692,15 @@ type MenuSectionData =
 
 // Panel de asignación rápida de una sección (Portal → Menú →
 // «Secciones del menú» → «Platillos»): lista TODOS los platillos
-// agrupados por su categoría actual, con casillas para marcar los
-// que se quieren mover a esta sección en una sola operación (acción
-// assignDishesToCategory). Los que ya están aquí se ven marcados con
-// «Ya está aquí» y solo se pueden sacar con su selector «Mover a…»
-// (un platillo vive en exactamente una categoría: no hay estado
-// huérfano). Hoja a pantalla completa en el teléfono, como las
-// demás vistas del personal.
+// agrupados por su categoría primaria, con casillas que significan
+// «es miembro de ESTA sección» (migración 0055: un platillo puede
+// estar en varias categorías a la vez). Marcar uno que no está lo
+// agrega con el botón del pie (acción assignDishesToCategory) SIN
+// quitarlo de las demás; desmarcar uno que ya está lo quita solo
+// de esta sección (acción removeDishFromCategory). Cada fila dice
+// «También en: …» con las demás secciones del platillo. Hoja a
+// pantalla completa en el teléfono, como las demás vistas del
+// personal.
 function AdminSectionDishesPanel({
   sectionName,
   sectionNames,
@@ -17729,7 +17731,7 @@ function AdminSectionDishesPanel({
     setFailure(
       err instanceof Error
         ? terr(err.message)
-        : t("No se pudieron mover los platillos. Inténtalo de nuevo."),
+        : t("No se pudieron guardar los platillos. Inténtalo de nuevo."),
     );
 
   const assign = useMutation({
@@ -17744,10 +17746,10 @@ function AdminSectionDishesPanel({
       setSelected(new Set());
       invalidate();
       onNotice(
-        data.moved === 1
-          ? t("1 platillo se movió a «{name}».", { name: sectionName })
-          : t("{count} platillos se movieron a «{name}».", {
-              count: data.moved,
+        data.added === 1
+          ? t("1 platillo se agregó a «{name}».", { name: sectionName })
+          : t("{count} platillos se agregaron a «{name}».", {
+              count: data.added,
               name: sectionName,
             }),
       );
@@ -17755,44 +17757,45 @@ function AdminSectionDishesPanel({
     onError: showError,
   });
 
-  const moveOne = useMutation({
-    mutationFn: (args: { dish: MenuItemData; to: string }) =>
-      api.assignDishesToCategory({
+  // Quitar de ESTA sección: el platillo sigue en las demás que
+  // tenga. El servidor rechaza si es su única sección y el error
+  // se muestra aquí en el panel.
+  const removeOne = useMutation({
+    mutationFn: (dish: MenuItemData) =>
+      api.removeDishFromCategory({
         staffToken,
-        category: args.to,
-        dishIds: [args.dish.id],
+        category: sectionName,
+        dishId: dish.id,
       }),
-    onSuccess: (_data, args) => {
+    onSuccess: (_data, dish) => {
       setFailure("");
-      setSelected((current) => {
-        if (!current.has(args.dish.id)) return current;
-        const next = new Set(current);
-        next.delete(args.dish.id);
-        return next;
-      });
       invalidate();
       onNotice(
-        t("«{dish}» se movió a «{name}».", {
-          dish: tx(args.dish.name),
-          name: args.to,
+        t("«{dish}» ya no está en «{name}».", {
+          dish: tx(dish.name),
+          name: sectionName,
         }),
       );
     },
     onError: showError,
   });
 
-  const busy = assign.isPending || moveOne.isPending;
+  const busy = assign.isPending || removeOne.isPending;
 
-  // Grupos por categoría actual: primero la sección abierta, luego
-  // las demás en el orden oficial del menú y al final las categorías
-  // que no estén en la tabla. Dentro de cada grupo se conserva el
-  // orden del menú (el orden en que llegan los platillos).
+  // Grupos por categoría PRIMARIA: primero la sección abierta,
+  // luego las demás en el orden oficial del menú y al final las
+  // categorías que no estén en la tabla. Dentro de cada grupo se
+  // conserva el orden del menú (el orden en que llegan los
+  // platillos). La búsqueda también mira las demás secciones del
+  // platillo (sus membresías).
   const groups = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const matches = (item: MenuItemData) =>
       !needle ||
       item.name.toLowerCase().includes(needle) ||
-      item.category.toLowerCase().includes(needle);
+      (item.categories ?? [item.category]).some((name) =>
+        name.toLowerCase().includes(needle),
+      );
     const map = new Map<string, MenuItemData[]>();
     for (const item of items) {
       if (!matches(item)) continue;
@@ -17809,10 +17812,14 @@ function AdminSectionDishesPanel({
     return [...map.entries()].sort((a, b) => orderOf(a[0]) - orderOf(b[0]));
   }, [items, query, sectionName, sectionNames]);
 
-  const hereCount = items.filter(
-    (item) => item.category === sectionName,
-  ).length;
-  const otherSections = sectionNames.filter((name) => name !== sectionName);
+  // Las secciones de un platillo (membresías): la casilla marcada
+  // significa «es miembro de ESTA sección».
+  const membershipsOf = (item: MenuItemData) =>
+    item.categories ?? [item.category];
+  const isMember = (item: MenuItemData) =>
+    membershipsOf(item).includes(sectionName);
+
+  const hereCount = items.filter((item) => isMember(item)).length;
 
   const toggle = (id: number, checked: boolean) =>
     setSelected((current) => {
@@ -17821,6 +17828,17 @@ function AdminSectionDishesPanel({
       else next.delete(id);
       return next;
     });
+
+  // Marcar un platillo que no está lo deja listo para agregarlo
+  // con el botón del pie; DESMARCAR uno que ya está lo quita de
+  // esta sección al momento (sigue en las demás).
+  const onToggleDish = (item: MenuItemData, checked: boolean) => {
+    if (isMember(item)) {
+      if (!checked) removeOne.mutate(item);
+    } else {
+      toggle(item.id, checked);
+    }
+  };
 
   const dishCountText = (count: number) =>
     count === 0
@@ -17879,7 +17897,7 @@ function AdminSectionDishesPanel({
 
         <div className="border-b border-[var(--border)] px-4 py-3">
           <p className="text-sm text-[var(--dim)]">
-            {t("Un platillo solo puede estar en una categoría; al marcarlo aquí se mueve desde donde esté.")}
+            {t("Un platillo puede estar en varias categorías a la vez; marcarlo aquí NO lo quita de las demás.")}
           </p>
           <input
             type="search"
@@ -17919,7 +17937,12 @@ function AdminSectionDishesPanel({
                 </h4>
                 <ul className="divide-y divide-[var(--border)]">
                   {list.map((item) => {
-                    const here = item.category === sectionName;
+                    const here = isMember(item);
+                    // Dónde más vive el platillo, para que el dueño
+                    // siempre vea sus demás secciones.
+                    const others = membershipsOf(item).filter(
+                      (name) => name !== sectionName,
+                    );
                     return (
                       <li key={item.id} className="py-2.5">
                         <div className="flex items-center gap-3">
@@ -17927,9 +17950,9 @@ function AdminSectionDishesPanel({
                             type="checkbox"
                             data-testid={"assign-dish-" + item.id}
                             checked={here || selected.has(item.id)}
-                            disabled={here || busy}
+                            disabled={busy}
                             onChange={(event) =>
-                              toggle(item.id, event.target.checked)
+                              onToggleDish(item, event.target.checked)
                             }
                             aria-label={tx(item.name)}
                             className="h-6 w-6 shrink-0 accent-[#a31621] disabled:opacity-60"
@@ -17944,40 +17967,22 @@ function AdminSectionDishesPanel({
                               {tx(item.name)}
                             </p>
                             {here ? (
-                              <span className="mt-0.5 inline-block rounded-full bg-[#e8f7ee] px-2.5 py-0.5 text-xs font-bold text-[#0d6e35]">
-                                {t("Ya está aquí")}
-                              </span>
-                            ) : null}
+                              others.length > 0 ? (
+                                <p className="mt-0.5 text-xs text-[var(--dim)]">
+                                  {t("También en: {names}", {
+                                    names: others.map((name) => tx(name)).join(", "),
+                                  })}
+                                </p>
+                              ) : null
+                            ) : (
+                              <p className="mt-0.5 text-xs text-[var(--dim)]">
+                                {t("Está en: {names}", {
+                                  names: membershipsOf(item).map((name) => tx(name)).join(", "),
+                                })}
+                              </p>
+                            )}
                           </div>
                         </div>
-                        {here && otherSections.length > 0 ? (
-                          <div className="mt-2 pl-9">
-                            <label
-                              htmlFor={"move-dish-" + item.id}
-                              className="sr-only"
-                            >
-                              {t("Mover a…")}
-                            </label>
-                            <select
-                              id={"move-dish-" + item.id}
-                              data-testid={"move-dish-" + item.id}
-                              disabled={busy}
-                              value=""
-                              onChange={(event) => {
-                                const to = event.target.value;
-                                if (to) moveOne.mutate({ dish: item, to });
-                              }}
-                              className="min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm font-semibold disabled:opacity-40"
-                            >
-                              <option value="">{t("Mover a…")}</option>
-                              {otherSections.map((name) => (
-                                <option key={name} value={name}>
-                                  {tx(name)}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        ) : null}
                       </li>
                     );
                   })}
@@ -17989,7 +17994,7 @@ function AdminSectionDishesPanel({
 
         <div className="flex items-center gap-3 border-t border-[var(--border)] px-4 py-3">
           <p className="min-w-0 flex-1 text-sm text-[var(--dim)]">
-            {t("Marca los platillos que quieras traer a esta sección.")}
+            {t("Marca los platillos que quieras agregar a esta sección.")}
           </p>
           <button
             type="button"
@@ -17999,8 +18004,8 @@ function AdminSectionDishesPanel({
             className="min-h-11 shrink-0 rounded-full bg-[#a31621] px-4 font-semibold text-white disabled:opacity-40"
           >
             {selected.size === 1
-              ? t("Mover 1 platillo aquí")
-              : t("Mover {count} platillos aquí", { count: selected.size })}
+              ? t("Agregar 1 platillo a esta sección")
+              : t("Agregar {count} platillos a esta sección", { count: selected.size })}
           </button>
         </div>
       </div>
@@ -18054,7 +18059,7 @@ function AdminMenuSections({
       setNewName("");
       invalidate();
       onNotice(
-        t("Sección «{name}» creada: aparece al final de Inicio. Para llenarla, toca «Platillos» en su fila y marca los que quieras mover.", {
+        t("Sección «{name}» creada: aparece al final de Inicio. Para llenarla, toca «Platillos» en su fila y marca los que quieras agregar.", {
           name,
         }),
       );
