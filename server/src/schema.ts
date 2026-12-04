@@ -694,6 +694,18 @@ export const customers = sqliteTable(
     termsVersion: text("terms_version"),
     // 1 = aceptó recibir promociones y recordatorios por SMS/correo.
     marketingConsent: integer("marketing_consent").notNull().default(0),
+    // ---- Preferencias del Perfil → Configuración (migración 0052) ----
+    // 1 = le llegan los SMS de estado de sus pedidos; 0 = los apagó
+    // en su Perfil y notifyOrderSms no le manda ninguno (el
+    // personal sigue recibiendo sus push igual).
+    notifyOrdersSms: integer("notify_orders_sms").notNull().default(1),
+    // Valores con los que un carrito NUEVO abre por defecto: su
+    // sucursal favorita (un nombre de BRANCHES), su modo
+    // («recoger»/«entrega») y su propina de siempre (0/10/15/20).
+    // Null = sin preferencia: la app usa su lógica de siempre.
+    prefBranch: text("pref_branch"),
+    prefFulfillment: text("pref_fulfillment"),
+    prefTipPercent: integer("pref_tip_percent"),
     // Sesión de la cuenta en este dispositivo: se guarda el hash
     // SHA-256 del token (el token en claro solo vive en el teléfono
     // del cliente) y su vencimiento (90 días). Null = sin sesión.

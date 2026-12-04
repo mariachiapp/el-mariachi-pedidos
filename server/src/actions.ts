@@ -9912,6 +9912,25 @@ export async function notifyOrderSms(
       );
       return;
     }
+    // La preferencia del propio cliente manda sobre todo lo demás:
+    // si apagó los SMS de sus pedidos en su Perfil → Configuración,
+    // no se le manda NINGUNO de estado (los avisos push al personal
+    // ya salieron arriba y no se tocan). Queda el renglón «omitido»
+    // con el motivo, para que el dueño sepa que no fue una falla.
+    if (order.customerId != null) {
+      const db = ctx.db<typeof schema>();
+      const owners = await db
+        .select({ notifyOrdersSms: schema.customers.notifyOrdersSms })
+        .from(schema.customers)
+        .where(eq(schema.customers.id, order.customerId))
+        .limit(1);
+      if (owners[0] && owners[0].notifyOrdersSms === 0) {
+        await skip(
+          "El cliente desactivó los SMS de sus pedidos en su Perfil.",
+        );
+        return;
+      }
+    }
     if (!smsEventEnabled(settings, event)) {
       await skip("Este aviso está apagado en Portal → Avisos SMS.");
       return;
@@ -10440,6 +10459,58 @@ async function accountViewFor(
     row.photoKey ? await ctx.blobs.getUrl(row.photoKey) : null,
     await customerCreditAvailable(ctx, row.id),
   );
+}
+
+// ---------- Preferencias del cliente (Perfil → Configuración) ----------
+//
+// Lo que el cliente manda sobre su propia experiencia: si le
+// llegan los SMS de estado de sus pedidos, si acepta promociones
+// (la misma columna de siempre, no una copia), y los valores con
+// los que un carrito nuevo abre por defecto. Viven en su fila — la
+// cuenta si entró, el perfil del dispositivo si es invitado — para
+// que el servidor las honre al avisar y le sigan a cualquier
+// teléfono donde entre con su cuenta.
+const preferencesViewSchema = z.object({
+  notifyOrdersSms: z.boolean(),
+  marketingConsent: z.boolean(),
+  prefBranch: z.string().nullable(),
+  prefFulfillment: z.string().nullable(),
+  prefTipPercent: z.number().nullable(),
+});
+type PreferencesView = z.infer<typeof preferencesViewSchema>;
+
+function toPreferencesView(row: CustomerRow): PreferencesView {
+  return {
+    notifyOrdersSms: row.notifyOrdersSms === 1,
+    marketingConsent: row.marketingConsent === 1,
+    prefBranch: row.prefBranch ?? null,
+    prefFulfillment: row.prefFulfillment ?? null,
+    prefTipPercent: row.prefTipPercent ?? null,
+  };
+}
+
+const DEFAULT_PREFERENCES: PreferencesView = {
+  notifyOrdersSms: true,
+  marketingConsent: false,
+  prefBranch: null,
+  prefFulfillment: null,
+  prefTipPercent: null,
+};
+
+// La fila dueña de unas preferencias: con token vigente, la cuenta
+// (su fila es la que los pedidos referencian); sin token, la fila
+// del perfil de este dispositivo. Null si no hay ninguna todavía
+// (dispositivo nuevo que nunca guardó nada): quien lee recibe los
+// valores de fábrica y quien escribe crea la fila al vuelo.
+async function resolvePreferencesRow(
+  ctx: Ctx,
+  args: { token?: string; profileKey: string },
+): Promise<CustomerRow | null> {
+  if (args.token) {
+    const account = await findCustomerBySession(ctx, args.token);
+    if (account) return account;
+  }
+  return findCustomerByKey(ctx, args.profileKey);
 }
 
 // Un movimiento del libro de Crédito Mariachi tal como lo ven el
@@ -19468,6 +19539,175 @@ export const Actions = {
           marketingConsent: args.marketingConsent ? 1 : 0,
         }),
       };
+    },
+  }),
+
+  getMyPreferences: defineAction({
+    description:
+      "Devuelve las preferencias del cliente (Perfil → Configuración): si le llegan los SMS de estado de sus pedidos, si acepta promociones y los valores con los que un carrito nuevo abre por defecto (sucursal favorita, modo y propina). Con sesión vigente manda la cuenta; sin sesión, el perfil de este dispositivo. Si aún no hay fila, devuelve los valores de fábrica.",
+    request: z.object({
+      token: z.string().min(1).max(200).optional(),
+      profileKey: z.string().min(8).max(80),
+    }),
+    response: z.object({ preferences: preferencesViewSchema }),
+    privileged: [privileged.authHashValue],
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ preferences: PreferencesView }> {
+      const row = await resolvePreferencesRow(ctx, args);
+      return {
+        preferences: row ? toPreferencesView(row) : DEFAULT_PREFERENCES,
+      };
+    },
+  }),
+
+  updateMyPreferences: defineAction({
+    description:
+      "Guarda las preferencias del cliente desde su Perfil → Configuración (solo los campos que vengan: avisos SMS de pedidos, promociones, sucursal favorita, modo y propina por defecto). Con sesión vigente se guardan en la cuenta; sin sesión, en el perfil de este dispositivo (la fila se crea si hace falta). Devuelve las preferencias ya guardadas.",
+    request: z.object({
+      token: z.string().min(1).max(200).optional(),
+      profileKey: z.string().min(8).max(80),
+      notifyOrdersSms: z.boolean().optional(),
+      marketingConsent: z.boolean().optional(),
+      prefBranch: z.string().max(120).nullable().optional(),
+      prefFulfillment: z
+        .enum(["recoger", "entrega"])
+        .nullable()
+        .optional(),
+      prefTipPercent: z
+        .number()
+        .int()
+        .min(0)
+        .max(30)
+        .nullable()
+        .optional(),
+    }),
+    response: z.object({ preferences: preferencesViewSchema }),
+    privileged: [privileged.authHashValue],
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ preferences: PreferencesView }> {
+      if (
+        args.prefBranch != null &&
+        !(BRANCHES as readonly string[]).includes(args.prefBranch)
+      ) {
+        throw new Error("Esa sucursal no existe.");
+      }
+      if (
+        args.prefTipPercent != null &&
+        ![0, 10, 15, 20].includes(args.prefTipPercent)
+      ) {
+        throw new Error("Esa propina no es una opción válida.");
+      }
+      let row = await resolvePreferencesRow(ctx, args);
+      if (!row) {
+        row = await ensureCustomerRow(ctx, args.profileKey);
+      }
+      const patch: Partial<{
+        notifyOrdersSms: number;
+        marketingConsent: number;
+        prefBranch: string | null;
+        prefFulfillment: string | null;
+        prefTipPercent: number | null;
+        updatedAt: Date;
+      }> = { updatedAt: new Date() };
+      if (args.notifyOrdersSms !== undefined) {
+        patch.notifyOrdersSms = args.notifyOrdersSms ? 1 : 0;
+      }
+      if (args.marketingConsent !== undefined) {
+        patch.marketingConsent = args.marketingConsent ? 1 : 0;
+      }
+      if (args.prefBranch !== undefined) patch.prefBranch = args.prefBranch;
+      if (args.prefFulfillment !== undefined) {
+        patch.prefFulfillment = args.prefFulfillment;
+      }
+      if (args.prefTipPercent !== undefined) {
+        patch.prefTipPercent = args.prefTipPercent;
+      }
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.customers)
+        .set(patch)
+        .where(eq(schema.customers.id, row.id));
+      ctx.invalidateQueries();
+      return {
+        preferences: toPreferencesView({ ...row, ...patch } as CustomerRow),
+      };
+    },
+  }),
+
+  deleteMyAccount: defineAction({
+    description:
+      "Elimina la cuenta del cliente con sesión vigente, como pide la Ley 25: borra sus datos personales (nombre, teléfono, correo, foto, contraseña y tarjetas guardadas), cierra todas sus sesiones y pierde su Crédito Mariachi (queda el movimiento del libro que lo deja en cero). Sus pedidos se conservan para la contabilidad del restaurante pero DESVINCULADOS de la cuenta (customer_id en null; el nombre y teléfono del pedido mismo son el registro de la venta). La fila queda como un perfil de dispositivo vacío: este teléfono vuelve a ser un invitado.",
+    request: z.object({ token: z.string().min(1).max(200) }),
+    response: z.object({ ok: z.literal(true) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const account = await findCustomerBySession(ctx, args.token);
+      if (!account) {
+        throw new Error("Tu sesión venció. Inicia sesión de nuevo.");
+      }
+      const db = ctx.db<typeof schema>();
+      // El crédito se pierde: el libro lo asienta como un ajuste
+      // manual que deja el saldo en cero (también si el saldo era
+      // negativo: el ajuste pendiente muere con la cuenta).
+      if ((account.creditBalance ?? 0) !== 0) {
+        await insertCreditMovement(ctx, {
+          customerId: account.id,
+          orderId: null,
+          type: "manual",
+          amount: -(account.creditBalance ?? 0),
+          reason: "Cuenta eliminada por el cliente",
+          actor: "cliente",
+        });
+      }
+      // Los pedidos se quedan (contabilidad) pero desvinculados.
+      await db
+        .update(schema.orders)
+        .set({ customerId: null })
+        .where(eq(schema.orders.customerId, account.id));
+      // Tarjetas guardadas y sesiones de todos sus dispositivos.
+      await db
+        .delete(schema.walletCards)
+        .where(eq(schema.walletCards.customerId, account.id));
+      await db
+        .delete(schema.customerSessions)
+        .where(eq(schema.customerSessions.customerId, account.id));
+      // La foto de perfil se desvincula (photoKey en null abajo):
+      // el almacén de archivos no expone borrado, y sin la clave en
+      // la fila el archivo queda huérfano e inalcanzable.
+      // La fila se anonimiza entera: queda un perfil de dispositivo
+      // vacío (la misma clave), sin nada que lo ate a la persona.
+      await db
+        .update(schema.customers)
+        .set({
+          name: "",
+          phone: "",
+          email: null,
+          passwordHash: null,
+          emailVerified: 0,
+          verifyCodeHash: null,
+          verifyCodeExpiresAt: null,
+          termsAcceptedAt: null,
+          termsVersion: null,
+          marketingConsent: 0,
+          sessionTokenHash: null,
+          sessionExpiresAt: null,
+          photoKey: null,
+          creditBalance: 0,
+          stripeCustomerId: null,
+          stripeLivemode: null,
+          notifyOrdersSms: 1,
+          prefBranch: null,
+          prefFulfillment: null,
+          prefTipPercent: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.customers.id, account.id));
+      ctx.invalidateQueries();
+      return { ok: true };
     },
   }),
 
