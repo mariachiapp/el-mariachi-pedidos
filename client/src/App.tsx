@@ -53,6 +53,12 @@ const PortalArea = lazy(
 const CourierArea = lazy(
   () => import("./staff-views").then((m) => ({ default: m.CourierArea })),
 );
+// Pantalla «Ahora sirviendo» (la TV del restaurante): también va
+// en su propio trozo — casi ningún teléfono de cliente la abre, y
+// el televisor la descarga una sola vez al encender.
+const ServingBoardArea = lazy(
+  () => import("./serving-board").then((m) => ({ default: m.ServingBoardView })),
+);
 import { api, type ApiResponse } from "./api";
 import type { CourierSharingState } from "./staff-views";
 import { MascotMini, MascotTracking } from "./mascot";
@@ -176,7 +182,7 @@ export type AdminPromotionData = ApiResponse<
   typeof api,
   "listPromotions"
 >["promotions"][number];
-type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "regalar" | "regalo" | "invita";
+type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "regalar" | "regalo" | "invita" | "pantalla";
 
 
 export const money = (cents: number) => "$" + (cents / 100).toFixed(2);
@@ -1440,7 +1446,10 @@ interface DevicePrefs {
   notifyOrdersSms: boolean;
   marketingConsent: boolean;
   prefBranch: string | null;
-  prefFulfillment: Fulfillment | null;
+  // La preferencia guardada solo puede ser recogida o entrega:
+  // «Comer aquí» (sala) no se guarda — existe solo dentro de la
+  // sesión del modo local (el QR del restaurante).
+  prefFulfillment: "recoger" | "entrega" | null;
   prefTipPercent: number | null;
 }
 
@@ -3152,7 +3161,7 @@ function BuilderDialog({
 }
 
 type PayMethod = "recoger" | "tarjeta";
-type Fulfillment = "recoger" | "entrega";
+type Fulfillment = "recoger" | "entrega" | "sala";
 type Handoff = "puerta" | "persona";
 // Modo de la entrega a domicilio: "basico" (repartidores propios) o
 // "expres" (socio externo; en la interfaz nunca se le nombra).
@@ -5336,6 +5345,30 @@ function clearPendingInviteCode(): void {
 
 function referralLink(code: string): string {
   return `${window.location.origin}${window.location.pathname}?invita=${code}`;
+}
+
+// El modo local: el cliente escaneó el QR del restaurante
+// (?sucursal=<dirección>&local=1) y YA está ahí. Vive en la
+// SESIÓN (sessionStorage): dura mientras dura la visita, no se
+// queda pegado al teléfono para siempre. En modo local no hay
+// entrega a domicilio: la elección es «Comer aquí» o «Para
+// llevar», y la sucursal del QR manda al entrar.
+const LOCAL_MODE_KEY = "mariachi.local";
+
+function loadLocalMode(): boolean {
+  try {
+    return window.sessionStorage.getItem(LOCAL_MODE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function persistLocalMode(): void {
+  try {
+    window.sessionStorage.setItem(LOCAL_MODE_KEY, "1");
+  } catch {
+    // Sin almacenamiento de sesión: el modo local vive en la visita.
+  }
 }
 
 // Los botones para pasarle la tarjeta a su destinatario cuando el
@@ -8625,6 +8658,7 @@ function CartPanel({
   setTipPercent,
   fulfillment,
   setFulfillment,
+  localMode,
   deliveryMode,
   setDeliveryMode,
   deliveryAddress,
@@ -8710,6 +8744,10 @@ function CartPanel({
   setTipPercent: (value: number) => void;
   fulfillment: Fulfillment;
   setFulfillment: (value: Fulfillment) => void;
+  // Modo local (entró por el QR del restaurante): la elección es
+  // «Comer aquí» / «Para llevar» con control segmentado y sin
+  // entrega a domicilio.
+  localMode: boolean;
   deliveryMode: DeliveryMode;
   setDeliveryMode: (value: DeliveryMode) => void;
   deliveryAddress: string;
@@ -8816,6 +8854,10 @@ function CartPanel({
   // cotización vigente el total no lo incluye y el envío no se puede
   // completar; al enviar, el servidor recalcula el costo.
   const isDelivery = fulfillment === "entrega";
+  // «Comer aquí» (modo local): como la recogida en todo —sin
+  // envío, paga en la app o en el restaurante— pero sin hora
+  // programada y con su etiqueta propia.
+  const isDineIn = fulfillment === "sala";
   // Cuenta del cliente en este pago: la misma consulta del Perfil
   // (caché compartida). «Invitado» es la opción por defecto; entrar
   // con la cuenta no toca ningún dato ya escrito en el formulario.
@@ -9795,6 +9837,48 @@ function CartPanel({
 
               <fieldset className="mt-6" id={CHECKOUT_ANCHORS.fulfillment}>
                 <legend className="text-base font-bold">{t("Entrega o recogida")}</legend>
+                {localMode ? (
+                  <div className="mt-2">
+                    {/* Modo local: un solo control segmentado,
+                        nunca un formulario — «Comer aquí» o «Para
+                        llevar», como el selector del encabezado. */}
+                    <div
+                      role="group"
+                      aria-label={t("Entrega o recogida")}
+                      className="flex overflow-hidden rounded-full bg-[var(--space-surface-alt)] text-sm font-semibold"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={isDineIn}
+                        onClick={() => setFulfillment("sala")}
+                        className={
+                          "min-h-12 flex-1 px-3 " +
+                          (isDineIn ? "bg-black text-white" : "text-[var(--dim)]")
+                        }
+                      >
+                        {t("Comer aquí")}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={fulfillment === "recoger"}
+                        onClick={() => setFulfillment("recoger")}
+                        className={
+                          "min-h-12 flex-1 px-3 " +
+                          (fulfillment === "recoger"
+                            ? "bg-black text-white"
+                            : "text-[var(--dim)]")
+                        }
+                      >
+                        {t("Para llevar")}
+                      </button>
+                    </div>
+                    <p className="mt-2 text-sm text-[var(--dim)]">
+                      {isDineIn
+                        ? t("Pide desde tu mesa: cuando tu código salga en la pantalla, pasa al mostrador.")
+                        : t("Para llevar a casa: pasa al mostrador cuando tu código salga en la pantalla.")}
+                    </p>
+                  </div>
+                ) : (
                 <div className="mt-2 divide-y divide-[var(--border)]">
                   <label className="flex min-h-12 cursor-pointer items-center gap-3 py-3">
                     <input
@@ -9829,6 +9913,7 @@ function CartPanel({
                     </span>
                   </label>
                 </div>
+                )}
                 {isDelivery ? (
                   <div className="mt-2 space-y-4">
                     <div className="relative">
@@ -10103,11 +10188,11 @@ function CartPanel({
               <div className="mt-6 space-y-4">
                 <div>
                   <label htmlFor="pickup-name" className="text-sm font-semibold">
-                    {isDelivery ? t("Nombre") : t("Nombre para recoger")}
+                    {isDelivery || isDineIn ? t("Nombre") : t("Nombre para recoger")}
                   </label>
                   <input
                     id="pickup-name"
-                    aria-label={isDelivery ? t("Nombre") : t("Nombre para recoger")}
+                    aria-label={isDelivery || isDineIn ? t("Nombre") : t("Nombre para recoger")}
                     {...FIELDS.createOrder.name}
                     value={name}
                     onChange={(event) => {
@@ -10180,6 +10265,9 @@ function CartPanel({
                 ) : null}
               </div>
 
+              {/* «Comer aquí» no tiene hora: es siempre «Lo antes
+                  posible», así que el bloque de hora ni se pinta. */}
+              {!isDineIn ? (
               <fieldset className="mt-7" id={CHECKOUT_ANCHORS.time}>
                 <legend className="text-base font-bold">
                   {isDelivery ? t("Hora de entrega") : t("Hora de recogida")}
@@ -10258,6 +10346,7 @@ function CartPanel({
                   </div>
                 </div>
               </fieldset>
+              ) : null}
 
               <fieldset className="mt-7">
                 <legend className="text-base font-bold">
@@ -10365,9 +10454,15 @@ function CartPanel({
                         className="h-5 w-5 shrink-0 accent-black"
                       />
                       <span className="text-sm">
-                        <b className="text-base">{t("Pagar al recoger")}</b>
+                        <b className="text-base">
+                          {isDineIn
+                            ? t("Pagar en el restaurante")
+                            : t("Pagar al recoger")}
+                        </b>
                         <span className="block text-[var(--dim)]">
-                          {t("Efectivo o tarjeta en caja al recoger tu pedido.")}
+                          {isDineIn
+                            ? t("Efectivo o tarjeta en caja, cuando pases al mostrador.")
+                            : t("Efectivo o tarjeta en caja al recoger tu pedido.")}
                         </span>
                       </span>
                     </label>
@@ -10612,7 +10707,9 @@ function CartPanel({
                     ? t("Al enviar, aparece el botón para ir a la página segura de Stripe y pagar. Al terminar, vuelve aquí: tu pedido se confirma solo.")
                     : isDelivery
                       ? t("Pagas al recibir tu pedido en tu dirección.")
-                      : t("Pagas al recoger en {branch}.", { branch })}
+                      : isDineIn
+                        ? t("Pagas en el restaurante, en {branch}.", { branch })
+                        : t("Pagas al recoger en {branch}.", { branch })}
             </p>
           </div>
         ) : null}
@@ -13203,7 +13300,11 @@ export function App() {
       // que el service worker le pide al hacer clic en la
       // notificación con la pantalla bloqueada.
       const targetView = params.get("vista");
-      if (targetView === "cocina" || targetView === "repartidor") {
+      if (
+        targetView === "cocina" ||
+        targetView === "repartidor" ||
+        targetView === "pantalla"
+      ) {
         setView(targetView);
       }
       if (params.has("billetera")) {
@@ -13254,6 +13355,24 @@ export function App() {
           setPendingInviteCode(cleanInvite);
         }
       }
+      // Entrada por el QR del restaurante (?sucursal=<dirección
+      // completa>&local=1): la sucursal del QR queda elegida, el
+      // modo local prende para esta sesión y la elección arranca
+      // en «Comer aquí», «Lo antes posible». Sin una sucursal
+      // válida no hay modo local: el enlace roto se ignora entero.
+      const qrBranch = params.get("sucursal");
+      if (
+        params.get("local") === "1" &&
+        qrBranch &&
+        (BRANCHES as readonly string[]).includes(qrBranch)
+      ) {
+        persistLocalMode();
+        setLocalMode(true);
+        changeBranch(qrBranch as Branch);
+        prefsTouchedRef.current.fulfillment = true;
+        setFulfillment("sala");
+        setPickupTime(PICKUP_ASAP);
+      }
       const sharedKey = params.get("pedido");
       if (sharedKey && sharedKey.length >= 8) {
         try {
@@ -13265,9 +13384,11 @@ export function App() {
       } else if (
         targetView !== "cocina" &&
         targetView !== "repartidor" &&
+        targetView !== "pantalla" &&
         !params.has("billetera") &&
         !regaloCode &&
-        !invitaCode
+        !invitaCode &&
+        !params.has("sucursal")
       ) {
         // Misma sesión, URL ya limpia (p. ej. el cliente recargó
         // mientras veía su pedido): se reabre el seguimiento del
@@ -13287,9 +13408,18 @@ export function App() {
       // retiran de la barra de direcciones sin recargar, para que
       // copiar «el enlace del sitio» nunca copie sin querer el
       // enlace privado de un pedido (ni el área del personal, ni el
-      // retorno de la billetera).
+      // retorno de la billetera). Excepción: la pantalla de TV no
+      // guarda ningún dato privado y SÍ debe sobrevivir a una
+      // recarga del navegador del televisor, así que su parámetro
+      // se conserva.
       if (window.location.search) {
-        window.history.replaceState(null, "", window.location.pathname);
+        window.history.replaceState(
+          null,
+          "",
+          targetView === "pantalla"
+            ? "/?vista=pantalla"
+            : window.location.pathname,
+        );
       }
     } catch {
       // Sin URL legible: la app abre en Inicio, como siempre.
@@ -13366,6 +13496,10 @@ export function App() {
   const [pickupTime, setPickupTime] = useState<string>(PICKUP_ASAP);
   const [tipPercent, setTipPercent] = useState<number>(0);
   const [fulfillment, setFulfillment] = useState<Fulfillment>("recoger");
+  // Modo local (entró por el QR del restaurante): la elección es
+  // «Comer aquí» / «Para llevar» y la entrega a domicilio no
+  // existe — el cliente ya está en la sucursal.
+  const [localMode, setLocalMode] = useState<boolean>(() => loadLocalMode());
   // Preferencias del cliente (Perfil → Configuración): el espejo
   // local y la marca de qué valores ya eligió A MANO en esta
   // sesión. Las preferencias solo abren un carrito nuevo con sus
@@ -13386,6 +13520,20 @@ export function App() {
     prefsTouchedRef.current.tip = true;
     setTipPercent(next);
   };
+  // Guardas del modo local y de «Comer aquí»: en modo local la
+  // entrega a domicilio no existe (si una preferencia o una
+  // repetición la dejara puesta, cae a «Para llevar»), y «Comer
+  // aquí» es siempre «Lo antes posible» (sin hora programada).
+  useEffect(() => {
+    if (localMode && fulfillment === "entrega") {
+      setFulfillment("recoger");
+    }
+  }, [localMode, fulfillment]);
+  useEffect(() => {
+    if (fulfillment === "sala" && pickupTime !== PICKUP_ASAP) {
+      setPickupTime(PICKUP_ASAP);
+    }
+  }, [fulfillment, pickupTime]);
   // Modo de la entrega: básico (repartidores propios) o exprés
   // (socio externo). Solo aplica si la cotización ofrece exprés y
   // la entrega es «Lo antes posible»; el carrito lo devuelve solo
@@ -16156,6 +16304,20 @@ export function App() {
     },
   ];
 
+  // La pantalla «Ahora sirviendo» (la TV del restaurante) vive
+  // sola, a pantalla completa y sin la cáscara de la tienda: ni
+  // encabezado, ni barra de navegación, ni vigilante del
+  // repartidor. Solo códigos, en grande.
+  if (view === "pantalla") {
+    return (
+      <LangContext.Provider value={L}>
+        <Suspense fallback={null}>
+          <ServingBoardArea />
+        </Suspense>
+      </LangContext.Provider>
+    );
+  }
+
   return (
     <LangContext.Provider value={L}>
     <div className="min-h-screen bg-[var(--bg)] font-[family-name:var(--font-sans)] text-[var(--text)]">
@@ -16185,32 +16347,69 @@ export function App() {
               aria-label={t("Entrega o recogida")}
               className="flex min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--space-surface-alt)] text-[12.5px] font-semibold sm:flex-none sm:text-sm"
             >
-              <button
-                type="button"
-                aria-pressed={fulfillment === "recoger"}
-                onClick={() => chooseFulfillment("recoger")}
-                className={
-                  "min-h-9 min-w-0 flex-1 whitespace-nowrap px-1.5 sm:flex-none sm:px-4 " +
-                  (fulfillment === "recoger"
-                    ? "bg-black text-white"
-                    : "text-[var(--dim)]")
-                }
-              >
-                {t("Recoger")}
-              </button>
-              <button
-                type="button"
-                aria-pressed={fulfillment === "entrega"}
-                onClick={() => chooseFulfillment("entrega")}
-                className={
-                  "min-h-9 min-w-0 flex-1 whitespace-nowrap px-1.5 sm:flex-none sm:px-4 " +
-                  (fulfillment === "entrega"
-                    ? "bg-black text-white"
-                    : "text-[var(--dim)]")
-                }
-              >
-                {t("Entrega")}
-              </button>
+              {localMode ? (
+                <>
+                  {/* Modo local (entró por el QR del restaurante):
+                      la elección es «Comer aquí» o «Para llevar»;
+                      la entrega a domicilio no existe, el cliente
+                      ya está en la sucursal. */}
+                  <button
+                    type="button"
+                    aria-pressed={fulfillment === "sala"}
+                    onClick={() => chooseFulfillment("sala")}
+                    className={
+                      "min-h-9 min-w-0 flex-1 whitespace-nowrap px-1.5 sm:flex-none sm:px-4 " +
+                      (fulfillment === "sala"
+                        ? "bg-black text-white"
+                        : "text-[var(--dim)]")
+                    }
+                  >
+                    {t("Comer aquí")}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={fulfillment === "recoger"}
+                    onClick={() => chooseFulfillment("recoger")}
+                    className={
+                      "min-h-9 min-w-0 flex-1 whitespace-nowrap px-1.5 sm:flex-none sm:px-4 " +
+                      (fulfillment === "recoger"
+                        ? "bg-black text-white"
+                        : "text-[var(--dim)]")
+                    }
+                  >
+                    {t("Para llevar")}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={fulfillment === "recoger"}
+                    onClick={() => chooseFulfillment("recoger")}
+                    className={
+                      "min-h-9 min-w-0 flex-1 whitespace-nowrap px-1.5 sm:flex-none sm:px-4 " +
+                      (fulfillment === "recoger"
+                        ? "bg-black text-white"
+                        : "text-[var(--dim)]")
+                    }
+                  >
+                    {t("Recoger")}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={fulfillment === "entrega"}
+                    onClick={() => chooseFulfillment("entrega")}
+                    className={
+                      "min-h-9 min-w-0 flex-1 whitespace-nowrap px-1.5 sm:flex-none sm:px-4 " +
+                      (fulfillment === "entrega"
+                        ? "bg-black text-white"
+                        : "text-[var(--dim)]")
+                    }
+                  >
+                    {t("Entrega")}
+                  </button>
+                </>
+              )}
             </div>
             <div
               role="group"
@@ -17381,9 +17580,14 @@ export function App() {
                   ) : (
                     <>
                       <div className="flex justify-between gap-3">
-                        <dt className="text-[var(--dim)]">{t("Recoger en")}</dt>
+                        <dt className="text-[var(--dim)]">
+                          {trackedOrder.fulfillment === "sala"
+                            ? t("Comer aquí")
+                            : t("Recoger en")}
+                        </dt>
                         <dd className="text-right font-semibold">{trackedOrder.branch}</dd>
                       </div>
+                      {trackedOrder.fulfillment === "sala" ? null : (
                       <div className="flex justify-between gap-3">
                         <dt className="text-[var(--dim)]">{t("Hora de recogida")}</dt>
                         <dd className="text-right font-semibold">
@@ -17394,6 +17598,7 @@ export function App() {
                               })}
                         </dd>
                       </div>
+                      )}
                       {trackedOrder.promisedAt &&
                       trackedOrder.pickupTime === PICKUP_ASAP &&
                       trackedOrder.stage < 2 ? (
@@ -17417,7 +17622,9 @@ export function App() {
                             ? t("Pago en línea en proceso")
                             : trackedIsDelivery
                               ? t("Pagar al recibir")
-                              : t("Pagar al recoger")}
+                              : trackedOrder.fulfillment === "sala"
+                                ? t("Pagar en el restaurante")
+                                : t("Pagar al recoger")}
                     </dd>
                   </div>
                 </dl>
@@ -17620,7 +17827,9 @@ export function App() {
                     {" · "}
                     {usual.isDelivery
                       ? t("A domicilio")
-                      : t("Para recoger")}
+                      : usual.order.fulfillment === "sala"
+                        ? t("Comer aquí")
+                        : t("Para recoger")}
                   </span>
                 </div>
                 <p className="mt-1 text-sm text-[var(--dim)]">
@@ -17838,7 +18047,11 @@ export function App() {
                                 },
                               )}
                               {" · "}
-                              {isDelivery ? t("A domicilio") : t("Para recoger")}
+                              {isDelivery
+                                ? t("A domicilio")
+                                : order.fulfillment === "sala"
+                                  ? t("Comer aquí")
+                                  : t("Para recoger")}
                             </span>
                           </span>
                           <span className="shrink-0 text-right">
@@ -18320,6 +18533,7 @@ export function App() {
           setTipPercent={chooseTipPercent}
           fulfillment={fulfillment}
           setFulfillment={chooseFulfillment}
+          localMode={localMode}
           deliveryMode={deliveryMode}
           setDeliveryMode={setDeliveryMode}
           deliveryAddress={deliveryAddress}

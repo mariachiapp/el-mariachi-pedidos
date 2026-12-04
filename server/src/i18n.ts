@@ -2173,6 +2173,58 @@ Object.assign(STRINGS, {
     en: "A unique card code couldn't be generated.",
   },
   "Tarjetas de regalo": { fr: "Cartes-cadeaux", en: "Gift cards" },
+  // Pantalla «Ahora sirviendo» (la TV del restaurante), la entrada
+  // por QR y el modo local «Comer aquí» / «Para llevar».
+  "Ahora sirviendo": { fr: "Commandes en cours", en: "Now serving" },
+  "Pantalla TV": { fr: "Écran TV", en: "TV display" },
+  "Preparando": { fr: "En préparation", en: "Preparing" },
+  "¡Listo para recoger!": {
+    fr: "Prêt à ramasser !",
+    en: "Ready for pickup!",
+  },
+  "Para llevar": { fr: "À emporter", en: "Takeout" },
+  "Aquí": { fr: "Sur place", en: "Dine-in" },
+  "Elige tu sucursal": {
+    fr: "Choisis ta succursale",
+    en: "Choose your branch",
+  },
+  "Cambiar sucursal": {
+    fr: "Changer de succursale",
+    en: "Change branch",
+  },
+  "Activar sonido": { fr: "Activer le son", en: "Turn on sound" },
+  "Aún no hay pedidos en preparación.": {
+    fr: "Aucune commande en préparation pour le moment.",
+    en: "No orders being prepared yet.",
+  },
+  "Cuando un pedido esté listo, su código aparece aquí.": {
+    fr: "Quand une commande est prête, son code apparaît ici.",
+    en: "When an order is ready, its code shows up here.",
+  },
+  "Estás en el restaurante": {
+    fr: "Tu es au restaurant",
+    en: "You're at the restaurant",
+  },
+  "Pide desde tu mesa: cuando tu código salga en la pantalla, pasa al mostrador.": {
+    fr: "Commande depuis ta table : quand ton code s'affiche à l'écran, passe au comptoir.",
+    en: "Order from your table: when your code shows on the screen, come to the counter.",
+  },
+  "Para llevar a casa: pasa al mostrador cuando tu código salga en la pantalla.": {
+    fr: "À emporter chez toi : passe au comptoir quand ton code s'affiche à l'écran.",
+    en: "Taking it home: come to the counter when your code shows on the screen.",
+  },
+  "Pagar en el restaurante": {
+    fr: "Payer au restaurant",
+    en: "Pay at the restaurant",
+  },
+  "Efectivo o tarjeta en caja, cuando pases al mostrador.": {
+    fr: "Comptant ou carte à la caisse, quand tu passes au comptoir.",
+    en: "Cash or card at the register, when you come to the counter.",
+  },
+  "Pagas en el restaurante, en {branch}.": {
+    fr: "Tu paies au restaurant, au {branch}.",
+    en: "You pay at the restaurant, at {branch}.",
+  },
   "Las tarjetas que los clientes han comprado para regalar: su estado, quién las canjeó y el saldo que sigue vivo.": {
     fr: "Les cartes-cadeaux que les clients ont achetées : leur état, qui les a échangées et le solde encore vivant.",
     en: "The gift cards customers have bought: their status, who claimed them and the balance still outstanding.",
