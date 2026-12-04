@@ -3575,9 +3575,9 @@ Object.assign(STRINGS, {
     fr: "Déplace ou supprime d'abord ses plats pour pouvoir supprimer cette section.",
     en: "Move or delete its dishes first to be able to delete this section.",
   },
-  "Sección «{name}» creada: aparece al final de Inicio. Para llenarla, toca «Platillos» en su fila y marca los que quieras mover.": {
-    fr: "Section «{name}» créée : elle apparaît à la fin de l'accueil. Pour la remplir, touche «Plats» dans sa rangée et coche ceux que tu veux y déplacer.",
-    en: "Section “{name}” created: it shows at the end of Home. To fill it, tap “Dishes” on its row and check the ones you want to move in.",
+  "Sección «{name}» creada: aparece al final de Inicio. Para llenarla, toca «Platillos» en su fila y marca los que quieras agregar.": {
+    fr: "Section «{name}» créée : elle apparaît à la fin de l'accueil. Pour la remplir, touche «Plats» dans sa rangée et coche ceux que tu veux y ajouter.",
+    en: "Section “{name}” created: it shows at the end of Home. To fill it, tap “Dishes” on its row and check the ones you want to add.",
   },
   "Agregar platillos": { fr: "Ajouter des plats", en: "Add dishes" },
   "Platillos de «{name}»": {
@@ -3617,6 +3617,54 @@ Object.assign(STRINGS, {
   "«{dish}» se movió a «{name}».": {
     fr: "«{dish}» a été déplacé dans «{name}».",
     en: "“{dish}” moved to “{name}”.",
+  },
+  "Un platillo puede estar en varias categorías a la vez; marcarlo aquí NO lo quita de las demás.": {
+    fr: "Un plat peut être dans plusieurs catégories à la fois ; le cocher ici ne le retire PAS des autres.",
+    en: "A dish can be in several categories at once; checking it here does NOT remove it from the others.",
+  },
+  "También en: {names}": {
+    fr: "Aussi dans : {names}",
+    en: "Also in: {names}",
+  },
+  "Está en: {names}": {
+    fr: "Actuellement dans : {names}",
+    en: "Currently in: {names}",
+  },
+  "Agregar 1 platillo a esta sección": {
+    fr: "Ajouter 1 plat à cette section",
+    en: "Add 1 dish to this section",
+  },
+  "Agregar {count} platillos a esta sección": {
+    fr: "Ajouter {count} plats à cette section",
+    en: "Add {count} dishes to this section",
+  },
+  "Marca los platillos que quieras agregar a esta sección.": {
+    fr: "Coche les plats que tu veux ajouter à cette section.",
+    en: "Check the dishes you want to add to this section.",
+  },
+  "1 platillo se agregó a «{name}».": {
+    fr: "1 plat a été ajouté à «{name}».",
+    en: "1 dish was added to “{name}”.",
+  },
+  "{count} platillos se agregaron a «{name}».": {
+    fr: "{count} plats ont été ajoutés à «{name}».",
+    en: "{count} dishes were added to “{name}”.",
+  },
+  "«{dish}» ya no está en «{name}».": {
+    fr: "«{dish}» n'est plus dans «{name}».",
+    en: "“{dish}” is no longer in “{name}”.",
+  },
+  "No se pudieron guardar los platillos. Inténtalo de nuevo.": {
+    fr: "Impossible d'enregistrer les plats. Réessaie.",
+    en: "The dishes couldn't be saved. Try again.",
+  },
+  "Un platillo debe estar en al menos una categoría.": {
+    fr: "Un plat doit être dans au moins une catégorie.",
+    en: "A dish must be in at least one category.",
+  },
+  "Ese platillo no está en esa sección.": {
+    fr: "Ce plat n'est pas dans cette section.",
+    en: "That dish is not in that section.",
   },
   "No se pudieron mover los platillos. Inténtalo de nuevo.": {
     fr: "Impossible de déplacer les plats. Réessaie.",
