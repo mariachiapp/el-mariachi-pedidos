@@ -2284,6 +2284,7 @@ function toMenuEntry(item: MenuItemData, branch?: string): MenuEntry {
   const entry: MenuEntry = {
     key: item.key,
     category: item.category,
+    categories: item.categories ?? [item.category],
     name: item.name,
     kind: item.kind as MenuEntry["kind"],
     variants,
@@ -2852,7 +2853,7 @@ function BuilderDialog({
             <>
               <Group title={t("Elige tu carne")} required>
                 {menu.map((pozole, pozoleIndex) =>
-                  pozole.category === "Pozole" ? (
+                  (pozole.categories ?? [pozole.category]).includes("Pozole") ? (
                     <OptionRow
                       key={pozole.key}
                       label={tx(pozole.meat ?? pozole.name)}
@@ -9139,7 +9140,9 @@ function CartPanel({
     .map((category) => {
       const rows: CartMenuRow[] = [];
       menu.forEach((entry, index) => {
-        if (entry.category !== category) return;
+        // El platillo aparece bajo CADA sección suya (membresías,
+        // migración 0055), conservando el orden global del menú.
+        if (!(entry.categories ?? [entry.category]).includes(category)) return;
         const itemData = menuItems.find((item) => item.key === entry.key);
         if (!itemData) return;
         if (entry.kind === "tacos") {
@@ -14423,15 +14426,20 @@ export function App() {
       menuItems.filter((item) => {
         if (!item.available) return false;
         if (item.unavailableBranches.includes(branch)) return false;
-        // Sección oculta en el Portal: sus platillos no se muestran
-        // ni se venden. Una categoría que NO esté en la tabla de
-        // secciones sí se muestra (va al final): ninguna comida
-        // desaparece por accidente.
-        const section = menuSections?.find(
-          (candidate) => candidate.name === item.category,
-        );
-        if (section && !section.visible) return false;
-        return true;
+        // Sección oculta en el Portal: el platillo no se muestra ni
+        // se vende solo si TODAS sus secciones están ocultas (un
+        // platillo puede repetirse en varias, migración 0055). Una
+        // categoría que NO esté en la tabla de secciones sí se
+        // muestra (va al final): ninguna comida desaparece por
+        // accidente.
+        const names = item.categories ?? [item.category];
+        const anyVisible = names.some((name) => {
+          const section = menuSections?.find(
+            (candidate) => candidate.name === name,
+          );
+          return !section || section.visible;
+        });
+        return anyVisible;
       }),
     [menuItems, branch, menuSections],
   );
@@ -14688,7 +14696,14 @@ export function App() {
   // Sin la tabla (respuesta anterior en caché), se usa el orden fijo
   // del catálogo de siempre.
   const categories = useMemo(() => {
-    const present = [...new Set(availableItems.map((item) => item.category))];
+    // Las secciones presentes salen de las MEMBRESÍAS de los
+    // platillos (un platillo repetido hace presente a cada sección
+    // suya, migración 0055).
+    const present = [
+      ...new Set(
+        availableItems.flatMap((item) => item.categories ?? [item.category]),
+      ),
+    ];
     if (menuSections) {
       const ordered = menuSections
         .filter((section) => section.visible)
@@ -16000,10 +16015,14 @@ export function App() {
       if (searching) {
         const q = simplify(query);
         return (
-          simplify(entry.name).includes(q) || simplify(entry.category).includes(q)
+          simplify(entry.name).includes(q) ||
+          (entry.categories ?? [entry.category]).some((name) =>
+            simplify(name).includes(q),
+          )
         );
       }
-      return entry.category === category;
+      // El platillo se pinta en CADA sección suya (membresías).
+      return (entry.categories ?? [entry.category]).includes(category);
     },
   );
 

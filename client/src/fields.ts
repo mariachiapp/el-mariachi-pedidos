@@ -1457,6 +1457,21 @@ export const FIELDS = {
       "step": "any"
     }
   },
+  "removeDishFromCategory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "category": {
+      "name": "category",
+      "required": true
+    },
+    "dishId": {
+      "name": "dishId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
   "setMenuItemPhoto": {
     "staffToken": {
       "name": "staffToken"
