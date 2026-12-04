@@ -772,7 +772,7 @@ async function insertCreditMovement(
   input: {
     customerId: number;
     orderId: number | null;
-    type: "earn" | "spend" | "spend_return" | "earn_clawback" | "manual" | "gift";
+    type: "earn" | "spend" | "spend_return" | "earn_clawback" | "manual" | "gift" | "invitacion";
     amount: number;
     reason?: string | null;
     actor?: string | null;
@@ -1267,6 +1267,251 @@ function creditEarnCentsFor(row: OrderRow, lines: PricedLine[]): number {
   return Math.round((creditEligibleBaseCents(row, lines) * 3) / 100);
 }
 
+// ---------- Programa «Invita a un amigo» ----------
+//
+// Cada cuenta tiene un código de invitación propio (7 caracteres
+// del alfabeto sin ambigüedades) y su enlace ?invita=<code>. El
+// amigo que se REGISTRA con ese código queda ligado a quien lo
+// invitó (customers.referred_by, una sola vez e inmutable) y su
+// 30% de bienvenida — el mecanismo de siempre, sin tocar su
+// matemática — se le presenta como el regalo de su amigo. Cuando
+// la PRIMERA orden completada del amigo trae $15 o más de
+// PRODUCTOS (subtotal antes de descuentos), quien invitó gana
+// $5.00 de Crédito Mariachi (movimiento 'invitacion'), una sola
+// vez. Si esa primera orden completada trae menos de $15, la
+// recompensa no se paga NUNCA (ni con pedidos posteriores): la
+// regla es estricta a propósito, para que el programa no se
+// vuelva una granja de pedidos chiquitos. Una orden cancelada no
+// es «completada»: la siguiente completada es la que cuenta.
+//
+// Anti-abuso: la ligadura solo nace al CREAR la cuenta (por el
+// enlace guardado en el dispositivo o por el código escrito en el
+// registro); una cuenta que ya existía jamás se liga. Y si el
+// dispositivo ya era de OTRA cuenta (su fila ya es una cuenta
+// distinta), la cuenta nueva que nazca ahí no se liga ni paga:
+// invitarse a uno mismo con otro correo en el mismo teléfono no
+// funciona.
+
+const REFERRAL_REWARD_CENTS = 500;
+const REFERRAL_MIN_PRODUCTS_CENTS = 1500;
+const REFERRAL_CODE_LENGTH = 7;
+
+function randomReferralCode(): string {
+  let code = "";
+  for (let i = 0; i < REFERRAL_CODE_LENGTH; i += 1) {
+    code += ORDER_CODE_ALPHABET[randomInt(ORDER_CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
+// El código tal como lo escribe el amigo: mayúsculas, sin espacios
+// ni guiones (se puede dictar por teléfono).
+function normalizeReferralCode(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[\s-]+/g, "");
+}
+
+async function findCustomerByReferralCode(
+  ctx: Ctx,
+  code: string,
+): Promise<CustomerRow | null> {
+  const normalized = normalizeReferralCode(code);
+  if (!normalized) return null;
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.customers)
+    .where(eq(schema.customers.referralCode, normalized))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+// El código de invitación de una cuenta: nace la primera vez que
+// se pide (al abrir su pantalla de invitar) y ya no cambia. La
+// colisión se reintenta; el índice único es la garantía final.
+async function ensureReferralCode(
+  ctx: Ctx,
+  row: CustomerRow,
+): Promise<string> {
+  if (row.referralCode) return row.referralCode;
+  const db = ctx.db<typeof schema>();
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const candidate = randomReferralCode();
+    try {
+      const updated = await db
+        .update(schema.customers)
+        .set({ referralCode: candidate, updatedAt: new Date() })
+        .where(
+          and(
+            eq(schema.customers.id, row.id),
+            isNull(schema.customers.referralCode),
+          ),
+        )
+        .returning();
+      if (updated[0]?.referralCode) return updated[0].referralCode;
+      const fresh = await findCustomerByKey(ctx, row.profileKey);
+      if (fresh?.referralCode) return fresh.referralCode;
+    } catch {
+      // Choque con el índice único: otro código y se reintenta.
+    }
+  }
+  throw new Error("No se pudo generar tu código de invitación.");
+}
+
+// El primer nombre de una persona, para las frases de cercanía
+// («Fuiste invitado por Brian»); la cuenta sin nombre se presenta
+// como «un amigo».
+function firstNameOf(name: string | null | undefined): string {
+  const first = (name ?? "").trim().split(/\s+/)[0] ?? "";
+  return first || "Un amigo";
+}
+
+// Liga la cuenta RECIÉN creada con quien la invitó. Nunca lanza:
+// un problema de invitación jamás debe tumbar un registro. Solo
+// liga si la cuenta aún no tiene invitador, el código es de una
+// CUENTA real y distinta, y el dispositivo del registro no era ya
+// de otra cuenta (anti-abuso). Devuelve si ligó.
+async function bindReferral(
+  ctx: Ctx,
+  input: {
+    newAccount: CustomerRow;
+    code: string | undefined;
+    deviceProfileKey: string | undefined;
+  },
+): Promise<boolean> {
+  try {
+    const code = input.code ? normalizeReferralCode(input.code) : "";
+    if (!code) return false;
+    const account = input.newAccount;
+    if (account.referredBy) return false;
+    const inviter = await findCustomerByReferralCode(ctx, code);
+    if (!inviter || !isAccountRow(inviter)) return false;
+    if (inviter.id === account.id) return false;
+    if (input.deviceProfileKey) {
+      const deviceRow = await findCustomerByKey(ctx, input.deviceProfileKey);
+      if (
+        deviceRow &&
+        deviceRow.id !== account.id &&
+        isAccountRow(deviceRow)
+      ) {
+        return false;
+      }
+    }
+    const db = ctx.db<typeof schema>();
+    const updated = await db
+      .update(schema.customers)
+      .set({
+        referredBy: inviter.id,
+        referredAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(schema.customers.id, account.id),
+          isNull(schema.customers.referredBy),
+        ),
+      )
+      .returning();
+    if (!updated[0]) return false;
+    ctx.invalidateQueries();
+    return true;
+  } catch (error) {
+    console.error("No se pudo ligar la invitación de una cuenta nueva:", error);
+    return false;
+  }
+}
+
+// El primer pedido completado de un cliente (recogido o entregado,
+// sin cancelar y sin ser de prueba): el que decide la recompensa
+// de su invitación. Null si todavía no completa ninguno.
+async function firstCompletedOrderOf(
+  ctx: Ctx,
+  customerId: number,
+): Promise<OrderRow | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.orders)
+    .where(
+      and(
+        eq(schema.orders.customerId, customerId),
+        isNull(schema.orders.cancelledAt),
+        eq(schema.orders.isTest, 0),
+        or(
+          isNotNull(schema.orders.pickedUpAt),
+          isNotNull(schema.orders.deliveredAt),
+        ),
+      ),
+    )
+    .orderBy(asc(schema.orders.id))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+// La recompensa del que invitó, al asentarse un pedido completado
+// del amigo: solo si ESTE pedido es su primer completado, no es de
+// prueba y trae $15+ de productos (subtotal antes de descuentos).
+// El reclamo es atómico sobre la fila del amigo (marcar
+// referral_reward_order_id donde aún es null): dos asentamientos
+// simultáneos no pagan dos veces, y los reintentos de lectura son
+// inofensivos. Nunca lanza: el asentamiento del crédito del propio
+// pedido no depende de esto.
+async function maybePayReferralReward(
+  ctx: Ctx,
+  friend: CustomerRow,
+  row: OrderRow,
+): Promise<void> {
+  try {
+    if (!friend.referredBy || friend.referralRewardOrderId) return;
+    if (row.isTest === 1) return;
+    const inviterId = friend.referredBy;
+    if (inviterId === friend.id) return;
+    const first = await firstCompletedOrderOf(ctx, friend.id);
+    if (!first || first.id !== row.id) return;
+    if ((row.subtotal ?? 0) < REFERRAL_MIN_PRODUCTS_CENTS) return;
+    const db = ctx.db<typeof schema>();
+    const inviterRows = await db
+      .select()
+      .from(schema.customers)
+      .where(eq(schema.customers.id, inviterId))
+      .limit(1);
+    const inviter = inviterRows[0];
+    if (!inviter || !isAccountRow(inviter)) return;
+    const claimed = await db
+      .update(schema.customers)
+      .set({
+        referralRewardOrderId: row.id,
+        referralRewardAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(schema.customers.id, friend.id),
+          isNull(schema.customers.referralRewardOrderId),
+        ),
+      )
+      .returning();
+    if (!claimed[0]) return;
+    await withCustomerCreditLock(inviterId, async () => {
+      await insertCreditMovement(ctx, {
+        customerId: inviterId,
+        orderId: row.id,
+        type: "invitacion",
+        amount: REFERRAL_REWARD_CENTS,
+        reason:
+          "Crédito por invitar a " + (friend.name.trim() || "un amigo"),
+      });
+    });
+    ctx.invalidateQueries();
+  } catch (error) {
+    console.error(
+      "No se pudo pagar la recompensa de invitación del pedido #" +
+        row.id +
+        ":",
+      error,
+    );
+  }
+}
+
 // Asienta el crédito de un pedido YA completado: la reserva se
 // vuelve 'spend' y lo ganado entra como 'earn', cada uno una sola
 // vez (guardas de creditMovementOf + índices únicos). Nunca lanza:
@@ -1294,6 +1539,11 @@ async function settleCreditOnCompletion(
       .where(eq(schema.customers.id, customerId))
       .limit(1);
     if (!customerRows[0] || !isAccountRow(customerRows[0])) return;
+    // La recompensa de «Invita a un amigo» viaja en el mismo
+    // asentamiento: si este cliente fue invitado y este es su
+    // primer pedido completado de $15+ de productos, su invitador
+    // gana sus $5 aquí mismo (con su propia guarda atómica).
+    await maybePayReferralReward(ctx, customerRows[0], row);
     await withCustomerCreditLock(customerId, async () => {
       const held = orderCreditHeldCents(row);
       if (held > 0) {
@@ -10770,6 +11020,10 @@ const accountViewSchema = z.object({
   // de descuento de bienvenida y el carrito lo refleja en el total
   // (el servidor lo aplica al crear el pedido, sin código).
   welcomeEligible: z.boolean(),
+  // Primer nombre de quien invitó a esta cuenta («Invita a un
+  // amigo»); null si nadie la invitó. Con él, la bienvenida del
+  // 30% se presenta como el regalo de su amigo.
+  invitedByName: z.string().nullable(),
   // Crédito Mariachi: su saldo del libro y lo que puede gastar
   // ahora (saldo menos las reservas de sus pedidos activos). El
   // saldo puede ser negativo (ajuste pendiente de un reembolso).
@@ -10786,6 +11040,7 @@ function toAccountView(
   welcomeEligible = false,
   photoUrl: string | null = null,
   credit: { balance: number; available: number } = { balance: 0, available: 0 },
+  invitedByName: string | null = null,
 ): AccountView {
   return {
     name: row.name,
@@ -10796,6 +11051,7 @@ function toAccountView(
     profileKey: row.profileKey,
     registeredAt: row.createdAt.toISOString(),
     welcomeEligible,
+    invitedByName,
     creditBalance: credit.balance,
     creditAvailable: credit.available,
     photoUrl,
@@ -10809,11 +11065,22 @@ async function accountViewFor(
   ctx: Ctx,
   row: CustomerRow,
 ): Promise<AccountView> {
+  let invitedByName: string | null = null;
+  if (row.referredBy) {
+    const db = ctx.db<typeof schema>();
+    const inviters = await db
+      .select({ name: schema.customers.name })
+      .from(schema.customers)
+      .where(eq(schema.customers.id, row.referredBy))
+      .limit(1);
+    if (inviters[0]) invitedByName = firstNameOf(inviters[0].name);
+  }
   return toAccountView(
     row,
     await welcomeDiscountEligible(ctx, row.id),
     row.photoKey ? await ctx.blobs.getUrl(row.photoKey) : null,
     await customerCreditAvailable(ctx, row.id),
+    invitedByName,
   );
 }
 
@@ -10882,6 +11149,7 @@ const creditMovementViewSchema = z.object({
     "earn_clawback",
     "manual",
     "gift",
+    "invitacion",
   ]),
   amount: z.number(),
   orderId: z.number().nullable(),
@@ -19579,6 +19847,9 @@ export const Actions = {
       acceptTerms: z.boolean(),
       marketingConsent: z.boolean().default(false),
       lang: z.enum(["es", "fr", "en"]).default("fr"),
+      // Código de «Invita a un amigo», si el registro llegó por un
+      // enlace de invitación o el cliente lo escribió a mano.
+      referralCode: z.string().trim().max(20).optional(),
     }),
     response: z.object({
       ok: z.literal(true),
@@ -19623,6 +19894,10 @@ export const Actions = {
           "Este dispositivo ya tiene una cuenta. Inicia sesión con tu correo y contraseña.",
         );
       }
+      // Si la fila de este dispositivo YA era una cuenta (p. ej.
+      // verificada por correo), este registro no «crea» una cuenta
+      // nueva a efectos de la invitación: no se liga.
+      const deviceWasAccount = isAccountRow(deviceRow);
       const { hash } = await ctx.executePrivileged(
         privileged.authHashPassword,
         { password: args.password },
@@ -19644,6 +19919,15 @@ export const Actions = {
         .where(eq(schema.customers.id, deviceRow.id));
       ctx.invalidateQueries();
       const updated = await findCustomerByKey(ctx, args.profileKey);
+      // «Invita a un amigo»: la cuenta que nace en este registro se
+      // liga con quien la invitó, si trajo código.
+      if (!deviceWasAccount && updated) {
+        await bindReferral(ctx, {
+          newAccount: updated,
+          code: args.referralCode,
+          deviceProfileKey: args.profileKey,
+        });
+      }
       const { sent } = await issueVerificationCode(
         ctx,
         updated ?? deviceRow,
@@ -20364,6 +20648,10 @@ export const Actions = {
       phone: z.string().trim().max(20).optional(),
       acceptTerms: z.boolean().default(false),
       marketingConsent: z.boolean().default(false),
+      // Código de «Invita a un amigo», si el registro llegó por un
+      // enlace de invitación o el cliente lo escribió a mano. Solo
+      // liga cuando la cuenta NACE en esta verificación.
+      referralCode: z.string().trim().max(20).optional(),
     }),
     response: z.object({
       ok: z.literal(true),
@@ -20491,6 +20779,17 @@ export const Actions = {
         })
         .where(eq(schema.customers.id, account.id));
       ctx.invalidateQueries();
+      // «Invita a un amigo»: solo la cuenta que NACE aquí se liga
+      // con quien la invitó (el enlace guardado en este dispositivo
+      // o el código escrito en el registro); entrar a una cuenta
+      // que ya existía nunca liga nada.
+      if (isNewAccount) {
+        await bindReferral(ctx, {
+          newAccount: account,
+          code: args.referralCode,
+          deviceProfileKey: args.profileKey,
+        });
+      }
       const fresh =
         (await findCustomerByKey(ctx, account.profileKey)) ?? account;
       const token = await startCustomerSession(ctx, fresh);
@@ -21647,6 +21946,188 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return { card: toGiftCardView(voided) };
+    },
+  }),
+
+  getMyReferral: defineAction({
+    description:
+      "La pantalla «Invita a un amigo» de una cuenta: su código de invitación personal (nace la primera vez que se pide y ya no cambia), el primer nombre de quien la invitó a ella (si alguien lo hizo), su lista de amigos ligados con su estado (se registró / ya pidió / recompensa ganada) y los totales del programa (registrados, que ya pidieron y crédito ganado a $5 por amigo). Solo cuentas: un invitado no tiene código.",
+    request: z.object({ token: z.string().min(1).max(200) }),
+    response: z.object({
+      code: z.string(),
+      invitedByName: z.string().nullable(),
+      friends: z.array(
+        z.object({
+          name: z.string(),
+          status: z.enum(["registrado", "pidio"]),
+          rewardPaid: z.boolean(),
+          boundAt: z.string(),
+        }),
+      ),
+      stats: z.object({
+        registered: z.number(),
+        ordered: z.number(),
+        earnedCents: z.number(),
+      }),
+    }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      const account = await findCustomerBySession(ctx, args.token);
+      if (!account || !isAccountRow(account)) {
+        throw new Error("Entra a tu cuenta para invitar a tus amigos.");
+      }
+      const code = await ensureReferralCode(ctx, account);
+      const db = ctx.db<typeof schema>();
+      const friendRows = await db
+        .select()
+        .from(schema.customers)
+        .where(eq(schema.customers.referredBy, account.id))
+        .orderBy(asc(schema.customers.id));
+      const friends = [];
+      let ordered = 0;
+      let earnedCents = 0;
+      for (const friend of friendRows) {
+        const first = await firstCompletedOrderOf(ctx, friend.id);
+        const rewardPaid = friend.referralRewardOrderId != null;
+        if (first) ordered += 1;
+        if (rewardPaid) earnedCents += REFERRAL_REWARD_CENTS;
+        friends.push({
+          name: firstNameOf(friend.name),
+          status: (first ? "pidio" : "registrado") as
+            | "registrado"
+            | "pidio",
+          rewardPaid,
+          boundAt: (friend.referredAt ?? friend.createdAt).toISOString(),
+        });
+      }
+      let invitedByName: string | null = null;
+      if (account.referredBy) {
+        const inviters = await db
+          .select({ name: schema.customers.name })
+          .from(schema.customers)
+          .where(eq(schema.customers.id, account.referredBy))
+          .limit(1);
+        if (inviters[0]) invitedByName = firstNameOf(inviters[0].name);
+      }
+      return {
+        code,
+        invitedByName,
+        friends,
+        stats: {
+          registered: friendRows.length,
+          ordered,
+          earnedCents,
+        },
+      };
+    },
+  }),
+
+  checkReferralCode: defineAction({
+    description:
+      "Comprueba un código de invitación antes del registro (el enlace ?invita= o el código escrito a mano en el formulario): dice si es de una cuenta real y el primer nombre de quien invita, para que el amigo vea «Te invitó {nombre}» antes de crear su cuenta. El código de invitación es público por diseño (se comparte), así que esta comprobación no pide sesión.",
+    request: z.object({ code: z.string().trim().min(4).max(20) }),
+    response: z.object({
+      valid: z.boolean(),
+      inviterName: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const inviter = await findCustomerByReferralCode(ctx, args.code);
+      if (!inviter || !isAccountRow(inviter)) {
+        return { valid: false, inviterName: null };
+      }
+      return { valid: true, inviterName: firstNameOf(inviter.name) };
+    },
+  }),
+
+  listReferralsAdmin: defineAction({
+    description:
+      "Portal → Invitaciones: el registro del programa «Invita a un amigo» — quién invitó a quién, cuándo se ligó, si el amigo ya completó su primer pedido (su código y sus productos), si la recompensa de $5 ya se pagó y cuándo, y los totales del programa. Solo lectura. Exige la sesión de admin en cuanto existe un admin activo.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      entries: z.array(
+        z.object({
+          inviterName: z.string(),
+          inviterEmail: z.string(),
+          friendName: z.string(),
+          friendEmail: z.string(),
+          boundAt: z.string(),
+          status: z.enum(["registrado", "pidio"]),
+          orderCode: z.string().nullable(),
+          orderSubtotal: z.number().nullable(),
+          rewardPaid: z.boolean(),
+          rewardAt: z.string().nullable(),
+        }),
+      ),
+      totals: z.object({
+        invitations: z.number(),
+        friendsOrdered: z.number(),
+        rewardsPaid: z.number(),
+        creditPaidCents: z.number(),
+      }),
+    }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const friendRows = await db
+        .select()
+        .from(schema.customers)
+        .where(isNotNull(schema.customers.referredBy))
+        .orderBy(desc(schema.customers.referredAt))
+        .limit(200);
+      const inviterIds = [
+        ...new Set(
+          friendRows
+            .map((friend) => friend.referredBy)
+            .filter((id): id is number => id != null),
+        ),
+      ];
+      const inviterRows = inviterIds.length
+        ? await db
+            .select()
+            .from(schema.customers)
+            .where(inArray(schema.customers.id, inviterIds))
+        : [];
+      const inviterById = new Map(inviterRows.map((row) => [row.id, row]));
+      const entries = [];
+      let friendsOrdered = 0;
+      let rewardsPaid = 0;
+      for (const friend of friendRows) {
+        const inviter = friend.referredBy
+          ? inviterById.get(friend.referredBy)
+          : undefined;
+        const first = await firstCompletedOrderOf(ctx, friend.id);
+        const rewardPaid = friend.referralRewardOrderId != null;
+        if (first) friendsOrdered += 1;
+        if (rewardPaid) rewardsPaid += 1;
+        entries.push({
+          inviterName: inviter?.name ?? "",
+          inviterEmail: inviter?.email ?? "",
+          friendName: friend.name,
+          friendEmail: friend.email ?? "",
+          boundAt: (friend.referredAt ?? friend.createdAt).toISOString(),
+          status: (first ? "pidio" : "registrado") as
+            | "registrado"
+            | "pidio",
+          orderCode: first?.code ?? null,
+          orderSubtotal: first?.subtotal ?? null,
+          rewardPaid,
+          rewardAt: friend.referralRewardAt
+            ? friend.referralRewardAt.toISOString()
+            : null,
+        });
+      }
+      return {
+        entries,
+        totals: {
+          invitations: friendRows.length,
+          friendsOrdered,
+          rewardsPaid,
+          creditPaidCents: rewardsPaid * REFERRAL_REWARD_CENTS,
+        },
+      };
     },
   }),
 

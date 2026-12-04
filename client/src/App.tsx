@@ -176,7 +176,7 @@ export type AdminPromotionData = ApiResponse<
   typeof api,
   "listPromotions"
 >["promotions"][number];
-type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "regalar" | "regalo";
+type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "regalar" | "regalo" | "invita";
 
 
 export const money = (cents: number) => "$" + (cents / 100).toFixed(2);
@@ -4087,6 +4087,48 @@ function EmailLoginForm({
   const [profileName, setProfileName] = useState("");
   const [profilePhone, setProfilePhone] = useState("");
   const [legalOpen, setLegalOpen] = useState(false);
+  // «Invita a un amigo»: el código con el que llegó este registro
+  // (el del enlace guardado en el dispositivo, o el que el cliente
+  // escribe a mano aquí). Se comprueba en vivo para nombrar a quien
+  // invita y viaja con la verificación: solo liga si la cuenta
+  // NACE en este registro.
+  const [inviteCode, setInviteCode] = useState<string>(() =>
+    loadPendingInviteCode(),
+  );
+  const [inviteCheck, setInviteCheck] = useState<{
+    code: string;
+    valid: boolean;
+    inviterName: string | null;
+  } | null>(null);
+  useEffect(() => {
+    const clean = inviteCode.trim().toUpperCase();
+    if (clean.length < 4) {
+      setInviteCheck(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api
+        .checkReferralCode({ code: clean })
+        .then((res) => {
+          if (!cancelled) {
+            setInviteCheck({
+              code: clean,
+              valid: res.valid,
+              inviterName: res.inviterName,
+            });
+          }
+        })
+        .catch(() => {
+          // Sin red no se bloquea el registro: el servidor liga
+          // igual si el código es bueno.
+        });
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [inviteCode]);
 
   // Cuenta regresiva del reenvío (60 s, como manda el servidor).
   useEffect(() => {
@@ -4136,6 +4178,11 @@ function EmailLoginForm({
     account: NonNullable<AccountData>,
     isNewAccount: boolean,
   ) => {
+    // La invitación pendiente cumplió su ciclo: si la cuenta nació
+    // aquí, el servidor ya la ligó con quien invitó; si era una
+    // cuenta que ya existía, nunca liga y el código guardado se
+    // descarta igual.
+    clearPendingInviteCode();
     if (account.profileKey !== profileKey) {
       onAdoptProfileKey(account.profileKey);
     }
@@ -4154,6 +4201,7 @@ function EmailLoginForm({
         phone: prefillPhone?.trim() || undefined,
         acceptTerms,
         marketingConsent: marketing,
+        referralCode: inviteCode.trim().toUpperCase() || undefined,
       }),
     onSuccess: (data) => {
       setError("");
@@ -4274,6 +4322,44 @@ function EmailLoginForm({
               {t("Quiero recibir promociones por mensaje de texto (opcional).")}
             </span>
           </label>
+          <div>
+            <label
+              htmlFor={`${uid}-invita`}
+              className="text-sm font-semibold"
+            >
+              {t("¿Tienes un código de invitación?")}
+            </label>
+            <input
+              id={`${uid}-invita`}
+              type="text"
+              autoComplete="off"
+              autoCapitalize="characters"
+              value={inviteCode}
+              onChange={(event) =>
+                setInviteCode(
+                  event.target.value
+                    .toUpperCase()
+                    .replace(/[^A-Z0-9]/g, "")
+                    .slice(0, 12),
+                )
+              }
+              placeholder={t("Código de invitación (opcional)")}
+              className={`${inputClass} uppercase tracking-[0.2em]`}
+            />
+            {inviteCheck?.valid && inviteCheck.inviterName ? (
+              <p className="mt-1 text-sm font-semibold text-[#177245]">
+                {t("Te invitó {name}", { name: inviteCheck.inviterName })}
+              </p>
+            ) : inviteCode.trim().length >= 4 &&
+              inviteCheck &&
+              !inviteCheck.valid ? (
+              <p className="mt-1 text-sm font-semibold text-[#8a5a00]">
+                {t(
+                  "Ese código de invitación no existe. Revísalo o sigue sin código.",
+                )}
+              </p>
+            ) : null}
+          </div>
           <button
             type="button"
             disabled={busy || !email.trim()}
@@ -4527,12 +4613,21 @@ function AccountPanel({
           {account.welcomeEligible ? (
             <div className="rounded-lg bg-[#fff7e6] px-4 py-3">
               <p className="text-sm font-bold">
-                {t("Tu primer pedido tiene 30% de descuento")}
+                {account.invitedByName
+                  ? t(
+                      "Fuiste invitado por {name}: tu primer pedido tiene 30% de descuento",
+                      { name: account.invitedByName },
+                    )
+                  : t("Tu primer pedido tiene 30% de descuento")}
               </p>
               <p className="mt-0.5 text-sm text-[var(--dim)]">
-                {t(
-                  "Como acabas de registrarte, tu primer pedido lleva 30% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.",
-                )}
+                {account.invitedByName
+                  ? t(
+                      "Es el regalo de tu amigo: 30% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.",
+                    )
+                  : t(
+                      "Como acabas de registrarte, tu primer pedido lleva 30% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.",
+                    )}
               </p>
             </div>
           ) : null}
@@ -4701,7 +4796,9 @@ function CreditHistoryList({
             ? t("Crédito retirado por reembolso")
             : type === "gift"
               ? t("Tarjeta de regalo canjeada")
-              : t("Ajuste del restaurante");
+              : type === "invitacion"
+                ? t("Crédito por invitar a un amigo")
+                : t("Ajuste del restaurante");
   // Mes de Montréal (año-mes) de un instante, para agrupar igual
   // que el resto de la app aunque el teléfono esté en otra zona.
   const monthKeyOf = (iso: string): string => {
@@ -4889,6 +4986,7 @@ function CreditScreenView({
   onOrderNow,
   onGift,
   onClaim,
+  onInvite,
 }: {
   token: string;
   profileKey: string;
@@ -4897,6 +4995,7 @@ function CreditScreenView({
   onOrderNow: () => void;
   onGift: () => void;
   onClaim: (code: string) => void;
+  onInvite: () => void;
 }) {
   const { t, tx } = useLang();
   const [claimCode, setClaimCode] = useState("");
@@ -4905,6 +5004,13 @@ function CreditScreenView({
     queryFn: () => api.getMyCredit({ token }),
   });
   const credit = creditQuery.data?.credit ?? null;
+  // La cuenta misma, para el letrero de «te invitó un amigo»
+  // mientras su bienvenida del 30% siga viva.
+  const accountQuery = useQuery({
+    queryKey: ["my-account", token],
+    queryFn: () => api.getMyAccount({ token }),
+  });
+  const creditAccount = accountQuery.data?.account ?? null;
   const steps = [
     t("Pide como siempre y completa tu pedido, al recoger o a domicilio."),
     t("Ganas el 3% de tus productos, directo a tu saldo, automáticamente."),
@@ -5026,6 +5132,36 @@ function CreditScreenView({
           )}
         </p>
       ) : null}
+      {creditAccount?.invitedByName && creditAccount.welcomeEligible ? (
+        <p className="mt-3 rounded-lg bg-[#fff7e6] px-4 py-3 text-sm font-semibold">
+          {t("Fuiste invitado por {name}", {
+            name: creditAccount.invitedByName,
+          })}
+          <span className="block font-normal">
+            {t(
+              "Es el regalo de tu amigo: 30% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.",
+            )}
+          </span>
+        </p>
+      ) : null}
+
+      {/* Invitar a un amigo: la entrada a la pantalla del programa
+          de referidos (código, enlace, estados y ganancias). */}
+      <section className="mt-6 rounded-2xl border-2 border-[var(--accent)]/25 bg-[var(--space-surface)] px-5 py-4">
+        <h3 className="text-lg font-bold">{t("Invita a un amigo")}</h3>
+        <p className="mt-1 text-sm leading-snug text-[var(--dim)]">
+          {t(
+            "Tu amigo recibe 30% de descuento en su primera orden y tú ganas $5.00 de crédito cuando la complete.",
+          )}
+        </p>
+        <button
+          type="button"
+          onClick={onInvite}
+          className="mt-3 min-h-12 w-full rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
+        >
+          {t("Invitar a mis amigos")}
+        </button>
+      </section>
 
       {/* Regalar crédito: la entrada a la compra de tarjetas de
           regalo digitales y el canje manual por código. */}
@@ -5164,6 +5300,43 @@ function giftClaimLink(code: string): string {
   return `${window.location.origin}${window.location.pathname}?regalo=${code}`;
 }
 
+// La invitación que llegó por enlace (?invita=CODIGO) se guarda en
+// el dispositivo hasta que la cuenta nace: el registro la manda
+// junto con la verificación y el servidor liga la cuenta nueva
+// con quien la invitó. Solo se guarda para VISITANTES: una cuenta
+// que ya existe nunca se liga.
+const INVITE_STORAGE_KEY = "mariachi.invita";
+
+function loadPendingInviteCode(): string {
+  try {
+    return (window.localStorage.getItem(INVITE_STORAGE_KEY) ?? "")
+      .trim()
+      .toUpperCase();
+  } catch {
+    return "";
+  }
+}
+
+function persistPendingInviteCode(code: string): void {
+  try {
+    window.localStorage.setItem(INVITE_STORAGE_KEY, code);
+  } catch {
+    // Sin almacenamiento: la invitación solo vive en el enlace.
+  }
+}
+
+function clearPendingInviteCode(): void {
+  try {
+    window.localStorage.removeItem(INVITE_STORAGE_KEY);
+  } catch {
+    // Sin almacenamiento no hay nada que limpiar.
+  }
+}
+
+function referralLink(code: string): string {
+  return `${window.location.origin}${window.location.pathname}?invita=${code}`;
+}
+
 // Los botones para pasarle la tarjeta a su destinatario cuando el
 // comprador la comparte él mismo: compartir del sistema (con el
 // texto ya escrito) o copiar el enlace.
@@ -5222,6 +5395,231 @@ function GiftCardShareButtons({
           {copied ? t("Enlace copiado") : t("Copiar enlace")}
         </button>
       </div>
+    </div>
+  );
+}
+
+// La tarjeta que ve un VISITANTE que llegó por un enlace de
+// invitación: nombra a quien lo invitó y lo lleva a crear su
+// cuenta (la liga ocurre en el registro). Si el código no es de
+// ninguna cuenta, la tarjeta no se muestra y el código guardado se
+// descarta en silencio.
+function InviteLandingBanner({
+  code,
+  onCreateAccount,
+  onInvalid,
+}: {
+  code: string;
+  onCreateAccount: () => void;
+  onInvalid: () => void;
+}) {
+  const { t } = useLang();
+  const check = useQuery({
+    queryKey: ["referral-check", code],
+    queryFn: () => api.checkReferralCode({ code }),
+    enabled: code.length >= 4,
+    retry: false,
+  });
+  const valid = check.isSuccess && check.data.valid;
+  useEffect(() => {
+    if (check.isSuccess && !check.data.valid) onInvalid();
+  }, [check.isSuccess, check.data, onInvalid]);
+  if (!valid) return null;
+  return (
+    <section className="mt-4 rounded-2xl border border-[#a31621]/30 bg-[#fdf3e3] px-4 py-3">
+      <p className="font-bold text-[#8a5a00]">
+        {t("{name} te invitó a El Mariachi", {
+          name: check.data.inviterName ?? "",
+        })}
+      </p>
+      <p className="mt-1 text-sm">
+        {t("Crea tu cuenta y tu primer pedido lleva 30% de descuento.")}
+      </p>
+      <button
+        type="button"
+        onClick={onCreateAccount}
+        className="mt-3 min-h-11 rounded-full bg-[#a31621] px-5 font-semibold text-white"
+      >
+        {t("Crear mi cuenta")}
+      </button>
+    </section>
+  );
+}
+
+// La pantalla «Invita a un amigo»: el código y el enlace personal
+// del cliente, las tres formas de compartirlo (SMS, WhatsApp y
+// copiar), el cómo funciona en tres pasos, sus números (registrados,
+// que ya pidieron y crédito ganado) y la lista de sus amigos con su
+// estado. Solo cuentas: un invitado no tiene código.
+function ReferralScreenView({
+  token,
+  onBack,
+}: {
+  token: string;
+  onBack: () => void;
+}) {
+  const { t } = useLang();
+  const [copied, setCopied] = useState(false);
+  const referralQuery = useQuery({
+    queryKey: ["my-referral", token],
+    queryFn: () => api.getMyReferral({ token }),
+  });
+  const data = referralQuery.data ?? null;
+  const link = data ? referralLink(data.code) : "";
+  const shareText = data
+    ? `${t("Te invito a El Mariachi: crea tu cuenta con mi enlace y tu primer pedido lleva 30% de descuento.")} ${link}`
+    : "";
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+    } catch {
+      // Sin portapapeles: el enlace en pantalla sigue sirviendo.
+    }
+  };
+  return (
+    <div className="mx-auto w-full max-w-xl">
+      <button
+        type="button"
+        onClick={onBack}
+        className="min-h-11 rounded-full px-3 text-sm font-semibold underline"
+      >
+        {t("Volver")}
+      </button>
+      <h1 className="text-2xl font-bold">{t("Invita a un amigo")}</h1>
+      <p className="mt-2 text-sm text-[var(--dim)]">
+        {t(
+          "Comparte tu enlace o tu código: tu amigo crea su cuenta, su primer pedido lleva 30% de descuento y, cuando lo complete con $15 o más en productos, ganas $5.00 de Crédito Mariachi.",
+        )}
+      </p>
+      {data ? (
+        <>
+          <section className="mt-5 rounded-2xl border border-[var(--border)] bg-[var(--space-surface)] p-4">
+            <p className="text-sm font-semibold text-[var(--dim)]">
+              {t("Tu código de invitación")}
+            </p>
+            <p className="mt-1 break-all text-center text-3xl font-bold tracking-[0.2em]">
+              {data.code}
+            </p>
+            <p className="mt-2 break-all rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-center text-sm">
+              {link}
+            </p>
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              <a
+                href={`sms:?&body=${encodeURIComponent(shareText)}`}
+                className="flex min-h-12 items-center justify-center rounded-full bg-[var(--accent)] px-2 text-center text-sm font-semibold text-white"
+              >
+                {t("Compartir por SMS")}
+              </a>
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="flex min-h-12 items-center justify-center rounded-full bg-[#1faa55] px-2 text-center text-sm font-semibold text-white"
+              >
+                {t("Compartir por WhatsApp")}
+              </a>
+              <button
+                type="button"
+                onClick={() => void copyLink()}
+                className="min-h-12 rounded-full border border-[var(--border)] px-2 text-sm font-semibold"
+              >
+                {copied ? t("¡Enlace copiado!") : t("Copiar enlace")}
+              </button>
+            </div>
+          </section>
+          <section className="mt-5">
+            <h2 className="font-bold">{t("Así funciona:")}</h2>
+            <ol className="mt-2 space-y-2 text-sm">
+              <li className="flex gap-3">
+                <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-[#a31621] font-bold text-white">
+                  1
+                </span>
+                <span>{t("Comparte tu enlace o tu código con un amigo.")}</span>
+              </li>
+              <li className="flex gap-3">
+                <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-[#a31621] font-bold text-white">
+                  2
+                </span>
+                <span>
+                  {t(
+                    "Tu amigo crea su cuenta y su primer pedido lleva 30% de descuento.",
+                  )}
+                </span>
+              </li>
+              <li className="flex gap-3">
+                <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-[#a31621] font-bold text-white">
+                  3
+                </span>
+                <span>
+                  {t(
+                    "Cuando su primer pedido de $15 o más en productos se completa, ganas $5.00 de crédito.",
+                  )}
+                </span>
+              </li>
+            </ol>
+          </section>
+          <section className="mt-5 grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-xl bg-[var(--space-surface-alt)] px-2 py-3">
+              <p className="text-xl font-bold">{data.stats.registered}</p>
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Amigos registrados")}
+              </p>
+            </div>
+            <div className="rounded-xl bg-[var(--space-surface-alt)] px-2 py-3">
+              <p className="text-xl font-bold">{data.stats.ordered}</p>
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Ya pidieron")}
+              </p>
+            </div>
+            <div className="rounded-xl bg-[var(--space-surface-alt)] px-2 py-3">
+              <p className="text-xl font-bold">
+                {money(data.stats.earnedCents)}
+              </p>
+              <p className="text-xs font-semibold text-[var(--dim)]">
+                {t("Crédito ganado")}
+              </p>
+            </div>
+          </section>
+          <section className="mt-5">
+            <h2 className="font-bold">{t("Tus invitaciones")}</h2>
+            {data.friends.length === 0 ? (
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                {t(
+                  "Todavía no invitas a nadie. Comparte tu enlace y empieza a ganar.",
+                )}
+              </p>
+            ) : (
+              <ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)]">
+                {data.friends.map((friend, index) => (
+                  <li
+                    key={`${friend.name}-${friend.boundAt}-${index}`}
+                    className="flex items-center justify-between gap-3 px-4 py-3"
+                  >
+                    <span className="font-semibold">{friend.name}</span>
+                    {friend.rewardPaid ? (
+                      <span className="rounded-full bg-[#e7f6ec] px-3 py-1 text-xs font-bold text-[#177245]">
+                        {t("Ganaste $5")}
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-[var(--space-surface-alt)] px-3 py-1 text-xs font-bold">
+                        {friend.status === "pidio"
+                          ? t("Ya pidió")
+                          : t("Se registró")}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      ) : (
+        <div className="mt-5 space-y-3" aria-hidden="true">
+          <div className="h-44 animate-pulse rounded-2xl bg-[var(--space-surface-alt)]" />
+          <div className="h-24 animate-pulse rounded-2xl bg-[var(--space-surface-alt)]" />
+        </div>
+      )}
     </div>
   );
 }
@@ -6240,6 +6638,13 @@ const ProfileIcons = {
       <path d="M4 21c1.5-3.6 4.5-5.4 8-5.4s6.5 1.8 8 5.4" />
     </svg>
   ),
+  users: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <circle cx="9" cy="8.5" r="3.4" />
+      <path d="M2.8 20c1.2-3 3.4-4.5 6.2-4.5s5 1.5 6.2 4.5" />
+      <path d="M15.6 5.4a3.4 3.4 0 0 1 0 6.2M17.8 15.9c1.7.7 2.9 2 3.6 4.1" />
+    </svg>
+  ),
   receipt: (
     <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
       <path d="M6 3h12v18l-2-1.4L14 21l-2-1.4L10 21l-2-1.4L6 21z" />
@@ -6472,12 +6877,14 @@ function ProfileView({
   accountToken,
   onAccountTokenChange,
   onOpenCredit,
+  onOpenReferral,
 }: {
   profileKey: string;
   onAdoptProfileKey: (key: string) => void;
   accountToken: string | null;
   onAccountTokenChange: (token: string | null) => void;
   onOpenCredit: () => void;
+  onOpenReferral: () => void;
   wallet: WalletData | null;
   walletLoading: boolean;
   favorites: { item: MenuItemData; index: number }[];
@@ -6854,12 +7261,21 @@ function ProfileView({
           {account.welcomeEligible ? (
             <div className="rounded-lg bg-[#fff7e6] px-4 py-3">
               <p className="text-sm font-bold">
-                {t("Tu primer pedido tiene 30% de descuento")}
+                {account.invitedByName
+                  ? t(
+                      "Fuiste invitado por {name}: tu primer pedido tiene 30% de descuento",
+                      { name: account.invitedByName },
+                    )
+                  : t("Tu primer pedido tiene 30% de descuento")}
               </p>
               <p className="mt-0.5 text-sm text-[var(--dim)]">
-                {t(
-                  "Como acabas de registrarte, tu primer pedido lleva 30% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.",
-                )}
+                {account.invitedByName
+                  ? t(
+                      "Es el regalo de tu amigo: 30% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.",
+                    )
+                  : t(
+                      "Como acabas de registrarte, tu primer pedido lleva 30% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.",
+                    )}
               </p>
             </div>
           ) : null}
@@ -7849,6 +8265,13 @@ function ProfileView({
                   cards.length > 0 ? String(cards.length) : undefined
                 }
                 onClick={() => setSection("billetera")}
+              />
+            ) : null}
+            {account ? (
+              <ProfileRow
+                icon={ProfileIcons.users}
+                label={t("Invita a un amigo")}
+                onClick={onOpenReferral}
               />
             ) : null}
           </div>
@@ -9217,9 +9640,14 @@ function CartPanel({
                 </p>
                 {discountIsWelcome ? (
                   <p className="mt-3 rounded-lg bg-[#fff7e6] px-4 py-3 text-sm font-semibold">
-                    {t(
-                      "Tu descuento de bienvenida del 30% ya va aplicado en este primer pedido.",
-                    )}
+                    {checkoutAccount?.invitedByName
+                      ? t(
+                          "{name} te invitó: tu descuento de bienvenida del 30% ya va aplicado en este primer pedido.",
+                          { name: checkoutAccount.invitedByName },
+                        )
+                      : t(
+                          "Tu descuento de bienvenida del 30% ya va aplicado en este primer pedido.",
+                        )}
                   </p>
                 ) : null}
                 {checkoutAccount && creditAvailable > 0 ? (
@@ -12745,6 +13173,13 @@ export function App() {
     setCreditOrigin(from);
     setView("credito");
   };
+  // De dónde se abrió «Invita a un amigo» (Crédito o Perfil): su
+  // «Volver» regresa a esa vista.
+  const [invitaOrigin, setInvitaOrigin] = useState<View>("credito");
+  const openReferral = (from: View) => {
+    setInvitaOrigin(from);
+    setView("invita");
+  };
   // El código de la tarjeta de regalo que trajo el enlace
   // ?regalo=<code> (o el que el cliente escribió en su pantalla de
   // Crédito): la vista de canje lo abre directo.
@@ -12801,6 +13236,21 @@ export function App() {
         setGiftCode(regaloCode.trim().toUpperCase());
         setView("regalo");
       }
+      // Enlace de invitación (?invita=<code>): para un visitante se
+      // guarda en el dispositivo y liga cuando su cuenta nazca en
+      // el registro; para una cuenta que YA existe no se guarda
+      // nada — solo se le avisa que la invitación es para clientes
+      // nuevos.
+      const invitaCode = params.get("invita");
+      if (invitaCode && invitaCode.trim().length >= 4) {
+        const cleanInvite = invitaCode.trim().toUpperCase();
+        if (loadAccountToken()) {
+          setInvitaExistingNotice(true);
+        } else {
+          persistPendingInviteCode(cleanInvite);
+          setPendingInviteCode(cleanInvite);
+        }
+      }
       const sharedKey = params.get("pedido");
       if (sharedKey && sharedKey.length >= 8) {
         try {
@@ -12813,7 +13263,8 @@ export function App() {
         targetView !== "cocina" &&
         targetView !== "repartidor" &&
         !params.has("billetera") &&
-        !regaloCode
+        !regaloCode &&
+        !invitaCode
       ) {
         // Misma sesión, URL ya limpia (p. ej. el cliente recargó
         // mientras veía su pedido): se reabre el seguimiento del
@@ -13337,6 +13788,14 @@ export function App() {
   const [accountToken, setAccountToken] = useState<string | null>(() =>
     loadAccountToken(),
   );
+  // «Invita a un amigo»: el código de invitación pendiente en este
+  // dispositivo (llegó por enlace y liga cuando la cuenta nazca) y
+  // el aviso para una cuenta que ya existía cuando abrió el enlace
+  // (la invitación es solo para clientes nuevos).
+  const [pendingInviteCode, setPendingInviteCode] = useState<string>(() =>
+    loadPendingInviteCode(),
+  );
+  const [invitaExistingNotice, setInvitaExistingNotice] = useState(false);
   // Claves de los pedidos enviados DURANTE esta sesión con la cuenta
   // abierta: son pedidos DE LA CUENTA aunque su consulta aún no los
   // haya devuelto cuando el cliente cierra sesión — al salir, salen
@@ -16007,6 +16466,40 @@ export function App() {
                 </button>
               </p>
             ) : null}
+            {/* Invitación de un amigo: el visitante que llegó por el
+                enlace ve quién lo invitó y el camino a su cuenta; la
+                cuenta que ya existía ve el aviso de que la invitación
+                es solo para clientes nuevos. */}
+            {!accountToken && pendingInviteCode ? (
+              <InviteLandingBanner
+                code={pendingInviteCode}
+                onCreateAccount={() => setView("perfil")}
+                onInvalid={() => {
+                  clearPendingInviteCode();
+                  setPendingInviteCode("");
+                }}
+              />
+            ) : null}
+            {invitaExistingNotice ? (
+              <p
+                role="status"
+                className="mt-4 flex items-start justify-between gap-3 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]"
+              >
+                <span>
+                  {t(
+                    "Este enlace de invitación es para clientes nuevos: tu cuenta ya existe, así que no se aplicó ninguna invitación.",
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setInvitaExistingNotice(false)}
+                  aria-label={t("Cerrar el aviso")}
+                  className="shrink-0 font-bold"
+                >
+                  ✕
+                </button>
+              </p>
+            ) : null}
             {/* El aviso de ubicación ya NO vive aquí en flujo (era
                 un letrero verde fijo que había que quitar con un
                 tache): ahora es el toast flotante LocationToast,
@@ -17608,6 +18101,7 @@ export function App() {
             accountToken={accountToken}
             onAccountTokenChange={changeAccountToken}
             onOpenCredit={() => openCredit("perfil")}
+            onOpenReferral={() => openReferral("perfil")}
             wallet={wallet.data ?? null}
             walletLoading={wallet.isPending}
             favorites={myFavorites}
@@ -17643,6 +18137,14 @@ export function App() {
               setGiftCode(code.toUpperCase());
               setView("regalo");
             }}
+            onInvite={() => openReferral("credito")}
+          />
+        ) : null}
+
+        {view === "invita" && accountToken ? (
+          <ReferralScreenView
+            token={accountToken}
+            onBack={() => setView(invitaOrigin)}
           />
         ) : null}
 

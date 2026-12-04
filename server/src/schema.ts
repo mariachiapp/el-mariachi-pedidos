@@ -15,6 +15,7 @@ real,
 sqliteTable,
 text,
 uniqueIndex,
+type AnySQLiteColumn,
 } from "drizzle-orm/sqlite-core";
 
 // Un pedido para recoger. `linesJson` guarda las líneas ya cotizadas por
@@ -706,6 +707,30 @@ export const customers = sqliteTable(
     prefBranch: text("pref_branch"),
     prefFulfillment: text("pref_fulfillment"),
     prefTipPercent: integer("pref_tip_percent"),
+    // ---- Programa «Invita a un amigo» (migración 0054) ----
+    // Código de invitación propio de la cuenta (único, del
+    // alfabeto sin ambigüedades): su enlace es ?invita=<code>. Se
+    // genera perezosamente la primera vez que la cuenta abre su
+    // pantalla de invitar; null en los perfiles de dispositivo.
+    referralCode: text("referral_code"),
+    // Quién invitó a ESTA cuenta: se asienta una sola vez, al
+    // crearla (por el enlace o por el código escrito a mano), y
+    // nunca cambia. Null = nadie la invitó.
+    referredBy: integer("referred_by").references(
+      (): AnySQLiteColumn => customers.id,
+    ),
+    referredAt: integer("referred_at", { mode: "timestamp_ms" }),
+    // El pago de la invitación: el pedido del amigo que lo ganó
+    // (su primera orden completada de $15+ de productos) y cuándo
+    // entró el movimiento 'invitacion' de $5 en el libro de quien
+    // invitó. Null mientras no se ha ganado; su presencia es la
+    // guarda de idempotencia (nunca se paga dos veces).
+    referralRewardOrderId: integer("referral_reward_order_id").references(
+      () => orders.id,
+    ),
+    referralRewardAt: integer("referral_reward_at", {
+      mode: "timestamp_ms",
+    }),
     // Sesión de la cuenta en este dispositivo: se guarda el hash
     // SHA-256 del token (el token en claro solo vive en el teléfono
     // del cliente) y su vencimiento (90 días). Null = sin sesión.
@@ -740,7 +765,11 @@ export const customers = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  (table) => [uniqueIndex("customers_profile_key").on(table.profileKey)],
+  (table) => [
+    uniqueIndex("customers_profile_key").on(table.profileKey),
+    uniqueIndex("customers_referral_code_unique").on(table.referralCode),
+    index("customers_referred_by").on(table.referredBy),
+  ],
 );
 
 // Sesiones de las cuentas de clientes, UNA POR DISPOSITIVO (migración

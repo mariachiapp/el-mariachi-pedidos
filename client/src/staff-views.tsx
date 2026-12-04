@@ -14322,6 +14322,7 @@ type PortalSection =
   | "quejas"
   | "promociones"
   | "regalos"
+  | "invitaciones"
   | "marketing"
   | "sms"
   | "clientes"
@@ -14747,7 +14748,9 @@ function CustomerCreditPanel({
             ? t("Crédito retirado por reembolso")
             : type === "gift"
               ? t("Tarjeta de regalo canjeada")
-              : t("Ajuste manual");
+              : type === "invitacion"
+                ? t("Crédito por invitar a un amigo")
+                : t("Ajuste manual");
   const adjust = useMutation({
     mutationFn: () => {
       const cents = Math.round(
@@ -15930,6 +15933,11 @@ function AdminPortal({
     setNotice("");
     setDrawerOpen(false);
   };
+  const goReferrals = () => {
+    setSection("invitaciones");
+    setNotice("");
+    setDrawerOpen(false);
+  };
   const goSms = () => {
     setSection("sms");
     setNotice("");
@@ -15969,6 +15977,8 @@ function AdminPortal({
                 ? "Promociones"
                 : section === "regalos"
                   ? "Tarjetas de regalo"
+                : section === "invitaciones"
+                  ? "Invitaciones"
                 : section === "marketing"
                   ? "Marketing"
                   : section === "sms"
@@ -16167,6 +16177,17 @@ function AdminPortal({
           >
             <PortalNavIcon>{PORTAL_ICON_GIFT}</PortalNavIcon>
             {t("Tarjetas de regalo")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goReferrals}
+            aria-current={section === "invitaciones" ? "page" : undefined}
+            className={itemClass(section === "invitaciones")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_GIFT}</PortalNavIcon>
+            {t("Invitaciones")}
           </button>
         </li>
         <li>
@@ -16687,6 +16708,16 @@ function AdminPortal({
               </p>
             ) : null}
             <AdminGiftCards onNotice={setNotice} />
+          </div>
+        ) : null}
+
+        {section === "invitaciones" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Invitaciones")}
+              subtitle={t("El programa «Invita a un amigo»: quién invitó a quién, si el amigo ya pidió y si la recompensa de $5 ya se pagó")}
+            />
+            <AdminReferrals />
           </div>
         ) : null}
 
@@ -18459,6 +18490,110 @@ function AdminGiftCards({
                   </button>
                 )
               ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+// Portal → Invitaciones: el registro del programa «Invita a un
+// amigo», solo lectura. Quién invitó a quién, cuándo se ligó, si el
+// amigo ya completó su primer pedido (su código y sus productos) y
+// si la recompensa de $5 ya se pagó, con los totales del programa.
+function AdminReferrals() {
+  const { t } = useLang();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const referralsQuery = useQuery({
+    queryKey: ["admin-referrals", staffToken ?? ""],
+    queryFn: () => api.listReferralsAdmin({ staffToken }),
+  });
+  const entries = referralsQuery.data?.entries ?? [];
+  const totals = referralsQuery.data?.totals ?? null;
+  const dateLabel = (iso: string): string =>
+    new Intl.DateTimeFormat("es-CA", {
+      timeZone: "America/Toronto",
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    }).format(new Date(iso));
+  return (
+    <div className="mt-4">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <div className="rounded-xl bg-[#f6f6f6] px-4 py-3">
+          <p className="text-xs font-semibold text-[#4d4d4d]">
+            {t("Invitaciones")}
+          </p>
+          <p className="mt-1 text-lg font-bold">
+            {totals ? totals.invitations : "—"}
+          </p>
+        </div>
+        <div className="rounded-xl bg-[#f6f6f6] px-4 py-3">
+          <p className="text-xs font-semibold text-[#4d4d4d]">
+            {t("Amigos que ya pidieron")}
+          </p>
+          <p className="mt-1 text-lg font-bold">
+            {totals ? totals.friendsOrdered : "—"}
+          </p>
+        </div>
+        <div className="rounded-xl bg-[#f6f6f6] px-4 py-3">
+          <p className="text-xs font-semibold text-[#4d4d4d]">
+            {t("Recompensas pagadas")}
+          </p>
+          <p className="mt-1 text-lg font-bold">
+            {totals ? totals.rewardsPaid : "—"}
+          </p>
+        </div>
+        <div className="rounded-xl bg-[#f6f6f6] px-4 py-3">
+          <p className="text-xs font-semibold text-[#4d4d4d]">
+            {t("Crédito pagado")}
+          </p>
+          <p className="mt-1 text-lg font-bold">
+            {totals ? money(totals.creditPaidCents) : "—"}
+          </p>
+        </div>
+      </div>
+      {entries.length === 0 ? (
+        <p className="mt-4 rounded-xl bg-[#f6f6f6] px-4 py-3 text-sm font-semibold text-[#4d4d4d]">
+          {t("Todavía no hay invitaciones ligadas.")}
+        </p>
+      ) : (
+        <ul className="mt-4 divide-y divide-[#e5e5e5] rounded-xl border border-[#e5e5e5]">
+          {entries.map((entry, index) => (
+            <li
+              key={`${entry.friendEmail}-${entry.boundAt}-${index}`}
+              className="px-4 py-3"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="font-bold">
+                  {entry.inviterName || entry.inviterEmail}
+                  <span className="mx-1 font-normal text-[#4d4d4d]">→</span>
+                  {entry.friendName || entry.friendEmail}
+                </p>
+                {entry.rewardPaid ? (
+                  <span className="rounded-full bg-[#e7f6ec] px-3 py-1 text-xs font-bold text-[#177245]">
+                    {t("Pagada")}
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-[#f6f6f6] px-3 py-1 text-xs font-bold text-[#4d4d4d]">
+                    {t("Sin pagar")}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-sm text-[#4d4d4d]">
+                {t("Se ligó")}: {dateLabel(entry.boundAt)}
+                {" · "}
+                {entry.status === "pidio"
+                  ? `${t("Ya pidió")} (${entry.orderCode ?? ""} · ${entry.orderSubtotal != null ? money(entry.orderSubtotal) : ""})`
+                  : t("Se registró")}
+                {entry.rewardPaid && entry.rewardAt
+                  ? ` · ${t("Recompensa")}: ${dateLabel(entry.rewardAt)}`
+                  : ""}
+              </p>
+              <p className="text-xs text-[#4d4d4d]">
+                {entry.inviterEmail} → {entry.friendEmail}
+              </p>
             </li>
           ))}
         </ul>
