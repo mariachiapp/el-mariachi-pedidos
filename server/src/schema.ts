@@ -924,21 +924,13 @@ export const kitchenSoundSettings = sqliteTable("kitchen_sound_settings", {
     .$defaultFn(() => new Date()),
 });
 
-// ---------- «Comer en sala»: reservas de mesa (migración 0051) ----------
+// ---------- Reservas históricas (migración 0051) ----------
 //
-// Un mundo aparte de los pedidos: la reserva guarda su sucursal,
-// su día y su hora de Montréal (textos YYYY-MM-DD y HH:MM), cuántos
-// comensales, la ocasión y las peticiones del cliente, y su estado
-// (confirmada → confirmo_asistencia → llego → completada, o
-// cancelada / no_show). El código público de 5 caracteres es el
-// mismo alfabeto sin ambigüedades de los pedidos; la clave de
-// acceso es el token largo y opaco que abre la reserva desde el
-// enlace del SMS y la ata a este dispositivo, como la clave de
-// seguimiento de los pedidos. El pedido anticipado viaja como foto
-// (las líneas ya cotizadas por el servidor, como en orders) y solo
-// se convierte en pedido de cocina — fulfillment «sala», pago
-// «pendiente» (pagar en sala) — cuando el personal marca la
-// llegada; ese pedido queda apuntado en converted_order_id.
+// La función «Comer en sala» se retiró de la app. Esta tabla se
+// conserva en el esquema porque la migración ya está aplicada y
+// porque un pedido convertido antes del retiro puede seguir
+// mostrando su etiqueta de sala (mesa, código y comensales) en
+// Cocina y Portal: esa lectura usa converted_order_id.
 export const reservations = sqliteTable(
   "reservations",
   {
@@ -993,27 +985,6 @@ export const reservations = sqliteTable(
   ],
 );
 
-// Capacidad de reservas por sucursal (migración 0051): una fila
-// por sucursal, sembrada al primer uso con los valores de fábrica.
-// coversPerSlot = comensales que caben por franja de 30 minutos;
-// daysAhead = con cuántos días de anticipación se puede reservar;
-// minLeadMinutes = anticipación mínima para reservar hoy.
-export const reservationSettings = sqliteTable(
-  "reservation_settings",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    branch: text("branch").notNull(),
-    coversPerSlot: integer("covers_per_slot").notNull().default(20),
-    daysAhead: integer("days_ahead").notNull().default(30),
-    minLeadMinutes: integer("min_lead_minutes").notNull().default(30),
-    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
-      .notNull()
-      .$defaultFn(() => new Date()),
-  },
-  (table) => [
-    uniqueIndex("reservation_settings_branch_unique").on(table.branch),
-  ],
-);
 
 // Usuarios del personal con usuario y contraseña, para que cada
 // área entre solo a lo suyo: la tablet de cocina (rol «cocina»), los

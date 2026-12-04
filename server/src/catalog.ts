@@ -1065,12 +1065,10 @@ export function branchStatusAt(
 // cualquiera de las tres sucursales.
 export const FULFILLMENT_PICKUP = "recoger";
 export const FULFILLMENT_DELIVERY = "entrega";
-// «Comer en sala» (migración 0051): el pedido de cocina que nace
-// al convertir el pedido anticipado de una reserva cuando el
-// cliente llega. No lo crea el cliente: lo crea el personal en la
-// llegada, con pago «pendiente» (pagar en sala), y su ciclo de
-// cocina es el de recogida (preparar → listo → completado). El
-// cliente nunca elige este fulfillment en el carrito.
+// Fulfillment histórico «sala» (migración 0051): la función de
+// reservas se retiró y ya no se crean pedidos así; el valor se
+// conserva solo para reconocer y mostrar correctamente en
+// Cocina/Portal un pedido de sala convertido antes del retiro.
 export const FULFILLMENT_DINE_IN = "sala";
 export const DELIVERY_CENTS_PER_KM = 149;
 
