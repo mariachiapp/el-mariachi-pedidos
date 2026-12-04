@@ -8,6 +8,7 @@
 import {
   Suspense,
   lazy,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -175,7 +176,7 @@ export type AdminPromotionData = ApiResponse<
   typeof api,
   "listPromotions"
 >["promotions"][number];
-type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito";
+type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "regalar" | "regalo";
 
 
 export const money = (cents: number) => "$" + (cents / 100).toFixed(2);
@@ -4698,7 +4699,9 @@ function CreditHistoryList({
           ? t("Crédito devuelto")
           : type === "earn_clawback"
             ? t("Crédito retirado por reembolso")
-            : t("Ajuste del restaurante");
+            : type === "gift"
+              ? t("Tarjeta de regalo canjeada")
+              : t("Ajuste del restaurante");
   // Mes de Montréal (año-mes) de un instante, para agrupar igual
   // que el resto de la app aunque el teléfono esté en otra zona.
   const monthKeyOf = (iso: string): string => {
@@ -4880,16 +4883,23 @@ function CreditHistoryList({
 // estrenarlo.
 function CreditScreenView({
   token,
+  profileKey,
   items,
   onBack,
   onOrderNow,
+  onGift,
+  onClaim,
 }: {
   token: string;
+  profileKey: string;
   items: ApiResponse<typeof api, "getMenu">["items"];
   onBack: () => void;
   onOrderNow: () => void;
+  onGift: () => void;
+  onClaim: (code: string) => void;
 }) {
   const { t, tx } = useLang();
+  const [claimCode, setClaimCode] = useState("");
   const creditQuery = useQuery({
     queryKey: ["my-credit", token],
     queryFn: () => api.getMyCredit({ token }),
@@ -5017,6 +5027,64 @@ function CreditScreenView({
         </p>
       ) : null}
 
+      {/* Regalar crédito: la entrada a la compra de tarjetas de
+          regalo digitales y el canje manual por código. */}
+      <section className="mt-6 rounded-2xl border-2 border-[var(--accent)]/25 bg-[var(--space-surface)] px-5 py-4">
+        <h3 className="flex items-center gap-2 text-lg font-bold">
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6 text-[var(--accent)]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 11h16v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-9Z" />
+            <path d="M3 7h18v4H3z" />
+            <path d="M12 7v14" />
+            <path d="M12 7c-1.5 0-4-.6-4-2.2C8 3.4 9 3 9.8 3c1.4 0 2.2 2 2.2 4Zm0 0c1.5 0 4-.6 4-2.2 0-1.4-1-1.8-1.8-1.8C12.8 3 12 5 12 7Z" />
+          </svg>
+          {t("Regala Crédito Mariachi")}
+        </h3>
+        <p className="mt-1 text-sm leading-snug text-[var(--dim)]">
+          {t(
+            "Mándale crédito a quien quieras: paga en línea y le llega al instante.",
+          )}
+        </p>
+        <button
+          type="button"
+          onClick={onGift}
+          className="mt-3 min-h-12 w-full rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
+        >
+          {t("Regalar crédito")}
+        </button>
+        <p className="mt-2 text-center text-xs font-semibold text-[var(--dim)]">
+          {t("Sin caducidad")}
+        </p>
+      </section>
+
+      <section aria-labelledby="credito-canjear" className="mt-6">
+        <h3 id="credito-canjear" className="text-lg font-bold">
+          {t("Canjear tarjeta de regalo")}
+        </h3>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          {t("¿Te regalaron una? Escribe su código:")}
+        </p>
+        <div className="mt-2 flex gap-2">
+          <input
+            value={claimCode}
+            onChange={(event) =>
+              setClaimCode(event.target.value.toUpperCase())
+            }
+            placeholder={t("Código de la tarjeta")}
+            autoCapitalize="characters"
+            autoCorrect="off"
+            className="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface)] px-4 py-2 font-bold uppercase tracking-widest outline-none focus:ring-2 focus:ring-black"
+          />
+          <button
+            type="button"
+            disabled={claimCode.trim().length < 4}
+            onClick={() => onClaim(claimCode.trim())}
+            className="min-h-12 shrink-0 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+          >
+            {t("Canjear")}
+          </button>
+        </div>
+      </section>
+
       {/* La explicación del programa en tres pasos. */}
       <section aria-labelledby="credito-como-funciona" className="mt-7">
         <h3 id="credito-como-funciona" className="text-lg font-bold">
@@ -5063,6 +5131,10 @@ function CreditScreenView({
         )}
       </section>
 
+      {/* Las tarjetas que este cliente ha regalado, con su estado
+          y sus acciones (reenviar el SMS o compartir el enlace). */}
+      <MyGiftCardsList token={token} profileKey={profileKey} />
+
       <button
         type="button"
         onClick={onOrderNow}
@@ -5070,6 +5142,931 @@ function CreditScreenView({
       >
         {t("Pedir ahora")}
       </button>
+    </main>
+  );
+}
+
+// ---------- Tarjetas de regalo digitales ----------
+//
+// Crédito Mariachi que se compra para otra persona. La compra se
+// paga con Stripe como cualquier pago de la app (formulario
+// incrustado con su respaldo en la página segura), pero NO es un
+// pedido: al pagar, la tarjeta queda «activa» y su código/enlace
+// es lo que el destinatario canjea en su cuenta.
+
+type GiftCardData =
+  Awaited<ReturnType<typeof api.listMyGiftCards>>["cards"][number];
+
+// El enlace de reclamo de una tarjeta: abre la app con
+// ?regalo=<code> (la app lo consume y lo retira de la barra de
+// direcciones, como los demás enlaces privados).
+function giftClaimLink(code: string): string {
+  return `${window.location.origin}${window.location.pathname}?regalo=${code}`;
+}
+
+// Los botones para pasarle la tarjeta a su destinatario cuando el
+// comprador la comparte él mismo: compartir del sistema (con el
+// texto ya escrito) o copiar el enlace.
+function GiftCardShareButtons({
+  code,
+  amount,
+}: {
+  code: string;
+  amount: number;
+}) {
+  const { t } = useLang();
+  const [copied, setCopied] = useState(false);
+  const link = giftClaimLink(code);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+    } catch {
+      // Sin portapapeles: el código en pantalla sigue sirviendo.
+    }
+  };
+  const share = async () => {
+    const text = t(
+      "Te regalo {amount} de Crédito Mariachi en El Mariachi. Canjéalo aquí: {link}",
+      { amount: money(amount), link },
+    );
+    if (typeof navigator !== "undefined" && "share" in navigator) {
+      try {
+        await navigator.share({ text });
+        return;
+      } catch {
+        // Compartir cancelado: no se hace nada más.
+        return;
+      }
+    }
+    await copy();
+  };
+  return (
+    <div>
+      <p className="break-all rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-center text-lg font-bold tracking-[0.2em]">
+        {code}
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => void share()}
+          className="min-h-12 rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
+        >
+          {t("Compartir")}
+        </button>
+        <button
+          type="button"
+          onClick={() => void copy()}
+          className="min-h-12 rounded-full border border-[var(--border)] px-4 font-semibold"
+        >
+          {copied ? t("Enlace copiado") : t("Copiar enlace")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function giftStatusLabel(
+  t: (spanish: string, vars?: Record<string, string | number>) => string,
+  status: GiftCardData["status"],
+): string {
+  if (status === "activa") return t("Activa");
+  if (status === "canjeada") return t("Canjeada");
+  if (status === "anulada") return t("Anulada");
+  return t("Pendiente de pago");
+}
+
+// «Tarjetas que regalé»: el seguimiento del comprador dentro de la
+// pantalla de Crédito. Cada tarjeta con su estado; reenviar el SMS
+// si la entrega fue por SMS, o compartir el enlace si la comparte
+// él. Sin tarjetas, la sección no existe.
+function MyGiftCardsList({
+  token,
+  profileKey,
+}: {
+  token: string | null;
+  profileKey: string;
+}) {
+  const { t, lang } = useLang();
+  const queryClient = useQueryClient();
+  const cardsQuery = useQuery({
+    queryKey: ["my-gift-cards", token ?? "", profileKey],
+    queryFn: () =>
+      api.listMyGiftCards({ token: token ?? undefined, profileKey }),
+  });
+  const [resentCode, setResentCode] = useState<string | null>(null);
+  const [resendFailed, setResendFailed] = useState(false);
+  const resend = useMutation({
+    mutationFn: (code: string) =>
+      api.resendGiftCardSms({
+        code,
+        token: token ?? undefined,
+        profileKey,
+      }),
+    onSuccess: (res, code) => {
+      setResendFailed(!res.sent);
+      if (res.sent) {
+        setResentCode(code);
+        void queryClient.invalidateQueries({ queryKey: ["my-gift-cards"] });
+      }
+    },
+    onError: () => setResendFailed(true),
+  });
+  const cards = cardsQuery.data?.cards ?? [];
+  if (cardsQuery.isPending || cards.length === 0) return null;
+  const dateText = (iso: string) =>
+    new Intl.DateTimeFormat(lang === "es" ? "es" : lang === "en" ? "en" : "fr", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    }).format(new Date(iso));
+  return (
+    <section aria-labelledby="credito-regaladas" className="mt-7">
+      <h3 id="credito-regaladas" className="text-lg font-bold">
+        {t("Tarjetas que regalé")}
+      </h3>
+      <ul className="mt-3 space-y-3">
+        {cards.map((card) => (
+          <li
+            key={card.id}
+            className="rounded-2xl bg-[var(--space-surface)] px-5 py-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-lg font-bold tabular-nums">
+                  {money(card.amount)}
+                </p>
+                <p className="text-sm text-[var(--dim)]">
+                  {t("Para {name}", { name: card.recipientName })} ·{" "}
+                  {dateText(card.createdAt)}
+                </p>
+              </div>
+              <span
+                className={
+                  card.status === "activa"
+                    ? "rounded-full bg-[var(--accent)] px-3 py-1 text-xs font-bold text-white"
+                    : "rounded-full bg-[var(--space-surface-alt)] px-3 py-1 text-xs font-bold"
+                }
+              >
+                {giftStatusLabel(t, card.status)}
+              </span>
+            </div>
+            {card.status === "activa" && card.delivery === "sms" ? (
+              <div className="mt-3">
+                <button
+                  type="button"
+                  disabled={resend.isPending}
+                  onClick={() => resend.mutate(card.code)}
+                  className="min-h-11 rounded-full border border-[var(--border)] px-4 text-sm font-semibold disabled:opacity-50"
+                >
+                  {t("Reenviar SMS")}
+                </button>
+                {resentCode === card.code ? (
+                  <p className="mt-2 text-sm font-semibold">
+                    {t("SMS reenviado a {name}.", {
+                      name: card.recipientName,
+                    })}
+                  </p>
+                ) : null}
+                {resendFailed ? (
+                  <p role="alert" className="mt-2 text-sm font-semibold">
+                    {t("No se pudo reenviar el SMS. Inténtalo de nuevo.")}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            {card.status === "activa" && card.delivery === "compartir" ? (
+              <div className="mt-3">
+                <GiftCardShareButtons code={card.code} amount={card.amount} />
+              </div>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+const GIFT_PRESET_CENTS = [2500, 5000, 7500, 10000];
+
+// La compra de la tarjeta de regalo: monto, destinatario, cómo se
+// entrega y el pago con Stripe (incrustado, con la página segura
+// de respaldo). Al confirmarse el pago, la pantalla de listo trae
+// el código y las opciones para compartir.
+function GiftPurchaseView({
+  token,
+  profileKey,
+  publishableKey,
+  onEmbeddedUnavailable,
+  onBack,
+  onDone,
+}: {
+  token: string | null;
+  profileKey: string;
+  publishableKey: string | null;
+  onEmbeddedUnavailable: () => void;
+  onBack: () => void;
+  onDone: () => void;
+}) {
+  const { t, lang, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [preset, setPreset] = useState<number | null>(5000);
+  const [custom, setCustom] = useState("");
+  const [recipientName, setRecipientName] = useState("");
+  const [delivery, setDelivery] = useState<"sms" | "compartir">("sms");
+  const [phone, setPhone] = useState("");
+  const [message, setMessage] = useState("");
+  const [buyerName, setBuyerName] = useState("");
+  const [formError, setFormError] = useState("");
+  const [phase, setPhase] = useState<"form" | "pay" | "confirming" | "done">(
+    "form",
+  );
+  const [card, setCard] = useState<GiftCardData | null>(null);
+  const [payError, setPayError] = useState("");
+  const [payKey, setPayKey] = useState(0);
+  const payRef = useRef<EmbeddedPayFn | null>(null);
+  const createdCodeRef = useRef<string | null>(null);
+  const confirmingRef = useRef(false);
+
+  const customCents = Math.round((Number(custom.replace(",", ".")) || 0) * 100);
+  const amountCents = preset !== null ? preset : customCents;
+  const amountValid = amountCents >= 1000 && amountCents <= 25000;
+
+  const formArgs = () => ({
+    token: token ?? undefined,
+    profileKey,
+    amountCents,
+    buyerName: buyerName.trim(),
+    recipientName: recipientName.trim(),
+    delivery,
+    recipientPhone: delivery === "sms" ? phone : undefined,
+    message: message.trim() || undefined,
+    lang,
+  });
+
+  // La confirmación con el servidor: la tarjeta solo queda lista
+  // cuando Stripe confirma el cargo por el monto exacto. Se
+  // reintenta unos segundos (el webhook es el otro camino y llega
+  // al mismo lugar sin duplicar).
+  const confirmLoop = async (code: string) => {
+    if (confirmingRef.current) return;
+    confirmingRef.current = true;
+    setPhase("confirming");
+    try {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        try {
+          const res = await api.confirmGiftCardPayment({
+            code,
+            token: token ?? undefined,
+            profileKey,
+          });
+          setCard(res.card);
+          if (res.card.status === "activa" || res.card.status === "canjeada") {
+            void queryClient.invalidateQueries({
+              queryKey: ["my-gift-cards"],
+            });
+            setPhase("done");
+            return;
+          }
+        } catch {
+          // Se reintenta: la confirmación puede tardar un respiro.
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      }
+      setPayError(
+        t(
+          "Estamos confirmando tu pago. Si ya pagaste, toca «Revisar de nuevo» en un momento.",
+        ),
+      );
+    } finally {
+      confirmingRef.current = false;
+    }
+  };
+
+  const beginPay = () => {
+    setFormError("");
+    if (!amountValid) {
+      setFormError(t("El monto de la tarjeta debe estar entre $10 y $250."));
+      return;
+    }
+    if (!recipientName.trim()) {
+      setFormError(t("Escribe el nombre de quien recibe el regalo."));
+      return;
+    }
+    if (delivery === "sms" && !isValidPhoneValue(phone)) {
+      setFormError(t("Revisa el teléfono: parece que le faltan dígitos."));
+      return;
+    }
+    setPayError("");
+    setPayKey((key) => key + 1);
+    setPhase("pay");
+  };
+
+  const payNow = async () => {
+    setPayError("");
+    const handle = payRef.current;
+    if (!handle) {
+      setPayError(t("El formulario de pago todavía está cargando."));
+      return;
+    }
+    await handle(async () => {
+      const res = await api.startGiftCardPayment({
+        ...formArgs(),
+        saveCard: false,
+      });
+      createdCodeRef.current = res.card.code;
+      setCard(res.card);
+      if (!res.clientSecret) {
+        throw new Error("La tarjeta no trajo su clave de pago.");
+      }
+      return { clientSecret: res.clientSecret };
+    });
+    // El resultado llega por onPaid → confirmLoop; si el cargo no
+    // pasa, el propio formulario enseña el error de Stripe y deja
+    // corregir la tarjeta sin salir de la pantalla.
+  };
+
+  const goHosted = async () => {
+    setPayError("");
+    try {
+      const res = await api.createGiftCardCheckout(formArgs());
+      window.location.assign(res.checkoutUrl);
+    } catch (err) {
+      setPayError(
+        err instanceof Error
+          ? terr(err.message)
+          : t("No se pudo abrir la página segura de pago."),
+      );
+    }
+  };
+
+  return (
+    <main className="customer-main mt-5">
+      <button
+        type="button"
+        onClick={phase === "pay" ? () => setPhase("form") : onBack}
+        className="flex items-center gap-1 text-sm font-semibold text-[var(--dim)]"
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M15 6l-6 6 6 6" />
+        </svg>
+        {t("Volver")}
+      </button>
+      <h2 className="mt-3 text-2xl font-bold">{t("Regala Crédito Mariachi")}</h2>
+
+      {phase === "done" && card ? (
+        <section className="mt-5 rounded-2xl bg-[var(--space-surface)] px-5 py-5">
+          <p className="text-lg font-bold">
+            {t("¡Listo! {name} ya tiene su regalo.", {
+              name: card.recipientName,
+            })}
+          </p>
+          <p className="mt-1 text-3xl font-bold tabular-nums">
+            {money(card.amount)}
+          </p>
+          {card.delivery === "sms" && card.smsSent ? (
+            <p className="mt-2 text-sm leading-snug">
+              {t("Ya le mandamos el SMS a {name} con el enlace para canjearla.", {
+                name: card.recipientName,
+              })}
+            </p>
+          ) : card.delivery === "sms" ? (
+            <>
+              <p className="mt-2 text-sm leading-snug">
+                {t(
+                  "No pudimos confirmar el envío del SMS. Compártele el enlace tú mismo para que no se pierda:",
+                )}
+              </p>
+              <div className="mt-3">
+                <GiftCardShareButtons code={card.code} amount={card.amount} />
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="mt-2 text-sm leading-snug">
+                {t("Pásale el código o el enlace: con eso canjea su crédito.")}
+              </p>
+              <div className="mt-3">
+                <GiftCardShareButtons code={card.code} amount={card.amount} />
+              </div>
+            </>
+          )}
+          <p className="mt-4 inline-flex rounded-full bg-[var(--accent)] px-3 py-1 text-xs font-bold text-white">
+            {t("Sin caducidad")}
+          </p>
+          <button
+            type="button"
+            onClick={onDone}
+            className="mt-4 min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white"
+          >
+            {token ? t("Volver a mi crédito") : t("Volver al menú")}
+          </button>
+        </section>
+      ) : phase === "confirming" ? (
+        <section className="mt-5 rounded-2xl bg-[var(--space-surface)] px-5 py-5">
+          <div aria-hidden="true" className="h-6 w-2/3 animate-pulse rounded bg-[var(--space-surface-alt)]" />
+          <p className="mt-3 font-semibold">{t("Confirmando tu pago…")}</p>
+          {payError ? (
+            <>
+              <p role="alert" className="mt-2 text-sm font-semibold">
+                {payError}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const code = createdCodeRef.current ?? card?.code;
+                  if (code) void confirmLoop(code);
+                }}
+                className="mt-3 min-h-12 w-full rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
+              >
+                {t("Revisar de nuevo")}
+              </button>
+            </>
+          ) : null}
+        </section>
+      ) : phase === "pay" ? (
+        <section className="mt-5">
+          <div className="rounded-2xl bg-[var(--space-surface)] px-5 py-4">
+            <p className="font-bold">
+              {t("Tarjeta de regalo de {amount} para {name}", {
+                amount: money(amountCents),
+                name: recipientName.trim(),
+              })}
+            </p>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              {delivery === "sms"
+                ? t("Le llega por SMS en cuanto se confirme el pago.")
+                : t("Al pagar recibes el código para compartirlo tú.")}
+            </p>
+          </div>
+          {publishableKey ? (
+            <>
+              <div className="mt-4">
+                <EmbeddedPaymentSection
+                  key={payKey}
+                  publishableKey={publishableKey}
+                  amountCents={amountCents}
+                  lang={lang}
+                  payRef={payRef}
+                  onPaid={() => {
+                    const code = createdCodeRef.current;
+                    if (code) void confirmLoop(code);
+                  }}
+                  onPhase={() => {}}
+                  onUnavailable={onEmbeddedUnavailable}
+                  onFallback={() => void goHosted()}
+                />
+              </div>
+              {payError ? (
+                <p role="alert" className="mt-3 text-sm font-semibold">
+                  {payError}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => void payNow()}
+                className="mt-4 min-h-12 w-full rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
+              >
+                {t("Pagar y regalar {amount}", { amount: money(amountCents) })}
+              </button>
+            </>
+          ) : (
+            <>
+              {payError ? (
+                <p role="alert" className="mt-3 text-sm font-semibold">
+                  {payError}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => void goHosted()}
+                className="mt-4 min-h-12 w-full rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
+              >
+                {t("Pagar y regalar {amount}", { amount: money(amountCents) })}
+              </button>
+            </>
+          )}
+        </section>
+      ) : (
+        <section className="mt-5">
+          <h3 className="text-lg font-bold">{t("Elige el monto")}</h3>
+          <div className="mt-3 grid grid-cols-4 gap-2">
+            {GIFT_PRESET_CENTS.map((cents) => (
+              <button
+                key={cents}
+                type="button"
+                onClick={() => setPreset(cents)}
+                className={
+                  preset === cents
+                    ? "min-h-12 rounded-xl bg-[var(--accent)] font-bold text-white"
+                    : "min-h-12 rounded-xl bg-[var(--space-surface)] font-bold"
+                }
+              >
+                {money(cents)}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setPreset(null)}
+            className={
+              preset === null
+                ? "mt-2 min-h-11 w-full rounded-xl border-2 border-[var(--accent)] font-semibold"
+                : "mt-2 min-h-11 w-full rounded-xl border border-[var(--border)] font-semibold"
+            }
+          >
+            {t("Otro monto")}
+          </button>
+          {preset === null ? (
+            <div className="mt-2">
+              <label htmlFor="regalo-monto" className="text-sm font-semibold">
+                {t("Monto entre $10 y $250")}
+              </label>
+              <input
+                id="regalo-monto"
+                value={custom}
+                onChange={(event) => setCustom(event.target.value)}
+                inputMode="decimal"
+                placeholder="40"
+                className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface)] px-4 py-2 text-lg font-bold outline-none focus:ring-2 focus:ring-black"
+              />
+            </div>
+          ) : null}
+
+          <div className="mt-5">
+            <label htmlFor="regalo-para" className="text-sm font-semibold">
+              {t("¿Para quién es?")}
+            </label>
+            <input
+              id="regalo-para"
+              value={recipientName}
+              onChange={(event) => setRecipientName(event.target.value)}
+              placeholder={t("Nombre de quien recibe")}
+              className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+            />
+          </div>
+
+          <fieldset className="mt-5">
+            <legend className="text-sm font-semibold">
+              {t("¿Cómo se lo entregamos?")}
+            </legend>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setDelivery("sms")}
+                className={
+                  delivery === "sms"
+                    ? "min-h-12 rounded-xl border-2 border-[var(--accent)] px-3 font-semibold"
+                    : "min-h-12 rounded-xl border border-[var(--border)] px-3 font-semibold"
+                }
+              >
+                {t("SMS al destinatario")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDelivery("compartir")}
+                className={
+                  delivery === "compartir"
+                    ? "min-h-12 rounded-xl border-2 border-[var(--accent)] px-3 font-semibold"
+                    : "min-h-12 rounded-xl border border-[var(--border)] px-3 font-semibold"
+                }
+              >
+                {t("Lo comparto yo")}
+              </button>
+            </div>
+          </fieldset>
+
+          {delivery === "sms" ? (
+            <div className="mt-4">
+              <label htmlFor="regalo-telefono" className="text-sm font-semibold">
+                {t("Teléfono de quien recibe")}
+              </label>
+              <PhoneInput
+                id="regalo-telefono"
+                value={phone}
+                onChange={setPhone}
+                className="mt-1"
+                inputClassName="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+              />
+            </div>
+          ) : null}
+
+          <div className="mt-4">
+            <label htmlFor="regalo-de" className="text-sm font-semibold">
+              {t("¿De parte de quién?")}
+            </label>
+            <input
+              id="regalo-de"
+              value={buyerName}
+              onChange={(event) => setBuyerName(event.target.value)}
+              placeholder={t("Tu nombre (opcional)")}
+              className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+            />
+          </div>
+
+          <div className="mt-4">
+            <label htmlFor="regalo-mensaje" className="text-sm font-semibold">
+              {t("Mensaje personal (opcional)")}
+            </label>
+            <textarea
+              id="regalo-mensaje"
+              value={message}
+              onChange={(event) => setMessage(event.target.value)}
+              maxLength={300}
+              rows={2}
+              placeholder={t("Ej.: ¡Feliz cumpleaños!")}
+              className="mt-1 w-full rounded-lg bg-[var(--space-surface)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+            />
+          </div>
+
+          {formError ? (
+            <p role="alert" className="mt-3 text-sm font-semibold">
+              {formError}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            onClick={beginPay}
+            className="mt-5 min-h-12 w-full rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
+          >
+            {t("Continuar al pago")}
+          </button>
+          <p className="mt-2 text-center text-xs font-semibold text-[var(--dim)]">
+            {t("Sin caducidad")}
+          </p>
+        </section>
+      )}
+    </main>
+  );
+}
+
+// La pantalla de canje: llega por el enlace ?regalo=<code> o
+// escribiendo el código en la pantalla de Crédito. Enseña la
+// tarjeta (de parte de quién, el monto, el mensaje) y el canje
+// exige cuenta: el invitado entra ahí mismo y el canje se
+// completa solo en cuanto entra.
+function GiftClaimView({
+  initialCode,
+  token,
+  profileKey,
+  onAdoptProfileKey,
+  onAuthenticated,
+  onBack,
+  onGoCredit,
+  onGoMenu,
+}: {
+  initialCode: string;
+  token: string | null;
+  profileKey: string;
+  onAdoptProfileKey: (key: string) => void;
+  onAuthenticated: (token: string) => void;
+  onBack: () => void;
+  onGoCredit: () => void;
+  onGoMenu: () => void;
+}) {
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [input, setInput] = useState(initialCode);
+  const [activeCode, setActiveCode] = useState(initialCode.toUpperCase());
+  const previewQuery = useQuery({
+    queryKey: ["gift-card-preview", activeCode],
+    queryFn: () => api.getGiftCard({ code: activeCode }),
+    enabled: activeCode.trim().length >= 4,
+  });
+  const preview = previewQuery.data?.preview ?? null;
+  const [claiming, setClaiming] = useState(false);
+  const [claimError, setClaimError] = useState("");
+  const [claimed, setClaimed] = useState<{
+    amount: number;
+    balance: number;
+  } | null>(null);
+  const justLoggedInRef = useRef(false);
+
+  const doClaim = useCallback(
+    async (withToken: string) => {
+      setClaiming(true);
+      setClaimError("");
+      try {
+        const res = await api.claimGiftCard({
+          code: activeCode,
+          token: withToken,
+        });
+        setClaimed({ amount: res.card.amount, balance: res.balance });
+        void queryClient.invalidateQueries({ queryKey: ["my-credit"] });
+        void queryClient.invalidateQueries({
+          queryKey: ["my-gift-cards"],
+        });
+      } catch (err) {
+        setClaimError(
+          err instanceof Error
+            ? terr(err.message)
+            : t("No se pudo canjear la tarjeta."),
+        );
+      } finally {
+        setClaiming(false);
+      }
+    },
+    [activeCode, queryClient, t, terr],
+  );
+
+  // Si el cliente entró a su cuenta desde esta pantalla, el canje
+  // se completa solo (no tiene que tocar nada más).
+  useEffect(() => {
+    if (
+      token &&
+      justLoggedInRef.current &&
+      preview?.status === "activa" &&
+      !claimed &&
+      !claiming
+    ) {
+      justLoggedInRef.current = false;
+      void doClaim(token);
+    }
+  }, [token, preview, claimed, claiming, doClaim]);
+
+  const search = () => {
+    setClaimed(null);
+    setClaimError("");
+    setActiveCode(input.trim().toUpperCase());
+  };
+
+  return (
+    <main className="customer-main mt-5">
+      <button
+        type="button"
+        onClick={onBack}
+        className="flex items-center gap-1 text-sm font-semibold text-[var(--dim)]"
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M15 6l-6 6 6 6" />
+        </svg>
+        {t("Volver")}
+      </button>
+      <h2 className="mt-3 text-2xl font-bold">{t("Tarjeta de regalo")}</h2>
+
+      {claimed ? (
+        <section className="mt-5 rounded-2xl bg-[var(--accent)] px-5 py-5 text-white">
+          <p className="text-xl font-bold">{t("¡Ya es tuyo!")}</p>
+          <p className="mt-2 text-[15px] leading-snug">
+            {t("Se sumaron {amount} a tu Crédito Mariachi.", {
+              amount: money(claimed.amount),
+            })}
+          </p>
+          <p className="mt-1 text-[15px] leading-snug">
+            {t("Tu saldo ahora es {balance}.", {
+              balance: money(claimed.balance),
+            })}
+          </p>
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onGoCredit}
+              className="min-h-12 rounded-full bg-white px-4 font-semibold text-[var(--accent)]"
+            >
+              {t("Ver mi Crédito Mariachi")}
+            </button>
+            <button
+              type="button"
+              onClick={onGoMenu}
+              className="min-h-12 rounded-full border border-white/60 px-4 font-semibold text-white"
+            >
+              {t("Ir al menú")}
+            </button>
+          </div>
+        </section>
+      ) : activeCode.trim().length < 4 ? (
+        <section className="mt-5">
+          <p className="text-sm text-[var(--dim)]">
+            {t("Escribe el código de tu tarjeta:")}
+          </p>
+          <div className="mt-2 flex gap-2">
+            <input
+              value={input}
+              onChange={(event) => setInput(event.target.value.toUpperCase())}
+              placeholder={t("Código de la tarjeta")}
+              autoCapitalize="characters"
+              autoCorrect="off"
+              className="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface)] px-4 py-2 font-bold uppercase tracking-widest outline-none focus:ring-2 focus:ring-black"
+            />
+            <button
+              type="button"
+              disabled={input.trim().length < 4}
+              onClick={search}
+              className="min-h-12 shrink-0 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+            >
+              {t("Buscar")}
+            </button>
+          </div>
+        </section>
+      ) : previewQuery.isPending ? (
+        <div aria-hidden="true" className="mt-5 h-44 animate-pulse rounded-2xl bg-[var(--space-surface)]" />
+      ) : !preview ? (
+        <section className="mt-5">
+          <p role="alert" className="rounded-2xl bg-[var(--space-surface)] px-5 py-4 font-semibold">
+            {t("No encontramos ninguna tarjeta con ese código.")}
+          </p>
+          <div className="mt-3 flex gap-2">
+            <input
+              value={input}
+              onChange={(event) => setInput(event.target.value.toUpperCase())}
+              placeholder={t("Código de la tarjeta")}
+              autoCapitalize="characters"
+              autoCorrect="off"
+              className="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface)] px-4 py-2 font-bold uppercase tracking-widest outline-none focus:ring-2 focus:ring-black"
+            />
+            <button
+              type="button"
+              disabled={input.trim().length < 4}
+              onClick={search}
+              className="min-h-12 shrink-0 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+            >
+              {t("Buscar")}
+            </button>
+          </div>
+        </section>
+      ) : preview.status !== "activa" ? (
+        <p role="alert" className="mt-5 rounded-2xl bg-[var(--space-surface)] px-5 py-4 font-semibold">
+          {preview.status === "canjeada"
+            ? t("Esa tarjeta ya fue canjeada.")
+            : preview.status === "anulada"
+              ? t("Esa tarjeta fue anulada.")
+              : t(
+                  "Esta tarjeta todavía se está activando. Vuelve en unos minutos con el mismo enlace.",
+                )}
+        </p>
+      ) : (
+        <section className="mt-5">
+          <div className="rounded-2xl bg-[var(--accent)] px-5 py-5 text-white">
+            <p className="text-sm font-semibold text-white/85">
+              {t("Te regalaron Crédito Mariachi")}
+            </p>
+            <p className="mt-2 text-4xl font-bold tabular-nums">
+              {money(preview.amount)}
+            </p>
+            {preview.buyerName ? (
+              <p className="mt-2 text-[15px]">
+                {t("De parte de {name}", { name: preview.buyerName })}
+              </p>
+            ) : null}
+            {preview.recipientName ? (
+              <p className="text-[15px]">
+                {t("Para {name}", { name: preview.recipientName })}
+              </p>
+            ) : null}
+            {preview.message ? (
+              <p className="mt-3 rounded-xl bg-white/15 px-4 py-3 text-[15px] italic leading-snug">
+                «{preview.message}»
+              </p>
+            ) : null}
+            <p className="mt-3 inline-flex rounded-full bg-white/20 px-3 py-1 text-xs font-bold">
+              {t("Sin caducidad")}
+            </p>
+          </div>
+          {token ? (
+            <div className="mt-4">
+              {claimError ? (
+                <p role="alert" className="mb-3 text-sm font-semibold">
+                  {claimError}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                disabled={claiming}
+                onClick={() => void doClaim(token)}
+                className="min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+              >
+                {t("Canjear en mi cuenta")}
+              </button>
+            </div>
+          ) : (
+            <div className="mt-4">
+              <p className="font-semibold">
+                {t("Entra a tu cuenta para canjearla")}
+              </p>
+              <p className="mt-1 text-sm leading-snug text-[var(--dim)]">
+                {t(
+                  "El crédito vive en tu cuenta: entra o crea la tuya y la tarjeta se canjea sola.",
+                )}
+              </p>
+              {claimError ? (
+                <p role="alert" className="mt-2 text-sm font-semibold">
+                  {claimError}
+                </p>
+              ) : null}
+              <div className="mt-3">
+                <EmailLoginForm
+                  profileKey={profileKey}
+                  onAdoptProfileKey={onAdoptProfileKey}
+                  onAuthenticated={(newToken) => {
+                    justLoggedInRef.current = true;
+                    onAuthenticated(newToken);
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </section>
+      )}
     </main>
   );
 }
@@ -11748,6 +12745,10 @@ export function App() {
     setCreditOrigin(from);
     setView("credito");
   };
+  // El código de la tarjeta de regalo que trajo el enlace
+  // ?regalo=<code> (o el que el cliente escribió en su pantalla de
+  // Crédito): la vista de canje lo abre directo.
+  const [giftCode, setGiftCode] = useState("");
   // Estado del compartir ubicación del repartidor: lo alimenta la
   // vigilancia a nivel app (CourierLocationSharer, montada abajo
   // sin importar la pestaña) y lo muestra la vista Repartidor.
@@ -11793,6 +12794,13 @@ export function App() {
       // abrirlo, la clave queda en sessionStorage — al recargar
       // dentro de la misma sesión el seguimiento se reabre aunque
       // la URL ya quedó limpia (abajo).
+      // Enlace de una tarjeta de regalo (?regalo=<code>): abre la
+      // pantalla de canje con el código ya puesto.
+      const regaloCode = params.get("regalo");
+      if (regaloCode && regaloCode.trim().length >= 4) {
+        setGiftCode(regaloCode.trim().toUpperCase());
+        setView("regalo");
+      }
       const sharedKey = params.get("pedido");
       if (sharedKey && sharedKey.length >= 8) {
         try {
@@ -11804,7 +12812,8 @@ export function App() {
       } else if (
         targetView !== "cocina" &&
         targetView !== "repartidor" &&
-        !params.has("billetera")
+        !params.has("billetera") &&
+        !regaloCode
       ) {
         // Misma sesión, URL ya limpia (p. ej. el cliente recargó
         // mientras veía su pedido): se reabre el seguimiento del
@@ -16625,9 +17634,43 @@ export function App() {
         {view === "credito" && accountToken ? (
           <CreditScreenView
             token={accountToken}
+            profileKey={profileKey}
             items={availableItems}
             onBack={() => setView(creditOrigin)}
             onOrderNow={() => setView("menu")}
+            onGift={() => setView("regalar")}
+            onClaim={(code) => {
+              setGiftCode(code.toUpperCase());
+              setView("regalo");
+            }}
+          />
+        ) : null}
+
+        {view === "regalar" ? (
+          <GiftPurchaseView
+            token={accountToken}
+            profileKey={profileKey}
+            publishableKey={
+              embeddedAvailable
+                ? (stripeStatus.data?.publishableKey ?? null)
+                : null
+            }
+            onEmbeddedUnavailable={() => setEmbeddedUnavailable(true)}
+            onBack={() => setView(accountToken ? "credito" : "menu")}
+            onDone={() => setView(accountToken ? "credito" : "menu")}
+          />
+        ) : null}
+
+        {view === "regalo" ? (
+          <GiftClaimView
+            initialCode={giftCode}
+            token={accountToken}
+            profileKey={profileKey}
+            onAdoptProfileKey={adoptProfileKey}
+            onAuthenticated={(newToken) => changeAccountToken(newToken)}
+            onBack={() => setView(accountToken ? "credito" : "menu")}
+            onGoCredit={() => openCredit("menu")}
+            onGoMenu={() => setView("menu")}
           />
         ) : null}
 
