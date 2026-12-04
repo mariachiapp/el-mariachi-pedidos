@@ -412,6 +412,49 @@
   animation: kitchen-fresh-ring 1.6s ease-in-out infinite;
 }
 
+/* Pantalla «Ahora sirviendo» (la TV del restaurante): cada pastilla
+   de código entra suave (fundido + 6 px) para que el tablero nunca
+   salte cuando un código cambia de columna, y el código que ACABA
+   de quedar listo late dos veces con un anillo del rojo de la marca
+   para pescar la mirada del cliente desde su mesa. Movimiento
+   sutil, como el de las cadenas grandes; con «reducir movimiento»
+   activado, nada se mueve. */
+@keyframes board-chip-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.board-chip {
+  animation: board-chip-in 350ms ease both;
+}
+@keyframes board-ready-pop {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(163, 22, 33, 0);
+  }
+  50% {
+    transform: scale(1.13);
+    box-shadow: 0 0 0 6px rgba(163, 22, 33, 0.35);
+  }
+}
+.board-chip-fresh {
+  animation:
+    board-chip-in 350ms ease both,
+    board-ready-pop 900ms ease-in-out 350ms 2;
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-chip,
+  .board-chip-fresh {
+    animation: none;
+  }
+}
+
 /* Banda de activación del sonido de cocina: cuando hay un pedido
    esperando y el contexto de audio aún no puede sonar (nadie ha
    tocado la pantalla, o iPhone lo interrumpió), la banda roja que

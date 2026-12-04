@@ -4,6 +4,12 @@ export const FIELDS = {
   "getMenu": {},
   "getBranchSettings": {},
   "getKitchenEstimates": {},
+  "getServingBoard": {
+    "branch": {
+      "name": "branch",
+      "required": true
+    }
+  },
   "updateBranchSettings": {
     "staffToken": {
       "name": "staffToken"

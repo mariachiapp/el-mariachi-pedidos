@@ -5031,6 +5031,16 @@ function KitchenDisplay({
             {t("Historial")}
           </button>
         </li>
+        <li>
+          <button
+            type="button"
+            onClick={openServingBoard}
+            className={navItemClass(false)}
+          >
+            <PortalNavIcon>{PORTAL_ICON_TV}</PortalNavIcon>
+            {t("Pantalla TV")}
+          </button>
+        </li>
       </ul>
     </nav>
   );
@@ -14436,6 +14446,25 @@ const PORTAL_ICON_MEGAPHONE = (
   </>
 );
 
+// La pantalla «Ahora sirviendo»: un televisor con su base.
+const PORTAL_ICON_TV = (
+  <>
+    <rect x="3" y="5" width="18" height="12" rx="2" />
+    <path d="M9 21h6M12 17v4" />
+  </>
+);
+
+// Abre la pantalla «Ahora sirviendo» en una pestaña nueva: el
+// personal la deja puesta en el televisor del restaurante (o la
+// revisa desde su teléfono) sin salir de su área.
+function openServingBoard(): void {
+  try {
+    window.open("/?vista=pantalla", "_blank", "noopener");
+  } catch {
+    // Sin ventana nueva disponible: no pasa nada.
+  }
+}
+
 const PORTAL_ICON_SMS = (
   <>
     <path d="M21 12a8 8 0 0 1-8 8H4l-1 1V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z" />
@@ -16122,6 +16151,16 @@ function AdminPortal({
           >
             <PortalNavIcon>{PORTAL_ICON_BIKE}</PortalNavIcon>
             {t("Repartidores")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={openServingBoard}
+            className={itemClass(false)}
+          >
+            <PortalNavIcon>{PORTAL_ICON_TV}</PortalNavIcon>
+            {t("Pantalla TV")}
           </button>
         </li>
         <li>
