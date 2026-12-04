@@ -907,6 +907,62 @@ export function testSmsBody(lang: Lang): string {
   );
 }
 
+// ---------- SMS de reservas «Comer en sala» ----------
+//
+// Los dos mensajes de una reserva: la confirmación al crearla y
+// el recordatorio unas horas antes. Salen en el idioma que el
+// cliente veía al reservar (guardado en la reserva) y llevan el
+// enlace privado de la reserva, desde donde el cliente confirma
+// que viene o cancela. `dateText` ya viene localizado («viernes
+// 5 de diciembre») del servidor.
+
+export interface ReservationSmsData {
+  // Código público de la reserva («C9D8E»).
+  code: string;
+  firstName: string;
+  branch: string;
+  // Fecha larga ya localizada.
+  dateText: string;
+  // Hora «HH:MM».
+  time: string;
+  partySize: number;
+  // Enlace privado de la reserva en la app.
+  link: string;
+}
+
+export function reservationSmsBodyForLang(
+  lang: Lang,
+  kind: "creada" | "recordatorio",
+  data: ReservationSmsData,
+): string {
+  const party =
+    lang === "fr"
+      ? data.partySize === 1
+        ? "1 personne"
+        : data.partySize + " personnes"
+      : lang === "en"
+        ? data.partySize === 1
+          ? "1 person"
+          : data.partySize + " people"
+        : data.partySize === 1
+          ? "1 persona"
+          : data.partySize + " personas";
+  switch (lang) {
+    case "fr":
+      return kind === "creada"
+        ? `El Mariachi : Bonjour ${data.firstName}, ta table est réservée ! Code ${data.code} : ${data.dateText} à ${data.time}, ${party}, à ${data.branch}. Ta réservation : ${data.link}`
+        : `El Mariachi : On t'attend ${data.dateText} à ${data.time} à ${data.branch} (réservation ${data.code}, ${party}). Confirme ta venue ou annule ici : ${data.link}`;
+    case "en":
+      return kind === "creada"
+        ? `El Mariachi: Hi ${data.firstName}, your table is booked! Code ${data.code}: ${data.dateText} at ${data.time}, ${party}, at ${data.branch}. Your reservation: ${data.link}`
+        : `El Mariachi: We're expecting you ${data.dateText} at ${data.time} at ${data.branch} (reservation ${data.code}, ${party}). Confirm you're coming or cancel here: ${data.link}`;
+    default:
+      return kind === "creada"
+        ? `El Mariachi: Hola ${data.firstName}, ¡tu mesa quedó reservada! Código ${data.code}: ${data.dateText} a las ${data.time}, ${party}, en ${data.branch}. Tu reserva: ${data.link}`
+        : `El Mariachi: Te esperamos ${data.dateText} a las ${data.time} en ${data.branch} (reserva ${data.code}, ${party}). Confirma que vienes o cancela aquí: ${data.link}`;
+  }
+}
+
 // Mensajes del servidor que el cliente puede ver (errores del flujo
 // de pedido): se traducen por coincidencia exacta o por patrón.
 export function translateServerMessage(lang: Lang, message: string): string {
@@ -919,6 +975,16 @@ export function translateServerMessage(lang: Lang, message: string): string {
       lang,
       "Espera {seconds} segundos para pedir otro código.",
       { seconds: cooldownMatch[1] ?? "" },
+    );
+  }
+  const reservationDaysMatch = message.match(
+    /^Solo puedes reservar con hasta (\d+) días de anticipación\.$/,
+  );
+  if (reservationDaysMatch) {
+    return translate(
+      lang,
+      "Solo puedes reservar con hasta {days} días de anticipación.",
+      { days: reservationDaysMatch[1] ?? "" },
     );
   }
   const optionMatch = message.match(
@@ -8428,5 +8494,440 @@ Object.assign(STRINGS, {
   "Esa hora ya pasó hoy: elige una hora más tarde o usa «Agotado por hoy».": {
     fr: "Cette heure est déjà passée aujourd'hui : choisis une heure plus tard ou utilise « Épuisé pour aujourd'hui ».",
     en: "That time already passed today: pick a later time or use “Sold out for today”.",
+  },
+});
+
+Object.assign(STRINGS, {
+  // ---------- «Comer en sala»: reservas del cliente ----------
+  "Comer en sala": { fr: "Manger sur place", en: "Dine in" },
+  "Reserva tu mesa": { fr: "Réserve ta table", en: "Book your table" },
+  "Come en el restaurante sin esperar: reserva tu mesa en menos de un minuto y, si quieres, adelanta tu pedido para que la cocina lo empiece en cuanto llegues.": {
+    fr: "Mange au restaurant sans attendre : réserve ta table en moins d'une minute et, si tu veux, avance ta commande pour que la cuisine la commence dès ton arrivée.",
+    en: "Eat at the restaurant with no wait: book your table in under a minute and, if you like, pre-order so the kitchen starts it the moment you arrive.",
+  },
+  "Reservar mesa": { fr: "Réserver une table", en: "Book a table" },
+  "Reservar mesa aquí": { fr: "Réserver une table ici", en: "Book a table here" },
+  "Mis reservas": { fr: "Mes réservations", en: "My reservations" },
+  "Nueva reserva": { fr: "Nouvelle réservation", en: "New reservation" },
+  "Sucursal": { fr: "Succursale", en: "Branch" },
+  "Día": { fr: "Jour", en: "Day" },
+  "Mañana": { fr: "Demain", en: "Tomorrow" },
+  "Otro día": { fr: "Un autre jour", en: "Another day" },
+  "Hora": { fr: "Heure", en: "Time" },
+  "Completo": { fr: "Complet", en: "Full" },
+  "Esta sucursal está cerrada ese día.": {
+    fr: "Cette succursale est fermée ce jour-là.",
+    en: "This branch is closed that day.",
+  },
+  "Esta sucursal no acepta reservas por ahora.": {
+    fr: "Cette succursale n'accepte pas de réservations pour le moment.",
+    en: "This branch is not taking reservations right now.",
+  },
+  "No hay horas disponibles para este día. Elige otro día.": {
+    fr: "Aucune heure disponible ce jour-là. Choisis un autre jour.",
+    en: "No times available that day. Pick another day.",
+  },
+  "¿Cuántos vienen?": { fr: "Vous serez combien ?", en: "How many are coming?" },
+  "1 persona": { fr: "1 personne", en: "1 person" },
+  "{n} personas": { fr: "{n} personnes", en: "{n} people" },
+  "Ocasión (opcional)": { fr: "Occasion (optionnel)", en: "Occasion (optional)" },
+  "Sin ocasión": { fr: "Sans occasion", en: "No occasion" },
+  "Cumpleaños": { fr: "Anniversaire", en: "Birthday" },
+  "Familia": { fr: "Famille", en: "Family" },
+  "Pareja": { fr: "Couple", en: "Date" },
+  "Negocios": { fr: "Affaires", en: "Business" },
+  "Grupo": { fr: "Groupe", en: "Group" },
+  "¿Algo que debamos saber? (opcional)": {
+    fr: "Quelque chose à nous dire ? (optionnel)",
+    en: "Anything we should know? (optional)",
+  },
+  "Ej.: silla de bebé, mesa tranquila, llevamos un pastel…": {
+    fr: "Ex. : chaise pour bébé, table tranquille, on apporte un gâteau…",
+    en: "E.g.: baby chair, quiet table, we're bringing a cake…",
+  },
+  "Tu nombre": { fr: "Ton nom", en: "Your name" },
+  "Reservando…": { fr: "Réservation…", en: "Booking…" },
+  "¡Tu mesa está reservada!": {
+    fr: "Ta table est réservée !",
+    en: "Your table is booked!",
+  },
+  "Te mandamos el detalle por SMS. Guarda tu código: es el de tu reserva.": {
+    fr: "On t'a envoyé le détail par SMS. Garde ton code : c'est celui de ta réservation.",
+    en: "We sent you the details by SMS. Keep your code: it's your reservation code.",
+  },
+  "Adelanta tu pedido": { fr: "Avance ta commande", en: "Pre-order your food" },
+  "Arma tu pedido ahora y la cocina lo empieza en cuanto llegues. Pagas en el restaurante, sin filas.": {
+    fr: "Compose ta commande maintenant et la cuisine la commence dès ton arrivée. Tu paies au restaurant, sans file d'attente.",
+    en: "Build your order now and the kitchen starts it as soon as you arrive. You pay at the restaurant, no lines.",
+  },
+  "Adelantar mi pedido": { fr: "Avancer ma commande", en: "Pre-order my food" },
+  "Ahora no": { fr: "Pas maintenant", en: "Not now" },
+  "Ver mis reservas": { fr: "Voir mes réservations", en: "See my reservations" },
+  "Próximas": { fr: "À venir", en: "Upcoming" },
+  "Anteriores": { fr: "Passées", en: "Past" },
+  "Todavía no tienes reservas. Cuando reserves tu mesa, aquí la verás.": {
+    fr: "Tu n'as pas encore de réservations. Quand tu réserveras ta table, elle apparaîtra ici.",
+    en: "You have no reservations yet. When you book a table, you'll see it here.",
+  },
+  "No tienes reservas próximas.": {
+    fr: "Tu n'as aucune réservation à venir.",
+    en: "You have no upcoming reservations.",
+  },
+  "Confirmada": { fr: "Confirmée", en: "Booked" },
+  "Confirmaste que vienes": { fr: "Tu as confirmé ta venue", en: "You confirmed you're coming" },
+  "Ya estás en el restaurante": {
+    fr: "Tu es déjà au restaurant",
+    en: "You're at the restaurant",
+  },
+  "Completada": { fr: "Terminée", en: "Completed" },
+  "No se presentó": { fr: "Absent", en: "No-show" },
+  "Cancelada": { fr: "Annulée", en: "Cancelled" },
+  "Confirmo que voy": { fr: "Je confirme, je viens", en: "Yes, I'm coming" },
+  "Cancelar reserva": { fr: "Annuler la réservation", en: "Cancel reservation" },
+  "¿Cancelar esta reserva?": {
+    fr: "Annuler cette réservation ?",
+    en: "Cancel this reservation?",
+  },
+  "Tu mesa queda libre para alguien más.": {
+    fr: "Ta table devient libre pour quelqu'un d'autre.",
+    en: "Your table becomes free for someone else.",
+  },
+  "Sí, cancelar": { fr: "Oui, annuler", en: "Yes, cancel" },
+  "No, volver": { fr: "Non, retour", en: "No, go back" },
+  "Para cambiar tu reserva, cancela esta y haz una nueva: toma menos de un minuto.": {
+    fr: "Pour changer ta réservation, annule celle-ci et fais-en une nouvelle : ça prend moins d'une minute.",
+    en: "To change your reservation, cancel this one and make a new one: it takes under a minute.",
+  },
+  "Pedido anticipado": { fr: "Commande avancée", en: "Pre-order" },
+  "Sin pedido anticipado todavía.": {
+    fr: "Pas encore de commande avancée.",
+    en: "No pre-order yet.",
+  },
+  "Editar mi pedido anticipado": {
+    fr: "Modifier ma commande avancée",
+    en: "Edit my pre-order",
+  },
+  "Pagas en el restaurante": {
+    fr: "Tu paies au restaurant",
+    en: "You pay at the restaurant",
+  },
+  "Pedido anticipado · Reserva {code}": {
+    fr: "Commande avancée · Réservation {code}",
+    en: "Pre-order · Reservation {code}",
+  },
+  "La cocina lo empieza en cuanto llegues al restaurante.": {
+    fr: "La cuisine le commence dès ton arrivée au restaurant.",
+    en: "The kitchen starts it as soon as you arrive at the restaurant.",
+  },
+  "Guardar pedido anticipado": {
+    fr: "Enregistrer la commande avancée",
+    en: "Save pre-order",
+  },
+  "Salir sin guardar": { fr: "Quitter sans enregistrer", en: "Leave without saving" },
+  "Ver mi pedido anticipado": {
+    fr: "Voir ma commande avancée",
+    en: "See my pre-order",
+  },
+  "Tu pedido anticipado quedó guardado.": {
+    fr: "Ta commande avancée est enregistrée.",
+    en: "Your pre-order is saved.",
+  },
+  "Quitar el pedido anticipado": {
+    fr: "Retirer la commande avancée",
+    en: "Remove the pre-order",
+  },
+  "Reserva {code}": { fr: "Réservation {code}", en: "Reservation {code}" },
+  "Reserva": { fr: "Réservation", en: "Reservation" },
+  "a las {time}": { fr: "à {time}", en: "at {time}" },
+  "{date} a las {time}": { fr: "{date} à {time}", en: "{date} at {time}" },
+  // ---------- «Comer en sala»: personal (Portal y Cocina) ----------
+  "Reservas": { fr: "Réservations", en: "Reservations" },
+  "Las mesas reservadas desde la app, con su pedido anticipado": {
+    fr: "Les tables réservées depuis l'app, avec leur commande avancée",
+    en: "Tables booked from the app, with their pre-order",
+  },
+  "Reservas de hoy y las que vienen": {
+    fr: "Réservations d'aujourd'hui et celles qui s'en viennent",
+    en: "Today's reservations and the ones coming up",
+  },
+  "Marcar llegada": { fr: "Marquer l'arrivée", en: "Mark arrival" },
+  "No llegó": { fr: "Absent", en: "Didn't show" },
+  "Cancelar": { fr: "Annuler", en: "Cancel" },
+  "Completar": { fr: "Terminer", en: "Complete" },
+  "Mesa (opcional)": { fr: "Table (optionnel)", en: "Table (optional)" },
+  "Ej.: 5": { fr: "Ex. : 5", en: "E.g.: 5" },
+  "Confirmar llegada": { fr: "Confirmer l'arrivée", en: "Confirm arrival" },
+  "Marcar llegada sin el pedido": {
+    fr: "Marquer l'arrivée sans la commande",
+    en: "Mark arrival without the order",
+  },
+  "Sin reservas para este día.": {
+    fr: "Aucune réservation ce jour-là.",
+    en: "No reservations that day.",
+  },
+  "Sin reservas hoy ni próximas.": {
+    fr: "Aucune réservation aujourd'hui ni à venir.",
+    en: "No reservations today or coming up.",
+  },
+  "Capacidad de reservas": {
+    fr: "Capacité des réservations",
+    en: "Reservation capacity",
+  },
+  "Comensales por franja (30 min)": {
+    fr: "Convives par plage (30 min)",
+    en: "Covers per slot (30 min)",
+  },
+  "Días de anticipación para reservar": {
+    fr: "Jours d'avance pour réserver",
+    en: "Days ahead to book",
+  },
+  "Anticipo mínimo el mismo día (min)": {
+    fr: "Délai minimum le jour même (min)",
+    en: "Same-day minimum lead (min)",
+  },
+  "Guardar capacidad": { fr: "Enregistrer la capacité", en: "Save capacity" },
+  "Capacidad guardada.": { fr: "Capacité enregistrée.", en: "Capacity saved." },
+  "con pedido anticipado": {
+    fr: "avec commande avancée",
+    en: "with pre-order",
+  },
+  "La llegada creó el pedido {code} en cocina.": {
+    fr: "L'arrivée a créé la commande {code} en cuisine.",
+    en: "The arrival created order {code} in the kitchen.",
+  },
+  "Quedaron fuera del pedido, ya no están disponibles: {lines}": {
+    fr: "Ils sont restés hors de la commande, ils ne sont plus disponibles : {lines}",
+    en: "Left out of the order, no longer available: {lines}",
+  },
+  // ---------- «Comer en sala»: comandas de cocina ----------
+  "Comer aquí": { fr: "À manger sur place", en: "Dine in" },
+  "Pagar en sala": { fr: "À payer sur place", en: "Pay at the table" },
+  "Listo para servir": { fr: "Prêt à servir", en: "Ready to serve" },
+  "Marcar servido": { fr: "Marquer comme servi", en: "Mark served" },
+  "Servido": { fr: "Servi", en: "Served" },
+  "COMER AQUÍ": { fr: "À MANGER SUR PLACE", en: "DINE IN" },
+  "Mesa {table}": { fr: "Table {table}", en: "Table {table}" },
+  "Comer aquí · Mesa {table}": {
+    fr: "À manger sur place · Table {table}",
+    en: "Dine in · Table {table}",
+  },
+  "Comer aquí, para comer en sala": {
+    fr: "À manger sur place, pour manger en salle",
+    en: "Dine in, eating in the dining room",
+  },
+  // ---------- «Comer en sala»: errores del servidor ----------
+  "Elige una fecha válida para tu reserva.": {
+    fr: "Choisis une date valide pour ta réservation.",
+    en: "Pick a valid date for your reservation.",
+  },
+  "Solo puedes reservar con hasta {days} días de anticipación.": {
+    fr: "Tu peux réserver jusqu'à {days} jours à l'avance seulement.",
+    en: "You can only book up to {days} days ahead.",
+  },
+  "No puedes reservar para un día que ya pasó.": {
+    fr: "Tu ne peux pas réserver pour un jour déjà passé.",
+    en: "You can't book for a day that already passed.",
+  },
+  "Esa hora ya pasó o está muy cerca: elige una hora más tarde.": {
+    fr: "Cette heure est déjà passée ou trop proche : choisis une heure plus tard.",
+    en: "That time already passed or is too close: pick a later time.",
+  },
+  "Esta sucursal está desactivada y no acepta reservas. Elige otra sucursal.": {
+    fr: "Cette succursale est désactivée et n'accepte pas de réservations. Choisis-en une autre.",
+    en: "This branch is deactivated and isn't taking reservations. Choose another branch.",
+  },
+  "Esta sucursal está cerrada ese día. Elige otro día u otra sucursal.": {
+    fr: "Cette succursale est fermée ce jour-là. Choisis un autre jour ou une autre succursale.",
+    en: "This branch is closed that day. Pick another day or another branch.",
+  },
+  "Elige una hora dentro del horario de la sucursal.": {
+    fr: "Choisis une heure dans les heures d'ouverture de la succursale.",
+    en: "Pick a time within the branch's opening hours.",
+  },
+  "A esa hora la sala ya está completa para tu grupo. Elige otra hora.": {
+    fr: "À cette heure, la salle est déjà complète pour ton groupe. Choisis une autre heure.",
+    en: "At that time the dining room is already full for your party. Pick another time.",
+  },
+  "La reserva ya no existe.": {
+    fr: "La réservation n'existe plus.",
+    en: "The reservation no longer exists.",
+  },
+  "Esta reserva ya no se puede cancelar.": {
+    fr: "Cette réservation ne peut plus être annulée.",
+    en: "This reservation can no longer be cancelled.",
+  },
+  "Esta reserva ya no acepta cambios.": {
+    fr: "Cette réservation n'accepte plus de changements.",
+    en: "This reservation no longer accepts changes.",
+  },
+  "Esta reserva ya tenía su llegada marcada.": {
+    fr: "L'arrivée de cette réservation était déjà marquée.",
+    en: "This reservation's arrival was already marked.",
+  },
+  "Esta reserva está cancelada.": {
+    fr: "Cette réservation est annulée.",
+    en: "This reservation is cancelled.",
+  },
+  "Esta reserva ya terminó.": {
+    fr: "Cette réservation est déjà terminée.",
+    en: "This reservation is already over.",
+  },
+  "Todo el pedido anticipado se agotó en esta sucursal: no se creó ningún pedido de cocina.": {
+    fr: "Toute la commande avancée est épuisée dans cette succursale : aucune commande de cuisine n'a été créée.",
+    en: "The whole pre-order sold out at this branch: no kitchen order was created.",
+  },
+});
+
+// Segunda pasada de textos de «Comer en sala»: las frases exactas
+// que usan los componentes (la primera pasada traía variantes).
+Object.assign(STRINGS, {
+  "Anticipo mínimo hoy (min)": {
+    fr: "Délai minimum aujourd'hui (min)",
+    en: "Minimum lead today (min)",
+  },
+  "Aún no tienes reservas": {
+    fr: "Tu n'as pas encore de réservation",
+    en: "You don't have any reservations yet",
+  },
+  "Buscando horarios…": {
+    fr: "Recherche des horaires…",
+    en: "Looking up times…",
+  },
+  "Capacidad": { fr: "Capacité", en: "Capacity" },
+  "Cargando tus reservas…": {
+    fr: "Chargement de tes réservations…",
+    en: "Loading your reservations…",
+  },
+  "Cuántas personas caben por franja de media hora, con cuántos días de anticipación se puede reservar y cuánto anticipo mínimo pide el mismo día.": {
+    fr: "Combien de personnes tiennent par plage d'une demi-heure, combien de jours à l'avance on peut réserver et quel délai minimum le jour même exige.",
+    en: "How many people fit per half-hour slot, how many days ahead you can book, and the minimum lead required the same day.",
+  },
+  "Código de reserva": {
+    fr: "Code de réservation",
+    en: "Reservation code",
+  },
+  "Día anterior": { fr: "Jour précédent", en: "Previous day" },
+  "Día siguiente": { fr: "Jour suivant", en: "Next day" },
+  "Días de anticipación": {
+    fr: "Jours d'avance",
+    en: "Days ahead",
+  },
+  "Elige ahora lo que van a comer y al llegar tu comida ya va en cocina. Pagas en el restaurante, como siempre.": {
+    fr: "Choisis maintenant ce que vous allez manger et à ton arrivée, ton repas est déjà en cuisine. Tu paies au restaurant, comme toujours.",
+    en: "Pick what you'll eat now and when you arrive your food is already in the kitchen. You pay at the restaurant, as always.",
+  },
+  "Elige el día": { fr: "Choisis le jour", en: "Pick the day" },
+  "Elige una hora para tu reserva.": {
+    fr: "Choisis une heure pour ta réservation.",
+    en: "Pick a time for your reservation.",
+  },
+  "Escribe tu nombre para la reserva.": {
+    fr: "Écris ton nom pour la réservation.",
+    en: "Enter your name for the reservation.",
+  },
+  "Este platillo ya no está disponible: quítalo de tu pedido anticipado.": {
+    fr: "Ce plat n'est plus disponible : retire-le de ta commande avancée.",
+    en: "This dish is no longer available: remove it from your pre-order.",
+  },
+  "Llegada marcada.": {
+    fr: "Arrivée marquée.",
+    en: "Arrival marked.",
+  },
+  "Lugares por franja": {
+    fr: "Places par plage",
+    en: "Covers per slot",
+  },
+  "No hay reservas para este día.": {
+    fr: "Aucune réservation ce jour-là.",
+    en: "No reservations that day.",
+  },
+  "No hay reservas para hoy ni próximas.": {
+    fr: "Aucune réservation aujourd'hui ni à venir.",
+    en: "No reservations today or coming up.",
+  },
+  "Ocasión": { fr: "Occasion", en: "Occasion" },
+  "Pedido en cocina: {code}": {
+    fr: "Commande en cuisine : {code}",
+    en: "Order in the kitchen: {code}",
+  },
+  "Peticiones": { fr: "Demandes", en: "Requests" },
+  "Peticiones (opcional)": {
+    fr: "Demandes (optionnel)",
+    en: "Requests (optional)",
+  },
+  "Platillo no disponible": {
+    fr: "Plat non disponible",
+    en: "Dish unavailable",
+  },
+  "Reserva tu mesa y, si quieres, adelanta tu pedido: al llegar, tu comida ya va en cocina.": {
+    fr: "Réserve ta table et, si tu veux, avance ta commande : à ton arrivée, ton repas est déjà en cuisine.",
+    en: "Book your table and, if you like, pre-order: when you arrive, your food is already in the kitchen.",
+  },
+  "Reserva tu mesa y adelanta tu pedido: al llegar, tu comida ya va en cocina.": {
+    fr: "Réserve ta table et avance ta commande : à ton arrivée, ton repas est déjà en cuisine.",
+    en: "Book your table and pre-order: when you arrive, your food is already in the kitchen.",
+  },
+  "Seguir eligiendo": {
+    fr: "Continuer à choisir",
+    en: "Keep choosing",
+  },
+  "Sin conexión.": { fr: "Pas de connexion.", en: "No connection." },
+  "Te mandamos la confirmación y el recordatorio por SMS.": {
+    fr: "On t'envoie la confirmation et le rappel par texto.",
+    en: "We'll text you the confirmation and the reminder.",
+  },
+  "Te mandamos los detalles por SMS.": {
+    fr: "On t'a envoyé les détails par texto.",
+    en: "We texted you the details.",
+  },
+  "Todavía no agregas platillos: cierra esta hoja y toca el + de lo que quieras comer.": {
+    fr: "Tu n'as pas encore ajouté de plats : ferme cette feuille et touche le + de ce que tu veux manger.",
+    en: "You haven't added any dishes yet: close this sheet and tap the + on what you'd like to eat.",
+  },
+  "Todo el pedido anticipado se agotó: avisa al cliente al llegar.": {
+    fr: "Toute la commande avancée est épuisée : avertis le client à son arrivée.",
+    en: "The whole pre-order sold out: let the customer know when they arrive.",
+  },
+  "Trona, mesa tranquila, pastel de cumpleaños…": {
+    fr: "Chaise haute, table tranquille, gâteau d'anniversaire…",
+    en: "High chair, quiet table, birthday cake…",
+  },
+  "Tu pedido anticipado": {
+    fr: "Ta commande avancée",
+    en: "Your pre-order",
+  },
+  "Tu pedido ya va en cocina: {code}": {
+    fr: "Ta commande est déjà en cuisine : {code}",
+    en: "Your order is already in the kitchen: {code}",
+  },
+  "Una persona menos": {
+    fr: "Une personne de moins",
+    en: "One fewer person",
+  },
+  "Una persona más": {
+    fr: "Une personne de plus",
+    en: "One more person",
+  },
+  "Ya no quedan horarios para este día.": {
+    fr: "Il ne reste plus d'horaires ce jour-là.",
+    en: "No times left that day.",
+  },
+  "¿Adelantas tu pedido?": {
+    fr: "Tu avances ta commande ?",
+    en: "Pre-order your food?",
+  },
+  "¿Seguro que cancelas tu reserva?": {
+    fr: "Tu es sûr d'annuler ta réservation ?",
+    en: "Are you sure you want to cancel your reservation?",
+  },
+  "Confirmó que viene": {
+    fr: "A confirmé qu'il vient",
+    en: "Confirmed they're coming",
+  },
+  "En la sala": { fr: "Dans la salle", en: "In the dining room" },
+  "Revisar": { fr: "Réviser", en: "Review" },
+  "Tus mesas reservadas y tus pedidos anticipados": {
+    fr: "Tes tables réservées et tes commandes avancées",
+    en: "Your booked tables and pre-orders",
   },
 });

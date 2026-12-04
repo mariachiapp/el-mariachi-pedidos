@@ -94,7 +94,9 @@ import {
   playKitchenAlertSound,
   playKitchenChime,
   productPhoto,
+  reservationDateLabel,
   saveStaffToken,
+  shortBranchName,
   speakKitchenAnnouncement,
   spellOrderCode,
   subscribeKitchenAudioState,
@@ -110,6 +112,7 @@ import {
   type KitchenSoundKey,
   type MenuItemData,
   type Order,
+  type ReservationData,
   type SiteContentData,
   type StaffArea,
   type WakeLockSentinelLike,
@@ -717,15 +720,21 @@ function KitchenCard({
   const L = useLang();
   const { t, lang } = L;
   const isDelivery = order.fulfillment === "entrega";
+  // «Comer en sala»: el pedido convertido de una reserva al
+  // marcar la llegada. No es entrega ni recogida: se sirve en la
+  // mesa y se paga en sala.
+  const isDineIn = order.fulfillment === "sala";
   const itemCount = order.lines.reduce((sum, line) => sum + line.count, 0);
   const paymentLabel =
     order.paymentStatus === "pagado"
       ? t("Pagado en línea")
       : order.paymentStatus === "procesando"
         ? t("Pago en línea en proceso")
-        : isDelivery
-          ? t("Pago al recibir")
-          : t("Paga al recoger");
+        : isDineIn
+          ? t("Pagar en sala")
+          : isDelivery
+            ? t("Pago al recibir")
+            : t("Paga al recoger");
   // La hora prometida y su cuenta regresiva, como en la comanda:
   // se muestran mientras el pedido no está listo; vencida, el
   // texto se pinta de rojo con los minutos de retraso.
@@ -770,9 +779,13 @@ function KitchenCard({
               : order.courierId != null
                 ? t("Listo · repartidor asignado")
                 : t("Listo · esperando repartidor")
-          : isOrderPickedUp(order)
-            ? t("Recogido")
-            : t("Listo para recoger")}
+          : isDineIn
+            ? isOrderPickedUp(order)
+              ? t("Servido")
+              : t("Listo para servir")
+            : isOrderPickedUp(order)
+              ? t("Recogido")
+              : t("Listo para recoger")}
         {!isDelivery && isOrderPickedUp(order)
           ? order.pickedUpAt
             ? " · " +
@@ -820,10 +833,16 @@ function KitchenCard({
               "rounded-full px-2.5 py-1 text-xs font-bold " +
               (isDelivery
                 ? "bg-[var(--accent)] text-white"
-                : "bg-black text-white")
+                : isDineIn
+                  ? "bg-[#0a6b38] text-white"
+                  : "bg-black text-white")
             }
           >
-            {isDelivery ? t("Entrega a domicilio") : t("Para recoger")}
+            {isDelivery
+              ? t("Entrega a domicilio")
+              : isDineIn
+                ? t("Comer aquí")
+                : t("Para recoger")}
           </span>
           {isDelivery && order.deliveryMode === "expres" ? (
             <span className="rounded-full bg-[#8a5a00] px-2.5 py-1 text-xs font-bold text-white">
@@ -835,6 +854,20 @@ function KitchenCard({
       <h4 className="mt-1.5 truncate text-lg font-bold leading-tight">
         {order.name}
       </h4>
+      {isDineIn && order.dineIn ? (
+        <p
+          data-testid={"kitchen-card-dinein-" + order.id}
+          className="mt-1.5 rounded-lg bg-[#e7f7ee] px-2.5 py-1.5 text-sm font-bold text-[#0a6b38]"
+        >
+          {t("Comer aquí · Mesa {table}", {
+            table: order.dineIn.tableNo ?? "—",
+          })}
+          {" · "}
+          {t("Reserva {code}", { code: order.dineIn.reservationCode })}
+          {" · "}
+          {t("{n} personas", { n: order.dineIn.partySize })}
+        </p>
+      ) : null}
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
         <span className="inline-flex items-center rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold tabular-nums">
           {t("llegó {elapsed}", {
@@ -937,7 +970,7 @@ function KitchenCard({
           }}
           className="mt-2.5 min-h-12 w-full rounded-xl bg-[var(--accent)] px-4 text-base font-bold text-white disabled:opacity-50"
         >
-          {t("Confirmar recogida")}
+          {isDineIn ? t("Marcar servido") : t("Confirmar recogida")}
         </button>
       ) : null}
     </article>
@@ -977,6 +1010,9 @@ function KitchenTicket({
   const L = useLang();
   const { t, lang } = L;
   const isDelivery = order.fulfillment === "entrega";
+  // «Comer en sala»: el pedido convertido de una reserva; se
+  // sirve en la mesa y se paga en sala (ver KitchenCard).
+  const isDineIn = order.fulfillment === "sala";
   // Repartidor elegido en el selector de la tarjeta; null = el que
   // ya trae el pedido (o el primer repartidor activo).
   const [assignCourierId, setAssignCourierId] = useState<number | null>(null);
@@ -1063,9 +1099,11 @@ function KitchenTicket({
       ? t("Pagado en línea")
       : order.paymentStatus === "procesando"
         ? t("Pago en línea en proceso")
-        : isDelivery
-          ? t("Pago al recibir")
-          : t("Paga al recoger");
+        : isDineIn
+          ? t("Pagar en sala")
+          : isDelivery
+            ? t("Pago al recibir")
+            : t("Paga al recoger");
   // Aviso por WhatsApp al cliente: el enlace se arma con el teléfono
   // que el cliente dejó al pedir y el mensaje según el momento del
   // pedido; al tocarlo se abre WhatsApp y el personal solo envía.
@@ -1119,9 +1157,13 @@ function KitchenTicket({
               : order.courierId != null
                 ? t("Listo · repartidor asignado")
                 : t("Listo · esperando repartidor")
-          : isOrderPickedUp(order)
-            ? t("Recogido")
-            : t("Listo para recoger")}
+          : isDineIn
+            ? isOrderPickedUp(order)
+              ? t("Servido")
+              : t("Listo para servir")
+            : isOrderPickedUp(order)
+              ? t("Recogido")
+              : t("Listo para recoger")}
         {!isDelivery && isOrderPickedUp(order)
           ? order.pickedUpAt
             ? " · " +
@@ -1173,10 +1215,16 @@ function KitchenTicket({
               "rounded-full px-3 py-1.5 text-sm font-bold " +
               (isDelivery
                 ? "bg-[var(--accent)] text-white"
-                : "bg-black text-white")
+                : isDineIn
+                  ? "bg-[#0a6b38] text-white"
+                  : "bg-black text-white")
             }
           >
-            {isDelivery ? t("Entrega a domicilio") : t("Para recoger")}
+            {isDelivery
+              ? t("Entrega a domicilio")
+              : isDineIn
+                ? t("Comer aquí")
+                : t("Para recoger")}
           </span>
           {isDelivery && order.deliveryMode === "expres" ? (
             <span className="rounded-full bg-[#8a5a00] px-3 py-1.5 text-sm font-bold text-white">
@@ -1193,6 +1241,20 @@ function KitchenTicket({
       >
         {order.name}
       </h3>
+      {isDineIn && order.dineIn ? (
+        <p
+          data-testid={"kitchen-ticket-dinein-" + order.id}
+          className="mt-2 rounded-lg bg-[#e7f7ee] px-3 py-2 font-bold text-[#0a6b38]"
+        >
+          {t("Comer aquí · Mesa {table}", {
+            table: order.dineIn.tableNo ?? "—",
+          })}
+          {" · "}
+          {t("Reserva {code}", { code: order.dineIn.reservationCode })}
+          {" · "}
+          {t("{n} personas", { n: order.dineIn.partySize })}
+        </p>
+      ) : null}
       {showDetails ? (
         <>
       <div className="mt-1.5 flex flex-wrap items-center gap-2">
@@ -1653,7 +1715,7 @@ function KitchenTicket({
             onClick={() => onPickedUp(order)}
             className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
           >
-            {t("Confirmar recogida")}
+            {isDineIn ? t("Marcar servido") : t("Confirmar recogida")}
           </button>
         ) : null}
         {showDetails ? (
@@ -1794,6 +1856,7 @@ function PrintTicketModal({
 }) {
   const { t, lang } = useLang();
   const isDelivery = order.fulfillment === "entrega";
+  const isDineIn = order.fulfillment === "sala";
   const scheduled = order.pickupTime !== PICKUP_ASAP;
   useLockPageScroll(true);
   return (
@@ -1835,11 +1898,30 @@ function PrintTicketModal({
             </p>
             <p className="text-base">{order.phone}</p>
             <p className="mt-2 text-base font-bold">
-              {isDelivery ? t("ENTREGA A DOMICILIO") : t("PARA RECOGER")}
+              {isDelivery
+                ? t("ENTREGA A DOMICILIO")
+                : isDineIn
+                  ? t("COMER AQUÍ")
+                  : t("PARA RECOGER")}
               {scheduled
                 ? t(" · a las {time}", { time: order.pickupTime ?? "" })
                 : t(" · lo antes posible")}
             </p>
+            {isDineIn && order.dineIn ? (
+              <p className="mt-1 text-base font-bold">
+                {t("Mesa {table}", {
+                  table: order.dineIn.tableNo ?? "—",
+                })}
+                {" · "}
+                {t("Reserva {code}", {
+                  code: order.dineIn.reservationCode,
+                })}
+                {" · "}
+                {t("{n} personas", { n: order.dineIn.partySize })}
+                {" · "}
+                {t("Pagar en sala")}
+              </p>
+            ) : null}
             {isDelivery ? (
               <div className="mt-1 text-base">
                 <p>{order.deliveryAddress ?? ""}</p>
@@ -3751,16 +3833,586 @@ function KitchenSoundSettings({
 
 // ---------- Cocina: historial de pedidos por periodo ----------
 //
+// ---------- «Comer en sala»: el panel de reservas del personal ----------
+//
+// El MISMO panel sirve a las dos casas de las reservas: el
+// Portal (vista por día, con navegación de fechas, selector de
+// sucursal y el bloque «Capacidad» del dueño) y la sección
+// Reservas de Cocina (las de hoy y las próximas de la sucursal
+// del tablero, donde trabaja el personal de piso). Cada tarjeta
+// trae hora, código, nombre, comensales, ocasión y peticiones a
+// la vista, si trae pedido anticipado, y las acciones de piso:
+// «Marcar llegada» (con mesa opcional; convierte el pedido
+// anticipado en pedido de cocina y avisa de las líneas que se
+// agotaron), «No llegó» y «Cancelar». Marcar la llegada de una
+// reserva cuyo pedido anticipado se agotó ENTERO falla con la
+// explicación del servidor y ofrece enseguida «Marcar llegada
+// sin el pedido». Nada de esto toca el tablero de pedidos: los
+// avisos siguen viviendo solo en «Pedidos».
+
+const RESERVATION_STAFF_STATUS_KEYS: Record<
+  ReservationData["status"],
+  string
+> = {
+  confirmada: "Confirmada",
+  confirmo_asistencia: "Confirmó que viene",
+  llego: "En la sala",
+  completada: "Completada",
+  no_show: "No se presentó",
+  cancelada: "Cancelada",
+};
+
+function ReservationsPanel({
+  area,
+  homeBranch,
+  lockedBranch,
+}: {
+  area: "portal" | "cocina";
+  homeBranch: Branch;
+  // Sucursal fija de la cuenta: sin selector, atada a la suya.
+  lockedBranch?: boolean;
+}) {
+  const { t, terr, lang } = useLang();
+  const queryClient = useQueryClient();
+  const staffToken =
+    loadStaffToken(area === "portal" ? "admin" : "cocina") ?? undefined;
+  const today = torontoTodayString();
+  const [branch, setBranch] = useState<Branch>(homeBranch);
+  useEffect(() => {
+    if (lockedBranch) setBranch(homeBranch);
+  }, [lockedBranch, homeBranch]);
+  // El Portal navega por días; Cocina mira hoy y lo que viene.
+  const [date, setDate] = useState<string>(today);
+  const list = useQuery({
+    queryKey: [
+      "staff-reservations",
+      area,
+      branch,
+      area === "portal" ? date : "proximas",
+    ],
+    queryFn: () =>
+      api.listReservations({
+        staffToken,
+        branch,
+        date: area === "portal" ? date : undefined,
+      }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const reservations = list.data?.reservations ?? [];
+  const settings = list.data?.settings;
+  const [notice, setNotice] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [tableDrafts, setTableDrafts] = useState<Record<number, string>>(
+    {},
+  );
+  // La reserva cuya llegada falló porque TODO su pedido
+  // anticipado se agotó: su tarjeta ofrece marcar la llegada
+  // sin el pedido.
+  const [convertFailedFor, setConvertFailedFor] = useState<number | null>(
+    null,
+  );
+  const invalidate = () =>
+    queryClient.invalidateQueries({ queryKey: ["staff-reservations"] });
+  const checkIn = useMutation({
+    mutationFn: (args: {
+      reservation: ReservationData;
+      convertPreorder: boolean;
+    }) =>
+      api.checkInReservation({
+        staffToken,
+        id: args.reservation.id,
+        tableNo: tableDrafts[args.reservation.id]?.trim() || undefined,
+        convertPreorder: args.convertPreorder,
+      }),
+    onSuccess: (data) => {
+      setConvertFailedFor(null);
+      setActionError("");
+      if (data.orderCode) {
+        setNotice(
+          t("La llegada creó el pedido {code} en cocina.", {
+            code: data.orderCode,
+          }) +
+            (data.excludedLines.length > 0
+              ? " " +
+                t(
+                  "Quedaron fuera del pedido, ya no están disponibles: {lines}",
+                  { lines: data.excludedLines.join(" · ") },
+                )
+              : ""),
+        );
+      } else {
+        setNotice(t("Llegada marcada."));
+      }
+      void invalidate();
+      // El pedido convertido entra al tablero: su lista se
+      // refresca para que el aviso de pedido nuevo lo anuncie.
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+    },
+    onError: (error, args) => {
+      setNotice("");
+      setActionError(terr(error.message));
+      // Solo la falla de conversión total deja la salida de
+      // «llegada sin el pedido» en la tarjeta de esa reserva.
+      if (args.convertPreorder) setConvertFailedFor(args.reservation.id);
+    },
+  });
+  const setStatus = useMutation({
+    mutationFn: (args: {
+      reservation: ReservationData;
+      status: "no_show" | "cancelada" | "completada";
+    }) =>
+      api.setReservationStatus({
+        staffToken,
+        id: args.reservation.id,
+        status: args.status,
+      }),
+    onSuccess: () => {
+      setActionError("");
+      void invalidate();
+    },
+    onError: (error) => setActionError(terr(error.message)),
+  });
+  const busy = checkIn.isPending || setStatus.isPending;
+  // Cocina: las de hoy primero y luego las próximas, agrupadas
+  // por día como las devuelve el servidor (hoy + siguientes).
+  const grouped = useMemo(() => {
+    const groups: { date: string; rows: ReservationData[] }[] = [];
+    for (const row of reservations) {
+      const group = groups.find((g) => g.date === row.date);
+      if (group) group.rows.push(row);
+      else groups.push({ date: row.date, rows: [row] });
+    }
+    return groups;
+  }, [reservations]);
+  const renderCard = (reservation: ReservationData) => {
+    const live =
+      reservation.status === "confirmada" ||
+      reservation.status === "confirmo_asistencia";
+    const arrived = reservation.status === "llego";
+    return (
+      <article
+        key={reservation.id}
+        data-testid={"reserva-card-" + reservation.id}
+        className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <p className="text-2xl font-extrabold tabular-nums">
+            {reservation.time}
+            <span className="ml-2 align-middle text-base font-bold tracking-widest text-[var(--accent)]">
+              {reservation.code}
+            </span>
+          </p>
+          <span
+            className={
+              "rounded-full px-2.5 py-1 text-xs font-bold " +
+              (live
+                ? "bg-[#e7f7ee] text-[#0a6b38]"
+                : arrived
+                  ? "bg-[#fdf3e3] text-[#7a5a1e]"
+                  : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+            }
+          >
+            {t(RESERVATION_STAFF_STATUS_KEYS[reservation.status])}
+          </span>
+        </div>
+        <p className="mt-1 text-lg font-bold leading-tight">
+          {reservation.name}
+          <span className="ml-2 text-sm font-semibold text-[var(--dim)]">
+            {t("{n} personas", { n: reservation.partySize })}
+            {reservation.tableNo
+              ? " · " + t("Mesa {table}", { table: reservation.tableNo })
+              : ""}
+          </span>
+        </p>
+        <p className="text-sm text-[var(--dim)]">{reservation.phone}</p>
+        {reservation.occasion ? (
+          <p className="mt-1 text-sm">
+            <b>{t("Ocasión")}:</b> {t(reservation.occasion)}
+          </p>
+        ) : null}
+        {reservation.requests ? (
+          <p className="mt-1 text-sm">
+            <b>{t("Peticiones")}:</b> {reservation.requests}
+          </p>
+        ) : null}
+        {reservation.preorder.length > 0 ? (
+          <div className="mt-2 rounded-xl bg-[var(--space-surface-alt)] px-3 py-2">
+            <p className="text-sm font-bold">
+              {t("Pedido anticipado")} ·{" "}
+              {money(reservation.preorderTotal)}
+            </p>
+            <ul className="mt-0.5 text-sm text-[var(--dim)]">
+              {reservation.preorder.map((line, index) => (
+                <li key={index}>
+                  {line.count} × {line.label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {reservation.convertedOrderCode ? (
+          <p className="mt-2 text-sm font-bold text-[#0a6b38]">
+            {t("Pedido en cocina: {code}", {
+              code: reservation.convertedOrderCode,
+            })}
+          </p>
+        ) : null}
+        {live ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              inputMode="numeric"
+              aria-label={t("Mesa (opcional)")}
+              placeholder={t("Mesa (opcional)")}
+              data-testid={"reserva-mesa-" + reservation.id}
+              value={tableDrafts[reservation.id] ?? ""}
+              onChange={(event) =>
+                setTableDrafts((current) => ({
+                  ...current,
+                  [reservation.id]: event.target.value,
+                }))
+              }
+              className="min-h-11 w-32 rounded-lg bg-[var(--space-surface-alt)] px-3 outline-none focus:ring-2 focus:ring-black"
+            />
+            <button
+              type="button"
+              disabled={busy}
+              data-testid={"reserva-llegada-" + reservation.id}
+              onClick={() =>
+                checkIn.mutate({ reservation, convertPreorder: true })
+              }
+              className="min-h-11 rounded-full bg-[var(--accent)] px-4 font-bold text-white disabled:opacity-50"
+            >
+              {t("Marcar llegada")}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              data-testid={"reserva-noshow-" + reservation.id}
+              onClick={() =>
+                setStatus.mutate({ reservation, status: "no_show" })
+              }
+              className="min-h-11 rounded-full border border-[var(--border)] px-4 font-semibold disabled:opacity-50"
+            >
+              {t("No llegó")}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                setStatus.mutate({ reservation, status: "cancelada" })
+              }
+              className="min-h-11 rounded-full px-3 font-semibold text-[#b02a12] disabled:opacity-50"
+            >
+              {t("Cancelar")}
+            </button>
+          </div>
+        ) : null}
+        {live && convertFailedFor === reservation.id ? (
+          <div className="mt-2 rounded-lg bg-[#fdf3e3] px-3 py-2.5">
+            <p className="text-sm font-semibold text-[#8a5a00]">
+              {t("Todo el pedido anticipado se agotó: avisa al cliente al llegar.")}
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              data-testid={"reserva-llegada-sin-" + reservation.id}
+              onClick={() =>
+                checkIn.mutate({ reservation, convertPreorder: false })
+              }
+              className="mt-2 min-h-11 rounded-full bg-black px-4 font-bold text-white disabled:opacity-50"
+            >
+              {t("Marcar llegada sin el pedido")}
+            </button>
+          </div>
+        ) : null}
+        {arrived && !reservation.convertedOrderId ? (
+          <div className="mt-3">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                setStatus.mutate({ reservation, status: "completada" })
+              }
+              className="min-h-11 rounded-full border border-[var(--border)] px-4 font-semibold disabled:opacity-50"
+            >
+              {t("Completar")}
+            </button>
+          </div>
+        ) : null}
+      </article>
+    );
+  };
+  return (
+    <section aria-label={t("Reservas")}>
+      <div className="flex flex-wrap items-center gap-2">
+        {!lockedBranch ? (
+          <label className="flex items-center gap-2 text-sm font-semibold">
+            {t("Sucursal")}
+            <select
+              value={branch}
+              onChange={(event) => setBranch(event.target.value as Branch)}
+              className="min-h-11 rounded-lg bg-[var(--space-surface-alt)] px-3 font-semibold outline-none focus:ring-2 focus:ring-black"
+            >
+              {BRANCHES.map((option) => (
+                <option key={option} value={option}>
+                  {shortBranchName(option)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <p className="text-sm font-semibold text-[var(--dim)]">
+            {shortBranchName(branch)}
+          </p>
+        )}
+        {area === "portal" ? (
+          <span className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-label={t("Día anterior")}
+              onClick={() =>
+                setDate(addDaysToDateStringLocal(date, -1))
+              }
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--space-surface-alt)] font-bold"
+            >
+              ←
+            </button>
+            <input
+              type="date"
+              aria-label={t("Día")}
+              data-testid="reservas-fecha"
+              value={date}
+              onChange={(event) => {
+                if (event.target.value) setDate(event.target.value);
+              }}
+              className="min-h-11 rounded-lg bg-[var(--space-surface-alt)] px-3 font-semibold outline-none focus:ring-2 focus:ring-black"
+            />
+            <button
+              type="button"
+              aria-label={t("Día siguiente")}
+              onClick={() => setDate(addDaysToDateStringLocal(date, 1))}
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--space-surface-alt)] font-bold"
+            >
+              →
+            </button>
+            <button
+              type="button"
+              onClick={() => setDate(today)}
+              className="min-h-11 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold"
+            >
+              {t("Hoy")}
+            </button>
+          </span>
+        ) : null}
+      </div>
+      <p className="mt-2 font-semibold capitalize">
+        {reservationDateLabel(lang, area === "portal" ? date : today)}
+      </p>
+      {notice ? (
+        <p
+          aria-live="polite"
+          className="mt-3 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]"
+        >
+          {notice}
+        </p>
+      ) : null}
+      {actionError ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {actionError}
+        </p>
+      ) : null}
+      {list.isPending && !list.data ? (
+        <SkeletonRows count={3} />
+      ) : list.isError && !list.data ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("Sin conexión.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void list.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : reservations.length === 0 ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {area === "portal"
+            ? t("No hay reservas para este día.")
+            : t("No hay reservas para hoy ni próximas.")}
+        </p>
+      ) : area === "portal" ? (
+        <div className="mt-3 space-y-3">{reservations.map(renderCard)}</div>
+      ) : (
+        grouped.map((group) => (
+          <div key={group.date} className="mt-4">
+            <h3 className="font-bold capitalize">
+              {reservationDateLabel(lang, group.date)}
+              <span className="ml-2 text-sm font-semibold text-[var(--dim)]">
+                {group.rows.length}
+              </span>
+            </h3>
+            <div className="mt-2 space-y-3">{group.rows.map(renderCard)}</div>
+          </div>
+        ))
+      )}
+      {area === "portal" && settings ? (
+        <ReservationCapacityForm
+          staffToken={staffToken}
+          branch={branch}
+          settings={settings}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+// Sumar días a un «YYYY-MM-DD» sin husos (el calendario de las
+// reservas es el día civil, no un instante).
+function addDaysToDateStringLocal(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const date = new Date(Date.UTC(y ?? 2000, (m ?? 1) - 1, d ?? 1));
+  date.setUTCDate(date.getUTCDate() + days);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+}
+
+// El bloque «Capacidad» del Portal: los tres números que mandan
+// sobre las reservas de una sucursal. Guardar exige sesión de
+// administrador en cuanto existe uno (el servidor lo exige); si
+// la sesión no alcanza, el error del servidor se muestra tal
+// cual, traducido.
+function ReservationCapacityForm({
+  staffToken,
+  branch,
+  settings,
+}: {
+  staffToken: string | undefined;
+  branch: Branch;
+  settings: {
+    branch: string;
+    coversPerSlot: number;
+    daysAhead: number;
+    minLeadMinutes: number;
+  };
+}) {
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [covers, setCovers] = useState(String(settings.coversPerSlot));
+  const [days, setDays] = useState(String(settings.daysAhead));
+  const [lead, setLead] = useState(String(settings.minLeadMinutes));
+  useEffect(() => {
+    setCovers(String(settings.coversPerSlot));
+    setDays(String(settings.daysAhead));
+    setLead(String(settings.minLeadMinutes));
+  }, [settings, branch]);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
+  const save = useMutation({
+    mutationFn: () =>
+      api.updateReservationSettings({
+        staffToken,
+        branch,
+        coversPerSlot: Number(covers),
+        daysAhead: Number(days),
+        minLeadMinutes: Number(lead),
+      }),
+    onSuccess: () => {
+      setSaved(true);
+      setError("");
+      void queryClient.invalidateQueries({
+        queryKey: ["staff-reservations"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["reservation-availability"],
+      });
+    },
+    onError: (err) => {
+      setSaved(false);
+      setError(terr(err.message));
+    },
+  });
+  const fieldClass =
+    "mt-1 min-h-11 w-full rounded-lg bg-[var(--space-surface-alt)] px-3 outline-none focus:ring-2 focus:ring-black";
+  return (
+    <form
+      className="mt-6 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
+      data-testid="reservas-capacidad"
+      onSubmit={(event) => {
+        event.preventDefault();
+        setSaved(false);
+        save.mutate();
+      }}
+    >
+      <h3 className="text-lg font-bold">{t("Capacidad")}</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Cuántas personas caben por franja de media hora, con cuántos días de anticipación se puede reservar y cuánto anticipo mínimo pide el mismo día.")}
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-3">
+        <label className="text-sm font-semibold">
+          {t("Lugares por franja")}
+          <input
+            type="number"
+            min={1}
+            max={200}
+            value={covers}
+            onChange={(event) => setCovers(event.target.value)}
+            data-testid="capacidad-lugares"
+            className={fieldClass}
+          />
+        </label>
+        <label className="text-sm font-semibold">
+          {t("Días de anticipación")}
+          <input
+            type="number"
+            min={1}
+            max={90}
+            value={days}
+            onChange={(event) => setDays(event.target.value)}
+            data-testid="capacidad-dias"
+            className={fieldClass}
+          />
+        </label>
+        <label className="text-sm font-semibold">
+          {t("Anticipo mínimo hoy (min)")}
+          <input
+            type="number"
+            min={0}
+            max={240}
+            value={lead}
+            onChange={(event) => setLead(event.target.value)}
+            data-testid="capacidad-anticipo"
+            className={fieldClass}
+          />
+        </label>
+      </div>
+      {error ? (
+        <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+          {error}
+        </p>
+      ) : null}
+      {saved ? (
+        <p className="mt-3 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]">
+          {t("Capacidad guardada.")}
+        </p>
+      ) : null}
+      <button
+        type="submit"
+        disabled={save.isPending}
+        data-testid="capacidad-guardar"
+        className="mt-3 min-h-12 rounded-full bg-[var(--accent)] px-6 font-bold text-white disabled:opacity-50"
+      >
+        {t("Guardar capacidad")}
+      </button>
+    </form>
+  );
+}
+
 // La sección «Historial»: los pedidos de la sucursal en un
-// periodo — hoy, esta semana (lunes a domingo), este mes o un
-// rango personalizado — agrupados por día como el historial del
-// Portal, con el resumen del periodo (cuántos pedidos y cuánto
-// se vendió). Los datos los acota el servidor
-// (listKitchenHistory, con las reglas de venta del reporte) y la
-// sucursal fija de la cuenta manda, como en el resto del
-// tablero. Tocar un pedido abre su detalle completo. Es una
-// pantalla de consulta: aquí no suena ningún aviso (los avisos
-// viven solo en «Pedidos»).
 
 type KitchenHistoryPeriod = "hoy" | "semana" | "mes" | "personalizado";
 
@@ -4248,7 +4900,7 @@ function KitchenDisplay({
   // siempre en «Pedidos». `notice` muestra el resultado de cada
   // cambio de disponibilidad.
   const [section, setSection] = useState<
-    "pedidos" | "disponibilidad" | "sonido" | "historial"
+    "pedidos" | "disponibilidad" | "sonido" | "historial" | "reservas"
   >("pedidos");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [notice, setNotice] = useState("");
@@ -4882,7 +5534,7 @@ function KitchenDisplay({
 
   // ---------- Navegación por secciones, como la del Portal ----------
   const goSection = (
-    next: "pedidos" | "disponibilidad" | "sonido" | "historial",
+    next: "pedidos" | "disponibilidad" | "sonido" | "historial" | "reservas",
   ) => {
     setSection(next);
     setNotice("");
@@ -4899,7 +5551,9 @@ function KitchenDisplay({
         ? "Disponibilidad del menú"
         : section === "historial"
           ? "Historial"
-          : "Sonido y avisos";
+          : section === "reservas"
+            ? "Reservas"
+            : "Sonido y avisos";
   const navItemClass = (isActive: boolean) =>
     "flex min-h-12 w-full items-center gap-4 rounded-lg px-3 text-left text-[15px] " +
     (isActive
@@ -4958,6 +5612,20 @@ function KitchenDisplay({
               <path d="M12 7.5V12l3 2" />
             </PortalNavIcon>
             {t("Historial")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={() => goSection("reservas")}
+            aria-current={section === "reservas" ? "page" : undefined}
+            className={navItemClass(section === "reservas")}
+          >
+            <PortalNavIcon>
+              <rect x="3.5" y="5" width="17" height="16" rx="2.5" />
+              <path d="M3.5 10h17M8 3v4M16 3v4" />
+            </PortalNavIcon>
+            {t("Reservas")}
           </button>
         </li>
       </ul>
@@ -5488,6 +6156,13 @@ function KitchenDisplay({
           lockedBranch={boundBranch != null}
         />
       ) : null}
+      {section === "reservas" ? (
+        <ReservationsPanel
+          area="cocina"
+          homeBranch={effectiveBranch}
+          lockedBranch={boundBranch != null}
+        />
+      ) : null}
       {section === "pedidos" ? (
         <>
       {kitchen.isPending && !kitchen.data ? (
@@ -5779,11 +6454,21 @@ function KitchenDisplay({
                       time: alertHeadline.pickupTime ?? "",
                     })
                   : t("Entrega a domicilio")
-                : alertHeadline.pickupTime !== PICKUP_ASAP
-                  ? t("Para recoger a las {time}", {
-                      time: alertHeadline.pickupTime ?? "",
-                    })
-                  : t("Para recoger · lo antes posible")}
+                : alertHeadline.fulfillment === "sala"
+                  ? alertHeadline.dineIn
+                    ? t("Comer aquí · Mesa {table}", {
+                        table: alertHeadline.dineIn.tableNo ?? "—",
+                      }) +
+                      " · " +
+                      t("Reserva {code}", {
+                        code: alertHeadline.dineIn.reservationCode,
+                      })
+                    : t("Comer aquí")
+                  : alertHeadline.pickupTime !== PICKUP_ASAP
+                    ? t("Para recoger a las {time}", {
+                        time: alertHeadline.pickupTime ?? "",
+                      })
+                    : t("Para recoger · lo antes posible")}
               {" · "}
               {money(alertHeadline.total)}
             </p>
@@ -14237,6 +14922,7 @@ type PortalSection =
   | "menu"
   | "repartidores"
   | "reportes"
+  | "reservas"
   | "opiniones"
   | "quejas"
   | "promociones"
@@ -15812,6 +16498,11 @@ function AdminPortal({
     setNotice("");
     setDrawerOpen(false);
   };
+  const goReservations = () => {
+    setSection("reservas");
+    setNotice("");
+    setDrawerOpen(false);
+  };
   const goFeedback = () => {
     setSection("opiniones");
     setNotice("");
@@ -15863,7 +16554,9 @@ function AdminPortal({
           ? "Repartidores"
           : section === "reportes"
             ? "Reportes"
-            : section === "opiniones"
+            : section === "reservas"
+              ? "Reservas"
+              : section === "opiniones"
               ? "Opiniones"
               : section === "quejas"
                 ? "Quejas"
@@ -16023,6 +16716,20 @@ function AdminPortal({
           >
             <PortalNavIcon>{PORTAL_ICON_CHART}</PortalNavIcon>
             {t("Reportes")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goReservations}
+            aria-current={section === "reservas" ? "page" : undefined}
+            className={itemClass(section === "reservas")}
+          >
+            <PortalNavIcon>
+              <rect x="3.5" y="5" width="17" height="16" rx="2.5" />
+              <path d="M3.5 10h17M8 3v4M16 3v4" />
+            </PortalNavIcon>
+            {t("Reservas")}
           </button>
         </li>
         <li>
@@ -16519,6 +17226,19 @@ function AdminPortal({
             <AdminReports />
             <AdminMonthlyStatements branches={[...BRANCHES]} />
             <AdminMonthlyClosings />
+          </div>
+        ) : null}
+
+        {section === "reservas" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Reservas")}
+              subtitle={t("Las mesas reservadas desde la app, con su pedido anticipado")}
+            />
+            <ReservationsPanel
+              area="portal"
+              homeBranch={BRANCHES[0]}
+            />
           </div>
         ) : null}
 
