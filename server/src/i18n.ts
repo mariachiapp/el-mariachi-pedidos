@@ -3575,9 +3575,56 @@ Object.assign(STRINGS, {
     fr: "Déplace ou supprime d'abord ses plats pour pouvoir supprimer cette section.",
     en: "Move or delete its dishes first to be able to delete this section.",
   },
-  "Sección «{name}» creada: aparece al final de Inicio. Para llenarla, edita un platillo y elige esta sección.": {
-    fr: "Section «{name}» créée : elle apparaît à la fin de l'accueil. Pour la remplir, modifie un plat et choisis cette section.",
-    en: "Section “{name}” created: it shows at the end of Home. To fill it, edit a dish and choose this section.",
+  "Sección «{name}» creada: aparece al final de Inicio. Para llenarla, toca «Platillos» en su fila y marca los que quieras mover.": {
+    fr: "Section «{name}» créée : elle apparaît à la fin de l'accueil. Pour la remplir, touche «Plats» dans sa rangée et coche ceux que tu veux y déplacer.",
+    en: "Section “{name}” created: it shows at the end of Home. To fill it, tap “Dishes” on its row and check the ones you want to move in.",
+  },
+  "Agregar platillos": { fr: "Ajouter des plats", en: "Add dishes" },
+  "Platillos de «{name}»": {
+    fr: "Plats de «{name}»",
+    en: "Dishes in “{name}”",
+  },
+  "Un platillo solo puede estar en una categoría; al marcarlo aquí se mueve desde donde esté.": {
+    fr: "Un plat ne peut être que dans une seule catégorie ; en le cochant ici, il y est déplacé depuis celle où il se trouve.",
+    en: "A dish can only be in one category; checking it here moves it from wherever it is.",
+  },
+  "Ya está aquí": { fr: "Déjà ici", en: "Already here" },
+  "Mover a…": { fr: "Déplacer vers…", en: "Move to…" },
+  "Mover 1 platillo aquí": {
+    fr: "Déplacer 1 plat ici",
+    en: "Move 1 dish here",
+  },
+  "Mover {count} platillos aquí": {
+    fr: "Déplacer {count} plats ici",
+    en: "Move {count} dishes here",
+  },
+  "Marca los platillos que quieras traer a esta sección.": {
+    fr: "Coche les plats que tu veux amener dans cette section.",
+    en: "Check the dishes you want to bring into this section.",
+  },
+  "Ningún platillo coincide con tu búsqueda.": {
+    fr: "Aucun plat ne correspond à ta recherche.",
+    en: "No dish matches your search.",
+  },
+  "1 platillo se movió a «{name}».": {
+    fr: "1 plat a été déplacé dans «{name}».",
+    en: "1 dish moved to “{name}”.",
+  },
+  "{count} platillos se movieron a «{name}».": {
+    fr: "{count} plats ont été déplacés dans «{name}».",
+    en: "{count} dishes moved to “{name}”.",
+  },
+  "«{dish}» se movió a «{name}».": {
+    fr: "«{dish}» a été déplacé dans «{name}».",
+    en: "“{dish}” moved to “{name}”.",
+  },
+  "No se pudieron mover los platillos. Inténtalo de nuevo.": {
+    fr: "Impossible de déplacer les plats. Réessaie.",
+    en: "The dishes couldn't be moved. Try again.",
+  },
+  "Uno de los platillos ya no está en el menú.": {
+    fr: "L'un des plats n'est plus dans le menu.",
+    en: "One of the dishes is no longer on the menu.",
   },
   "La sección ahora se llama «{name}» y sus platillos se movieron con ella.": {
     fr: "La section s'appelle maintenant «{name}» et ses plats ont suivi.",

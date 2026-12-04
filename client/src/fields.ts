@@ -1443,6 +1443,20 @@ export const FIELDS = {
       "required": true
     }
   },
+  "assignDishesToCategory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "category": {
+      "name": "category",
+      "required": true
+    },
+    "dishIds": {
+      "name": "dishIds",
+      "type": "number",
+      "step": "any"
+    }
+  },
   "setMenuItemPhoto": {
     "staffToken": {
       "name": "staffToken"
