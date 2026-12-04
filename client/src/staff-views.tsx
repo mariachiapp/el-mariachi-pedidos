@@ -14321,6 +14321,7 @@ type PortalSection =
   | "opiniones"
   | "quejas"
   | "promociones"
+  | "regalos"
   | "marketing"
   | "sms"
   | "clientes"
@@ -14413,6 +14414,15 @@ const PORTAL_ICON_TAG = (
   <>
     <path d="M3.5 12.5v-9h9L21 12a2 2 0 0 1 0 2.8l-6.2 6.2a2 2 0 0 1-2.8 0l-8.5-8.5z" />
     <circle cx="8" cy="8" r="1.6" />
+  </>
+);
+
+const PORTAL_ICON_GIFT = (
+  <>
+    <path d="M4 11h16v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-9Z" />
+    <path d="M3 7h18v4H3z" />
+    <path d="M12 7v14" />
+    <path d="M12 7c-1.5 0-4-.6-4-2.2C8 3.4 9 3 9.8 3c1.4 0 2.2 2 2.2 4Zm0 0c1.5 0 4-.6 4-2.2 0-1.4-1-1.8-1.8-1.8C12.8 3 12 5 12 7Z" />
   </>
 );
 
@@ -14735,7 +14745,9 @@ function CustomerCreditPanel({
           ? t("Crédito devuelto")
           : type === "earn_clawback"
             ? t("Crédito retirado por reembolso")
-            : t("Ajuste manual");
+            : type === "gift"
+              ? t("Tarjeta de regalo canjeada")
+              : t("Ajuste manual");
   const adjust = useMutation({
     mutationFn: () => {
       const cents = Math.round(
@@ -15913,6 +15925,11 @@ function AdminPortal({
     setNotice("");
     setDrawerOpen(false);
   };
+  const goGiftCards = () => {
+    setSection("regalos");
+    setNotice("");
+    setDrawerOpen(false);
+  };
   const goSms = () => {
     setSection("sms");
     setNotice("");
@@ -15950,6 +15967,8 @@ function AdminPortal({
                 ? "Quejas"
                 : section === "promociones"
                 ? "Promociones"
+                : section === "regalos"
+                  ? "Tarjetas de regalo"
                 : section === "marketing"
                   ? "Marketing"
                   : section === "sms"
@@ -16137,6 +16156,17 @@ function AdminPortal({
           >
             <PortalNavIcon>{PORTAL_ICON_TAG}</PortalNavIcon>
             {t("Promociones")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goGiftCards}
+            aria-current={section === "regalos" ? "page" : undefined}
+            className={itemClass(section === "regalos")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_GIFT}</PortalNavIcon>
+            {t("Tarjetas de regalo")}
           </button>
         </li>
         <li>
@@ -16639,6 +16669,24 @@ function AdminPortal({
               </p>
             ) : null}
             <AdminPromotions items={items} onNotice={setNotice} />
+          </div>
+        ) : null}
+
+        {section === "regalos" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Tarjetas de regalo")}
+              subtitle={t("Las tarjetas de Crédito Mariachi que los clientes han regalado: su estado, los totales y la anulación con reembolso de las que nadie ha canjeado")}
+            />
+            {notice ? (
+              <p
+                aria-live="polite"
+                className="mt-1 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35] md:mt-3"
+              >
+                {notice}
+              </p>
+            ) : null}
+            <AdminGiftCards onNotice={setNotice} />
           </div>
         ) : null}
 
@@ -18225,6 +18273,197 @@ export function KitchenArea({
     <StaffGate area="cocina" title={t("Cocina")}>
       <KitchenDisplay branch={branch} branchNotice={branchNotice} />
     </StaffGate>
+  );
+}
+
+// Portal → Tarjetas de regalo: el registro de las tarjetas
+// digitales vendidas. Buscador por código, el estado de cada una,
+// los totales del programa (vendidas, canjeadas y el saldo que
+// sigue vivo sin canjear) y la anulación con reembolso completo
+// de las que nadie ha canjeado — una canjeada ya es crédito de
+// otra persona y el botón ni aparece (el servidor también lo
+// prohíbe). La anulación pide confirmación en dos pasos, como los
+// demás movimientos de dinero del Portal.
+function AdminGiftCards({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const [search, setSearch] = useState("");
+  const [confirmingCode, setConfirmingCode] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const cardsQuery = useQuery({
+    queryKey: ["admin-gift-cards", staffToken ?? "", search],
+    queryFn: () =>
+      api.listGiftCardsAdmin({
+        staffToken,
+        search: search.trim() || undefined,
+      }),
+  });
+  const cards = cardsQuery.data?.cards ?? [];
+  const totals = cardsQuery.data?.totals ?? null;
+  const voidCard = useMutation({
+    mutationFn: (code: string) => api.voidGiftCard({ staffToken, code }),
+    onSuccess: () => {
+      setConfirmingCode(null);
+      setError("");
+      onNotice(t("Tarjeta anulada y pago reembolsado al comprador."));
+      void queryClient.invalidateQueries({ queryKey: ["admin-gift-cards"] });
+    },
+    onError: (err) => {
+      setError(
+        err instanceof Error
+          ? terr(err.message)
+          : t("No se pudo anular la tarjeta."),
+      );
+    },
+  });
+  const statusLabel = (status: string): string =>
+    status === "activa"
+      ? t("Activa")
+      : status === "canjeada"
+        ? t("Canjeada")
+        : status === "anulada"
+          ? t("Anulada")
+          : t("Pendiente de pago");
+  return (
+    <div className="mt-4">
+      <div className="grid grid-cols-3 gap-3">
+        <div className="rounded-xl bg-[#f6f6f6] px-4 py-3">
+          <p className="text-xs font-semibold text-[#4d4d4d]">
+            {t("Vendidas")}
+          </p>
+          <p className="mt-1 text-lg font-bold">
+            {totals ? totals.soldCount : "—"}
+          </p>
+          <p className="text-sm text-[#4d4d4d]">
+            {totals ? money(totals.soldAmount) : ""}
+          </p>
+        </div>
+        <div className="rounded-xl bg-[#f6f6f6] px-4 py-3">
+          <p className="text-xs font-semibold text-[#4d4d4d]">
+            {t("Canjeadas")}
+          </p>
+          <p className="mt-1 text-lg font-bold">
+            {totals ? totals.claimedCount : "—"}
+          </p>
+        </div>
+        <div className="rounded-xl bg-[#f6f6f6] px-4 py-3">
+          <p className="text-xs font-semibold text-[#4d4d4d]">
+            {t("Saldo pendiente por canjear")}
+          </p>
+          <p className="mt-1 text-lg font-bold">
+            {totals ? money(totals.pendingBalance) : "—"}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-4">
+        <label htmlFor="regalos-buscar" className="text-sm font-semibold">
+          {t("Buscar por código")}
+        </label>
+        <input
+          id="regalos-buscar"
+          value={search}
+          onChange={(event) => setSearch(event.target.value.toUpperCase())}
+          placeholder={t("Código de la tarjeta")}
+          autoCapitalize="characters"
+          autoCorrect="off"
+          className="mt-1 min-h-12 w-full max-w-md rounded-lg bg-[#f6f6f6] px-4 py-2 font-bold uppercase tracking-widest outline-none focus:ring-2 focus:ring-black"
+        />
+      </div>
+
+      {error ? (
+        <p role="alert" className="mt-3 text-sm font-semibold text-[#b00020]">
+          {error}
+        </p>
+      ) : null}
+
+      {cardsQuery.isPending ? (
+        <SkeletonRows className="mt-4" count={3} />
+      ) : cards.length === 0 ? (
+        <p className="mt-4 text-sm text-[#4d4d4d]">
+          {t("Todavía no se ha vendido ninguna tarjeta de regalo.")}
+        </p>
+      ) : (
+        <ul className="mt-4 space-y-3">
+          {cards.map((card) => (
+            <li
+              key={card.id}
+              className="rounded-xl border border-[#e5e5e5] px-4 py-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="font-bold tracking-[0.15em]">{card.code}</p>
+                  <p className="text-sm text-[#4d4d4d]">
+                    {t("Para {name}", { name: card.recipientName })}
+                    {card.buyerName
+                      ? " · " +
+                        t("De parte de {name}", { name: card.buyerName })
+                      : ""}
+                  </p>
+                  <p className="text-sm text-[#4d4d4d]">
+                    {card.delivery === "sms"
+                      ? t("Entrega por SMS")
+                      : t("El comprador la comparte")}
+                    {card.status === "canjeada" && card.claimedByLabel
+                      ? " · " +
+                        t("Canjeada por {name}", { name: card.claimedByLabel })
+                      : ""}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-lg font-bold">{money(card.amount)}</p>
+                  <p className="text-sm font-semibold">
+                    {statusLabel(card.status)}
+                  </p>
+                </div>
+              </div>
+              {card.status === "activa" || card.status === "pendiente" ? (
+                confirmingCode === card.code ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-semibold">
+                      {t(
+                        "Se devuelve el pago completo a la tarjeta del comprador y la tarjeta deja de servir.",
+                      )}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={voidCard.isPending}
+                      onClick={() => voidCard.mutate(card.code)}
+                      className="min-h-11 rounded-full bg-[#b00020] px-4 text-sm font-semibold text-white disabled:opacity-50"
+                    >
+                      {t("Sí, anular y reembolsar")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingCode(null)}
+                      className="min-h-11 rounded-full border border-[#d4d4d4] px-4 text-sm font-semibold"
+                    >
+                      {t("Volver")}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError("");
+                      setConfirmingCode(card.code);
+                    }}
+                    className="mt-3 min-h-11 rounded-full border border-[#b00020] px-4 text-sm font-semibold text-[#b00020]"
+                  >
+                    {t("Anular y reembolsar")}
+                  </button>
+                )
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

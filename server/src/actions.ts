@@ -38,6 +38,7 @@ localeFor,
 longDate,
 menuText,
 promotionDescription,
+giftCardSmsBody,
 smsBodyForLang,
 testSmsBody,
 translate,
@@ -771,7 +772,7 @@ async function insertCreditMovement(
   input: {
     customerId: number;
     orderId: number | null;
-    type: "earn" | "spend" | "spend_return" | "earn_clawback" | "manual";
+    type: "earn" | "spend" | "spend_return" | "earn_clawback" | "manual" | "gift";
     amount: number;
     reason?: string | null;
     actor?: string | null;
@@ -858,6 +859,361 @@ async function customerCreditAvailable(
     held += orderCreditHeldCents(order);
   }
   return { balance, available: balance - held };
+}
+
+// ---------- Tarjetas de regalo digitales ----------
+//
+// Crédito Mariachi que un cliente compra para OTRA persona. La
+// compra es dinero real por Stripe, pero NO es un pedido: no crea
+// filas en `orders`, no pasa por cocina y no entra en los reportes
+// de ventas, el relevé ni el cierre (las suites lo comprueban
+// comparando el reporte antes y después de una compra). La tarjeta
+// nace 'pendiente' y SOLO se vuelve 'activa' cuando el servidor
+// confirma con Stripe que el cargo pasó por el monto exacto — el
+// mismo patrón de confirmación de los pedidos (la acción de
+// confirmación, las lecturas del comprador y el webhook de Stripe
+// son tres caminos al mismo asentamiento, todos idempotentes).
+// Una tarjeta 'pendiente' jamás se puede canjear: un pago fallido
+// o abandonado la deja inofensiva para siempre.
+//
+// El canje exige cuenta (el crédito vive en cuentas) y asienta el
+// monto en el libro como movimiento 'gift', una sola vez: el paso
+// a 'canjeada' es una actualización condicionada al estado
+// 'activa', así que dos canjes simultáneos no pueden duplicarlo.
+// Sin caducidad: la ley de Québec prohíbe que una tarjeta de
+// regalo pagada caduque, y la interfaz lo dice («Sin caducidad»).
+
+type GiftCardRow = typeof schema.giftCards.$inferSelect;
+
+const GIFT_CARD_MIN_CENTS = 1000;
+const GIFT_CARD_MAX_CENTS = 25000;
+// 8 caracteres del alfabeto sin ambigüedades de los códigos de
+// pedido: ~10^12 combinaciones, porque el código ES el acceso al
+// dinero (el enlace ?regalo=<code> y el canje manual lo usan).
+const GIFT_CODE_LENGTH = 8;
+
+function randomGiftCode(): string {
+  let code = "";
+  for (let i = 0; i < GIFT_CODE_LENGTH; i += 1) {
+    code += ORDER_CODE_ALPHABET[randomInt(ORDER_CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
+async function generateGiftCode(ctx: Ctx): Promise<string> {
+  const db = ctx.db<typeof schema>();
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const candidate = randomGiftCode();
+    const clash = await db
+      .select({ id: schema.giftCards.id })
+      .from(schema.giftCards)
+      .where(eq(schema.giftCards.code, candidate))
+      .limit(1);
+    if (!clash[0]) return candidate;
+  }
+  throw new Error("No se pudo generar un código de tarjeta único.");
+}
+
+// El código tal como lo escribe el cliente: mayúsculas, sin
+// espacios ni guiones (la tarjeta se puede dictar por teléfono).
+function normalizeGiftCode(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[\s-]+/g, "");
+}
+
+async function findGiftCardByCode(
+  ctx: Ctx,
+  code: string,
+): Promise<GiftCardRow | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.giftCards)
+    .where(eq(schema.giftCards.code, normalizeGiftCode(code)))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+// Quién compra: su cuenta si trae sesión vigente; si no, el perfil
+// de este dispositivo (la fila se crea si hace falta, como en la
+// billetera).
+async function resolveGiftBuyer(
+  ctx: Ctx,
+  args: { token?: string; profileKey: string },
+): Promise<CustomerRow> {
+  if (args.token) {
+    const account = await findCustomerBySession(ctx, args.token);
+    if (account) return account;
+  }
+  return ensureCustomerRow(ctx, args.profileKey);
+}
+
+const giftCardViewSchema = z.object({
+  id: z.number(),
+  code: z.string(),
+  amount: z.number(),
+  status: z.enum(["pendiente", "activa", "canjeada", "anulada"]),
+  buyerName: z.string(),
+  recipientName: z.string(),
+  delivery: z.enum(["sms", "compartir"]),
+  message: z.string().nullable(),
+  smsSent: z.boolean(),
+  claimedAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+type GiftCardView = z.infer<typeof giftCardViewSchema>;
+
+function toGiftCardView(row: GiftCardRow): GiftCardView {
+  return {
+    id: row.id,
+    code: row.code,
+    amount: row.amount,
+    status: row.status as GiftCardView["status"],
+    buyerName: row.buyerName ?? "",
+    recipientName: row.recipientName ?? "",
+    delivery: row.delivery === "sms" ? "sms" : "compartir",
+    message: row.message ?? null,
+    smsSent: !!row.smsSentAt,
+    claimedAt: row.claimedAt ? row.claimedAt.toISOString() : null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+// El enlace de reclamo de la tarjeta: abre la app con
+// ?regalo=<code> (la app lo consume y lo retira de la barra de
+// direcciones, como los demás enlaces privados).
+function giftClaimLink(card: GiftCardRow): string {
+  return appUrl() + "/?regalo=" + card.code;
+}
+
+// Manda (o reenvía) el SMS de entrega al destinatario por el mismo
+// camino de Twilio de los pedidos, con su renglón en sms_log
+// (evento «regalo»). Nunca lanza: si los avisos están apagados o el
+// número no sirve, el intento queda «omitido» con su motivo y la
+// compra sigue su curso (el comprador siempre puede compartir el
+// enlace a mano). Devuelve si el SMS salió.
+async function sendGiftCardSms(
+  ctx: Ctx,
+  card: GiftCardRow,
+): Promise<boolean> {
+  const lang: Lang = isLang(card.lang) ? card.lang : "fr";
+  const body = giftCardSmsBody(lang, {
+    buyerName: card.buyerName || "El Mariachi",
+    recipientName: card.recipientName || "",
+    amount: moneyText(card.amount),
+    message: card.message ?? null,
+    link: giftClaimLink(card),
+  });
+  const to = card.recipientPhone ? smsToE164(card.recipientPhone) : null;
+  const db = ctx.db<typeof schema>();
+  const skip = async (detail: string) => {
+    try {
+      await db.insert(schema.smsLog).values({
+        orderId: null,
+        toPhone: to ?? card.recipientPhone ?? "",
+        event: "regalo",
+        body,
+        status: "omitido",
+        detail,
+      });
+    } catch {
+      // El registro nunca bloquea.
+    }
+    return false;
+  };
+  try {
+    const settings = await loadSmsSettings(ctx);
+    if (settings.enabled !== 1) {
+      return skip("Los avisos por SMS están apagados en el Portal.");
+    }
+    if (!to) {
+      return skip("El teléfono del destinatario no es válido para SMS.");
+    }
+    const result = await attemptSms(ctx, {
+      settings,
+      orderId: null,
+      to,
+      event: "regalo",
+      body,
+    });
+    if (result.sent) {
+      await db
+        .update(schema.giftCards)
+        .set({ smsSentAt: new Date(), updatedAt: new Date() })
+        .where(eq(schema.giftCards.id, card.id));
+      ctx.invalidateQueries();
+    }
+    return result.sent;
+  } catch {
+    return false;
+  }
+}
+
+// El paso a 'activa': actualización condicionada a seguir
+// 'pendiente' (si el webhook o una lectura ya la activaron, esta
+// no hace nada) y, salvo que se pida silencio (la anulación del
+// Portal asienta sin avisar), el SMS de entrega si la entrega es
+// por SMS y aún no ha salido.
+async function activateGiftCard(
+  ctx: Ctx,
+  card: GiftCardRow,
+  paymentIntentId: string | null,
+  options: { silent?: boolean } = {},
+): Promise<GiftCardRow> {
+  const db = ctx.db<typeof schema>();
+  const updated = await db
+    .update(schema.giftCards)
+    .set({
+      status: "activa",
+      stripePaymentIntentId: paymentIntentId ?? card.stripePaymentIntentId,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(schema.giftCards.id, card.id),
+        eq(schema.giftCards.status, "pendiente"),
+      ),
+    )
+    .returning();
+  const active = updated[0];
+  if (!active) {
+    const fresh = await findGiftCardByCode(ctx, card.code);
+    return fresh ?? card;
+  }
+  ctx.invalidateQueries();
+  if (
+    !options.silent &&
+    active.delivery === "sms" &&
+    !active.smsSentAt &&
+    active.recipientPhone
+  ) {
+    await sendGiftCardSms(ctx, active);
+    const fresh = await findGiftCardByCode(ctx, active.code);
+    if (fresh) return fresh;
+  }
+  return active;
+}
+
+// Confirma con Stripe el pago de una tarjeta 'pendiente' y la
+// activa si el cargo pasó por el monto EXACTO. Si Stripe no
+// responde, la tarjeta queda como está y el siguiente intento
+// (confirmación, lectura o webhook) lo vuelve a probar.
+async function settleGiftCard(
+  ctx: Ctx,
+  card: GiftCardRow,
+  options: { silent?: boolean } = {},
+): Promise<GiftCardRow> {
+  if (card.status !== "pendiente") return card;
+  let paid = false;
+  let paymentIntentId = card.stripePaymentIntentId ?? null;
+  try {
+    if (card.stripePaymentIntentId) {
+      const intent = await ctx.executePrivileged(
+        privileged.stripeGetPaymentIntent,
+        { paymentIntentId: card.stripePaymentIntentId },
+      );
+      paid =
+        intent.status === "succeeded" &&
+        intent.amountReceived === card.amount;
+    } else if (card.stripeSessionId) {
+      const session = await ctx.executePrivileged(
+        privileged.stripeGetCheckout,
+        { sessionId: card.stripeSessionId },
+      );
+      paid =
+        session.paymentStatus === "paid" &&
+        session.amountTotal === card.amount;
+      if (paid && session.paymentIntentId) {
+        paymentIntentId = session.paymentIntentId;
+      }
+    }
+  } catch {
+    return card;
+  }
+  if (!paid) return card;
+  return activateGiftCard(ctx, card, paymentIntentId, options);
+}
+
+// El camino del webhook de Stripe (server.ts): el evento ya viene
+// con la firma verificada y su monto; si coincide con el de la
+// tarjeta, se activa sin volver a preguntar. Nunca lanza.
+export async function settleGiftCardByCode(
+  ctx: Ctx,
+  code: string,
+  paidAmountCents: number,
+  paymentIntentId: string | null,
+): Promise<void> {
+  try {
+    const card = await findGiftCardByCode(ctx, code);
+    if (!card || card.status !== "pendiente") return;
+    if (paidAmountCents !== card.amount) {
+      console.error(
+        "[regalos] El webhook confirmó " +
+          paidAmountCents +
+          " centavos para la tarjeta " +
+          card.code +
+          ", pero su monto es " +
+          card.amount +
+          ": NO se activa; hay que revisarla a mano.",
+      );
+      return;
+    }
+    await activateGiftCard(ctx, card, paymentIntentId);
+  } catch (error) {
+    console.error("[regalos] El asentamiento por webhook falló:", error);
+  }
+}
+
+// El canje: paso a 'canjeada' condicionado a estar 'activa' (dos
+// canjes a la vez no pueden ganar los dos) y el asiento en el
+// libro del reclamante como movimiento 'gift', dentro del candado
+// de su crédito. Devuelve la tarjeta ya canjeada.
+async function claimGiftCardFor(
+  ctx: Ctx,
+  card: GiftCardRow,
+  account: CustomerRow,
+): Promise<GiftCardRow> {
+  const db = ctx.db<typeof schema>();
+  const now = new Date();
+  const updated = await db
+    .update(schema.giftCards)
+    .set({
+      status: "canjeada",
+      claimedBy: account.id,
+      claimedAt: now,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(schema.giftCards.id, card.id),
+        eq(schema.giftCards.status, "activa"),
+      ),
+    )
+    .returning();
+  const claimed = updated[0];
+  if (!claimed) {
+    const fresh = await findGiftCardByCode(ctx, card.code);
+    if (fresh?.status === "canjeada") {
+      throw new Error("Esa tarjeta ya fue canjeada.");
+    }
+    if (fresh?.status === "anulada") {
+      throw new Error("Esa tarjeta fue anulada.");
+    }
+    throw new Error("Esa tarjeta todavía no está activa: su pago no se ha confirmado.");
+  }
+  await withCustomerCreditLock(account.id, async () => {
+    await insertCreditMovement(ctx, {
+      customerId: account.id,
+      orderId: null,
+      type: "gift",
+      amount: claimed.amount,
+      reason: claimed.buyerName
+        ? "Tarjeta de regalo de " + claimed.buyerName
+        : "Tarjeta de regalo",
+      actor: null,
+    });
+  });
+  ctx.invalidateQueries();
+  return claimed;
 }
 
 // El crédito que un pedido puede usar de verdad: lo que el cliente
@@ -10519,7 +10875,14 @@ async function resolvePreferencesRow(
 // lo originó (null en ajustes manuales), el motivo y quién lo hizo.
 const creditMovementViewSchema = z.object({
   id: z.number(),
-  type: z.enum(["earn", "spend", "spend_return", "earn_clawback", "manual"]),
+  type: z.enum([
+    "earn",
+    "spend",
+    "spend_return",
+    "earn_clawback",
+    "manual",
+    "gift",
+  ]),
   amount: z.number(),
   orderId: z.number().nullable(),
   // Código público del pedido que originó el movimiento: el
@@ -20773,6 +21136,517 @@ export const Actions = {
         available,
         movements: await creditHistoryFor(ctx, args.customerId),
       };
+    },
+  }),
+
+  startGiftCardPayment: defineAction({
+    description:
+      "Empieza la compra de una tarjeta de regalo digital: crea la tarjeta en estado 'pendiente' (su código ya existe, pero nadie puede canjearla) y su PaymentIntent de Stripe por el monto exacto, para pagar SIN salir de la app en el formulario incrustado. La tarjeta solo se vuelve 'activa' cuando el pago se confirma con Stripe (confirmGiftCardPayment o el webhook). No es un pedido: no crea filas en pedidos ni entra en reportes.",
+    request: z.object({
+      token: z.string().min(1).max(200).optional(),
+      profileKey: z.string().min(8).max(80),
+      amountCents: z
+        .number()
+        .int()
+        .min(GIFT_CARD_MIN_CENTS)
+        .max(GIFT_CARD_MAX_CENTS),
+      buyerName: z.string().trim().max(80).default(""),
+      recipientName: z.string().trim().min(1).max(80),
+      delivery: z.enum(["sms", "compartir"]),
+      recipientPhone: z.string().trim().max(40).optional(),
+      message: z.string().trim().max(300).optional(),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
+      saveCard: z.boolean().default(false),
+    }),
+    response: z.object({
+      card: giftCardViewSchema,
+      clientSecret: z.string().nullable(),
+      livemode: z.boolean(),
+    }),
+    privileged: [
+      privileged.stripeCreatePaymentIntent,
+      privileged.authHashValue,
+    ],
+    async handler(ctx, args) {
+      if (!args.recipientName.trim()) {
+        throw new Error("Escribe el nombre de quien recibe el regalo.");
+      }
+      let recipientPhone: string | null = null;
+      if (args.delivery === "sms") {
+        recipientPhone = args.recipientPhone
+          ? normalizeCustomerPhone(args.recipientPhone)
+          : null;
+        if (!recipientPhone) {
+          throw new Error(
+            "Escribe el teléfono de quien recibe: el enlace va por SMS.",
+          );
+        }
+      }
+      const buyer = await resolveGiftBuyer(ctx, args);
+      const code = await generateGiftCode(ctx);
+      const db = ctx.db<typeof schema>();
+      const inserted = await db
+        .insert(schema.giftCards)
+        .values({
+          code,
+          amount: args.amountCents,
+          status: "pendiente",
+          buyerCustomerId: buyer.id,
+          buyerName: args.buyerName.trim() || buyer.name || "",
+          recipientName: args.recipientName.trim(),
+          recipientPhone,
+          message: args.message?.trim() ? args.message.trim() : null,
+          delivery: args.delivery,
+          lang: args.lang,
+          updatedAt: new Date(),
+        })
+        .returning();
+      const card = inserted[0];
+      if (!card) throw new Error("No se pudo crear la tarjeta de regalo.");
+      const intent = await ctx.executePrivileged(
+        privileged.stripeCreatePaymentIntent,
+        {
+          amountCents: args.amountCents,
+          orderKey: "regalo-" + code,
+          customerId: buyer.stripeCustomerId ?? null,
+          saveCard: args.saveCard && !!buyer.stripeCustomerId,
+          description: "Tarjeta de regalo El Mariachi",
+        },
+      );
+      await db
+        .update(schema.giftCards)
+        .set({
+          stripePaymentIntentId: intent.paymentIntentId,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.giftCards.id, card.id));
+      ctx.invalidateQueries();
+      return {
+        card: toGiftCardView({
+          ...card,
+          stripePaymentIntentId: intent.paymentIntentId,
+        }),
+        clientSecret: intent.clientSecret,
+        livemode: intent.livemode,
+      };
+    },
+  }),
+
+  createGiftCardCheckout: defineAction({
+    description:
+      "El respaldo de la compra de una tarjeta de regalo en la página segura de Stripe (cuando el formulario incrustado no carga): crea la tarjeta 'pendiente' y su sesión de Checkout por el monto exacto; al volver de Stripe, el enlace ?regalo=<code> y la confirmación asientan el pago igual que con el formulario incrustado.",
+    request: z.object({
+      token: z.string().min(1).max(200).optional(),
+      profileKey: z.string().min(8).max(80),
+      amountCents: z
+        .number()
+        .int()
+        .min(GIFT_CARD_MIN_CENTS)
+        .max(GIFT_CARD_MAX_CENTS),
+      buyerName: z.string().trim().max(80).default(""),
+      recipientName: z.string().trim().min(1).max(80),
+      delivery: z.enum(["sms", "compartir"]),
+      recipientPhone: z.string().trim().max(40).optional(),
+      message: z.string().trim().max(300).optional(),
+      lang: z.enum(["es", "fr", "en"]).default("fr"),
+    }),
+    response: z.object({
+      card: giftCardViewSchema,
+      checkoutUrl: z.string(),
+    }),
+    privileged: [
+      privileged.stripeCreateCheckout,
+      privileged.authHashValue,
+    ],
+    async handler(ctx, args) {
+      if (!args.recipientName.trim()) {
+        throw new Error("Escribe el nombre de quien recibe el regalo.");
+      }
+      let recipientPhone: string | null = null;
+      if (args.delivery === "sms") {
+        recipientPhone = args.recipientPhone
+          ? normalizeCustomerPhone(args.recipientPhone)
+          : null;
+        if (!recipientPhone) {
+          throw new Error(
+            "Escribe el teléfono de quien recibe: el enlace va por SMS.",
+          );
+        }
+      }
+      const buyer = await resolveGiftBuyer(ctx, args);
+      const code = await generateGiftCode(ctx);
+      const db = ctx.db<typeof schema>();
+      const inserted = await db
+        .insert(schema.giftCards)
+        .values({
+          code,
+          amount: args.amountCents,
+          status: "pendiente",
+          buyerCustomerId: buyer.id,
+          buyerName: args.buyerName.trim() || buyer.name || "",
+          recipientName: args.recipientName.trim(),
+          recipientPhone,
+          message: args.message?.trim() ? args.message.trim() : null,
+          delivery: args.delivery,
+          lang: args.lang,
+          updatedAt: new Date(),
+        })
+        .returning();
+      const card = inserted[0];
+      if (!card) throw new Error("No se pudo crear la tarjeta de regalo.");
+      const session = await ctx.executePrivileged(
+        privileged.stripeCreateCheckout,
+        {
+          orderKey: "regalo-" + code,
+          lines: [
+            {
+              name:
+                "Tarjeta de regalo El Mariachi · " +
+                moneyText(args.amountCents),
+              unitAmount: args.amountCents,
+              quantity: 1,
+            },
+          ],
+          discountCents: 0,
+          discountLabel: "Descuento",
+          lang: args.lang,
+          customerId: buyer.stripeCustomerId ?? null,
+          successUrl: appUrl() + "/?regalo=" + code,
+          cancelUrl: appUrl() + "/",
+        },
+      );
+      await db
+        .update(schema.giftCards)
+        .set({
+          stripeSessionId: session.sessionId,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.giftCards.id, card.id));
+      ctx.invalidateQueries();
+      return {
+        card: toGiftCardView({
+          ...card,
+          stripeSessionId: session.sessionId,
+        }),
+        checkoutUrl: session.url,
+      };
+    },
+  }),
+
+  confirmGiftCardPayment: defineAction({
+    description:
+      "Confirma con Stripe el pago de una tarjeta de regalo del comprador (por su código): si el cargo pasó por el monto exacto, la tarjeta queda 'activa' y sale su SMS de entrega si la entrega es por SMS — una sola vez, aunque se llame muchas veces (el webhook es el otro camino y no duplica). Si el pago aún no pasa, la tarjeta sigue 'pendiente' y se devuelve tal cual.",
+    request: z.object({
+      code: z.string().min(4).max(20),
+      token: z.string().min(1).max(200).optional(),
+      profileKey: z.string().min(8).max(80),
+    }),
+    response: z.object({ card: giftCardViewSchema }),
+    privileged: [
+      privileged.stripeGetPaymentIntent,
+      privileged.stripeGetCheckout,
+      privileged.twilioSendSms,
+      privileged.authHashValue,
+    ],
+    async handler(ctx, args) {
+      const buyer = await resolveGiftBuyer(ctx, args);
+      const card = await findGiftCardByCode(ctx, args.code);
+      if (!card || card.buyerCustomerId !== buyer.id) {
+        throw new Error("No encontramos ninguna tarjeta con ese código.");
+      }
+      const settled = await settleGiftCard(ctx, card);
+      return { card: toGiftCardView(settled) };
+    },
+  }),
+
+  getGiftCard: defineAction({
+    description:
+      "La vista previa pública de una tarjeta de regalo para la pantalla de canje (el enlace ?regalo=<code> o el código escrito a mano): monto, de parte de quién, para quién y el mensaje, con su estado. No expone teléfonos ni datos del comprador. Si el código no existe, devuelve null — el mismo aviso para un código inventado que para uno con un error, sin decir qué parte falló.",
+    request: z.object({ code: z.string().min(4).max(20) }),
+    response: z.object({
+      preview: z
+        .object({
+          code: z.string(),
+          amount: z.number(),
+          status: z.enum(["pendiente", "activa", "canjeada", "anulada"]),
+          buyerName: z.string(),
+          recipientName: z.string(),
+          message: z.string().nullable(),
+        })
+        .nullable(),
+    }),
+    async handler(ctx, args) {
+      const card = await findGiftCardByCode(ctx, args.code);
+      if (!card) return { preview: null };
+      return {
+        preview: {
+          code: card.code,
+          amount: card.amount,
+          status: card.status as
+            | "pendiente"
+            | "activa"
+            | "canjeada"
+            | "anulada",
+          buyerName: card.buyerName ?? "",
+          recipientName: card.recipientName ?? "",
+          message: card.message ?? null,
+        },
+      };
+    },
+  }),
+
+  claimGiftCard: defineAction({
+    description:
+      "Canjea una tarjeta de regalo en la cuenta del cliente con sesión vigente: el monto entra a su Crédito Mariachi como movimiento 'gift' del libro, una sola vez (el paso a 'canjeada' es atómico por estado). Sin sesión no se canjea nada: el crédito vive en cuentas. Devuelve la tarjeta y el saldo nuevo.",
+    request: z.object({
+      code: z.string().min(4).max(20),
+      token: z.string().min(1).max(200),
+    }),
+    response: z.object({
+      card: giftCardViewSchema,
+      balance: z.number(),
+      available: z.number(),
+    }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      const account = await findCustomerBySession(ctx, args.token);
+      if (!account) {
+        throw new Error("Para canjear la tarjeta entra primero a tu cuenta.");
+      }
+      const card = await findGiftCardByCode(ctx, args.code);
+      if (!card) {
+        throw new Error("No encontramos ninguna tarjeta con ese código.");
+      }
+      if (card.status === "canjeada") {
+        throw new Error("Esa tarjeta ya fue canjeada.");
+      }
+      if (card.status === "anulada") {
+        throw new Error("Esa tarjeta fue anulada.");
+      }
+      if (card.status !== "activa") {
+        throw new Error(
+          "Esa tarjeta todavía no está activa: su pago no se ha confirmado.",
+        );
+      }
+      const claimed = await claimGiftCardFor(ctx, card, account);
+      const { balance, available } = await customerCreditAvailable(
+        ctx,
+        account.id,
+      );
+      return { card: toGiftCardView(claimed), balance, available };
+    },
+  }),
+
+  listMyGiftCards: defineAction({
+    description:
+      "Las tarjetas de regalo que ESTE cliente ha comprado (con su cuenta o desde este dispositivo), de la más nueva a la más vieja, con su estado: pendiente de pago, activa, canjeada o anulada. Al leer, las que sigan 'pendiente' reintentan su asentamiento con Stripe (el mismo auto-arreglo de los pedidos): si su pago ya pasó, quedan 'activas' en esta misma respuesta.",
+    request: z.object({
+      token: z.string().min(1).max(200).optional(),
+      profileKey: z.string().min(8).max(80),
+    }),
+    response: z.object({ cards: z.array(giftCardViewSchema) }),
+    privileged: [
+      privileged.stripeGetPaymentIntent,
+      privileged.stripeGetCheckout,
+      privileged.twilioSendSms,
+      privileged.authHashValue,
+    ],
+    async handler(ctx, args) {
+      const buyer = await resolveGiftBuyer(ctx, args);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.giftCards)
+        .where(eq(schema.giftCards.buyerCustomerId, buyer.id))
+        .orderBy(desc(schema.giftCards.id))
+        .limit(50);
+      const cards: GiftCardView[] = [];
+      for (const row of rows) {
+        const settled =
+          row.status === "pendiente" ? await settleGiftCard(ctx, row) : row;
+        cards.push(toGiftCardView(settled));
+      }
+      return { cards };
+    },
+  }),
+
+  resendGiftCardSms: defineAction({
+    description:
+      "Reenvía el SMS de entrega de una tarjeta de regalo a su destinatario (solo quien la compró, solo si la entrega fue por SMS y la tarjeta sigue activa). Devuelve si el SMS salió.",
+    request: z.object({
+      code: z.string().min(4).max(20),
+      token: z.string().min(1).max(200).optional(),
+      profileKey: z.string().min(8).max(80),
+    }),
+    response: z.object({ card: giftCardViewSchema, sent: z.boolean() }),
+    privileged: [privileged.twilioSendSms, privileged.authHashValue],
+    async handler(ctx, args) {
+      const buyer = await resolveGiftBuyer(ctx, args);
+      const card = await findGiftCardByCode(ctx, args.code);
+      if (!card || card.buyerCustomerId !== buyer.id) {
+        throw new Error("No encontramos ninguna tarjeta con ese código.");
+      }
+      if (card.delivery !== "sms") {
+        throw new Error("Esa tarjeta no se entregó por SMS.");
+      }
+      if (card.status !== "activa") {
+        throw new Error("Esa tarjeta ya no está activa.");
+      }
+      const sent = await sendGiftCardSms(ctx, card);
+      const fresh = (await findGiftCardByCode(ctx, card.code)) ?? card;
+      return { card: toGiftCardView(fresh), sent };
+    },
+  }),
+
+  listGiftCardsAdmin: defineAction({
+    description:
+      "El Portal → Tarjetas de regalo: todas las tarjetas compradas (con buscador por código), su estado y los totales del programa (vendidas, canjeadas y el saldo que sigue vivo sin canjear). Exige la sesión de admin en cuanto existe un admin activo.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      search: z.string().trim().max(20).optional(),
+    }),
+    response: z.object({
+      cards: z.array(
+        giftCardViewSchema.extend({
+          recipientPhone: z.string().nullable(),
+          claimedByLabel: z.string(),
+        }),
+      ),
+      totals: z.object({
+        soldCount: z.number(),
+        soldAmount: z.number(),
+        claimedCount: z.number(),
+        pendingBalance: z.number(),
+      }),
+    }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const all = await db
+        .select()
+        .from(schema.giftCards)
+        .orderBy(desc(schema.giftCards.id));
+      let soldCount = 0;
+      let soldAmount = 0;
+      let claimedCount = 0;
+      let pendingBalance = 0;
+      for (const row of all) {
+        if (row.status === "activa" || row.status === "canjeada") {
+          soldCount += 1;
+          soldAmount += row.amount;
+        }
+        if (row.status === "canjeada") claimedCount += 1;
+        if (row.status === "activa") pendingBalance += row.amount;
+      }
+      const search = args.search ? normalizeGiftCode(args.search) : "";
+      const filtered = search
+        ? all.filter((row) => row.code.includes(search))
+        : all;
+      const claimerIds = [
+        ...new Set(
+          filtered
+            .map((row) => row.claimedBy)
+            .filter((id): id is number => id != null),
+        ),
+      ];
+      const claimerLabel = new Map<number, string>();
+      if (claimerIds.length > 0) {
+        const claimers = await db
+          .select({
+            id: schema.customers.id,
+            name: schema.customers.name,
+            email: schema.customers.email,
+          })
+          .from(schema.customers)
+          .where(inArray(schema.customers.id, claimerIds));
+        for (const claimer of claimers) {
+          claimerLabel.set(
+            claimer.id,
+            claimer.name?.trim() || claimer.email || "",
+          );
+        }
+      }
+      return {
+        cards: filtered.slice(0, 200).map((row) => ({
+          ...toGiftCardView(row),
+          recipientPhone: row.recipientPhone ?? null,
+          claimedByLabel:
+            row.claimedBy != null
+              ? (claimerLabel.get(row.claimedBy) ?? "")
+              : "",
+        })),
+        totals: { soldCount, soldAmount, claimedCount, pendingBalance },
+      };
+    },
+  }),
+
+  voidGiftCard: defineAction({
+    description:
+      "Anula una tarjeta de regalo desde el Portal y devuelve su pago completo a la tarjeta del comprador (reembolso de Stripe del cargo original). Solo tarjetas SIN canjear: una canjeada ya es crédito de otra persona y jamás se anula. Si la tarjeta seguía 'pendiente' pero su pago ya había pasado, se asienta en silencio (sin SMS) y también se reembolsa; si nunca se pagó, se anula sin reembolso. Reservado al encargado, como los demás reembolsos.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      code: z.string().min(4).max(20),
+    }),
+    response: z.object({ card: giftCardViewSchema }),
+    privileged: [
+      privileged.stripeRefundPayment,
+      privileged.stripeGetPaymentIntent,
+      privileged.stripeGetCheckout,
+      privileged.authHashValue,
+    ],
+    async handler(ctx, args) {
+      await requireRefundManager(ctx, args.staffToken);
+      const found = await findGiftCardByCode(ctx, args.code);
+      if (!found) {
+        throw new Error("No encontramos ninguna tarjeta con ese código.");
+      }
+      if (found.status === "canjeada") {
+        throw new Error("Una tarjeta canjeada ya no se puede anular.");
+      }
+      if (found.status === "anulada") {
+        throw new Error("Esa tarjeta ya está anulada.");
+      }
+      // Asentamiento silencioso: si el pago ya había pasado, la
+      // tarjeta queda 'activa' (sin mandar su SMS) y se reembolsa
+      // como cualquier otra activa; si no, se anula sin reembolso.
+      const card = await settleGiftCard(ctx, found, { silent: true });
+      const db = ctx.db<typeof schema>();
+      let refundId: string | null = null;
+      if (card.status === "activa") {
+        if (!card.stripePaymentIntentId) {
+          throw new Error(
+            "Esa tarjeta no tiene un cargo de Stripe que reembolsar.",
+          );
+        }
+        const refund = await ctx.executePrivileged(
+          privileged.stripeRefundPayment,
+          { paymentIntentId: card.stripePaymentIntentId },
+        );
+        refundId = refund.refundId;
+      }
+      const now = new Date();
+      const updated = await db
+        .update(schema.giftCards)
+        .set({
+          status: "anulada",
+          voidedAt: now,
+          refundId,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.giftCards.id, card.id),
+            ne(schema.giftCards.status, "canjeada"),
+          ),
+        )
+        .returning();
+      const voided = updated[0];
+      if (!voided) {
+        throw new Error("Una tarjeta canjeada ya no se puede anular.");
+      }
+      ctx.invalidateQueries();
+      return { card: toGiftCardView(voided) };
     },
   }),
 

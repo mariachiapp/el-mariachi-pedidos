@@ -907,6 +907,50 @@ export function testSmsBody(lang: Lang): string {
   );
 }
 
+// El SMS de entrega de una tarjeta de regalo: le llega al
+// DESTINATARIO (que puede no ser cliente todavía) con quién se la
+// manda, el monto, el mensaje personal si lo hay y el enlace de
+// reclamo. Sale en el idioma que el comprador eligió al regalar.
+// El enlace abre la app con ?regalo=<code>: el código es el acceso.
+export interface GiftCardSmsData {
+  buyerName: string;
+  recipientName: string;
+  amount: string;
+  message: string | null;
+  link: string;
+}
+
+export function giftCardSmsBody(lang: Lang, data: GiftCardSmsData): string {
+  const firstName = data.recipientName.trim().split(/\s+/)[0] ?? "";
+  const note = data.message?.trim()
+    ? lang === "fr"
+      ? ` Message de ${data.buyerName} : «${data.message.trim()}»`
+      : lang === "en"
+        ? ` Message from ${data.buyerName}: "${data.message.trim()}"`
+        : ` Mensaje de ${data.buyerName}: «${data.message.trim()}»`
+    : "";
+  switch (lang) {
+    case "fr":
+      return (
+        `El Mariachi : Bonjour ${firstName}, ${data.buyerName} t'offre une carte-cadeau de ${data.amount} en Crédit Mariachi !` +
+        note +
+        ` Échange-la ici : ${data.link} Elle n'expire jamais.`
+      );
+    case "en":
+      return (
+        `El Mariachi: Hi ${firstName}, ${data.buyerName} sent you a gift card of ${data.amount} in Mariachi Credit!` +
+        note +
+        ` Claim it here: ${data.link} It never expires.`
+      );
+    default:
+      return (
+        `El Mariachi: Hola ${firstName}, ${data.buyerName} te regaló una tarjeta de regalo de ${data.amount} en Crédito Mariachi.` +
+        note +
+        ` Canjéala aquí: ${data.link} No caduca nunca.`
+      );
+  }
+}
+
 // Mensajes del servidor que el cliente puede ver (errores del flujo
 // de pedido): se traducen por coincidencia exacta o por patrón.
 export function translateServerMessage(lang: Lang, message: string): string {
@@ -1778,6 +1822,246 @@ Object.assign(STRINGS, {
     fr: "Tu gagnes 3 % de tes produits, directement dans ton solde, automatiquement.",
     en: "You earn 3% of your products, straight into your balance, automatically.",
   },
+  // Tarjetas de regalo digitales (compra, canje y Portal).
+  "Regala Crédito Mariachi": {
+    fr: "Offre du Crédit Mariachi",
+    en: "Gift Mariachi Credit",
+  },
+  "Tarjeta de regalo canjeada": {
+    fr: "Carte-cadeau échangée",
+    en: "Gift card claimed",
+  },
+  "Elige el monto": { fr: "Choisis le montant", en: "Choose the amount" },
+  "Monto entre $10 y $250": {
+    fr: "Montant entre 10 $ et 250 $",
+    en: "Amount between $10 and $250",
+  },
+  "¿Para quién es?": { fr: "C'est pour qui ?", en: "Who is it for?" },
+  "Nombre de quien recibe": {
+    fr: "Nom de la personne qui reçoit",
+    en: "Recipient's name",
+  },
+  "Tu nombre": { fr: "Ton nom", en: "Your name" },
+  "¿Cómo lo entregamos?": {
+    fr: "Comment on le livre ?",
+    en: "How should we deliver it?",
+  },
+  "SMS al destinatario": { fr: "SMS au destinataire", en: "Text it to them" },
+  "Le mandamos el enlace por mensaje de texto.": {
+    fr: "On lui envoie le lien par texto.",
+    en: "We'll text them the claim link.",
+  },
+  "Lo comparto yo": { fr: "Je le partage moi-même", en: "I'll share it myself" },
+  "Te damos el código y el enlace para que lo pases tú.": {
+    fr: "On te donne le code et le lien à transmettre toi-même.",
+    en: "We give you the code and the link to pass along yourself.",
+  },
+  "Teléfono de quien recibe": {
+    fr: "Téléphone de la personne qui reçoit",
+    en: "Recipient's phone",
+  },
+  "Mensaje personal (opcional)": {
+    fr: "Message personnel (optionnel)",
+    en: "Personal message (optional)",
+  },
+  "Escribe un mensaje corto…": {
+    fr: "Écris un court message…",
+    en: "Write a short message…",
+  },
+  "Pagar y regalar {amount}": {
+    fr: "Payer et offrir {amount}",
+    en: "Pay and gift {amount}",
+  },
+  "Sin caducidad": { fr: "Sans expiration", en: "Never expires" },
+  "Una tarjeta de regalo es Crédito Mariachi que otra persona usa como dinero en sus pedidos. Nunca caduca.": {
+    fr: "Une carte-cadeau, c'est du Crédit Mariachi qu'une autre personne utilise comme de l'argent dans ses commandes. Elle n'expire jamais.",
+    en: "A gift card is Mariachi Credit someone else spends like money on their orders. It never expires.",
+  },
+  "Tu tarjeta de regalo está lista": {
+    fr: "Ta carte-cadeau est prête",
+    en: "Your gift card is ready",
+  },
+  "Código de la tarjeta": { fr: "Code de la carte", en: "Card code" },
+  "Copiar enlace": { fr: "Copier le lien", en: "Copy link" },
+  "Enlace copiado": { fr: "Lien copié", en: "Link copied" },
+  "Ya le mandamos el SMS a {name} con el enlace para canjearla.": {
+    fr: "On a déjà envoyé le SMS à {name} avec le lien pour l'échanger.",
+    en: "We already texted {name} the link to claim it.",
+  },
+  "Te regalo {amount} de Crédito Mariachi en El Mariachi. Canjéalo aquí: {link}": {
+    fr: "Je t'offre {amount} de Crédit Mariachi chez El Mariachi. Échange-le ici : {link}",
+    en: "I'm gifting you {amount} of Mariachi Credit at El Mariachi. Claim it here: {link}",
+  },
+  "Pásale el código o el enlace: con eso canjea su crédito.": {
+    fr: "Transmets-lui le code ou le lien : c'est avec ça qu'il échange son crédit.",
+    en: "Pass them the code or the link: that's how they claim their credit.",
+  },
+  "Volver a mi Crédito": { fr: "Retour à mon Crédit", en: "Back to my Credit" },
+  "Estamos confirmando tu pago…": {
+    fr: "On confirme ton paiement…",
+    en: "We're confirming your payment…",
+  },
+  "Revisar de nuevo": { fr: "Vérifier à nouveau", en: "Check again" },
+  "Canjear tarjeta de regalo": {
+    fr: "Échanger une carte-cadeau",
+    en: "Claim a gift card",
+  },
+  "Código de tu tarjeta": { fr: "Code de ta carte", en: "Your card code" },
+  "Canjear": { fr: "Échanger", en: "Claim" },
+  "¡Listo! {amount} se sumaron a tu Crédito Mariachi.": {
+    fr: "C'est fait ! {amount} ont été ajoutés à ton Crédit Mariachi.",
+    en: "Done! {amount} were added to your Mariachi Credit.",
+  },
+  "Tarjetas que regalé": { fr: "Cartes que j'ai offertes", en: "Gift cards I sent" },
+  "Todavía no has regalado ninguna tarjeta.": {
+    fr: "Tu n'as encore offert aucune carte.",
+    en: "You haven't gifted any card yet.",
+  },
+  "Para {name}": { fr: "Pour {name}", en: "For {name}" },
+  "Reenviar SMS": { fr: "Renvoyer le SMS", en: "Resend text" },
+  "SMS reenviado": { fr: "SMS renvoyé", en: "Text resent" },
+  "Activa": { fr: "Active", en: "Active" },
+  "Canjeada": { fr: "Échangée", en: "Claimed" },
+  "Anulada": { fr: "Annulée", en: "Voided" },
+  "Pendiente de pago": { fr: "Paiement en attente", en: "Payment pending" },
+  "Te regalaron Crédito Mariachi": {
+    fr: "On t'a offert du Crédit Mariachi",
+    en: "You got Mariachi Credit as a gift",
+  },
+  "De parte de {name}": { fr: "De la part de {name}", en: "From {name}" },
+  "Mensaje de {name}": { fr: "Message de {name}", en: "Message from {name}" },
+  "Canjear en mi cuenta": { fr: "Échanger dans mon compte", en: "Claim to my account" },
+  "Para canjear necesitas una cuenta: tu crédito vive en ella. Entra o crea la tuya en un minuto.": {
+    fr: "Pour l'échanger, il te faut un compte : ton crédit y vit. Connecte-toi ou crée le tien en une minute.",
+    en: "To claim it you need an account: your credit lives there. Sign in or create yours in a minute.",
+  },
+  "Esta tarjeta ya fue canjeada.": {
+    fr: "Cette carte a déjà été échangée.",
+    en: "This card was already claimed.",
+  },
+  "Esta tarjeta fue anulada.": {
+    fr: "Cette carte a été annulée.",
+    en: "This card was voided.",
+  },
+  "Esta tarjeta todavía no está activa: su pago no se ha confirmado.": {
+    fr: "Cette carte n'est pas encore active : son paiement n'a pas été confirmé.",
+    en: "This card isn't active yet: its payment hasn't been confirmed.",
+  },
+  "No encontramos ninguna tarjeta con ese código.": {
+    fr: "On n'a trouvé aucune carte avec ce code.",
+    en: "We couldn't find any card with that code.",
+  },
+  "¡Ya es tuyo!": { fr: "Il est à toi !", en: "It's yours!" },
+  "{amount} quedaron en tu Crédito Mariachi, listos para tu próximo pedido.": {
+    fr: "{amount} sont dans ton Crédit Mariachi, prêts pour ta prochaine commande.",
+    en: "{amount} are in your Mariachi Credit, ready for your next order.",
+  },
+  "Ver mi Crédito Mariachi": {
+    fr: "Voir mon Crédit Mariachi",
+    en: "See my Mariachi Credit",
+  },
+  "Ir a Inicio": { fr: "Aller à l'accueil", en: "Go to Home" },
+  "Elige un monto entre $10 y $250.": {
+    fr: "Choisis un montant entre 10 $ et 250 $.",
+    en: "Choose an amount between $10 and $250.",
+  },
+  "Escribe el nombre de quien recibe.": {
+    fr: "Écris le nom de la personne qui reçoit.",
+    en: "Enter the recipient's name.",
+  },
+  "Escribe el teléfono de quien recibe.": {
+    fr: "Écris le téléphone de la personne qui reçoit.",
+    en: "Enter the recipient's phone.",
+  },
+  "No se pudo completar la compra. Inténtalo de nuevo.": {
+    fr: "La compra no se pudo completar. Inténtalo de nuevo.",
+    en: "The purchase couldn't be completed. Please try again.",
+  },
+  "El monto de la tarjeta debe estar entre $10 y $250.": {
+    fr: "Le montant de la carte doit être entre 10 $ et 250 $.",
+    en: "The card amount must be between $10 and $250.",
+  },
+  "Escribe el nombre de quien recibe el regalo.": {
+    fr: "Écris le nom de la personne qui reçoit le cadeau.",
+    en: "Enter the name of the person receiving the gift.",
+  },
+  "Escribe el teléfono de quien recibe: el enlace va por SMS.": {
+    fr: "Écris le téléphone de la personne qui reçoit : le lien part par SMS.",
+    en: "Enter the recipient's phone: the link goes by text.",
+  },
+  "Esa tarjeta todavía no está activa: su pago no se ha confirmado.": {
+    fr: "Cette carte n'est pas encore active : son paiement n'a pas été confirmé.",
+    en: "That card isn't active yet: its payment hasn't been confirmed.",
+  },
+  "Esa tarjeta ya fue canjeada.": {
+    fr: "Cette carte a déjà été échangée.",
+    en: "That card was already claimed.",
+  },
+  "Esa tarjeta fue anulada.": {
+    fr: "Cette carte a été annulée.",
+    en: "That card was voided.",
+  },
+  "Para canjear la tarjeta entra primero a tu cuenta.": {
+    fr: "Pour échanger la carte, connecte-toi d'abord à ton compte.",
+    en: "To claim the card, sign in to your account first.",
+  },
+  "Solo quien compró la tarjeta puede reenviar su SMS.": {
+    fr: "Seule la personne qui a acheté la carte peut renvoyer son SMS.",
+    en: "Only the person who bought the card can resend its text.",
+  },
+  "Esa tarjeta no se entregó por SMS.": {
+    fr: "Cette carte n'a pas été livrée par SMS.",
+    en: "That card wasn't delivered by text.",
+  },
+  "Esa tarjeta ya no está activa.": {
+    fr: "Cette carte n'est plus active.",
+    en: "That card is no longer active.",
+  },
+  "Una tarjeta canjeada ya no se puede anular.": {
+    fr: "Une carte échangée ne peut plus être annulée.",
+    en: "A claimed card can no longer be voided.",
+  },
+  "Esa tarjeta ya está anulada.": {
+    fr: "Cette carte est déjà annulée.",
+    en: "That card is already voided.",
+  },
+  "No se pudo generar un código de tarjeta único.": {
+    fr: "On n'a pas pu générer un code de carte unique.",
+    en: "A unique card code couldn't be generated.",
+  },
+  "Tarjetas de regalo": { fr: "Cartes-cadeaux", en: "Gift cards" },
+  "Las tarjetas que los clientes han comprado para regalar: su estado, quién las canjeó y el saldo que sigue vivo.": {
+    fr: "Les cartes-cadeaux que les clients ont achetées : leur état, qui les a échangées et le solde encore vivant.",
+    en: "The gift cards customers have bought: their status, who claimed them and the balance still outstanding.",
+  },
+  "Buscar por código": { fr: "Chercher par code", en: "Search by code" },
+  "Vendidas": { fr: "Vendues", en: "Sold" },
+  "Saldo pendiente por canjear": {
+    fr: "Solde en attente d'échange",
+    en: "Balance waiting to be claimed",
+  },
+  "Comprador": { fr: "Acheteur", en: "Buyer" },
+  "Anular y reembolsar": { fr: "Annuler et rembourser", en: "Void and refund" },
+  "¿Anular y reembolsar esta tarjeta?": {
+    fr: "Annuler et rembourser cette carte ?",
+    en: "Void and refund this card?",
+  },
+  "Se devuelve el pago completo a la tarjeta del comprador.": {
+    fr: "Le paiement complet est retourné sur la carte de l'acheteur.",
+    en: "The full payment goes back to the buyer's card.",
+  },
+  "Tarjeta anulada y pago reembolsado.": {
+    fr: "Carte annulée et paiement remboursé.",
+    en: "Card voided and payment refunded.",
+  },
+  "Todavía no se ha vendido ninguna tarjeta de regalo.": {
+    fr: "Aucune carte-cadeau n'a encore été vendue.",
+    en: "No gift card has been sold yet.",
+  },
+  "No hay tarjetas con ese código.": {
+    fr: "Aucune carte avec ce code.",
+    en: "No cards with that code.",
+  },
   "Úsalo como dinero en tu próximo pedido, todo o una parte.": {
     fr: "Utilise-le comme de l'argent à ta prochaine commande, en tout ou en partie.",
     en: "Spend it like money on your next order, all of it or just part.",
@@ -1792,10 +2076,6 @@ Object.assign(STRINGS, {
   },
   "No vence": { fr: "N'expire jamais", en: "Never expires" },
   "Tu historial": { fr: "Ton historique", en: "Your history" },
-  "Ver mi Crédito Mariachi": {
-    fr: "Voir mon Crédit Mariachi",
-    en: "View my Crédito Mariachi",
-  },
   "Ver detalle": { fr: "Voir le détail", en: "View details" },
   "Ganas 3% de crédito en cada pedido que completes y lo usas como dinero en tus próximos pedidos. No vence.": {
     fr: "Tu gagnes 3 % de crédit à chaque commande terminée et tu l'utilises comme de l'argent sur tes prochaines commandes. Il n'expire pas.",
