@@ -16300,6 +16300,47 @@ export const Actions = {
     },
   }),
 
+  assignDishesToCategory: defineAction({
+    description:
+      "Mueve uno o varios platillos a una sección del menú en una sola operación, desde Portal → Menú → «Secciones del menú» → «Platillos» (la asignación rápida): cada platillo marcado pasa a la sección elegida saliendo de la categoría donde estaba, sin tocar sus presentaciones, fotos por presentación, precios ni disponibilidad. La categoría destino tiene que ser una sección existente (coincidencia exacta de nombre) y todos los ids tienen que ser platillos reales; si algo no cuadra se rechaza todo el movimiento. También sirve para el movimiento de un solo platillo («Mover a…»). Solo el administrador. Devuelve la lista de secciones ya actualizada y cuántos platillos se movieron.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      category: z.string().trim().min(1).max(40),
+      dishIds: z.array(z.number().int().positive()).min(1).max(200),
+    }),
+    response: z.object({
+      categories: z.array(menuCategorySchema),
+      moved: z.number(),
+    }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const target = await findMenuCategory(ctx, args.category.trim());
+      if (!target) throw new Error("Esa sección ya no está en el menú.");
+      const ids = [...new Set(args.dishIds)];
+      const rows = await loadMenuRows(ctx);
+      const known = new Set(rows.map((row) => row.id));
+      if (ids.some((id) => !known.has(id))) {
+        throw new Error("Uno de los platillos ya no está en el menú.");
+      }
+      const db = ctx.db<typeof schema>();
+      // Solo cambia la categoría (el nombre de la sección): las
+      // presentaciones, sus fotos, los precios y la disponibilidad
+      // del platillo quedan intactos.
+      await db.batch(
+        ids.map((id) =>
+          db
+            .update(schema.menuItems)
+            .set({ category: target.name })
+            .where(eq(schema.menuItems.id, id)),
+        ),
+      );
+      ctx.invalidateQueries();
+      const list = await menuCategoryList(ctx);
+      return { categories: list.categories, moved: ids.length };
+    },
+  }),
+
   setMenuItemPhoto: defineAction({
     description:
       "Sube la foto propia de un platillo desde el portal del restaurante: recibe la imagen en base64 (JPEG, PNG o WebP, hasta unos 4 MB), la guarda como archivo del restaurante y la deja como la foto del platillo en el menú de los clientes, en lugar de la foto de referencia.",
