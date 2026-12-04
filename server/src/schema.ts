@@ -1188,6 +1188,51 @@ export const creditMovements = sqliteTable("credit_movements", {
     .$defaultFn(() => new Date()),
 });
 
+// Tarjetas de regalo digitales (migración 0053): Crédito Mariachi
+// que un cliente compra para otra persona. No son pedidos: viven
+// en su propia tabla y solo tocan el libro de crédito al canjearse
+// (movimiento 'gift'). Estados: 'pendiente' (sin pagar: jamás
+// canjeable), 'activa' (pagada, sin caducidad), 'canjeada' (el
+// monto ya es crédito de claimedBy) y 'anulada' (reembolsada por
+// el encargado desde el Portal, solo si nadie la canjeó).
+export const giftCards = sqliteTable("gift_cards", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Código único de un solo uso (8 caracteres sin ambigüedades):
+  // es el acceso del enlace ?regalo=<code> y del canje manual.
+  code: text("code").notNull(),
+  // Monto de la tarjeta, en centavos.
+  amount: integer("amount").notNull(),
+  status: text("status").notNull().default("pendiente"),
+  // Fila del comprador (su cuenta o el perfil de su dispositivo).
+  buyerCustomerId: integer("buyer_customer_id").references(() => customers.id),
+  buyerName: text("buyer_name").notNull().default(""),
+  recipientName: text("recipient_name").notNull().default(""),
+  // Teléfono del destinatario cuando la entrega es por SMS.
+  recipientPhone: text("recipient_phone"),
+  // Mensaje personal del comprador, opcional.
+  message: text("message"),
+  // 'sms' = el sistema le manda el enlace por SMS al destinatario;
+  // 'compartir' = el comprador recibe el código/enlace y lo pasa él.
+  delivery: text("delivery").notNull().default("compartir"),
+  // Idioma elegido por el comprador: el SMS sale en ese idioma.
+  lang: text("lang").notNull().default("fr"),
+  stripePaymentIntentId: text("stripe_payment_intent_id"),
+  stripeSessionId: text("stripe_session_id"),
+  // Cuándo salió el SMS de entrega (o su último reenvío).
+  smsSentAt: integer("sms_sent_at", { mode: "timestamp_ms" }),
+  claimedBy: integer("claimed_by").references(() => customers.id),
+  claimedAt: integer("claimed_at", { mode: "timestamp_ms" }),
+  voidedAt: integer("voided_at", { mode: "timestamp_ms" }),
+  // Reembolso de Stripe de la anulación (re_…), si lo hubo.
+  refundId: text("refund_id"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // Relevés mensuales YA EMITIDOS (migración 0045): un documento por
 // restaurante y mes (y uno «Consolidado» con la suma de las tres
 // sucursales), estilo el relevé mensual de Uber Eats, para la
