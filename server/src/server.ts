@@ -21,6 +21,7 @@ import {
   ensureExpressDelivery,
   notifyOrderSms,
   processUberWebhook,
+  settleGiftCardByCode,
   runMonthlyClosingsAutomation,
   runMonthlyStatementsAutomation,
 } from "./actions";
@@ -180,7 +181,34 @@ async function handleStripeWebhook(request: Request): Promise<Response> {
     const orderKey = (
       event.data.object as { metadata?: Record<string, string> }
     ).metadata?.order_key;
-    if (orderKey) {
+    if (orderKey && orderKey.startsWith("regalo-")) {
+      // Tarjeta de regalo: no es un pedido — su asentamiento vive
+      // en las acciones (activa la tarjeta y manda su SMS, una sola
+      // vez). El monto sale del objeto del evento: el intento trae
+      // lo recibido; la sesión, su total y su intento.
+      const object = event.data.object as {
+        amount_received?: number;
+        amount_total?: number;
+        payment_intent?: string | null;
+        id?: string;
+      };
+      const ctx = createCtx(
+        privilegedHandlers as PrivilegedHandlers,
+        "webhook-" + event.id,
+      );
+      await settleGiftCardByCode(
+        ctx,
+        orderKey.slice("regalo-".length),
+        typeof object.amount_received === "number"
+          ? object.amount_received
+          : typeof object.amount_total === "number"
+            ? object.amount_total
+            : -1,
+        event.type === "payment_intent.succeeded"
+          ? (object.id ?? null)
+          : (object.payment_intent ?? null),
+      );
+    } else if (orderKey) {
       const db = getDb();
       const updated = await db
         .update(schema.orders)
