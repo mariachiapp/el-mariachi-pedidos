@@ -1337,6 +1337,12 @@ interface CustomerLocation {
   postalCode: string;
   lat: number;
   lng: number;
+  // Etiqueta que el cliente le pone en su Perfil → Direcciones
+  // («Casa», «Trabajo» u «Otra»): solo organiza su lista.
+  kind?: "casa" | "trabajo" | "otra";
+  // Su dirección predeterminada: la que el pago llena sola al
+  // abrir el carrito. Sin ninguna marcada manda la más reciente.
+  isDefault?: boolean;
 }
 
 const LOCATION_STORAGE_KEY = "mariachi.location";
@@ -1358,6 +1364,13 @@ function parseCustomerLocation(value: unknown): CustomerLocation | null {
     postalCode: typeof record.postalCode === "string" ? record.postalCode : "",
     lat,
     lng,
+    kind:
+      record.kind === "casa" ||
+      record.kind === "trabajo" ||
+      record.kind === "otra"
+        ? record.kind
+        : undefined,
+    isDefault: record.isDefault === true ? true : undefined,
   };
 }
 
@@ -1410,6 +1423,74 @@ function persistSavedAddresses(list: CustomerLocation[]): void {
     );
   } catch {
     // Las direcciones simplemente no quedan guardadas.
+  }
+}
+
+// ---------- Preferencias del cliente (Perfil → Configuración) ----------
+//
+// El espejo en este dispositivo de las preferencias que el
+// servidor guarda en su fila (getMyPreferences/updateMyPreferences):
+// con sesión son las de su cuenta (le siguen a cualquier teléfono);
+// como invitado, las de su perfil de este dispositivo. La App las
+// lee de aquí para abrir un carrito nuevo con sus valores (sucursal
+// favorita, modo y propina) sin esperar a la red, y cada cambio en
+// Configuración se guarda aquí y en el servidor a la vez.
+interface DevicePrefs {
+  notifyOrdersSms: boolean;
+  marketingConsent: boolean;
+  prefBranch: string | null;
+  prefFulfillment: Fulfillment | null;
+  prefTipPercent: number | null;
+}
+
+const DEFAULT_DEVICE_PREFS: DevicePrefs = {
+  notifyOrdersSms: true,
+  marketingConsent: false,
+  prefBranch: null,
+  prefFulfillment: null,
+  prefTipPercent: null,
+};
+
+const PREFS_STORAGE_KEY = "mariachi.prefs";
+
+function parseDevicePrefs(value: unknown): DevicePrefs {
+  if (typeof value !== "object" || value === null) {
+    return { ...DEFAULT_DEVICE_PREFS };
+  }
+  const record = value as Record<string, unknown>;
+  return {
+    notifyOrdersSms: record.notifyOrdersSms !== false,
+    marketingConsent: record.marketingConsent === true,
+    prefBranch:
+      typeof record.prefBranch === "string" ? record.prefBranch : null,
+    prefFulfillment:
+      record.prefFulfillment === "recoger" ||
+      record.prefFulfillment === "entrega"
+        ? record.prefFulfillment
+        : null,
+    prefTipPercent:
+      typeof record.prefTipPercent === "number" &&
+      [0, 10, 15, 20].includes(record.prefTipPercent)
+        ? record.prefTipPercent
+        : null,
+  };
+}
+
+function initialDevicePrefs(): DevicePrefs {
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (raw) return parseDevicePrefs(JSON.parse(raw));
+  } catch {
+    // Sin almacenamiento: los valores de fábrica.
+  }
+  return { ...DEFAULT_DEVICE_PREFS };
+}
+
+function persistDevicePrefs(prefs: DevicePrefs): void {
+  try {
+    window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Las preferencias simplemente no quedan en este dispositivo.
   }
 }
 
@@ -3783,9 +3864,15 @@ function OrderFeedbackCard({
 // Hoja con los Términos y la Política de privacidad completos: el
 // cliente la abre desde el registro (antes de aceptar) y desde su
 // Perfil cuando quiera volver a leerlos.
-function LegalSheet({ onClose }: { onClose: () => void }) {
+function LegalSheet({
+  onClose,
+  initialTab = "terms",
+}: {
+  onClose: () => void;
+  initialTab?: "terms" | "privacy";
+}) {
   const { t, lang } = useLang();
-  const [tab, setTab] = useState<"terms" | "privacy">("terms");
+  const [tab, setTab] = useState<"terms" | "privacy">(initialTab);
   const sections = LEGAL_TEXT[lang][tab];
   return (
     <div
@@ -4782,125 +4869,6 @@ function CreditHistoryList({
   );
 }
 
-// «Mi Crédito Mariachi» del Perfil: el saldo del cliente, lo que
-// puede gastar ahora y su historial completo de movimientos del
-// libro (ganado, gastado, devoluciones, retiros y ajustes), tal
-// como lo lleva el servidor. Un saldo negativo se muestra tal cual:
-// es un ajuste pendiente que sus próximas recompensas cubren.
-// Todo el bloque es tocable: abre la pantalla «Crédito Mariachi»,
-// donde el programa se explica y motiva a pedir de nuevo.
-function MyCreditPanel({
-  token,
-  onOpen,
-}: {
-  token: string;
-  onOpen?: () => void;
-}) {
-  const { t } = useLang();
-  const creditQuery = useQuery({
-    queryKey: ["my-credit", token],
-    queryFn: () => api.getMyCredit({ token }),
-  });
-  const credit = creditQuery.data?.credit ?? null;
-  return (
-    <section
-      aria-labelledby="perfil-credito-titulo"
-      className={
-        "mt-6 rounded-2xl bg-[var(--space-surface)] px-5 py-5" +
-        (onOpen ? " cursor-pointer" : "")
-      }
-      onClick={onOpen}
-      role={onOpen ? "button" : undefined}
-      tabIndex={onOpen ? 0 : undefined}
-      onKeyDown={
-        onOpen
-          ? (event) => {
-              if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                onOpen();
-              }
-            }
-          : undefined
-      }
-    >
-      <div className="flex items-start justify-between gap-3">
-        <h3 id="perfil-credito-titulo" className="text-lg font-bold">
-          {t("Mi Crédito Mariachi")}
-        </h3>
-        {onOpen ? (
-          <span className="flex shrink-0 items-center gap-0.5 pt-0.5 text-sm font-semibold text-[var(--accent)]">
-            {t("Ver detalle")}
-            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M9 6l6 6-6 6" />
-            </svg>
-          </span>
-        ) : null}
-      </div>
-      <p className="mt-1 text-sm text-[var(--dim)]">
-        {t(
-          "Ganas 3% de crédito en cada pedido que completes y lo usas como dinero en tus próximos pedidos. No vence.",
-        )}
-      </p>
-      {creditQuery.isPending ? (
-        <CreamRows className="mt-4" count={3} />
-      ) : creditQuery.isError || !credit ? (
-        <p
-          role="alert"
-          className="mt-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
-        >
-          {t("No se pudo cargar tu crédito. Inténtalo de nuevo.")}
-        </p>
-      ) : (
-        <>
-          <div className="mt-4 flex flex-wrap items-end gap-x-6 gap-y-2">
-            <div>
-              <p className="text-3xl font-bold tabular-nums">
-                {money(credit.balance)}
-              </p>
-              <p className="text-xs font-semibold text-[var(--dim)]">
-                {t("Tu saldo")}
-              </p>
-            </div>
-            <div>
-              <p className="text-xl font-bold tabular-nums">
-                {money(Math.max(0, credit.available))}
-              </p>
-              <p className="text-xs font-semibold text-[var(--dim)]">
-                {t("Disponible para usar")}
-              </p>
-            </div>
-          </div>
-          {credit.balance < 0 ? (
-            <p className="mt-3 rounded-lg bg-[#fff7e6] px-4 py-3 text-sm font-semibold">
-              {t(
-                "Tienes un ajuste pendiente: un reembolso retiró crédito que ya habías usado. Tus próximas recompensas lo cubren primero; nunca se te cobra nada.",
-              )}
-            </p>
-          ) : null}
-          {credit.available < credit.balance && credit.balance >= 0 ? (
-            <p className="mt-2 text-sm text-[var(--dim)]">
-              {t(
-                "Parte de tu saldo está apartado en un pedido en curso y se libera si el pedido se cancela.",
-              )}
-            </p>
-          ) : null}
-          {credit.movements.length === 0 ? (
-            <p className="mt-4 text-sm text-[var(--dim)]">
-              {t(
-                "Todavía no tienes movimientos. Tu primer crédito llega cuando completes un pedido.",
-              )}
-            </p>
-          ) : (
-            <div className="mt-4">
-              <CreditHistoryList movements={credit.movements} balance={credit.balance} />
-            </div>
-          )}
-        </>
-      )}
-    </section>
-  );
-}
-
 // Pantalla «Crédito Mariachi»: la vitrina del programa para el
 // cliente con sesión. Tarjeta roja con su saldo, el ancla que
 // traduce el disponible a un platillo real del menú, la
@@ -5237,6 +5205,254 @@ function GuestAccountOffer({
   );
 }
 
+// ---------- Perfil del cliente: índice ordenado y sus pantallas ----------
+//
+// El Perfil ya no es un pergamino infinito con todo mezclado y
+// repetido (el formulario de datos salía dos veces, el saldo del
+// crédito dos veces, el historial y los favoritos incrustados):
+// ahora es un ÍNDICE por grupos, como las apps de ajustes — cada
+// renglón abre su propia pantalla y cada cosa vive en un solo
+// lugar. El historial de pedidos vive en «Pedidos», el detalle del
+// crédito en su pantalla, y la configuración de verdad (idioma,
+// avisos y preferencias de pedido) tiene su propia casa.
+
+type ProfileSection =
+  | "index"
+  | "datos"
+  | "favoritos"
+  | "billetera"
+  | "direcciones"
+  | "config"
+  | "ayuda"
+  | "instalar";
+
+// Iconos de los renglones del índice (el mismo trazo del sistema).
+const profileIconProps = {
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 1.8,
+  strokeLinecap: "round",
+  strokeLinejoin: "round",
+} as const;
+
+const ProfileIcons = {
+  user: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21c1.5-3.6 4.5-5.4 8-5.4s6.5 1.8 8 5.4" />
+    </svg>
+  ),
+  receipt: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <path d="M6 3h12v18l-2-1.4L14 21l-2-1.4L10 21l-2-1.4L6 21z" />
+      <path d="M9 8h6M9 12h6" />
+    </svg>
+  ),
+  wallet: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <path d="M3 7a2 2 0 0 1 2-2h13a1 1 0 0 1 1 1v2" />
+      <path d="M3 7v10a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2z" />
+      <circle cx="16.5" cy="14" r="1.3" fill="currentColor" stroke="none" />
+    </svg>
+  ),
+  pin: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <path d="M12 21s-7-5.5-7-11a7 7 0 0 1 14 0c0 5.5-7 11-7 11z" />
+      <circle cx="12" cy="10" r="2.6" />
+    </svg>
+  ),
+  gear: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1" />
+    </svg>
+  ),
+  help: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.5 9.3A2.6 2.6 0 0 1 12 7.5c1.4 0 2.5 1 2.5 2.3 0 1.7-2.4 2-2.4 3.4" />
+      <circle cx="12" cy="17" r="0.6" fill="currentColor" />
+    </svg>
+  ),
+  download: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <path d="M12 3v11M7 10l5 5 5-5" />
+      <path d="M4 19h16" />
+    </svg>
+  ),
+  phone: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <path d="M5 4h4l2 5-2.5 1.5a12 12 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" />
+    </svg>
+  ),
+  mail: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M3 7l9 6 9-6" />
+    </svg>
+  ),
+  doc: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <path d="M7 3h7l4 4v14H7z" />
+      <path d="M14 3v4h4M10 12h5M10 16h5" />
+    </svg>
+  ),
+  shield: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" />
+      <path d="M9 12l2 2 4-4" />
+    </svg>
+  ),
+  trash: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
+    </svg>
+  ),
+  chat: (
+    <svg aria-hidden="true" className="h-5 w-5" {...profileIconProps}>
+      <path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z" />
+      <path d="M8.5 11h7M8.5 14h4" />
+    </svg>
+  ),
+};
+
+// Un renglón del índice: icono en círculo, etiqueta, valor breve
+// opcional y flecha. Toda la fila es el botón.
+function ProfileRow({
+  icon,
+  label,
+  value,
+  onClick,
+  danger = false,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  value?: string;
+  onClick: () => void;
+  danger?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left"
+    >
+      <span
+        aria-hidden="true"
+        className={
+          "flex h-10 w-10 shrink-0 items-center justify-center rounded-full " +
+          (danger
+            ? "bg-[#fdeceb] text-[#b02a12]"
+            : "bg-[var(--space-surface-alt)]")
+        }
+      >
+        {icon}
+      </span>
+      <span
+        className={
+          "min-w-0 flex-1 whitespace-nowrap font-semibold " +
+          (danger ? "text-[#b02a12]" : "")
+        }
+      >
+        {label}
+      </span>
+      {value ? (
+        <span className="min-w-0 max-w-40 truncate text-sm text-[var(--dim)]">
+          {value}
+        </span>
+      ) : null}
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 24 24"
+        className="h-5 w-5 shrink-0 text-[var(--dim)]"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M9 6l6 6-6 6" />
+      </svg>
+    </button>
+  );
+}
+
+// Un interruptor de Configuración (avisos): grande, claro y con su
+// explicación al lado.
+function PrefToggle({
+  checked,
+  onChange,
+  label,
+  hint,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  hint: string;
+}) {
+  return (
+    <div className="flex items-center gap-3 py-3">
+      <div className="min-w-0 flex-1">
+        <p className="font-semibold">{label}</p>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">{hint}</p>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        onClick={() => onChange(!checked)}
+        className={
+          "relative h-8 w-14 shrink-0 rounded-full transition-colors " +
+          (checked ? "bg-[var(--accent)]" : "bg-black/25")
+        }
+      >
+        <span
+          aria-hidden="true"
+          className={
+            "absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all " +
+            (checked ? "left-7" : "left-1")
+          }
+        />
+      </button>
+    </div>
+  );
+}
+
+// Una opción elegible de Configuración (sucursal, modo, propina):
+// pastillas en fila, la elegida en negro como en el resto de la app.
+function PrefChips({
+  options,
+  selected,
+  onSelect,
+}: {
+  options: { value: string; label: string }[];
+  selected: string;
+  onSelect: (value: string) => void;
+}) {
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          aria-pressed={selected === option.value}
+          onClick={() => onSelect(option.value)}
+          className={
+            "min-h-10 rounded-full px-4 text-sm font-semibold " +
+            (selected === option.value
+              ? "bg-black text-white"
+              : "bg-[var(--space-surface-alt)]")
+          }
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function ProfileView({
   profileKey,
   wallet,
@@ -5247,11 +5463,14 @@ function ProfileView({
   onOpenDish,
   onToggleFavorite,
   onShareDish,
-  orders,
   onOpenOrders,
-  onReorder,
   savedAddresses,
   onManageAddresses,
+  onSavedAddressesChange,
+  onRemoveSavedAddress,
+  prefs,
+  onPrefsChange,
+  branches,
   onAdoptProfileKey,
   accountToken,
   onAccountTokenChange,
@@ -5270,14 +5489,18 @@ function ProfileView({
   onOpenDish: (index: number) => void;
   onToggleFavorite: (key: string) => void;
   onShareDish: (item: MenuItemData, index: number) => void;
-  orders: MyOrderData[];
   onOpenOrders: () => void;
-  onReorder: (order: MyOrderData) => void;
   savedAddresses: CustomerLocation[];
   onManageAddresses: () => void;
+  onSavedAddressesChange: (next: CustomerLocation[]) => void;
+  onRemoveSavedAddress: (target: CustomerLocation) => void;
+  prefs: DevicePrefs;
+  onPrefsChange: (partial: Partial<DevicePrefs>) => void;
+  branches: readonly string[];
 }) {
-  const { t, tx, tlabel, terr, lang, setLang } = useLang();
+  const { t, tx, terr, lang, setLang } = useLang();
   const queryClient = useQueryClient();
+  const [section, setSection] = useState<ProfileSection>("index");
   const [formName, setFormName] = useState("");
   const [formPhone, setFormPhone] = useState("");
   const [formEmail, setFormEmail] = useState("");
@@ -5292,6 +5515,36 @@ function ProfileView({
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(
     null,
   );
+  const [legalTab, setLegalTab] = useState<"terms" | "privacy" | null>(
+    null,
+  );
+  // Datos de la CUENTA (distintos de los del dispositivo): su
+  // propio formulario en «Datos personales», guardado una sola vez.
+  const [acctName, setAcctName] = useState("");
+  const [acctPhone, setAcctPhone] = useState("");
+  const [acctNotice, setAcctNotice] = useState("");
+  const [acctError, setAcctError] = useState("");
+  // Eliminar la cuenta pide dos confirmaciones seguidas.
+  const [deleteStage, setDeleteStage] = useState<0 | 1>(0);
+  const [deleteError, setDeleteError] = useState("");
+  // ¿Ya corre como app instalada? Entonces el renglón de instalar
+  // no sale: ya está en su pantalla de inicio.
+  const [isStandalone] = useState<boolean>(() => {
+    try {
+      return (
+        window.matchMedia("(display-mode: standalone)").matches ||
+        (window.navigator as unknown as { standalone?: boolean })
+          .standalone === true
+      );
+    } catch {
+      return false;
+    }
+  });
+
+  // Al cambiar de pantalla interna, la vista empieza arriba.
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [section]);
 
   // La cuenta de este dispositivo (si hay sesión): la misma consulta
   // que usa el panel «Mi cuenta» — comparten caché. De ella salen el
@@ -5306,6 +5559,41 @@ function ProfileView({
   // revisando y el encabezado no enseña ni invitado ni identidad.
   const sessionChecking =
     accountToken != null && account == null && !accountQuery.isSuccess;
+
+  // Token que el servidor ya no reconoce (cuenta borrada en otro
+  // teléfono, sesión vencida): se limpia sin ruido, igual que hacía
+  // el panel «Mi cuenta», para que la entrada vuelva a salir.
+  useEffect(() => {
+    if (
+      accountToken &&
+      accountQuery.isSuccess &&
+      !accountQuery.data.account
+    ) {
+      onAccountTokenChange(null);
+    }
+  }, [
+    accountToken,
+    accountQuery.isSuccess,
+    accountQuery.data,
+    onAccountTokenChange,
+  ]);
+
+  // El saldo del crédito para la pastilla del encabezado: la misma
+  // consulta de la pantalla «Crédito Mariachi» (caché compartida).
+  const creditQuery = useQuery({
+    queryKey: ["my-credit", accountToken],
+    queryFn: () => api.getMyCredit({ token: accountToken ?? "" }),
+    enabled: accountToken != null && account != null,
+  });
+  const creditBalance = creditQuery.data?.credit?.balance ?? null;
+
+  // El formulario de la cuenta se llena con sus datos guardados.
+  useEffect(() => {
+    if (account) {
+      setAcctName(account.name);
+      setAcctPhone(account.phone);
+    }
+  }, [account]);
 
   // Foto de perfil de la cuenta: se sube como las fotos del menú
   // (base64) y el servidor la guarda como archivo del cliente.
@@ -5335,8 +5623,9 @@ function ProfileView({
     },
   });
 
-  // El formulario se llena con los datos guardados en cuanto la
-  // billetera carga; después manda lo que el cliente escriba.
+  // El formulario del dispositivo se llena con los datos guardados
+  // en cuanto la billetera carga; después manda lo que el cliente
+  // escriba.
   useEffect(() => {
     if (wallet && !formReady) {
       setFormName(wallet.name);
@@ -5371,6 +5660,60 @@ function ProfileView({
         error instanceof Error
           ? terr(error.message)
           : t("No se pudieron guardar tus datos. Inténtalo de nuevo."),
+      );
+    },
+  });
+
+  // Guardar los datos DE LA CUENTA: el consentimiento de
+  // promociones viaja intacto (vive en Configuración → Avisos y
+  // este formulario ya no lo toca).
+  const saveAccount = useMutation({
+    mutationFn: () =>
+      api.updateAccountPreferences({
+        token: accountToken ?? "",
+        name: acctName.trim(),
+        phone: acctPhone.trim(),
+        marketingConsent: account?.marketingConsent ?? false,
+      }),
+    onSuccess: () => {
+      setAcctError("");
+      setAcctNotice(t("Datos guardados."));
+      void queryClient.invalidateQueries({ queryKey: ["my-account"] });
+    },
+    onError: (error) => {
+      setAcctNotice("");
+      setAcctError(
+        error instanceof Error
+          ? terr(error.message)
+          : t("No se pudieron guardar tus datos. Inténtalo de nuevo."),
+      );
+    },
+  });
+
+  const logout = useMutation({
+    mutationFn: () => api.logoutAccount({ token: accountToken ?? "" }),
+    onSettled: () => {
+      onAccountTokenChange(null);
+      setSection("index");
+    },
+  });
+
+  const deleteAccount = useMutation({
+    mutationFn: () => api.deleteMyAccount({ token: accountToken ?? "" }),
+    onSuccess: () => {
+      // La App suelta la sesión y limpia lo de la cuenta en este
+      // dispositivo (el mismo camino que cerrar sesión): el
+      // teléfono queda como invitado.
+      onAccountTokenChange(null);
+      setDeleteStage(0);
+      setDeleteError("");
+      setSection("index");
+    },
+    onError: (error) => {
+      setDeleteError(
+        error instanceof Error
+          ? terr(error.message)
+          : t("No se pudo eliminar tu cuenta. Inténtalo de nuevo."),
       );
     },
   });
@@ -5440,640 +5783,1130 @@ function ProfileView({
     });
   };
 
-  const scrollToSection = (id: string) => {
-    document
-      .getElementById(id)
-      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const submitAccount = () => {
+    if (!acctName.trim() || !isValidPhoneValue(acctPhone)) {
+      setAcctNotice("");
+      setAcctError(
+        t("Escribe un nombre y un teléfono válido con su código de país."),
+      );
+      return;
+    }
+    setAcctError("");
+    setAcctNotice("");
+    saveAccount.mutate();
   };
 
   const cards = wallet?.cards ?? [];
   const walletBusy =
     addCard.isPending || removeCard.isPending || makeDefault.isPending;
 
-  const tileClass =
-    "flex min-h-24 flex-col items-center justify-center gap-1.5 rounded-2xl bg-[var(--space-surface-alt)] px-2 py-4 text-center";
-  const sectionTitle = "text-xl font-bold";
+  const inputClass =
+    "mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black";
+  const groupClass =
+    "divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)]";
+  const defaultAddress =
+    savedAddresses.find((address) => address.isDefault) ??
+    savedAddresses[0];
 
-  return (
-    <main className="customer-main mt-5">
-      {/* Encabezado: con sesión, su foto (o su inicial), su nombre y
-          su correo; sin sesión, el estado «Invitado» dicho en claro.
-          El nombre y el teléfono que el dispositivo guardó para
-          llenar pedidos NO se presentan como si fueran una cuenta. */}
-      <div className="flex items-center gap-4">
-        {account ? (
-          <button
-            type="button"
-            aria-label={t("Editar foto")}
-            title={t("Editar foto")}
-            disabled={setPhoto.isPending}
-            onClick={() => photoInputRef.current?.click()}
-            className="relative h-16 w-16 shrink-0 rounded-full disabled:opacity-60"
-          >
-            {account.photoUrl ? (
-              <img
-                src={account.photoUrl}
-                alt={t("Foto de perfil")}
-                className="h-16 w-16 rounded-full object-cover"
-              />
-            ) : (
+  const kindLabel = (kind?: CustomerLocation["kind"]): string =>
+    kind === "casa"
+      ? t("Casa")
+      : kind === "trabajo"
+        ? t("Trabajo")
+        : kind === "otra"
+          ? t("Otra")
+          : t("Etiqueta");
+
+  const subHeader = (title: string) => (
+    <>
+      <button
+        type="button"
+        onClick={() => setSection("index")}
+        className="flex items-center gap-1 text-sm font-semibold text-[var(--dim)]"
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          className="h-4 w-4"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M15 6l-6 6 6 6" />
+        </svg>
+        {t("Perfil")}
+      </button>
+      <h2 className="mt-3 text-2xl font-bold">{title}</h2>
+    </>
+  );
+
+  // ---------- Pantalla: Datos personales ----------
+  const datosView = (
+    <>
+      {subHeader(t("Datos personales"))}
+      {account ? (
+        <div className="mt-4 space-y-3">
+          <p className="rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
+            {account.verified
+              ? t("Cuenta verificada con tu correo.")
+              : t("Cuenta sin verificar.")}
+            <span className="block font-normal">{account.email}</span>
+          </p>
+          {account.welcomeEligible ? (
+            <div className="rounded-lg bg-[#fff7e6] px-4 py-3">
+              <p className="text-sm font-bold">
+                {t("Tu primer pedido tiene 30% de descuento")}
+              </p>
+              <p className="mt-0.5 text-sm text-[var(--dim)]">
+                {t(
+                  "Como acabas de registrarte, tu primer pedido lleva 30% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.",
+                )}
+              </p>
+            </div>
+          ) : null}
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              aria-label={t("Editar foto")}
+              title={t("Editar foto")}
+              disabled={setPhoto.isPending}
+              onClick={() => photoInputRef.current?.click()}
+              className="relative h-14 w-14 shrink-0 rounded-full disabled:opacity-60"
+            >
+              {account.photoUrl ? (
+                <img
+                  src={account.photoUrl}
+                  alt={t("Foto de perfil")}
+                  className="h-14 w-14 rounded-full object-cover"
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="flex h-14 w-14 items-center justify-center rounded-full bg-black text-xl font-bold text-white"
+                >
+                  {(account.name.trim().charAt(0) || "P").toUpperCase()}
+                </span>
+              )}
               <span
                 aria-hidden="true"
-                className="flex h-16 w-16 items-center justify-center rounded-full bg-black text-2xl font-bold text-white"
+                className="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-[var(--accent)] text-white"
               >
-                {(account.name.trim().charAt(0) || "P").toUpperCase()}
+                <svg
+                  viewBox="0 0 24 24"
+                  className="h-3.5 w-3.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M12 20h9" />
+                  <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                </svg>
               </span>
-            )}
-            <span
-              aria-hidden="true"
-              className="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-[var(--accent)] text-white"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                className="h-3.5 w-3.5"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M12 20h9" />
-                <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-              </svg>
-            </span>
-          </button>
-        ) : (
-          <span
-            aria-hidden="true"
-            className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-[var(--dim)]"
-          >
-            {sessionChecking ? (
-              <span className="text-2xl font-bold">…</span>
-            ) : (
-              <svg
-                viewBox="0 0 24 24"
-                className="h-8 w-8"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <circle cx="12" cy="8" r="4" />
-                <path d="M4 21c1.5-3.6 4.5-5.4 8-5.4s6.5 1.8 8 5.4" />
-              </svg>
-            )}
-          </span>
-        )}
-        <div className="min-w-0">
-          <h2 className="truncate text-2xl font-bold">
-            {account
-              ? account.name.trim() || t("Tu perfil")
-              : sessionChecking
-                ? t("Revisando tu sesión…")
-                : t("Invitado")}
-          </h2>
-          {account ? (
-            <p className="truncate text-sm text-[var(--dim)]">
-              {account.email}
-            </p>
-          ) : sessionChecking ? null : (
-            <p className="text-sm text-[var(--dim)]">
-              {t("Estás pidiendo como invitado")}
-            </p>
-          )}
-          {account ? (
+            </button>
             <button
               type="button"
               disabled={setPhoto.isPending}
               onClick={() => photoInputRef.current?.click()}
-              className="mt-0.5 text-sm font-semibold text-[var(--accent)] disabled:opacity-50"
+              className="text-sm font-semibold text-[var(--accent)] disabled:opacity-50"
             >
               {setPhoto.isPending ? t("Subiendo foto…") : t("Editar foto")}
             </button>
+          </div>
+          {photoError ? (
+            <p
+              role="alert"
+              className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            >
+              {photoError}
+            </p>
           ) : null}
-        </div>
-        <input
-          ref={photoInputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          className="hidden"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (file) {
-              setPhotoError("");
-              setPhotoNotice("");
-              setPhoto.mutate(file);
-            }
-          }}
-        />
-      </div>
-      {photoError ? (
-        <p
-          role="alert"
-          className="mt-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
-        >
-          {photoError}
-        </p>
-      ) : null}
-      {photoNotice ? (
-        <p className="mt-3 rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
-          {photoNotice}
-        </p>
-      ) : null}
-
-      {/* Sin sesión: el botón grande de entrada, en el rojo de la
-          marca, lleva al bloque «Mi cuenta» de aquí abajo. */}
-      {!account && !sessionChecking ? (
-        <button
-          type="button"
-          onClick={() => scrollToSection("perfil-cuenta")}
-          className="mt-5 min-h-12 w-full rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
-        >
-          {t("Iniciar sesión / Crear cuenta")}
-        </button>
-      ) : null}
-
-      {/* Tu cuenta: entrada con código por correo y, ya dentro, los
-          datos de la cuenta, su tarjeta de bienvenida y «Cerrar
-          sesión» al final. Vive ARRIBA, justo bajo el encabezado:
-          ya no queda enterrada en medio del perfil del dispositivo. */}
-      <div id="perfil-cuenta" className="mt-6 scroll-mt-4">
-        <AccountPanel
-          profileKey={profileKey}
-          onAdoptProfileKey={onAdoptProfileKey}
-          token={accountToken}
-          onTokenChange={onAccountTokenChange}
-        />
-      </div>
-
-      {/* Mi Crédito Mariachi: solo con sesión iniciada (los
-          invitados no tienen crédito ni ven esta sección). */}
-      {account && accountToken ? (
-        <MyCreditPanel token={accountToken} onOpen={onOpenCredit} />
-      ) : null}
-
-      {/* Accesos rápidos, como en el ejemplo: Favoritos, Billetera y Pedidos. */}
-      <div className="mt-5 grid grid-cols-3 gap-3">
-        <button
-          type="button"
-          onClick={() => scrollToSection("perfil-favoritos")}
-          className={tileClass}
-        >
-          <HeartGlyph filled={false} className="h-7 w-7" />
-          <span className="text-sm font-semibold">{t("Favoritos")}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => scrollToSection("perfil-billetera")}
-          className={tileClass}
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-7 w-7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3 7a2 2 0 0 1 2-2h13a1 1 0 0 1 1 1v2" />
-            <path d="M3 7v10a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2z" />
-            <circle cx="16.5" cy="14" r="1.3" fill="currentColor" stroke="none" />
-          </svg>
-          <span className="text-sm font-semibold">{t("Billetera")}</span>
-        </button>
-        <button type="button" onClick={onOpenOrders} className={tileClass}>
-          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-7 w-7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M6 3h12v18l-2-1.4L14 21l-2-1.4L10 21l-2-1.4L6 21z" />
-            <path d="M9 8h6M9 12h6" />
-          </svg>
-          <span className="text-sm font-semibold">{t("Pedidos")}</span>
-        </button>
-      </div>
-
-      {/* Tus datos: nombre, teléfono y correo que llenan sus pedidos. */}
-      <section aria-labelledby="perfil-datos" className="mt-8">
-        <h3 id="perfil-datos" className={sectionTitle}>
-          {t("Tus datos")}
-        </h3>
-        <p className="mt-1 text-sm text-[var(--dim)]">
-          {t("Así te llenamos tus pedidos solos: ya no escribes tu nombre y tu teléfono en cada compra.")}
-        </p>
-        <div className="mt-3 space-y-3">
+          {photoNotice ? (
+            <p className="rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
+              {photoNotice}
+            </p>
+          ) : null}
           <div>
-            <label htmlFor="profile-name" className="text-sm font-semibold">
+            <label htmlFor="account-name" className="text-sm font-semibold">
               {t("Nombre")}
             </label>
             <input
-              id="profile-name"
-              {...FIELDS.saveCustomerProfile.name}
-              value={formName}
-              onChange={(event) => setFormName(event.target.value)}
+              id="account-name"
+              {...FIELDS.updateAccountPreferences.name}
+              type="text"
               autoComplete="name"
-              className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+              value={acctName}
+              onChange={(event) => setAcctName(event.target.value)}
+              className={inputClass}
             />
           </div>
           <div>
-            <label htmlFor="profile-phone" className="text-sm font-semibold">
+            <label htmlFor="account-phone" className="text-sm font-semibold">
               {t("Teléfono")}
             </label>
             <PhoneInput
-              id="profile-phone"
-              inputProps={{ ...FIELDS.saveCustomerProfile.phone }}
-              value={formPhone}
-              onChange={setFormPhone}
+              id="account-phone"
+              inputProps={{ ...FIELDS.updateAccountPreferences.phone }}
+              value={acctPhone}
+              onChange={setAcctPhone}
               className="mt-1"
               inputClassName="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
             />
           </div>
-          <div>
-            <label htmlFor="profile-email" className="text-sm font-semibold">
-              {t("Correo electrónico (opcional)")}
-            </label>
-            <input
-              id="profile-email"
-              {...FIELDS.saveCustomerProfile.email}
-              value={formEmail}
-              onChange={(event) => setFormEmail(event.target.value)}
-              autoComplete="email"
-              inputMode="email"
-              className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
-            />
-          </div>
+          {acctError ? (
+            <p
+              role="alert"
+              className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            >
+              {acctError}
+            </p>
+          ) : null}
+          {acctNotice ? (
+            <p className="rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
+              {acctNotice}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            disabled={saveAccount.isPending}
+            onClick={submitAccount}
+            className="min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+          >
+            {saveAccount.isPending ? t("Guardando…") : t("Guardar datos")}
+          </button>
         </div>
-        {profileError ? (
-          <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
-            {profileError}
+      ) : (
+        <div className="mt-4">
+          <p className="text-sm text-[var(--dim)]">
+            {t("Así te llenamos tus pedidos solos: ya no escribes tu nombre y tu teléfono en cada compra.")}
           </p>
-        ) : null}
-        {profileMessage ? (
-          <p className="mt-3 rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
-            {profileMessage}
-          </p>
-        ) : null}
-        <button
-          type="button"
-          onClick={submitProfile}
-          disabled={saveProfile.isPending || walletLoading}
-          className="mt-3 min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
-        >
-          {saveProfile.isPending ? t("Enviando…") : t("Guardar mis datos")}
-        </button>
-      </section>
+          <div className="mt-3 space-y-3">
+            <div>
+              <label htmlFor="profile-name" className="text-sm font-semibold">
+                {t("Nombre")}
+              </label>
+              <input
+                id="profile-name"
+                {...FIELDS.saveCustomerProfile.name}
+                value={formName}
+                onChange={(event) => setFormName(event.target.value)}
+                autoComplete="name"
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="profile-phone" className="text-sm font-semibold">
+                {t("Teléfono")}
+              </label>
+              <PhoneInput
+                id="profile-phone"
+                inputProps={{ ...FIELDS.saveCustomerProfile.phone }}
+                value={formPhone}
+                onChange={setFormPhone}
+                className="mt-1"
+                inputClassName="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+              />
+            </div>
+            <div>
+              <label htmlFor="profile-email" className="text-sm font-semibold">
+                {t("Correo electrónico (opcional)")}
+              </label>
+              <input
+                id="profile-email"
+                {...FIELDS.saveCustomerProfile.email}
+                value={formEmail}
+                onChange={(event) => setFormEmail(event.target.value)}
+                autoComplete="email"
+                inputMode="email"
+                className={inputClass}
+              />
+            </div>
+          </div>
+          {profileError ? (
+            <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+              {profileError}
+            </p>
+          ) : null}
+          {profileMessage ? (
+            <p className="mt-3 rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
+              {profileMessage}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            onClick={submitProfile}
+            disabled={saveProfile.isPending || walletLoading}
+            className="mt-3 min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+          >
+            {saveProfile.isPending ? t("Enviando…") : t("Guardar mis datos")}
+          </button>
+        </div>
+      )}
+    </>
+  );
 
-      {/* Billetera: las tarjetas guardadas en Stripe. */}
-      <section
-        id="perfil-billetera"
-        aria-labelledby="perfil-billetera-titulo"
-        className="mt-10 scroll-mt-4"
-      >
-        <h3 id="perfil-billetera-titulo" className={sectionTitle}>
-          {t("Billetera")}
-        </h3>
-        <p className="mt-1 text-sm text-[var(--dim)]">
-          {t("Paga sin volver a escribir tu tarjeta: eliges tu tarjeta guardada al pagar y tu pedido entra pagado, sin salir de la app.")}
+  // ---------- Pantalla: Favoritos ----------
+  const favoritosView = (
+    <>
+      {subHeader(t("Mis favoritos"))}
+      {favorites.length === 0 ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("Todavía no guardas ningún platillo. Toca el corazón de un platillo que te encante y queda guardado aquí.")}
         </p>
-        {wallet && !wallet.stripeConnected ? (
-          <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm">
-            {t("La billetera se activa cuando el restaurante conecte su cuenta de Stripe.")}
-          </p>
-        ) : (
-          <>
-            {cards.length === 0 ? (
-              walletLoading ? (
-                <CreamBar className="mt-3 h-12 w-full rounded-xl" />
-              ) : (
-                <p className="mt-3 text-sm text-[var(--dim)]">
-                  {t("Todavía no tienes tarjetas guardadas. Agrega una y paga tus próximos pedidos sin escribirla cada vez.")}
-                </p>
-              )
+      ) : (
+        <div className="mt-1 divide-y divide-[var(--border)]">
+          {favorites.map(({ item, index }) => {
+            const entry = menu[index];
+            if (!entry) return null;
+            const prices = Object.values(entry.variants);
+            const minPrice = Math.min(...prices);
+            const percentPromo = percentPromoFor(item.key);
+            return (
+              <MenuRow
+                key={item.key}
+                name={item.name}
+                meta={tx(
+                  item.description ||
+                    describeDish(
+                      entry,
+                      Object.keys(entry.variants)[0] ?? "",
+                    ),
+                )}
+                price={
+                  prices.length > 1
+                    ? t("Desde {price}", {
+                        price: money(
+                          percentPromo
+                            ? discountedCents(minPrice, percentPromo.percent)
+                            : minPrice,
+                        ),
+                      })
+                    : money(
+                        percentPromo
+                          ? discountedCents(minPrice, percentPromo.percent)
+                          : minPrice,
+                      )
+                }
+                oldPrice={
+                  percentPromo
+                    ? prices.length > 1
+                      ? t("Desde {price}", { price: money(minPrice) })
+                      : money(minPrice)
+                    : undefined
+                }
+                badge={
+                  percentPromo ? "-" + percentPromo.percent + "%" : undefined
+                }
+                photo={productPhoto(item)}
+                photoAlt={t("Foto de {name}", { name: tx(item.name) })}
+                onOpen={() => onOpenDish(index)}
+                isFavorite
+                onToggleFavorite={() => onToggleFavorite(item.key)}
+                onShare={() => onShareDish(item, index)}
+              />
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
+
+  // ---------- Pantalla: Billetera ----------
+  const billeteraView = (
+    <>
+      {subHeader(t("Billetera"))}
+      <p className="mt-3 text-sm text-[var(--dim)]">
+        {t("Paga sin volver a escribir tu tarjeta: eliges tu tarjeta guardada al pagar y tu pedido entra pagado, sin salir de la app.")}
+      </p>
+      {wallet && !wallet.stripeConnected ? (
+        <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm">
+          {t("La billetera se activa cuando el restaurante conecte su cuenta de Stripe.")}
+        </p>
+      ) : (
+        <>
+          {cards.length === 0 ? (
+            walletLoading ? (
+              <CreamBar className="mt-3 h-12 w-full rounded-xl" />
             ) : (
-              <ul className="mt-3 space-y-3">
-                {cards.map((card) => (
-                  <li
-                    key={card.id}
-                    className="rounded-2xl border border-[var(--border)] px-4 py-3"
-                  >
-                    <div className="flex items-center gap-3">
-                      <svg aria-hidden="true" viewBox="0 0 24 24" className="h-8 w-8 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                        <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
-                        <path d="M2.5 10h19" />
-                      </svg>
-                      <div className="min-w-0 flex-1">
-                        <p className="font-semibold">
-                          {cardBrandLabel(card.brand)} •••• {card.last4}
-                        </p>
-                        <p className="text-sm text-[var(--dim)]">
-                          {t("Vence {month}/{year}", {
-                            month: String(card.expMonth).padStart(2, "0"),
-                            year: card.expYear,
-                          })}
-                        </p>
-                      </div>
-                      {card.isDefault ? (
-                        <span className="shrink-0 rounded-full bg-[#e6f7ee] px-2.5 py-1 text-xs font-bold text-[#0a6b38]">
-                          {t("Predeterminada")}
-                        </span>
-                      ) : null}
+              <p className="mt-3 text-sm text-[var(--dim)]">
+                {t("Todavía no tienes tarjetas guardadas. Agrega una y paga tus próximos pedidos sin escribirla cada vez.")}
+              </p>
+            )
+          ) : (
+            <ul className="mt-3 space-y-3">
+              {cards.map((card) => (
+                <li
+                  key={card.id}
+                  className="rounded-2xl border border-[var(--border)] px-4 py-3"
+                >
+                  <div className="flex items-center gap-3">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-8 w-8 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                      <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
+                      <path d="M2.5 10h19" />
+                    </svg>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold">
+                        {cardBrandLabel(card.brand)} •••• {card.last4}
+                      </p>
+                      <p className="text-sm text-[var(--dim)]">
+                        {t("Vence {month}/{year}", {
+                          month: String(card.expMonth).padStart(2, "0"),
+                          year: card.expYear,
+                        })}
+                      </p>
                     </div>
-                    {confirmRemoveId === card.id ? (
-                      <div className="mt-3">
-                        <p className="text-sm font-semibold">
-                          {t("¿Quitar tu tarjeta {brand} •••• {last4}? Ya no podrás pagar con ella.", {
-                            brand: cardBrandLabel(card.brand),
-                            last4: card.last4,
-                          })}
-                        </p>
-                        <div className="mt-2 flex gap-2">
-                          <button
-                            type="button"
-                            disabled={walletBusy}
-                            onClick={() => removeCard.mutate(card.id)}
-                            className="min-h-11 flex-1 rounded-full bg-[#b02a12] px-4 font-semibold text-white disabled:opacity-50"
-                          >
-                            {t("Quitar tarjeta")}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmRemoveId(null)}
-                            className="min-h-11 flex-1 rounded-full px-4 font-semibold"
-                          >
-                            {t("Cancelar")}
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
+                    {card.isDefault ? (
+                      <span className="shrink-0 rounded-full bg-[#e6f7ee] px-2.5 py-1 text-xs font-bold text-[#0a6b38]">
+                        {t("Predeterminada")}
+                      </span>
+                    ) : null}
+                  </div>
+                  {confirmRemoveId === card.id ? (
+                    <div className="mt-3">
+                      <p className="text-sm font-semibold">
+                        {t("¿Quitar tu tarjeta {brand} •••• {last4}? Ya no podrás pagar con ella.", {
+                          brand: cardBrandLabel(card.brand),
+                          last4: card.last4,
+                        })}
+                      </p>
                       <div className="mt-2 flex gap-2">
-                        {card.isDefault ? null : (
-                          <button
-                            type="button"
-                            disabled={walletBusy}
-                            onClick={() => makeDefault.mutate(card.id)}
-                            className="min-h-10 flex-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold disabled:opacity-50"
-                          >
-                            {t("Hacer predeterminada")}
-                          </button>
-                        )}
                         <button
                           type="button"
                           disabled={walletBusy}
-                          onClick={() => setConfirmRemoveId(card.id)}
-                          className="min-h-10 flex-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#b02a12] disabled:opacity-50"
+                          onClick={() => removeCard.mutate(card.id)}
+                          className="min-h-11 flex-1 rounded-full bg-[#b02a12] px-4 font-semibold text-white disabled:opacity-50"
                         >
                           {t("Quitar tarjeta")}
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveId(null)}
+                          className="min-h-11 flex-1 rounded-full px-4 font-semibold"
+                        >
+                          {t("Cancelar")}
+                        </button>
                       </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {walletError ? (
-              <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
-                {walletError}
+                    </div>
+                  ) : (
+                    <div className="mt-2 flex gap-2">
+                      {card.isDefault ? null : (
+                        <button
+                          type="button"
+                          disabled={walletBusy}
+                          onClick={() => makeDefault.mutate(card.id)}
+                          className="min-h-10 flex-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold disabled:opacity-50"
+                        >
+                          {t("Hacer predeterminada")}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={walletBusy}
+                        onClick={() => setConfirmRemoveId(card.id)}
+                        className="min-h-10 flex-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#b02a12] disabled:opacity-50"
+                      >
+                        {t("Quitar tarjeta")}
+                      </button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {walletError ? (
+            <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+              {walletError}
+            </p>
+          ) : null}
+          {setupLink ? (
+            <div className="mt-3 rounded-2xl bg-[var(--space-surface-alt)] px-4 py-3">
+              <p className="text-sm">
+                {t("Escribes tu tarjeta en la página segura de Stripe; al terminar, vuelve aquí y tu tarjeta aparece en tu billetera. La app nunca ve ni guarda el número completo.")}
+                {!setupLink.livemode
+                  ? " " + t("Modo de prueba: usa la tarjeta 4242 4242 4242 4242, cualquier fecha futura y cualquier CVC; ningún cargo es real.")
+                  : ""}
               </p>
-            ) : null}
-            {setupLink ? (
-              <div className="mt-3 rounded-2xl bg-[var(--space-surface-alt)] px-4 py-3">
-                <p className="text-sm">
-                  {t("Escribes tu tarjeta en la página segura de Stripe; al terminar, vuelve aquí y tu tarjeta aparece en tu billetera. La app nunca ve ni guarda el número completo.")}
-                  {!setupLink.livemode
-                    ? " " + t("Modo de prueba: usa la tarjeta 4242 4242 4242 4242, cualquier fecha futura y cualquier CVC; ningún cargo es real.")
-                    : ""}
-                </p>
-                <a
-                  href={setupLink.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-3 flex min-h-12 w-full items-center justify-center rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
-                >
-                  {t("Ir a guardar mi tarjeta en Stripe")}
-                </a>
+              <a
+                href={setupLink.url}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-3 flex min-h-12 w-full items-center justify-center rounded-full bg-[var(--accent)] px-4 font-semibold text-white"
+              >
+                {t("Ir a guardar mi tarjeta en Stripe")}
+              </a>
+              <button
+                type="button"
+                onClick={() => setSetupLink(null)}
+                className="mt-1 min-h-10 w-full rounded-full px-4 text-sm font-semibold"
+              >
+                {t("Cancelar")}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={walletBusy || walletLoading}
+              onClick={() => addCard.mutate()}
+              className="mt-3 min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+            >
+              {addCard.isPending ? t("Enviando…") : t("Agregar tarjeta")}
+            </button>
+          )}
+          <h4 className="mt-6 text-base font-bold">
+            {t("Otros modos de pago")}
+          </h4>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {t("En la página de pago de Stripe también puedes pagar con Apple Pay o Google Pay si tu teléfono los tiene. Al recoger, también puedes pagar en caja con efectivo o tarjeta.")}
+          </p>
+        </>
+      )}
+    </>
+  );
+
+  // ---------- Pantalla: Direcciones ----------
+  const direccionesView = (
+    <>
+      {subHeader(t("Direcciones"))}
+      <p className="mt-3 text-sm text-[var(--dim)]">
+        {t("Ponle nombre a cada dirección y elige la predeterminada: esa es la que tu pedido llena sola.")}
+      </p>
+      {savedAddresses.length === 0 ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("Sin direcciones guardadas todavía. Fija tu ubicación desde Inicio y queda guardada aquí.")}
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-3">
+          {savedAddresses.map((address, index) => (
+            <li
+              key={address.label + "|" + index}
+              className="rounded-2xl border border-[var(--border)] px-4 py-3"
+            >
+              <div className="flex items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">{address.label}</p>
+                  {address.postalCode ? (
+                    <p className="text-sm text-[var(--dim)]">
+                      {address.postalCode}
+                    </p>
+                  ) : null}
+                </div>
+                {address.isDefault ? (
+                  <span className="shrink-0 rounded-full bg-[#e6f7ee] px-2.5 py-1 text-xs font-bold text-[#0a6b38]">
+                    {t("Predeterminada")}
+                  </span>
+                ) : null}
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-[var(--dim)]">
+                  {t("Etiqueta")}:
+                </span>
+                {(
+                  [
+                    ["casa", t("Casa")],
+                    ["trabajo", t("Trabajo")],
+                    ["otra", t("Otra")],
+                  ] as const
+                ).map(([kind, label]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    aria-pressed={address.kind === kind}
+                    onClick={() =>
+                      onSavedAddressesChange(
+                        savedAddresses.map((saved, i) =>
+                          i === index ? { ...saved, kind } : saved,
+                        ),
+                      )
+                    }
+                    className={
+                      "min-h-8 rounded-full px-3 text-xs font-semibold " +
+                      (address.kind === kind
+                        ? "bg-black text-white"
+                        : "bg-[var(--space-surface-alt)]")
+                    }
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="mt-2 flex gap-2">
+                {address.isDefault ? null : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSavedAddressesChange(
+                        savedAddresses.map((saved, i) => ({
+                          ...saved,
+                          isDefault: i === index,
+                        })),
+                      )
+                    }
+                    className="min-h-10 flex-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold"
+                  >
+                    {t("Usar como predeterminada")}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setSetupLink(null)}
-                  className="mt-1 min-h-10 w-full rounded-full px-4 text-sm font-semibold"
+                  onClick={() => onRemoveSavedAddress(address)}
+                  className="min-h-10 flex-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#b02a12]"
+                >
+                  {t("Quitar")}
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <button
+        type="button"
+        onClick={onManageAddresses}
+        className="mt-3 min-h-11 w-full rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold"
+      >
+        {t("Administrar direcciones")}
+      </button>
+    </>
+  );
+
+  // ---------- Pantalla: Configuración ----------
+  const configView = (
+    <>
+      {subHeader(t("Configuración"))}
+
+      <h3 className="mt-5 text-base font-bold">{t("Idioma")}</h3>
+      <div
+        className="mt-2 grid grid-cols-3 gap-1 rounded-full bg-[var(--space-surface-alt)] p-1"
+        role="group"
+        aria-label={t("Idioma")}
+      >
+        {(["fr", "en", "es"] as Lang[]).map((code) => (
+          <button
+            key={code}
+            type="button"
+            aria-pressed={lang === code}
+            onClick={() => setLang(code)}
+            className={
+              "min-h-10 rounded-full text-sm font-bold " +
+              (lang === code ? "bg-black text-white" : "")
+            }
+          >
+            {code.toUpperCase()}
+          </button>
+        ))}
+      </div>
+
+      <h3 className="mt-7 text-base font-bold">{t("Avisos")}</h3>
+      <div className="divide-y divide-[var(--border)]">
+        <PrefToggle
+          checked={prefs.notifyOrdersSms}
+          onChange={(next) => onPrefsChange({ notifyOrdersSms: next })}
+          label={t("SMS de mis pedidos")}
+          hint={t("Te avisamos por mensaje de texto cuando tu pedido se recibe, se prepara y está listo.")}
+        />
+        <PrefToggle
+          checked={prefs.marketingConsent}
+          onChange={(next) => onPrefsChange({ marketingConsent: next })}
+          label={t("Promociones por SMS")}
+          hint={t("Ofertas y novedades del restaurante por mensaje de texto.")}
+        />
+      </div>
+
+      <h3 className="mt-7 text-base font-bold">
+        {t("Preferencias de pedido")}
+      </h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Así abre un pedido nuevo para ti. Lo que cambies al pedir manda siempre sobre esto.")}
+      </p>
+      <p className="mt-4 text-sm font-semibold">{t("Sucursal favorita")}</p>
+      <PrefChips
+        options={[
+          { value: "", label: t("La más cercana") },
+          ...branches.map((branch) => ({
+            value: branch,
+            label: shortBranchName(branch),
+          })),
+        ]}
+        selected={prefs.prefBranch ?? ""}
+        onSelect={(value) =>
+          onPrefsChange({ prefBranch: value === "" ? null : value })
+        }
+      />
+      <p className="mt-4 text-sm font-semibold">{t("Modo predeterminado")}</p>
+      <PrefChips
+        options={[
+          { value: "", label: t("Sin preferencia") },
+          { value: "recoger", label: t("Recoger") },
+          { value: "entrega", label: t("Entrega") },
+        ]}
+        selected={prefs.prefFulfillment ?? ""}
+        onSelect={(value) =>
+          onPrefsChange({
+            prefFulfillment:
+              value === "recoger" || value === "entrega" ? value : null,
+          })
+        }
+      />
+      <p className="mt-4 text-sm font-semibold">{t("Propina por defecto")}</p>
+      <PrefChips
+        options={[
+          { value: "", label: t("Sin preferencia") },
+          { value: "0", label: "0%" },
+          { value: "10", label: "10%" },
+          { value: "15", label: "15%" },
+          { value: "20", label: "20%" },
+        ]}
+        selected={
+          prefs.prefTipPercent == null ? "" : String(prefs.prefTipPercent)
+        }
+        onSelect={(value) =>
+          onPrefsChange({
+            prefTipPercent: value === "" ? null : Number(value),
+          })
+        }
+      />
+
+      {account ? (
+        <div className="mt-9 rounded-2xl border border-[#f3c1bb] px-4 py-4">
+          <h3 className="flex items-center gap-2 text-base font-bold text-[#b02a12]">
+            {ProfileIcons.trash}
+            {t("Eliminar mi cuenta")}
+          </h3>
+          {deleteStage === 0 ? (
+            <>
+              <p className="mt-1.5 text-sm text-[var(--dim)]">
+                {t("Se borran tu nombre, tu teléfono, tu correo, tu foto y tus tarjetas guardadas, y pierdes el Crédito Mariachi que tengas. Tus pedidos se quedan en los registros del restaurante, ya sin tu cuenta. Esto no se puede deshacer.")}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteError("");
+                  setDeleteStage(1);
+                }}
+                className="mt-3 min-h-11 w-full rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold text-[#b02a12]"
+              >
+                {t("Eliminar mi cuenta")}
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="mt-1.5 text-sm font-semibold">
+                {t("¿Seguro? Tu cuenta y tu Crédito Mariachi se pierden para siempre.")}
+              </p>
+              {deleteError ? (
+                <p role="alert" className="mt-2 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+                  {deleteError}
+                </p>
+              ) : null}
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  disabled={deleteAccount.isPending}
+                  onClick={() => deleteAccount.mutate()}
+                  className="min-h-11 flex-1 rounded-full bg-[#b02a12] px-4 font-semibold text-white disabled:opacity-50"
+                >
+                  {deleteAccount.isPending
+                    ? t("Eliminando…")
+                    : t("Sí, eliminar mi cuenta")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteStage(0)}
+                  className="min-h-11 flex-1 rounded-full px-4 font-semibold"
                 >
                   {t("Cancelar")}
                 </button>
               </div>
-            ) : (
+            </>
+          )}
+        </div>
+      ) : null}
+    </>
+  );
+
+  // ---------- Pantalla: Ayuda ----------
+  const ayudaView = (
+    <>
+      {subHeader(t("Ayuda"))}
+      <div className={"mt-4 " + groupClass}>
+        <ProfileRow
+          icon={ProfileIcons.chat}
+          label={t("Quejas")}
+          value={t("Ayuda con un pedido")}
+          onClick={onOpenOrders}
+        />
+      </div>
+      <p className="mt-2 px-1 text-sm text-[var(--dim)]">
+        {t("Entra a tu pedido y toca «Ayuda con este pedido»: tu queja llega directo al restaurante.")}
+      </p>
+      <h3 className="mt-6 text-base font-bold">{t("Contacto")}</h3>
+      <div className={"mt-2 " + groupClass}>
+        {SUPPORT_PHONES.map((phone) => (
+          <a
+            key={phone.href}
+            href={phone.href}
+            className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5"
+          >
+            <span
+              aria-hidden="true"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
+            >
+              {ProfileIcons.phone}
+            </span>
+            <span className="min-w-0 flex-1 font-semibold">
+              {phone.display}
+            </span>
+          </a>
+        ))}
+        <a
+          href="mailto:pozoleriaelmariachi@gmail.com"
+          className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5"
+        >
+          <span
+            aria-hidden="true"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]"
+          >
+            {ProfileIcons.mail}
+          </span>
+          <span className="min-w-0 flex-1 truncate font-semibold">
+            pozoleriaelmariachi@gmail.com
+          </span>
+        </a>
+      </div>
+      <h3 className="mt-6 text-base font-bold">{t("Legal")}</h3>
+      <div className={"mt-2 " + groupClass}>
+        <ProfileRow
+          icon={ProfileIcons.doc}
+          label={t("Términos")}
+          onClick={() => setLegalTab("terms")}
+        />
+        <ProfileRow
+          icon={ProfileIcons.shield}
+          label={t("Privacidad")}
+          onClick={() => setLegalTab("privacy")}
+        />
+      </div>
+    </>
+  );
+
+  // ---------- Pantalla: Instalar la app ----------
+  const instalarView = (
+    <>
+      {subHeader(t("Instalar la app"))}
+      <InstallAppCard />
+    </>
+  );
+
+  return (
+    <main className="customer-main mt-5">
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        className="hidden"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) {
+            setPhotoError("");
+            setPhotoNotice("");
+            setPhoto.mutate(file);
+          }
+        }}
+      />
+      {legalTab ? (
+        <LegalSheet
+          initialTab={legalTab}
+          onClose={() => setLegalTab(null)}
+        />
+      ) : null}
+
+      {section === "datos" ? (
+        datosView
+      ) : section === "favoritos" ? (
+        favoritosView
+      ) : section === "billetera" ? (
+        billeteraView
+      ) : section === "direcciones" ? (
+        direccionesView
+      ) : section === "config" ? (
+        configView
+      ) : section === "ayuda" ? (
+        ayudaView
+      ) : section === "instalar" ? (
+        instalarView
+      ) : (
+        <>
+          {/* Encabezado: con sesión, su foto (o su inicial), su
+              nombre y su correo; sin sesión, el estado «Invitado»
+              dicho en claro. El nombre y el teléfono que el
+              dispositivo guardó para llenar pedidos NO se presentan
+              como si fueran una cuenta. */}
+          <div className="flex items-center gap-4">
+            {account ? (
               <button
                 type="button"
-                disabled={walletBusy || walletLoading}
-                onClick={() => addCard.mutate()}
-                className="mt-3 min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+                aria-label={t("Editar foto")}
+                title={t("Editar foto")}
+                disabled={setPhoto.isPending}
+                onClick={() => photoInputRef.current?.click()}
+                className="relative h-16 w-16 shrink-0 rounded-full disabled:opacity-60"
               >
-                {addCard.isPending ? t("Enviando…") : t("Agregar tarjeta")}
-              </button>
-            )}
-            <h4 className="mt-6 text-base font-bold">
-              {t("Otros modos de pago")}
-            </h4>
-            <p className="mt-1 text-sm text-[var(--dim)]">
-              {t("En la página de pago de Stripe también puedes pagar con Apple Pay o Google Pay si tu teléfono los tiene. Al recoger, también puedes pagar en caja con efectivo o tarjeta.")}
-            </p>
-          </>
-        )}
-      </section>
-
-      {/* Mis favoritos: los platillos que guardó con «Me encanta». */}
-      <section
-        id="perfil-favoritos"
-        aria-labelledby="perfil-favoritos-titulo"
-        className="mt-10 scroll-mt-4"
-      >
-        <h3 id="perfil-favoritos-titulo" className={sectionTitle}>
-          {t("Mis favoritos")}
-        </h3>
-        {favorites.length === 0 ? (
-          <p className="mt-2 text-sm text-[var(--dim)]">
-            {t("Todavía no guardas ningún platillo. Toca el corazón de un platillo que te encante y queda guardado aquí.")}
-          </p>
-        ) : (
-          <div className="mt-1 divide-y divide-[var(--border)]">
-            {favorites.map(({ item, index }) => {
-              const entry = menu[index];
-              if (!entry) return null;
-              const prices = Object.values(entry.variants);
-              const minPrice = Math.min(...prices);
-              const percentPromo = percentPromoFor(item.key);
-              return (
-                <MenuRow
-                  key={item.key}
-                  name={item.name}
-                  meta={tx(
-                    item.description ||
-                      describeDish(
-                        entry,
-                        Object.keys(entry.variants)[0] ?? "",
-                      ),
-                  )}
-                  price={
-                    prices.length > 1
-                      ? t("Desde {price}", {
-                          price: money(
-                            percentPromo
-                              ? discountedCents(minPrice, percentPromo.percent)
-                              : minPrice,
-                          ),
-                        })
-                      : money(
-                          percentPromo
-                            ? discountedCents(minPrice, percentPromo.percent)
-                            : minPrice,
-                        )
-                  }
-                  oldPrice={
-                    percentPromo
-                      ? prices.length > 1
-                        ? t("Desde {price}", { price: money(minPrice) })
-                        : money(minPrice)
-                      : undefined
-                  }
-                  badge={
-                    percentPromo ? "-" + percentPromo.percent + "%" : undefined
-                  }
-                  photo={productPhoto(item)}
-                  photoAlt={t("Foto de {name}", { name: tx(item.name) })}
-                  onOpen={() => onOpenDish(index)}
-                  isFavorite
-                  onToggleFavorite={() => onToggleFavorite(item.key)}
-                  onShare={() => onShareDish(item, index)}
-                />
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Historial de pedidos de este dispositivo (resumen; el detalle
-          completo vive en la pestaña Pedidos). */}
-      <section aria-labelledby="perfil-historial" className="mt-10">
-        <h3 id="perfil-historial" className={sectionTitle}>
-          {t("Historial de pedidos")}
-        </h3>
-        {orders.length === 0 ? (
-          <p className="mt-2 text-sm text-[var(--dim)]">
-            {t("Todavía no tienes pedidos en este dispositivo.")}
-          </p>
-        ) : (
-          <>
-            <ul className="mt-3 space-y-3">
-              {orders.slice(0, 5).map((order) => {
-                const firstLine = order.lines[0];
-                const summary = firstLine
-                  ? tlabel(firstLine.label) +
-                    (order.lines.length > 1
-                      ? " +" + (order.lines.length - 1)
-                      : "")
-                  : "";
-                return (
-                  <li
-                    key={order.id}
-                    className="rounded-2xl border border-[var(--border)] px-4 py-3"
+                {account.photoUrl ? (
+                  <img
+                    src={account.photoUrl}
+                    alt={t("Foto de perfil")}
+                    className="h-16 w-16 rounded-full object-cover"
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="flex h-16 w-16 items-center justify-center rounded-full bg-black text-2xl font-bold text-white"
                   >
-                    <div className="flex items-baseline justify-between gap-3">
-                      <p className="font-semibold">
-                        {t("Pedido")} {orderCodeLabel(order)}
-                      </p>
-                      <p className="font-semibold">{money(order.total)}</p>
-                    </div>
-                    <p className="mt-0.5 truncate text-sm text-[var(--dim)]">
-                      {summary}
-                    </p>
-                    <p className="text-sm text-[var(--dim)]">
-                      {new Date(order.createdAt).toLocaleString(
-                        localeFor(lang),
-                        {
-                          day: "numeric",
-                          month: "short",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        },
-                      )}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => onReorder(order)}
-                      className="mt-2 min-h-10 w-full rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold"
-                    >
-                      {t("Volver a pedir")}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-            <button
-              type="button"
-              onClick={onOpenOrders}
-              className="mt-3 min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white"
+                    {(account.name.trim().charAt(0) || "P").toUpperCase()}
+                  </span>
+                )}
+                <span
+                  aria-hidden="true"
+                  className="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-[var(--accent)] text-white"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="h-3.5 w-3.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M12 20h9" />
+                    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                  </svg>
+                </span>
+              </button>
+            ) : (
+              <span
+                aria-hidden="true"
+                className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-[var(--dim)]"
+              >
+                {sessionChecking ? (
+                  <span className="text-2xl font-bold">…</span>
+                ) : (
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="h-8 w-8"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <circle cx="12" cy="8" r="4" />
+                    <path d="M4 21c1.5-3.6 4.5-5.4 8-5.4s6.5 1.8 8 5.4" />
+                  </svg>
+                )}
+              </span>
+            )}
+            <div className="min-w-0">
+              <h2 className="truncate text-2xl font-bold">
+                {account
+                  ? account.name.trim() || t("Tu perfil")
+                  : sessionChecking
+                    ? t("Revisando tu sesión…")
+                    : t("Invitado")}
+              </h2>
+              {account ? (
+                <p className="truncate text-sm text-[var(--dim)]">
+                  {account.email}
+                </p>
+              ) : sessionChecking ? null : (
+                <p className="text-sm text-[var(--dim)]">
+                  {t("Estás pidiendo como invitado")}
+                </p>
+              )}
+              {account ? (
+                <button
+                  type="button"
+                  disabled={setPhoto.isPending}
+                  onClick={() => photoInputRef.current?.click()}
+                  className="mt-0.5 text-sm font-semibold text-[var(--accent)] disabled:opacity-50"
+                >
+                  {setPhoto.isPending
+                    ? t("Subiendo foto…")
+                    : t("Editar foto")}
+                </button>
+              ) : null}
+            </div>
+          </div>
+          {photoError ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
             >
-              {t("Ver todos mis pedidos")}
-            </button>
-          </>
-        )}
-      </section>
+              {photoError}
+            </p>
+          ) : null}
+          {photoNotice ? (
+            <p className="mt-3 rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
+              {photoNotice}
+            </p>
+          ) : null}
 
-      {/* Direcciones guardadas en este dispositivo. */}
-      <section aria-labelledby="perfil-direcciones" className="mt-10">
-        <h3 id="perfil-direcciones" className={sectionTitle}>
-          {t("Direcciones guardadas")}
-        </h3>
-        {savedAddresses.length === 0 ? (
-          <p className="mt-2 text-sm text-[var(--dim)]">
-            {t("Sin direcciones guardadas todavía. Fija tu ubicación desde Inicio y queda guardada aquí.")}
-          </p>
-        ) : (
-          <ul className="mt-2 divide-y divide-[var(--border)]">
-            {savedAddresses.map((address) => (
-              <li key={address.label} className="py-2.5">
-                <p className="font-medium">{address.label}</p>
-                {address.postalCode ? (
+          {/* Su Crédito Mariachi, una sola vez: la pastilla del
+              encabezado con el saldo; el detalle y los movimientos
+              viven en su pantalla, ya no incrustados aquí. */}
+          {account && accountToken ? (
+            <section
+              aria-labelledby="perfil-credito-titulo"
+              onClick={onOpenCredit}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onOpenCredit();
+                }
+              }}
+              className="mt-5 cursor-pointer rounded-2xl bg-[var(--space-surface)] px-5 py-4"
+            >
+              <div className="flex items-center gap-3">
+                <span
+                  aria-hidden="true"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#fdf3d8] text-[#9a7b0c]"
+                >
+                  <CreditCoinGlyph className="h-6 w-6" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h3
+                    id="perfil-credito-titulo"
+                    className="font-bold leading-tight"
+                  >
+                    {t("Mi Crédito Mariachi")}
+                  </h3>
                   <p className="text-sm text-[var(--dim)]">
-                    {address.postalCode}
+                    {t("Ganas 3% en cada pedido completado")}
                   </p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
-        <button
-          type="button"
-          onClick={onManageAddresses}
-          className="mt-2 min-h-11 w-full rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold"
-        >
-          {t("Administrar direcciones")}
-        </button>
-      </section>
+                </div>
+                <div className="shrink-0 text-right">
+                  <p className="text-xl font-bold tabular-nums leading-tight">
+                    {creditBalance == null
+                      ? "…"
+                      : money(creditBalance)}
+                  </p>
+                  <span className="text-sm font-semibold text-[var(--accent)]">
+                    {t("Ver detalle")}
+                  </span>
+                </div>
+              </div>
+            </section>
+          ) : null}
 
-      {/* Configuración: el idioma de todo el sistema. */}
-      <section aria-labelledby="perfil-config" className="mt-10">
-        <h3 id="perfil-config" className={sectionTitle}>
-          {t("Configuración")}
-        </h3>
-        <p className="mt-2 text-sm font-semibold">{t("Idioma")}</p>
-        <div
-          className="mt-1 grid grid-cols-3 gap-1 rounded-full bg-[var(--space-surface-alt)] p-1"
-          role="group"
-          aria-label={t("Idioma")}
-        >
-          {(["fr", "en", "es"] as Lang[]).map((code) => (
-            <button
-              key={code}
-              type="button"
-              aria-pressed={lang === code}
-              onClick={() => setLang(code)}
-              className={
-                "min-h-10 rounded-full text-sm font-bold " +
-                (lang === code ? "bg-black text-white" : "")
+          {/* Sin sesión: la entrada con código por correo, arriba,
+              como siempre, con su título claro (el anuncio «Gana 3%»
+              de Inicio aterriza justo aquí: #perfil-cuenta). Ya
+              dentro, este bloque desaparece y su lugar lo toman los
+              renglones. */}
+          {!account && !sessionChecking ? (
+            <div className="mt-6" id="perfil-cuenta">
+              <h3 className="text-lg font-bold">
+                {t("Iniciar sesión / Crear cuenta")}
+              </h3>
+              <div className="mt-2">
+                <AccountPanel
+                  profileKey={profileKey}
+                  onAdoptProfileKey={onAdoptProfileKey}
+                  token={accountToken}
+                  onTokenChange={onAccountTokenChange}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {/* Grupo: su cuenta y sus cosas. */}
+          <div className={"mt-6 " + groupClass}>
+            <ProfileRow
+              icon={ProfileIcons.user}
+              label={t("Datos personales")}
+              onClick={() => setSection("datos")}
+            />
+            <ProfileRow
+              icon={ProfileIcons.receipt}
+              label={t("Mis pedidos")}
+              onClick={onOpenOrders}
+            />
+            <ProfileRow
+              icon={<HeartGlyph filled={false} className="h-5 w-5" />}
+              label={t("Favoritos")}
+              value={
+                favorites.length > 0 ? String(favorites.length) : undefined
               }
-            >
-              {code.toUpperCase()}
-            </button>
-          ))}
-        </div>
-        <p className="mt-5 text-xs text-[var(--dim)]">
-          {t("Tu perfil, tus favoritos y tu historial viven en este dispositivo; tus tarjetas las guarda Stripe de forma segura.")}
-        </p>
-      </section>
+              onClick={() => setSection("favoritos")}
+            />
+            {account ? (
+              <ProfileRow
+                icon={ProfileIcons.wallet}
+                label={t("Billetera")}
+                value={
+                  cards.length > 0 ? String(cards.length) : undefined
+                }
+                onClick={() => setSection("billetera")}
+              />
+            ) : null}
+          </div>
 
-      {/* Descarga la app: agregarla a la pantalla de inicio. */}
-      <InstallAppCard />
+          {/* Grupo: sus direcciones. */}
+          <div className={"mt-4 " + groupClass}>
+            <ProfileRow
+              icon={ProfileIcons.pin}
+              label={t("Direcciones")}
+              value={
+                defaultAddress
+                  ? kindLabel(defaultAddress.kind)
+                  : undefined
+              }
+              onClick={() => setSection("direcciones")}
+            />
+          </div>
+
+          {/* Grupo: la app misma. */}
+          <div className={"mt-4 " + groupClass}>
+            <ProfileRow
+              icon={ProfileIcons.gear}
+              label={t("Configuración")}
+              onClick={() => setSection("config")}
+            />
+            <ProfileRow
+              icon={ProfileIcons.help}
+              label={t("Ayuda")}
+              onClick={() => setSection("ayuda")}
+            />
+            {!isStandalone ? (
+              <ProfileRow
+                icon={ProfileIcons.download}
+                label={t("Instalar la app")}
+                onClick={() => setSection("instalar")}
+              />
+            ) : null}
+          </div>
+
+          {account ? (
+            <button
+              type="button"
+              disabled={logout.isPending}
+              onClick={() => logout.mutate()}
+              className="mt-6 min-h-12 w-full rounded-full border border-[var(--border)] px-4 font-semibold disabled:opacity-50"
+            >
+              {t("Cerrar sesión")}
+            </button>
+          ) : null}
+
+          <p className="mt-5 text-xs text-[var(--dim)]">
+            {t("Tu perfil, tus favoritos y tu historial viven en este dispositivo; tus tarjetas las guarda Stripe de forma segura.")}
+          </p>
+        </>
+      )}
     </main>
   );
 }
@@ -11045,9 +11878,14 @@ export function App() {
       if (timer != null) window.clearTimeout(timer);
     };
   }, []);
-  // Si el cliente ya fijó su ubicación en este dispositivo, la app
-  // abre directamente en su sucursal más cercana.
+  // La app abre en la sucursal favorita del cliente si guardó una
+  // (Perfil → Configuración); si no, en la más cercana a la
+  // ubicación que fijó en este dispositivo.
   const [branch, setBranch] = useState<Branch>(() => {
+    const pref = initialDevicePrefs().prefBranch;
+    if (pref && (BRANCHES as readonly string[]).includes(pref)) {
+      return pref as Branch;
+    }
     const saved = initialLocation();
     if (saved) {
       const nearest = branchesByDistance(saved.lat, saved.lng)[0];
@@ -11065,6 +11903,26 @@ export function App() {
   const [pickupTime, setPickupTime] = useState<string>(PICKUP_ASAP);
   const [tipPercent, setTipPercent] = useState<number>(0);
   const [fulfillment, setFulfillment] = useState<Fulfillment>("recoger");
+  // Preferencias del cliente (Perfil → Configuración): el espejo
+  // local y la marca de qué valores ya eligió A MANO en esta
+  // sesión. Las preferencias solo abren un carrito nuevo con sus
+  // valores; lo que el cliente toque después (cambiar de sucursal,
+  // volver a pedir, «Lo de siempre») manda siempre sobre ellas.
+  const [devicePrefs, setDevicePrefsState] =
+    useState<DevicePrefs>(initialDevicePrefs);
+  const prefsTouchedRef = useRef({
+    branch: false,
+    fulfillment: false,
+    tip: false,
+  });
+  const chooseFulfillment = (next: Fulfillment) => {
+    prefsTouchedRef.current.fulfillment = true;
+    setFulfillment(next);
+  };
+  const chooseTipPercent = (next: number) => {
+    prefsTouchedRef.current.tip = true;
+    setTipPercent(next);
+  };
   // Modo de la entrega: básico (repartidores propios) o exprés
   // (socio externo). Solo aplica si la cotización ofrece exprés y
   // la entrega es «Lo antes posible»; el carrito lo devuelve solo
@@ -11516,9 +12374,99 @@ export function App() {
       queryClient.removeQueries({ queryKey: ["my-credit"] });
       queryClient.removeQueries({ queryKey: ["my-account"] });
       queryClient.removeQueries({ queryKey: ["wallet"] });
+      queryClient.removeQueries({ queryKey: ["my-preferences"] });
+      // Las preferencias NO se borran: viven en la fila del perfil
+      // de este dispositivo (la misma que guarda su billetera, que
+      // también se queda tras cerrar sesión) y la consulta se
+      // refresca sola con la identidad de invitado.
     }
     saveAccountToken(next);
     setAccountToken(next);
+  };
+  // Preferencias del servidor: la misma fila manda para la cuenta
+  // (con token) y para el invitado (su perfil de dispositivo). Al
+  // cargar, el espejo local se iguala con el servidor; al entrar
+  // con su cuenta, sus preferencias lo siguen a este teléfono.
+  const prefsQuery = useQuery({
+    queryKey: ["my-preferences", accountToken, profileKey],
+    queryFn: () =>
+      api.getMyPreferences({
+        token: accountToken ?? undefined,
+        profileKey,
+      }),
+  });
+  const serverPrefs = prefsQuery.data?.preferences ?? null;
+  useEffect(() => {
+    if (!serverPrefs) return;
+    const parsed = parseDevicePrefs(serverPrefs);
+    setDevicePrefsState((current) => {
+      const same =
+        current.notifyOrdersSms === parsed.notifyOrdersSms &&
+        current.marketingConsent === parsed.marketingConsent &&
+        current.prefBranch === parsed.prefBranch &&
+        current.prefFulfillment === parsed.prefFulfillment &&
+        current.prefTipPercent === parsed.prefTipPercent;
+      if (same) return current;
+      persistDevicePrefs(parsed);
+      return parsed;
+    });
+    // Aplicar a un carrito NUEVO lo que el cliente no haya tocado
+    // a mano en esta sesión: su modo y su propina entran solos; su
+    // sucursal favorita solo si el carrito va vacío (una
+    // preferencia jamás vacía un carrito a mitad de un pedido).
+    if (
+      parsed.prefFulfillment &&
+      !prefsTouchedRef.current.fulfillment
+    ) {
+      setFulfillment(parsed.prefFulfillment);
+    }
+    if (parsed.prefTipPercent != null && !prefsTouchedRef.current.tip) {
+      setTipPercent(parsed.prefTipPercent);
+    }
+    if (
+      parsed.prefBranch &&
+      !prefsTouchedRef.current.branch &&
+      cart.length === 0 &&
+      (BRANCHES as readonly string[]).includes(parsed.prefBranch) &&
+      parsed.prefBranch !== branch
+    ) {
+      setBranch(parsed.prefBranch as Branch);
+      resetQuote();
+    }
+    // Solo al llegar datos nuevos del servidor (entrar, cargar la
+    // app): los cambios del cliente van por saveDevicePrefs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverPrefs]);
+  // Guardar preferencias desde el Perfil → Configuración: el
+  // espejo local se mueve al momento y el servidor queda igual en
+  // cuanto responde; si la red falla, el espejo manda en este
+  // dispositivo y se reintenta en la próxima carga.
+  const saveDevicePrefs = (partial: Partial<DevicePrefs>) => {
+    const next = { ...devicePrefs, ...partial };
+    setDevicePrefsState(next);
+    persistDevicePrefs(next);
+    void api
+      .updateMyPreferences({
+        token: accountToken ?? undefined,
+        profileKey,
+        notifyOrdersSms: partial.notifyOrdersSms,
+        marketingConsent: partial.marketingConsent,
+        prefBranch: partial.prefBranch,
+        prefFulfillment: partial.prefFulfillment,
+        prefTipPercent: partial.prefTipPercent,
+      })
+      .then((data) => {
+        queryClient.setQueryData(
+          ["my-preferences", accountToken, profileKey],
+          data,
+        );
+        if (partial.marketingConsent !== undefined) {
+          void queryClient.invalidateQueries({ queryKey: ["my-account"] });
+        }
+      })
+      .catch(() => {
+        // El espejo local ya guardó el cambio en este dispositivo.
+      });
   };
   // Crédito Mariachi al pagar: la elección del cliente (nada, todo
   // o un monto) vive aquí porque el envío del pedido también vive
@@ -11754,7 +12702,11 @@ export function App() {
     if (cartAddressPrefilledRef.current) return;
     cartAddressPrefilledRef.current = true;
     if (!accountToken) return;
-    const saved = savedAddresses[0];
+    // Manda su dirección predeterminada (Perfil → Direcciones);
+    // sin ninguna marcada, la más reciente, como antes.
+    const saved =
+      savedAddresses.find((address) => address.isDefault) ??
+      savedAddresses[0];
     if (!saved?.streetAddress) return;
     setDeliveryAddress((current) => {
       if (current.trim()) return current;
@@ -12022,6 +12974,9 @@ export function App() {
   // de ese menú: si el menú de la sucursal nueva no es el mismo, el
   // carrito se vacía para no cobrar un platillo por otro, y se avisa.
   const changeBranch = (next: Branch) => {
+    // Elegir sucursal a mano manda sobre su sucursal favorita: las
+    // preferencias ya no se vuelven a aplicar en esta sesión.
+    prefsTouchedRef.current.branch = true;
     if (next !== branch && cart.length > 0) {
       // La firma incluye también las opciones apagadas en cada
       // sucursal: si en la nueva sucursal falta una carne que el
@@ -12073,8 +13028,24 @@ export function App() {
     persistLocation(location);
     if (location.source === "address") {
       setSavedAddresses((current) => {
+        // Si la dirección ya estaba guardada, conserva su etiqueta
+        // (Casa/Trabajo) y su marca de predeterminada: volver a
+        // fijarla no le quita lo que el cliente organizó en su
+        // Perfil.
+        const existing = current.find(
+          (saved) =>
+            saved.streetAddress === location.streetAddress &&
+            saved.postalCode === location.postalCode,
+        );
+        const merged: CustomerLocation = existing
+          ? {
+              ...location,
+              kind: existing.kind,
+              isDefault: existing.isDefault,
+            }
+          : location;
         const next = [
-          location,
+          merged,
           ...current.filter(
             (saved) =>
               saved.streetAddress !== location.streetAddress ||
@@ -12128,6 +13099,13 @@ export function App() {
       persistSavedAddresses(next);
       return next;
     });
+  };
+  // El Perfil → Direcciones organiza la lista (etiqueta Casa/
+  // Trabajo y cuál es la predeterminada): la lista entera se
+  // reemplaza y se guarda en el dispositivo, igual que siempre.
+  const changeSavedAddresses = (next: CustomerLocation[]) => {
+    setSavedAddresses(next);
+    persistSavedAddresses(next);
   };
   // Buscador predictivo de la hoja de «Direcciones» (el mismo de
   // Google Places que usa el carrito, con su propio estado).
@@ -12719,6 +13697,9 @@ export function App() {
       );
       return;
     }
+    // Repetir un pedido manda sobre las preferencias: son la
+    // elección explícita de esta sesión.
+    prefsTouchedRef.current = { branch: true, fulfillment: true, tip: true };
     setBranch(targetBranch);
     setFulfillment(
       snapshot.fulfillment === "entrega" ? "entrega" : "recoger",
@@ -12772,6 +13753,9 @@ export function App() {
       );
       return;
     }
+    // Igual que la foto del carrito: repetir manda sobre las
+    // preferencias en esta sesión.
+    prefsTouchedRef.current = { branch: true, fulfillment: true, tip: true };
     setBranch(targetBranch);
     const isDelivery = order.fulfillment === "entrega";
     setFulfillment(isDelivery ? "entrega" : "recoger");
@@ -13717,7 +14701,7 @@ export function App() {
               <button
                 type="button"
                 aria-pressed={fulfillment === "recoger"}
-                onClick={() => setFulfillment("recoger")}
+                onClick={() => chooseFulfillment("recoger")}
                 className={
                   "min-h-9 min-w-0 flex-1 whitespace-nowrap px-1.5 sm:flex-none sm:px-4 " +
                   (fulfillment === "recoger"
@@ -13730,7 +14714,7 @@ export function App() {
               <button
                 type="button"
                 aria-pressed={fulfillment === "entrega"}
-                onClick={() => setFulfillment("entrega")}
+                onClick={() => chooseFulfillment("entrega")}
                 className={
                   "min-h-9 min-w-0 flex-1 whitespace-nowrap px-1.5 sm:flex-none sm:px-4 " +
                   (fulfillment === "entrega"
@@ -15626,11 +16610,14 @@ export function App() {
             }}
             onToggleFavorite={toggleFavorite}
             onShareDish={shareDishFor}
-            orders={myOrdersList}
             onOpenOrders={() => setView("pedido")}
-            onReorder={reorderOrder}
             savedAddresses={savedAddresses}
             onManageAddresses={() => setLocationOpen(true)}
+            onSavedAddressesChange={changeSavedAddresses}
+            onRemoveSavedAddress={removeSavedAddress}
+            prefs={devicePrefs}
+            onPrefsChange={saveDevicePrefs}
+            branches={BRANCHES}
             onAdoptProfileKey={adoptProfileKey}
           />
         ) : null}
@@ -15766,9 +16753,9 @@ export function App() {
           pickupTime={pickupTime}
           setPickupTime={setPickupTime}
           tipPercent={tipPercent}
-          setTipPercent={setTipPercent}
+          setTipPercent={chooseTipPercent}
           fulfillment={fulfillment}
-          setFulfillment={setFulfillment}
+          setFulfillment={chooseFulfillment}
           deliveryMode={deliveryMode}
           setDeliveryMode={setDeliveryMode}
           deliveryAddress={deliveryAddress}

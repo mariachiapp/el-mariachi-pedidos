@@ -2556,6 +2556,49 @@ export const FIELDS = {
       "type": "checkbox"
     }
   },
+  "getMyPreferences": {
+    "token": {
+      "name": "token"
+    },
+    "profileKey": {
+      "name": "profileKey",
+      "required": true
+    }
+  },
+  "updateMyPreferences": {
+    "token": {
+      "name": "token"
+    },
+    "profileKey": {
+      "name": "profileKey",
+      "required": true
+    },
+    "notifyOrdersSms": {
+      "name": "notifyOrdersSms",
+      "type": "checkbox"
+    },
+    "marketingConsent": {
+      "name": "marketingConsent",
+      "type": "checkbox"
+    },
+    "prefBranch": {
+      "name": "prefBranch"
+    },
+    "prefFulfillment": {
+      "name": "prefFulfillment"
+    },
+    "prefTipPercent": {
+      "name": "prefTipPercent",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "deleteMyAccount": {
+    "token": {
+      "name": "token",
+      "required": true
+    }
+  },
   "setAccountPhoto": {
     "token": {
       "name": "token",
