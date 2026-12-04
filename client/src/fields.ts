@@ -2491,6 +2491,9 @@ export const FIELDS = {
     },
     "lang": {
       "name": "lang"
+    },
+    "referralCode": {
+      "name": "referralCode"
     }
   },
   "verifyAccount": {
@@ -2687,6 +2690,9 @@ export const FIELDS = {
     "marketingConsent": {
       "name": "marketingConsent",
       "type": "checkbox"
+    },
+    "referralCode": {
+      "name": "referralCode"
     }
   },
   "linkGuestOrder": {
@@ -2978,6 +2984,23 @@ export const FIELDS = {
     "code": {
       "name": "code",
       "required": true
+    }
+  },
+  "getMyReferral": {
+    "token": {
+      "name": "token",
+      "required": true
+    }
+  },
+  "checkReferralCode": {
+    "code": {
+      "name": "code",
+      "required": true
+    }
+  },
+  "listReferralsAdmin": {
+    "staffToken": {
+      "name": "staffToken"
     }
   },
   "getBroadcastAudiencePreview": {
