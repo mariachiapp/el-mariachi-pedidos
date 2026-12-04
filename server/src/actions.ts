@@ -8545,12 +8545,16 @@ const orderRequestSchema = z.object({
       message: "Propina inválida",
     })
     .default(0),
-  // "recoger" en tienda o "entrega" a domicilio, en cualquiera de las
-  // tres sucursales. En entrega, la dirección y el código postal
-  // son obligatorios y el servidor cotiza el envío a $1.49/km; el
-  // cliente nunca envía el costo.
+  // "recoger" en tienda, "entrega" a domicilio o "sala" («Comer
+  // aquí»: el cliente ya está en el restaurante, entró por el QR de
+  // la mesa y come ahí), en cualquiera de las tres sucursales. En
+  // entrega, la dirección y el código postal son obligatorios y el
+  // servidor cotiza el envío a $1.49/km; el cliente nunca envía el
+  // costo. En sala no hay dirección ni envío: se comporta como la
+  // recogida en todo (pago, impuestos, crédito), solo «Lo antes
+  // posible» (sin hora programada).
   fulfillment: z
-    .enum([FULFILLMENT_PICKUP, FULFILLMENT_DELIVERY])
+    .enum([FULFILLMENT_PICKUP, FULFILLMENT_DELIVERY, FULFILLMENT_DINE_IN])
     .default(FULFILLMENT_PICKUP),
   // Modo de la entrega a domicilio: "basico" (repartidores propios,
   // $1.49/km) o "expres" (socio externo, solo «Lo antes posible»).
@@ -8803,6 +8807,17 @@ async function validateOrderRequest(
   const phone = normalizeCustomerPhone(args.phone);
   if (!phone) {
     throw new Error("Escribe un teléfono válido con su código de país.");
+  }
+  // «Comer aquí» (sala) es siempre «Lo antes posible»: el cliente
+  // ya está sentado en el restaurante y la cocina lo prepara en
+  // cuanto entra; no existe hora programada para comer en sala.
+  if (
+    args.fulfillment === FULFILLMENT_DINE_IN &&
+    args.pickupTime !== PICKUP_ASAP
+  ) {
+    throw new Error(
+      "«Comer aquí» es solo «Lo antes posible»: la cocina lo prepara en cuanto entra tu pedido.",
+    );
   }
   // Estado de la sucursal según el portal del restaurante: desactivada
   // o cerrada por el momento no recibe pedidos, y el horario del día
@@ -9433,7 +9448,10 @@ async function insertOrder(
           total: priced.totals.total,
           stage: 0,
           pickupTime,
-          fulfillment: delivery ? FULFILLMENT_DELIVERY : FULFILLMENT_PICKUP,
+          // Con cotización de envío el pedido es de entrega; sin
+          // ella manda lo que el cliente eligió: «recoger» o
+          // «sala» («Comer aquí» del modo local por QR).
+          fulfillment: delivery ? FULFILLMENT_DELIVERY : args.fulfillment,
           deliveryAddress: delivery?.address ?? null,
           deliveryKm: delivery?.km ?? null,
           deliveryFee: delivery?.fee ?? 0,
@@ -11938,6 +11956,89 @@ export const Actions = {
         );
       }
       return { estimates };
+    },
+  }),
+
+  getServingBoard: defineAction({
+    description:
+      "La pantalla «Ahora sirviendo» del restaurante (la TV junto al mostrador): devuelve SOLO los códigos públicos de los pedidos de HOY de UNA sucursal que el cliente recoge ahí mismo — «Para llevar» (recogida) y «Comer aquí» (sala, el que pidió desde su mesa con el QR) — cada uno con su estado («preparing» = recibido o en preparación; «ready» = listo y esperando a que el cliente pase al mostrador) y su clase («llevar» o «sala», para que la pantalla distinga con una etiqueta discreta los de comer en sala). Los «preparing» van del más antiguo al más nuevo; los «ready», del recién listo al más viejo; cada grupo se corta en 30. NUNCA viaja ningún dato del cliente: ni nombre, ni teléfono, ni montos, ni artículos — solo código, estado y clase. No salen: las entregas a domicilio, los pedidos cancelados, los marcados como prueba, los de otro día, ni los cuyo pago en línea sigue sin confirmarse (todavía no son trabajo de cocina, como en la estimación pública). Es pública a propósito: la TV del restaurante la abre sin sesión, igual que un tablero de salidas del aeropuerto.",
+    request: z.object({
+      branch: z.enum(BRANCHES),
+    }),
+    response: z.object({
+      branch: z.string(),
+      orders: z.array(
+        z.object({
+          code: z.string(),
+          state: z.enum(["preparing", "ready"]),
+          kind: z.enum(["llevar", "sala"]),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      await ensureOrderCodesBackfilled(ctx);
+      const db = ctx.db<typeof schema>();
+      const dayStart = torontoDayStartUtc(torontoDateString(new Date()));
+      const baseFilter = and(
+        eq(schema.orders.branch, args.branch),
+        gte(schema.orders.createdAt, dayStart),
+        isNull(schema.orders.cancelledAt),
+        eq(schema.orders.isTest, 0),
+        ne(schema.orders.paymentStatus, "procesando"),
+        isNotNull(schema.orders.code),
+        or(
+          isNull(schema.orders.fulfillment),
+          inArray(schema.orders.fulfillment, [
+            FULFILLMENT_PICKUP,
+            FULFILLMENT_DINE_IN,
+          ]),
+        ),
+      );
+      const preparingRows = await db
+        .select({
+          code: schema.orders.code,
+          fulfillment: schema.orders.fulfillment,
+        })
+        .from(schema.orders)
+        .where(and(baseFilter, inArray(schema.orders.stage, [0, 1])))
+        .orderBy(asc(schema.orders.createdAt), asc(schema.orders.id))
+        .limit(30);
+      const readyRows = await db
+        .select({
+          code: schema.orders.code,
+          fulfillment: schema.orders.fulfillment,
+          readyAt: schema.orders.readyAt,
+        })
+        .from(schema.orders)
+        .where(and(baseFilter, eq(schema.orders.stage, 2)))
+        .limit(200);
+      // Los «listos» van del recién listo al más viejo: se ordena
+      // aquí (no en SQL) para que un listo sin hora guardada (una
+      // etapa avanzada a mano) caiga al final y no rompa el orden.
+      const readySorted = [...readyRows]
+        .sort(
+          (a, b) =>
+            (b.readyAt?.getTime() ?? 0) - (a.readyAt?.getTime() ?? 0),
+        )
+        .slice(0, 30);
+      const toEntry = (
+        row: { code: string | null; fulfillment: string | null },
+        state: "preparing" | "ready",
+      ) => ({
+        code: row.code as string,
+        state,
+        kind:
+          row.fulfillment === FULFILLMENT_DINE_IN
+            ? ("sala" as const)
+            : ("llevar" as const),
+      });
+      return {
+        branch: args.branch,
+        orders: [
+          ...preparingRows.map((row) => toEntry(row, "preparing")),
+          ...readySorted.map((row) => toEntry(row, "ready")),
+        ],
+      };
     },
   }),
 
