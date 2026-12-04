@@ -1065,6 +1065,13 @@ export function branchStatusAt(
 // cualquiera de las tres sucursales.
 export const FULFILLMENT_PICKUP = "recoger";
 export const FULFILLMENT_DELIVERY = "entrega";
+// «Comer en sala» (migración 0051): el pedido de cocina que nace
+// al convertir el pedido anticipado de una reserva cuando el
+// cliente llega. No lo crea el cliente: lo crea el personal en la
+// llegada, con pago «pendiente» (pagar en sala), y su ciclo de
+// cocina es el de recogida (preparar → listo → completado). El
+// cliente nunca elige este fulfillment en el carrito.
+export const FULFILLMENT_DINE_IN = "sala";
 export const DELIVERY_CENTS_PER_KM = 149;
 
 // Cómo recibe el cliente su entrega a domicilio, estilo Uber Eats:

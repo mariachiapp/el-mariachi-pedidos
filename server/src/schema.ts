@@ -924,6 +924,97 @@ export const kitchenSoundSettings = sqliteTable("kitchen_sound_settings", {
     .$defaultFn(() => new Date()),
 });
 
+// ---------- «Comer en sala»: reservas de mesa (migración 0051) ----------
+//
+// Un mundo aparte de los pedidos: la reserva guarda su sucursal,
+// su día y su hora de Montréal (textos YYYY-MM-DD y HH:MM), cuántos
+// comensales, la ocasión y las peticiones del cliente, y su estado
+// (confirmada → confirmo_asistencia → llego → completada, o
+// cancelada / no_show). El código público de 5 caracteres es el
+// mismo alfabeto sin ambigüedades de los pedidos; la clave de
+// acceso es el token largo y opaco que abre la reserva desde el
+// enlace del SMS y la ata a este dispositivo, como la clave de
+// seguimiento de los pedidos. El pedido anticipado viaja como foto
+// (las líneas ya cotizadas por el servidor, como en orders) y solo
+// se convierte en pedido de cocina — fulfillment «sala», pago
+// «pendiente» (pagar en sala) — cuando el personal marca la
+// llegada; ese pedido queda apuntado en converted_order_id.
+export const reservations = sqliteTable(
+  "reservations",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    code: text("code").notNull(),
+    accessKey: text("access_key").notNull(),
+    branch: text("branch").notNull(),
+    // Día de la reserva en hora de Montréal («2026-12-24»).
+    date: text("date").notNull(),
+    // Hora de la reserva («19:30»), franja de 30 minutos dentro
+    // del horario de la sucursal ese día.
+    time: text("time").notNull(),
+    partySize: integer("party_size").notNull(),
+    // Cumpleaños | Familia | Pareja | Negocios | Grupo; null = sin
+    // ocasión (el cliente no eligió ninguna).
+    occasion: text("occasion"),
+    requests: text("requests").notNull().default(""),
+    customerName: text("customer_name").notNull(),
+    // Teléfono en dígitos, como en los pedidos.
+    customerPhone: text("customer_phone").notNull(),
+    // Cuenta registrada dueña de la reserva, si reservó con sesión;
+    // null en invitados (la reserva es de este dispositivo).
+    customerId: integer("customer_id"),
+    // Clave del perfil de este dispositivo (la de su billetera).
+    profileKey: text("profile_key"),
+    // Idioma que el cliente veía al reservar: sus SMS salen en él.
+    lang: text("lang").notNull().default("fr"),
+    status: text("status").notNull().default("confirmada"),
+    // Mesa asignada al marcar la llegada (texto libre del personal).
+    tableNo: text("table_no"),
+    // Pedido anticipado: las líneas ya cotizadas por el servidor
+    // (la misma foto que guarda un pedido en lines_json). Null
+    // mientras la reserva no lleva pedido anticipado.
+    preorderJson: text("preorder_json"),
+    // Pedido de cocina creado al convertir el pedido anticipado en
+    // la llegada; null mientras no se convierte (y siempre en las
+    // reservas sin pedido anticipado y en los no-show).
+    convertedOrderId: integer("converted_order_id"),
+    // Cuándo salió el SMS de recordatorio (una sola vez).
+    remindedAt: integer("reminded_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("reservations_code_unique").on(table.code),
+    uniqueIndex("reservations_access_key_unique").on(table.accessKey),
+    index("reservations_branch_date").on(table.branch, table.date),
+  ],
+);
+
+// Capacidad de reservas por sucursal (migración 0051): una fila
+// por sucursal, sembrada al primer uso con los valores de fábrica.
+// coversPerSlot = comensales que caben por franja de 30 minutos;
+// daysAhead = con cuántos días de anticipación se puede reservar;
+// minLeadMinutes = anticipación mínima para reservar hoy.
+export const reservationSettings = sqliteTable(
+  "reservation_settings",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    branch: text("branch").notNull(),
+    coversPerSlot: integer("covers_per_slot").notNull().default(20),
+    daysAhead: integer("days_ahead").notNull().default(30),
+    minLeadMinutes: integer("min_lead_minutes").notNull().default(30),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("reservation_settings_branch_unique").on(table.branch),
+  ],
+);
+
 // Usuarios del personal con usuario y contraseña, para que cada
 // área entre solo a lo suyo: la tablet de cocina (rol «cocina»), los
 // repartidores (rol «repartidor») y el dueño (rol «admin»: entra a
