@@ -448,6 +448,267 @@ class EmbeddedErrorBoundary extends Component<
   }
 }
 
+// ---------- Guardar una tarjeta (SetupIntent incrustado) ----------
+//
+// El paso «Pago» del registro completo (y cualquier guardado de
+// tarjeta sin salir de la app): el mismo Payment Element del pago,
+// pero en modo «setup» — no cobra nada, solo deja la tarjeta
+// adjunta al cliente de Stripe del cliente para sus próximos
+// pedidos. Como el pago, trabaja en modo diferido: el formulario
+// monta al instante y el SetupIntent se crea en el servidor recién
+// cuando el cliente toca «Guardar tarjeta» (la función que la
+// vista registra en saveRef recibe el creador del intento). Las
+// mismas redes de seguridad del pago aplican: «loaderror»
+// escuchado, temporizador duro de 10 s y, si Stripe.js no llega,
+// la vista ofrece seguir sin tarjeta — guardar una tarjeta NUNCA
+// es un callejón sin salida.
+
+// Lo que la vista devuelve cuando el cliente toca «Guardar
+// tarjeta»: el secreto del SetupIntent creado en el servidor.
+export interface SetupCreateResult {
+  clientSecret: string;
+}
+
+// La función de guardado que el formulario registra para la
+// vista: el botón de la vista la llama con el creador del intento.
+export type SetupSaveFn = (
+  createSetup: () => Promise<SetupCreateResult>,
+) => Promise<void>;
+
+function SetupCardForm(props: {
+  returnBaseUrl?: string;
+  saveRef: MutableRefObject<SetupSaveFn | null>;
+  // Stripe confirmó el guardado («succeeded»): la vista lo
+  // verifica en el servidor y enseña la tarjeta.
+  onSaved: () => void;
+  // El banco dejó el guardado en proceso (sin error): la vista
+  // ofrece «Revisar mi tarjeta» para confirmarlo en el servidor.
+  onPending: () => void;
+  onPhase: (phase: EmbeddedPhase) => void;
+}) {
+  const { t } = useLang();
+  const stripe = useStripe();
+  const elements = useElements();
+  const [ready, setReady] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { onPhase, onSaved, onPending, saveRef } = props;
+  const readyRef = useRef(false);
+  const failedRef = useRef(false);
+
+  const failLoad = useCallback(
+    (stripeMessage?: string) => {
+      if (readyRef.current || failedRef.current) return;
+      failedRef.current = true;
+      if (stripeMessage) {
+        console.warn("[tarjeta incrustada] El elemento no cargó:", stripeMessage);
+      }
+      setLoadFailed(true);
+      setError(
+        t(
+          "El formulario de la tarjeta no cargó bien. Puedes seguir sin guardar una tarjeta y agregarla después en tu Billetera.",
+        ),
+      );
+      saveRef.current = null;
+      onPhase("failed");
+    },
+    [onPhase, saveRef, t],
+  );
+
+  useEffect(() => {
+    const timer = setTimeout(() => failLoad(), EMBEDDED_LOAD_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [failLoad]);
+
+  const handleReady = useCallback(() => {
+    readyRef.current = true;
+    setReady(true);
+    if (failedRef.current) {
+      failedRef.current = false;
+      setLoadFailed(false);
+      setError(null);
+    }
+    onPhase("ready");
+  }, [onPhase]);
+
+  useEffect(() => {
+    if (!stripe || !elements || loadFailed) {
+      saveRef.current = null;
+      return;
+    }
+    saveRef.current = async (createSetup) => {
+      setError(null);
+      onPhase("processing");
+      const submitResult = await elements.submit();
+      if (submitResult.error) {
+        setError(
+          submitResult.error.message ??
+            t(
+              "No se pudo guardar la tarjeta. Revisa los datos o inténtalo de nuevo.",
+            ),
+        );
+        onPhase("ready");
+        return;
+      }
+      let created: SetupCreateResult;
+      try {
+        created = await createSetup();
+      } catch {
+        // La vista ya mostró el motivo junto a su botón.
+        onPhase("ready");
+        return;
+      }
+      const result = await stripe.confirmSetup({
+        elements,
+        clientSecret: created.clientSecret,
+        redirect: "if_required",
+        confirmParams: {
+          // Solo se usa si el banco saca al cliente a su página:
+          // al volver, la app abre el Perfil con la billetera
+          // refrescada, como en el guardado de siempre.
+          return_url:
+            (props.returnBaseUrl
+              ? props.returnBaseUrl.replace(/\/+$/, "") + "/"
+              : window.location.origin + window.location.pathname) +
+            "?billetera=guardada",
+        },
+      });
+      if (result.error) {
+        setError(
+          result.error.message ??
+            t(
+              "No se pudo guardar la tarjeta. Revisa los datos o inténtalo de nuevo.",
+            ),
+        );
+        onPhase("ready");
+        return;
+      }
+      const status = result.setupIntent?.status;
+      if (status === "succeeded") {
+        onPhase("verifying");
+        onSaved();
+        return;
+      }
+      // «processing» o una verificación que no redirigió: el
+      // servidor manda al revisar — la vista ofrece el botón.
+      onPhase("ready");
+      onPending();
+    };
+    return () => {
+      saveRef.current = null;
+    };
+  }, [stripe, elements, saveRef, onPhase, onSaved, onPending, t, loadFailed]);
+
+  return (
+    <div>
+      <div className={"relative " + (loadFailed ? "" : "min-h-[290px]")}>
+        <div
+          className={
+            loadFailed
+              ? "hidden"
+              : "transition-opacity duration-200 " +
+                (ready ? "opacity-100" : "pointer-events-none opacity-0")
+          }
+        >
+          <PaymentElement
+            options={{
+              layout: { type: "tabs", defaultCollapsed: false },
+            }}
+            onReady={handleReady}
+            onLoadError={(event) => failLoad(event.error.message)}
+          />
+        </div>
+        {!ready && !loadFailed ? (
+          <div className="absolute inset-0">
+            <EmbeddedSkeleton />
+          </div>
+        ) : null}
+      </div>
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+// Aviso cuando ni siquiera se pudo montar Elements para el
+// guardado: la vista sigue sin tarjeta (nunca es un callejón).
+function SetupMountFallback(props: {
+  onPhase: (phase: EmbeddedPhase) => void;
+}) {
+  const { t } = useLang();
+  const { onPhase } = props;
+  useEffect(() => {
+    onPhase("failed");
+  }, [onPhase]);
+  return (
+    <p
+      role="alert"
+      className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+    >
+      {t(
+        "El formulario de la tarjeta no cargó bien. Puedes seguir sin guardar una tarjeta y agregarla después en tu Billetera.",
+      )}
+    </p>
+  );
+}
+
+export function WalletCardSetupSection(props: {
+  publishableKey: string;
+  returnBaseUrl?: string;
+  lang: Lang;
+  saveRef: MutableRefObject<SetupSaveFn | null>;
+  onSaved: () => void;
+  onPending: () => void;
+  onPhase: (phase: EmbeddedPhase) => void;
+  onUnavailable: () => void;
+}) {
+  const { onUnavailable, onPhase } = props;
+  const [stripePromise] = useState(() => {
+    const promise = stripePromiseFor(props.publishableKey);
+    promise
+      .then((stripe) => {
+        if (!stripe) onUnavailable();
+      })
+      .catch(() => onUnavailable());
+    return promise;
+  });
+  useEffect(() => {
+    onPhase("loading");
+  }, [onPhase]);
+
+  return (
+    <div className="embedded-payment-in">
+      <EmbeddedErrorBoundary
+        fallback={<SetupMountFallback onPhase={props.onPhase} />}
+      >
+        <Elements
+          stripe={stripePromise}
+          options={{
+            mode: "setup",
+            currency: "cad",
+            locale: props.lang,
+            appearance: EMBEDDED_APPEARANCE,
+          }}
+        >
+          <SetupCardForm
+            returnBaseUrl={props.returnBaseUrl}
+            saveRef={props.saveRef}
+            onSaved={props.onSaved}
+            onPending={props.onPending}
+            onPhase={props.onPhase}
+          />
+        </Elements>
+      </EmbeddedErrorBoundary>
+    </div>
+  );
+}
+
 export function EmbeddedPaymentSection(props: {
   publishableKey: string;
   amountCents: number;
