@@ -172,8 +172,9 @@
 }
 
 /* Pop del carrito: cuando la cantidad o el total cambian, el botón
-   del carrito (la insignia del encabezado y la barra «Ver el
-   carrito») salta una vez. El menú no se mueve ni se reinicia. */
+   del carrito (su insignia y la pastilla roja del total del grupo
+   flotante inferior) salta una vez. El menú no se mueve ni se
+   reinicia. */
 @keyframes cart-pop {
   0% {
     scale: 1;

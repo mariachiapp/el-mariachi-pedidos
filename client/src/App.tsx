@@ -12660,8 +12660,9 @@ export function BranchStatusBadge({ state }: { state: string }) {
 // Toast flotante del aviso de ubicación: cuando el cliente fija su
 // ubicación y la app lo cambia a su sucursal más cercana, el aviso
 // aparece como una tarjeta blanca flotante en la parte baja de la
-// pantalla (sobre la navegación inferior, y sobre la barra «Ver el
-// carrito» cuando ésta se ve), se queda ~4 segundos y se desvanece
+// pantalla (siempre sobre el grupo flotante inferior — la pastilla
+// del total vive dentro de ese mismo grupo, así que basta UNA sola
+// altura), se queda ~4 segundos y se desvanece
 // SOLO, sin que el contenido de la página se mueva. Antes era un
 // letrero verde fijo dentro del Inicio que había que quitar con un
 // tache y afeaba la vista. La × queda solo como atajo para cerrarlo
@@ -12671,11 +12672,9 @@ export function BranchStatusBadge({ state }: { state: string }) {
 // toast arranca su ciclo completo.
 function LocationToast({
   text,
-  aboveCartBar,
   onClose,
 }: {
   text: string;
-  aboveCartBar: boolean;
   onClose: () => void;
 }) {
   const { t } = useLang();
@@ -12703,9 +12702,11 @@ function LocationToast({
         (leaving ? " location-toast-leaving" : "")
       }
       style={{
-        bottom: aboveCartBar
-          ? "calc(8.25rem + env(safe-area-inset-bottom, 0px))"
-          : "calc(4.25rem + env(safe-area-inset-bottom, 0px))",
+        // Sobre el grupo flotante inferior: su borde superior queda
+        // a 4.5rem + el área segura desde abajo (el grupo mide
+        // 3.25rem y respira 0.625rem sobre el indicador de inicio),
+        // haya o no artículos en el carrito.
+        bottom: "calc(4.5rem + env(safe-area-inset-bottom, 0px))",
       }}
     >
       <div className="pointer-events-auto mx-auto flex w-full max-w-3xl items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 shadow-[0_10px_30px_rgba(0,0,0,0.16)]">
@@ -16074,9 +16075,9 @@ export function App() {
     [cart, menu],
   );
   // Contador de «latido» del carrito: cada vez que cambia la cantidad
-  // o el subtotal, el distintivo y la barra «Ver el carrito» se
-  // remontan con este número como llave y laten una sola vez
-  // (.cart-pop), sin mover el desplazamiento de la página.
+  // o el subtotal, el distintivo y la pastilla del total del grupo
+  // flotante se remontan con este número como llave y laten una
+  // sola vez (.cart-pop), sin mover el desplazamiento de la página.
   const [cartPopKey, setCartPopKey] = useState(0);
   const cartPopSeen = useRef<string>("");
   useEffect(() => {
@@ -16552,6 +16553,23 @@ export function App() {
     return true;
   });
 
+  // Grupo flotante inferior: la pastilla roja del total se ve con
+  // las mismas condiciones con las que antes salía la barra «Ver
+  // el carrito» (hay artículos, ni el carrito ni la ficha están
+  // abiertos). La etiqueta de cada sección se achica al crecer la
+  // pastilla (con las tres áreas del personal, «Repartidor» solo
+  // cabe en letra pequeña) y, si además la pastilla del total está
+  // presente, las etiquetas se retiran salvo la de la sección
+  // activa: quedan los iconos, que es lo que el ojo reconoce.
+  const cartTotalVisible = cartQuantity > 0 && !cartOpen && !draft;
+  const compactNavLabels = navItems.length >= 4 && cartTotalVisible;
+  const navLabelSizeClass =
+    navItems.length >= 5
+      ? "text-[9px]"
+      : navItems.length === 4
+        ? "text-[10px]"
+        : "text-[11px]";
+
   // La pantalla «Ahora sirviendo» (la TV del restaurante) vive
   // sola, a pantalla completa y sin la cáscara de la tienda: ni
   // encabezado, ni barra de navegación, ni vigilante del
@@ -16582,8 +16600,8 @@ export function App() {
                 etiqueta que parecía botón y al tocarla no pasaba nada;
                 ahora cambia el modo del pedido igual que el selector
                 del carrito. Todo vive en UN solo renglón, como pidió el
-                dueño: selector, pastilla de idioma y los iconos de
-                perfil y carrito. Para que en francés («À récupérer» /
+                dueño: selector y pastilla de idioma (el perfil y el
+                carrito bajaron al grupo flotante inferior). Para que en francés («À récupérer» /
                 «Livraison») nada se corte en pantallas de 360 px, la
                 letra del selector y del idioma va un poco más chica y
                 los rellenos más justos; el selector se reparte el
@@ -16684,59 +16702,14 @@ export function App() {
             <p className="hidden text-sm font-semibold sm:block">
               El Mariachi <span className="font-normal text-[var(--dim)]">· Montréal</span>
             </p>
-            {/* El Perfil vive aquí arriba, justo al lado del carrito
-                (antes era una pestaña más de la barra de abajo): un
-                solo toque lleva a la vista de perfil del cliente. */}
-            <button
-              type="button"
-              onClick={() => setView("perfil")}
-              aria-label={t("Ir a tu perfil")}
-              aria-pressed={view === "perfil"}
-              aria-current={view === "perfil" ? "page" : undefined}
-              className={
-                "flex h-9 w-9 shrink-0 items-center justify-center rounded-full " +
-                (view === "perfil"
-                  ? "bg-black text-white"
-                  : "bg-[var(--space-surface-alt)]")
-              }
-            >
-              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="8" r="4" />
-                <path d="M4.5 20.5a7.5 7.5 0 0 1 15 0" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              id="cart-bag-button"
-              onClick={() => setCartOpen(true)}
-              onAnimationEnd={(event) => {
-                // Solo el rebote del propio botón lo apaga (el pop
-                // del distintivo de adentro también burbujea).
-                if (event.target === event.currentTarget) setBagBouncing(false);
-              }}
-              aria-label={
-                cartQuantity > 0
-                  ? t("Abrir el carrito, {n} artículos", { n: cartQuantity })
-                  : t("Abrir el carrito")
-              }
-              className={
-                "relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)]" +
-                (bagBouncing ? " bag-bounce" : "")
-              }
-            >
-              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M4 7h16l-1.2 12.2a1.8 1.8 0 0 1-1.8 1.6H7a1.8 1.8 0 0 1-1.8-1.6L4 7z" />
-                <path d="M8.5 10V6.5a3.5 3.5 0 0 1 7 0V10" />
-              </svg>
-              {cartQuantity > 0 ? (
-                <span
-                  key={cartPopKey}
-                  className="cart-pop absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-xs font-bold tabular-nums text-white"
-                >
-                  {cartQuantity}
-                </span>
-              ) : null}
-            </button>
+            {/* El Perfil y el carrito ya NO viven en este renglón:
+                bajaron al grupo flotante inferior (el círculo de
+                perfil a la izquierda y el de la bolsa a la derecha
+                de la pastilla de navegación, estilo Uber Eats). El
+                renglón conserva solo el selector de recogida o
+                entrega, la pastilla de idioma y el nombre; sin los
+                dos iconos sobra aire y nada se aprieta en francés
+                a 360 px. */}
           </div>
           {/* Sucursal y vitrina del crédito en UN solo renglón:
               comparten la fila (la sucursal a la izquierda, la
@@ -18671,18 +18644,113 @@ export function App() {
           para seguir reportando aunque se cambie de pestaña. */}
       <CourierLocationSharer onStatusChange={setCourierSharing} />
 
-      {cartQuantity > 0 && !cartOpen && !draft ? (
-        <div
-          className="fixed inset-x-0 z-40 px-4"
-          style={{
-            bottom:
-              "calc(3.5rem + env(safe-area-inset-bottom, 0px) + 0.75rem)",
-          }}
-        >
-          <div className="mx-auto w-full max-w-3xl">
+      {/* Toast flotante del aviso de ubicación: aparece cuando la
+          app cambia sola a la sucursal más cercana y se desvanece
+          solo a los ~4 segundos. No se monta mientras la hoja de
+          «Direcciones» está abierta (ella muestra el mismo aviso
+          en su línea de estado); la llave por serie reinicia su
+          ciclo si el cliente fija otra ubicación enseguida. */}
+      {locationNotice && !locationOpen ? (
+        <LocationToast
+          key={locationNoticeSeq}
+          text={locationNotice}
+          onClose={() => setLocationNotice("")}
+        />
+      ) : null}
+
+      {/* Grupo flotante inferior (estilo Uber Eats, pedido del dueño
+          el 2026-12-05): un círculo de perfil a la izquierda, la
+          pastilla de navegación al centro y el círculo del carrito
+          a la derecha, flotando sobre el contenido con sombra suave
+          y despegados del indicador de inicio del iPhone. Reemplaza
+          a la antigua barra inferior pegada y a la barra «Ver el
+          carrito»: con artículos, junto al círculo aparece la
+          pastilla roja con el total, que abre el carrito igual que
+          aquella. La pastilla central ES la navegación principal
+          (conserva su nombre accesible y las reglas de la
+          separación: sin sesión del personal solo trae Inicio y
+          Pedidos; las áreas del personal se suman solo con su
+          sesión vigente). El círculo del carrito conserva el id
+          «cart-bag-button»: es el destino del vuelo del platillo
+          de Movimiento pro y quien rebota cuando aterriza. */}
+      <div
+        data-floating-cluster=""
+        className="fixed inset-x-0 bottom-0 z-30 px-3"
+        style={{
+          paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 0.625rem)",
+        }}
+      >
+        <div className="mx-auto flex w-full max-w-3xl items-center gap-2">
+          <button
+            type="button"
+            data-cluster-profile=""
+            onClick={() => setView("perfil")}
+            aria-label={t("Ir a tu perfil")}
+            aria-pressed={view === "perfil"}
+            aria-current={view === "perfil" ? "page" : undefined}
+            className={
+              "flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full shadow-[0_8px_24px_rgba(0,0,0,0.18)] ring-1 ring-black/5 " +
+              (view === "perfil"
+                ? "bg-black text-white"
+                : "bg-[var(--surface)] text-[var(--text)]")
+            }
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="8" r="4" />
+              <path d="M4.5 20.5a7.5 7.5 0 0 1 15 0" />
+            </svg>
+          </button>
+          <nav
+            aria-label={t("Navegación principal")}
+            className="flex h-[52px] min-w-0 flex-1 items-stretch gap-0.5 rounded-full bg-[var(--surface)] px-1.5 py-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.18)] ring-1 ring-black/5"
+          >
+            {navItems.map((item) => {
+              const itemActive = view === item.value;
+              // Con las tres áreas del personal Y la pastilla del
+              // total a la vez, la pastilla no da para todas las
+              // etiquetas: quedan solo los iconos y la etiqueta de
+              // la sección activa (su nombre accesible no cambia).
+              const itemShowLabel = !compactNavLabels || itemActive;
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  aria-pressed={itemActive}
+                  aria-current={itemActive ? "page" : undefined}
+                  aria-label={t(item.label)}
+                  onPointerDown={() => {
+                    // La precarga arranca al tocar la pestaña, antes
+                    // del clic: la vista del personal abre ya con datos.
+                    if (item.value === "cocina")
+                      prefetchStaffArea(queryClient, "cocina", branch);
+                    else if (item.value === "portal")
+                      prefetchStaffArea(queryClient, "admin", branch);
+                    else if (item.value === "repartidor")
+                      prefetchStaffArea(queryClient, "repartidor", branch);
+                  }}
+                  onClick={() => setView(item.value)}
+                  className={
+                    "flex min-w-0 flex-1 flex-col items-center justify-center gap-0 rounded-full px-1 " +
+                    (itemActive
+                      ? "bg-black font-bold text-white"
+                      : "font-medium text-[var(--dim)]")
+                  }
+                >
+                  {item.icon}
+                  {itemShowLabel ? (
+                    <span className={navLabelSizeClass + " leading-none"}>
+                      {t(item.label)}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </nav>
+          {cartTotalVisible ? (
             <button
               key={cartPopKey}
               type="button"
+              data-cart-total-pill=""
               onClick={() => setCartOpen(true)}
               aria-label={t("Ver el carrito, {n} artículos, total {total}", {
                 n: cartQuantity,
@@ -18694,13 +18762,13 @@ export function App() {
                   ).total,
                 ),
               })}
-              className="cart-pop flex min-h-14 w-full items-center justify-between rounded-lg bg-[var(--accent)] px-4 font-semibold text-white shadow-lg"
+              className="cart-pop flex h-[52px] shrink-0 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 font-bold text-white shadow-[0_8px_24px_rgba(0,0,0,0.18)]"
             >
-              <span className="flex h-6 min-w-6 items-center justify-center rounded bg-white/25 px-1 text-sm tabular-nums">
-                {cartQuantity}
-              </span>
-              <span>{t("Ver el carrito")}</span>
-              <span className="tabular-nums">
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 7h16l-1.2 12.2a1.8 1.8 0 0 1-1.8 1.6H7a1.8 1.8 0 0 1-1.8-1.6L4 7z" />
+                <path d="M8.5 10V6.5a3.5 3.5 0 0 1 7 0V10" />
+              </svg>
+              <span className="whitespace-nowrap text-[15px] tabular-nums">
                 {money(
                   orderTotals(
                     cartSubtotal,
@@ -18710,65 +18778,45 @@ export function App() {
                 )}
               </span>
             </button>
-          </div>
+          ) : null}
+          <button
+            type="button"
+            id="cart-bag-button"
+            data-cluster-cart=""
+            onClick={() => setCartOpen(true)}
+            onAnimationEnd={(event) => {
+              // Solo el rebote del propio botón lo apaga (el pop
+              // del distintivo de adentro también burbujea).
+              if (event.target === event.currentTarget) setBagBouncing(false);
+            }}
+            aria-label={
+              cartQuantity > 0
+                ? t("Abrir el carrito, {n} artículos", { n: cartQuantity })
+                : t("Abrir el carrito")
+            }
+            className={
+              "relative flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full shadow-[0_8px_24px_rgba(0,0,0,0.18)] ring-1 ring-black/5 " +
+              (cartQuantity > 0
+                ? "bg-[var(--accent)] text-white"
+                : "bg-[var(--surface)] text-[var(--text)]") +
+              (bagBouncing ? " bag-bounce" : "")
+            }
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 7h16l-1.2 12.2a1.8 1.8 0 0 1-1.8 1.6H7a1.8 1.8 0 0 1-1.8-1.6L4 7z" />
+              <path d="M8.5 10V6.5a3.5 3.5 0 0 1 7 0V10" />
+            </svg>
+            {cartQuantity > 0 ? (
+              <span
+                key={cartPopKey}
+                className="cart-pop absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-white px-1 text-xs font-bold tabular-nums text-[var(--accent)] ring-1 ring-black/10"
+              >
+                {cartQuantity}
+              </span>
+            ) : null}
+          </button>
         </div>
-      ) : null}
-
-      {/* Toast flotante del aviso de ubicación: aparece cuando la
-          app cambia sola a la sucursal más cercana y se desvanece
-          solo a los ~4 segundos. No se monta mientras la hoja de
-          «Direcciones» está abierta (ella muestra el mismo aviso
-          en su línea de estado); la llave por serie reinicia su
-          ciclo si el cliente fija otra ubicación enseguida. */}
-      {locationNotice && !locationOpen ? (
-        <LocationToast
-          key={locationNoticeSeq}
-          text={locationNotice}
-          aboveCartBar={cartQuantity > 0 && !cartOpen && !draft}
-          onClose={() => setLocationNotice("")}
-        />
-      ) : null}
-
-      <nav
-        aria-label={t("Navegación principal")}
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border)] bg-[var(--surface)] pb-[env(safe-area-inset-bottom)]"
-      >
-        <div
-          className="mx-auto grid w-full max-w-3xl"
-          style={{
-            gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))`,
-          }}
-        >
-          {navItems.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              aria-pressed={view === item.value}
-              aria-current={view === item.value ? "page" : undefined}
-              onPointerDown={() => {
-                // La precarga arranca al tocar la pestaña, antes
-                // del clic: la vista del personal abre ya con datos.
-                if (item.value === "cocina")
-                  prefetchStaffArea(queryClient, "cocina", branch);
-                else if (item.value === "portal")
-                  prefetchStaffArea(queryClient, "admin", branch);
-                else if (item.value === "repartidor")
-                  prefetchStaffArea(queryClient, "repartidor", branch);
-              }}
-              onClick={() => setView(item.value)}
-              className={
-                "flex min-h-14 flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] " +
-                (view === item.value
-                  ? "font-bold text-[var(--text)]"
-                  : "font-medium text-[var(--dim)]")
-              }
-            >
-              {item.icon}
-              {t(item.label)}
-            </button>
-          ))}
-        </div>
-      </nav>
+      </div>
 
       {/* La ficha del platillo (BuilderDialog) se pinta DESPUÉS del
           panel del carrito, más abajo en este mismo árbol: ambos
