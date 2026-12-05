@@ -1550,6 +1550,54 @@ export const FIELDS = {
       "required": true
     }
   },
+  "setMenuItemChoicePhoto": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "group": {
+      "name": "group",
+      "required": true
+    },
+    "option": {
+      "name": "option",
+      "required": true
+    },
+    "image": {
+      "dataBase64": {
+        "name": "dataBase64",
+        "required": true
+      },
+      "mimeType": {
+        "name": "mimeType",
+        "required": true
+      }
+    }
+  },
+  "removeMenuItemChoicePhoto": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "group": {
+      "name": "group",
+      "required": true
+    },
+    "option": {
+      "name": "option",
+      "required": true
+    }
+  },
   "setMenuItemBranchAvailability": {
     "staffToken": {
       "name": "staffToken"

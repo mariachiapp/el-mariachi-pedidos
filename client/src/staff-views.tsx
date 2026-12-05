@@ -4139,6 +4139,7 @@ function KitchenHistory({
   );
 }
 
+
 function KitchenDisplay({
   branch,
   branchNotice,
@@ -4312,9 +4313,9 @@ function KitchenDisplay({
   // «Pedidos» (SOLO el tablero de comandas), «Disponibilidad del
   // menú» (apagar lo que se acabó en esta sucursal, por hoy o hasta
   // reactivarlo), «Sonido y avisos» (el timbre a elegir, el sonido
-  // propio y los avisos con pantalla bloqueada) e «Historial» (los
-  // pedidos de la sucursal por día, semana, mes o rango libre,
-  // solo consulta). Cada cosa en su pantalla: el tablero ya no
+  // propio y los avisos con pantalla bloqueada) e
+  // «Historial» (los pedidos de la sucursal por día, semana, mes o
+  // rango libre, solo consulta). Cada cosa en su pantalla: el tablero ya no
   // carga con los ajustes encima. Al entrar a Cocina se abre
   // siempre en «Pedidos». `notice` muestra el resultado de cada
   // cambio de disponibilidad.
@@ -4457,6 +4458,7 @@ function KitchenDisplay({
       ]);
     }
   }, [kitchen.data, orders]);
+
 
   // Avisos de entregas exprés al refrescar el tablero: cuando el
   // estado de una entrega cambia (ya viene el repartidor, o el
@@ -4953,7 +4955,11 @@ function KitchenDisplay({
 
   // ---------- Navegación por secciones, como la del Portal ----------
   const goSection = (
-    next: "pedidos" | "disponibilidad" | "sonido" | "historial",
+    next:
+      | "pedidos"
+      | "disponibilidad"
+      | "sonido"
+      | "historial",
   ) => {
     setSection(next);
     setNotice("");
@@ -4970,7 +4976,7 @@ function KitchenDisplay({
         ? "Disponibilidad del menú"
         : section === "historial"
           ? "Historial"
-            : "Sonido y avisos";
+          : "Sonido y avisos";
   const navItemClass = (isActive: boolean) =>
     "flex min-h-12 w-full items-center gap-4 rounded-lg px-3 text-left text-[15px] " +
     (isActive
@@ -9064,6 +9070,10 @@ function AdminReports() {
                   a: report.pickupCount,
                   b: report.deliveryCount,
                 })}
+                {report.salaCount > 0
+                  ? " " +
+                    t("· {c} en el local", { c: report.salaCount })
+                  : ""}
               </p>
             </>
           )}
@@ -16897,7 +16907,26 @@ function AdminItemEditor({
   const invalidateMenu = () =>
     void queryClient.invalidateQueries({ queryKey: ["menu"] });
   const showError = (err: unknown, fallback: string) =>
-    setError(err instanceof Error ? terr(err.message) : fallback);
+    // Nunca el error crudo de la base frente al dueño (un
+    // «FOREIGN KEY constraint failed» llegó a verse en vivo): si
+    // el mensaje trae tripas técnicas, se muestra el texto amable.
+    setError(
+      err instanceof Error &&
+        !/foreign key|sqlite|constraint failed/i.test(err.message)
+        ? terr(err.message)
+        : fallback,
+    );
+
+  // Al abrirse el editor (platillo nuevo o existente), la vista se
+  // desplaza sola hasta él y el foco cae en el nombre: sin esto el
+  // formulario abría lejos y había que buscarlo a mano (bug
+  // reportado por el dueño, 2026-12-04).
+  const editorRootRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    editorRootRef.current?.scrollIntoView({ block: "start" });
+    nameInputRef.current?.focus({ preventScroll: true });
+  }, []);
 
   const save = useMutation({
     mutationFn: (args: {
@@ -17070,6 +17099,90 @@ function AdminItemEditor({
     onError: (err) => showError(err, t("No se pudo quitar la foto. Inténtalo de nuevo.")),
   });
 
+  // Foto propia de cada OPCIÓN de los grupos de elección
+  // (migración 0057): igual que las de presentación, se guarda al
+  // momento. `choicePhotos` guarda «grupo\noption» → photoUrl
+  // (null = esa opción se ve con la foto del platillo). Es la foto
+  // que la ficha del cliente muestra al elegir esa opción (la
+  // salsa «Rojas» / «Verdes» de las Enchiladas, p. ej.).
+  const choiceKey = (group: string, option: string) => group + "\n" + option;
+  const [choicePhotos, setChoicePhotos] = useState<
+    Record<string, string | null>
+  >(() =>
+    Object.fromEntries(
+      item.choices.flatMap((choice) =>
+        choice.options.map((option) => [
+          choiceKey(choice.group, option),
+          choice.optionPhotos?.[option] ?? null,
+        ]),
+      ),
+    ),
+  );
+  const choiceFileRef = useRef<HTMLInputElement>(null);
+  const [pendingChoice, setPendingChoice] = useState<{
+    group: string;
+    option: string;
+  } | null>(null);
+
+  const uploadChoicePhoto = useMutation({
+    mutationFn: async (args: {
+      group: string;
+      option: string;
+      file: File;
+    }) => {
+      const { dataBase64, mimeType } = await fileToBase64(args.file);
+      return api.setMenuItemChoicePhoto({
+        staffToken,
+        id: item.id,
+        group: args.group,
+        option: args.option,
+        image: { dataBase64, mimeType },
+      });
+    },
+    onSuccess: (data, args) => {
+      const updated = data.item.choices.find(
+        (choice) => choice.group === args.group,
+      );
+      setChoicePhotos((current) => ({
+        ...current,
+        [choiceKey(args.group, args.option)]:
+          updated?.optionPhotos?.[args.option] ?? null,
+      }));
+      invalidateMenu();
+      setError("");
+      onNotice(
+        t("Foto de la opción «{label}» actualizada: ya es la que ven los clientes al elegirla.", {
+          label: tx(args.option),
+        }),
+      );
+    },
+    onError: (err) => showError(err, t("No se pudo subir la foto. Inténtalo de nuevo.")),
+  });
+
+  const removeChoicePhoto = useMutation({
+    mutationFn: (args: { group: string; option: string }) =>
+      api.removeMenuItemChoicePhoto({
+        staffToken,
+        id: item.id,
+        group: args.group,
+        option: args.option,
+      }),
+    onSuccess: (_data, args) => {
+      setChoicePhotos((current) => ({
+        ...current,
+        [choiceKey(args.group, args.option)]: null,
+      }));
+      invalidateMenu();
+      setError("");
+      onNotice(
+        t("Foto de la opción «{label}» quitada: esa opción vuelve a la foto del platillo.", {
+          label: tx(args.option),
+        }),
+      );
+    },
+    onError: (err) => showError(err, t("No se pudo quitar la foto. Inténtalo de nuevo.")),
+  });
+
   const removeItem = useMutation({
     mutationFn: () => api.deleteMenuItem({ staffToken, id: item.id }),
     onSuccess: () => {
@@ -17119,12 +17232,14 @@ function AdminItemEditor({
     removePhoto.isPending ||
     uploadVariantPhoto.isPending ||
     removeVariantPhoto.isPending ||
+    uploadChoicePhoto.isPending ||
+    removeChoicePhoto.isPending ||
     removeItem.isPending ||
     setBranchAvailability.isPending ||
     setOptionAvailability.isPending;
 
   return (
-    <div className="mt-3 rounded-xl border border-[var(--border)] p-4">
+    <div ref={editorRootRef} className="mt-3 rounded-xl border border-[var(--border)] p-4">
       <div className="flex items-center gap-3">
         <img
           src={productPhoto(item)}
@@ -17180,6 +17295,7 @@ function AdminItemEditor({
         {t("Nombre")}
       </label>
       <input
+        ref={nameInputRef}
         id={"admin-name-" + item.id}
         {...FIELDS.updateMenuItem.name}
         value={name}
@@ -17309,6 +17425,92 @@ function AdminItemEditor({
           {t("Las presentaciones no cambian desde aquí, solo sus precios.")}
         </p>
       </div>
+
+      {item.choices.length > 0 ? (
+        <div className="mt-4">
+          <p className="text-sm font-semibold">{t("Fotos por opción")}</p>
+          <p className="mt-0.5 text-xs text-[var(--dim)]">
+            {t("Cada opción de un grupo puede llevar su propia foto: al elegirla en la ficha, el cliente ve esa foto en vez de la del platillo.")}
+          </p>
+          {item.choices.map((choice) => (
+            <div key={choice.group} className="mt-3">
+              <p className="text-xs font-bold text-[var(--dim)]">
+                {tx(choice.group)}
+              </p>
+              <div className="mt-1 space-y-3">
+                {choice.options.map((option) => {
+                  const photo = choicePhotos[choiceKey(choice.group, option)];
+                  return (
+                    <div key={option}>
+                      <p className="text-sm">{tx(option)}</p>
+                      <div className="mt-1.5 flex items-center gap-2.5">
+                        <img
+                          src={photo ?? productPhoto(item)}
+                          alt={t("Foto de {name}", { name: tx(option) })}
+                          className="h-10 w-10 shrink-0 rounded-md object-cover"
+                        />
+                        <p className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+                          {photo
+                            ? t("Foto propia de esta opción.")
+                            : t("Sin foto propia: se ve la foto del platillo.")}
+                        </p>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setPendingChoice({ group: choice.group, option });
+                            choiceFileRef.current?.click();
+                          }}
+                          className="min-h-9 shrink-0 rounded-full bg-black px-3.5 text-sm font-semibold text-white disabled:opacity-40"
+                        >
+                          {uploadChoicePhoto.isPending &&
+                          uploadChoicePhoto.variables?.group === choice.group &&
+                          uploadChoicePhoto.variables?.option === option
+                            ? t("Subiendo…")
+                            : photo
+                              ? t("Cambiar foto")
+                              : t("Subir foto")}
+                        </button>
+                        {photo ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              removeChoicePhoto.mutate({
+                                group: choice.group,
+                                option,
+                              })
+                            }
+                            className="min-h-9 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                          >
+                            {t("Quitar foto")}
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+          <input
+            ref={choiceFileRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            aria-label={t("Elegir la foto de la opción {label}", {
+              label: tx(pendingChoice?.option ?? ""),
+            })}
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file && pendingChoice) {
+                uploadChoicePhoto.mutate({ ...pendingChoice, file });
+              }
+            }}
+          />
+        </div>
+      ) : null}
 
       <div className="mt-4">
         <AdminSwitchRow
@@ -17528,6 +17730,17 @@ function AdminNewItem({
   ]);
   const [error, setError] = useState("");
 
+  // Al abrirse el formulario, la vista se desplaza sola hasta él
+  // y el foco cae en el nombre: sin esto abría lejos en la página
+  // y había que bajar a mano hasta los campos (bug reportado por
+  // el dueño, 2026-12-04).
+  const formRootRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    formRootRef.current?.scrollIntoView({ block: "start" });
+    nameInputRef.current?.focus({ preventScroll: true });
+  }, []);
+
   const create = useMutation({
     mutationFn: (args: {
       name: string;
@@ -17545,7 +17758,13 @@ function AdminNewItem({
       onClose();
     },
     onError: (err) =>
-      setError(err instanceof Error ? terr(err.message) : t("No se pudo agregar el platillo.")),
+      // Nunca el error crudo de la base frente al dueño.
+      setError(
+        err instanceof Error &&
+          !/foreign key|sqlite|constraint failed/i.test(err.message)
+          ? terr(err.message)
+          : t("No se pudo agregar el platillo."),
+      ),
   });
 
   const submit = () => {
@@ -17580,7 +17799,7 @@ function AdminNewItem({
   };
 
   return (
-    <div className="mt-4 rounded-xl border border-[var(--border)] p-4">
+    <div ref={formRootRef} className="mt-4 rounded-xl border border-[var(--border)] p-4">
       <h3 className="text-lg font-bold">{isCombo ? t("Combo nuevo") : t("Platillo nuevo")}</h3>
       <p className="mt-0.5 text-sm text-[var(--dim)]">
         {isCombo
@@ -17592,6 +17811,7 @@ function AdminNewItem({
         {t("Nombre")}
       </label>
       <input
+        ref={nameInputRef}
         id="admin-new-name"
         {...FIELDS.createMenuItem.name}
         value={name}

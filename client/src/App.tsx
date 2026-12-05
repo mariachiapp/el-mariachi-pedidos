@@ -2375,6 +2375,39 @@ export function variantPhoto(item: MenuItemData, variant: string): string {
   return own ?? productPhoto(item);
 }
 
+// Foto de la OPCIÓN elegida (migración 0057): si el dueño le subió
+// foto propia a alguna de las opciones que el cliente lleva
+// elegidas en los grupos del platillo (la salsa «Rojas» de las
+// Enchiladas, p. ej.), ESA es la foto de la ficha: al cambiar de
+// opción, la imagen cambia con ella. Si varias opciones elegidas
+// tuvieran foto, manda la del grupo que va más abajo en la ficha
+// (la elección más específica). Sin foto de opción, devuelve null
+// y manda la cadena de siempre (presentación → platillo →
+// referencia) vía variantPhoto.
+export function choicePhoto(
+  item: MenuItemData,
+  entry: MenuEntry,
+  draft: LineInput,
+): string | null {
+  const groups =
+    entry.kind === "antojito" || entry.kind === "specialty"
+      ? entry.choices
+      : isCustomKind(entry, draft.variant)
+        ? {}
+        : choiceGroups(entry, draft.variant);
+  let found: string | null = null;
+  Object.keys(groups).forEach((groupName, index) => {
+    const realGroup = /^Taco \d+$/.test(groupName) ? "Relleno" : groupName;
+    const selected = draft.options[index];
+    if (!selected) return;
+    const photo = item.choices.find(
+      (choice) => choice.group === realGroup,
+    )?.optionPhotos?.[selected];
+    if (photo) found = photo;
+  });
+  return found;
+}
+
 function newKey(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return crypto.randomUUID();
@@ -2720,10 +2753,15 @@ function BuilderDialog({
       : entry.kind === "tacos"
         ? tx(draft.variant)
         : tx(entry.name);
-  // Foto de la cabecera de la ficha: la de la presentación elegida
-  // (o la del platillo); la cabecera la muestra COMPLETA, sin
-  // recorte, centrada sobre fondo blanco.
-  const sheetPhoto = itemData ? variantPhoto(itemData, draft.variant) : tacosImg;
+  // Foto de la cabecera de la ficha: primero la foto de la opción
+  // elegida que tenga foto propia (la salsa de las Enchiladas);
+  // si ninguna la tiene, la de la presentación elegida (o la del
+  // platillo). La cabecera la muestra COMPLETA, sin recorte,
+  // centrada sobre fondo blanco.
+  const sheetPhoto = itemData
+    ? (choicePhoto(itemData, entry, draft) ??
+      variantPhoto(itemData, draft.variant))
+    : tacosImg;
 
   const setVariant = (variant: string) => {
     const next = freshDraft(draft.product, menu, variant);
@@ -3143,9 +3181,7 @@ function BuilderDialog({
               // y luego sale el vuelo desde donde estaba el botón:
               // su posición se captura antes de que se desmonte.
               const rect = event.currentTarget.getBoundingClientRect();
-              const photo = itemData
-                ? variantPhoto(itemData, draft.variant)
-                : tacosImg;
+              const photo = sheetPhoto;
               onAdd();
               onAddFlight?.(photo, rect);
             }}
@@ -4794,7 +4830,7 @@ function CreditHistoryList({
   movements: CreditMovementData[];
   balance?: number;
 }) {
-  const { t, lang } = useLang();
+  const { t, lang, terr } = useLang();
   const typeLabel = (type: string): string =>
     type === "earn"
       ? t("Crédito ganado")
@@ -4953,7 +4989,7 @@ function CreditHistoryList({
                       </p>
                       {movement.reason ? (
                         <p className="mt-0.5 text-xs text-[var(--dim)]">
-                          {movement.reason}
+                          {terr(movement.reason)}
                         </p>
                       ) : null}
                     </div>
@@ -5789,6 +5825,7 @@ function GiftPurchaseView({
   token,
   profileKey,
   publishableKey,
+  returnBaseUrl,
   onEmbeddedUnavailable,
   onBack,
   onDone,
@@ -5796,6 +5833,7 @@ function GiftPurchaseView({
   token: string | null;
   profileKey: string;
   publishableKey: string | null;
+  returnBaseUrl: string | null;
   onEmbeddedUnavailable: () => void;
   onBack: () => void;
   onDone: () => void;
@@ -6037,6 +6075,7 @@ function GiftPurchaseView({
                 <EmbeddedPaymentSection
                   key={payKey}
                   publishableKey={publishableKey}
+                  returnBaseUrl={returnBaseUrl ?? undefined}
                   amountCents={amountCents}
                   lang={lang}
                   payRef={payRef}
@@ -8687,6 +8726,7 @@ function CartPanel({
   onFixCartProblem,
   busy,
   embeddedPublishableKey,
+  embeddedReturnBaseUrl,
   embeddedPayRef,
   embeddedPhase,
   onEmbeddedPhase,
@@ -8782,6 +8822,9 @@ function CartPanel({
   // siempre), la función de pago que registra el formulario, su
   // fase para el botón principal y el permiso de guardar tarjeta.
   embeddedPublishableKey: string | null;
+  // Base oficial (APP_URL) de la URL de retorno del pago
+  // incrustado; null = el formulario usa el origen del navegador.
+  embeddedReturnBaseUrl: string | null;
   embeddedPayRef: React.MutableRefObject<EmbeddedPayFn | null>;
   embeddedPhase: EmbeddedPhase;
   onEmbeddedPhase: (phase: EmbeddedPhase) => void;
@@ -10569,6 +10612,7 @@ function CartPanel({
                     <div className={accountToken ? "mt-2" : ""}>
                       <EmbeddedPaymentSection
                         publishableKey={embeddedPublishableKey}
+                        returnBaseUrl={embeddedReturnBaseUrl ?? undefined}
                         amountCents={totals.total}
                         lang={lang}
                         payRef={embeddedPayRef}
@@ -13821,12 +13865,35 @@ export function App() {
   const embeddedPayRef = useRef<EmbeddedPayFn | null>(null);
   const embeddedKeyRef = useRef<string | null>(null);
   const lastCardArgsRef = useRef<CardPaymentArgs | null>(null);
+  // Carrera real del pago incrustado: al crear el intento, el
+  // guardado silencioso del perfil refresca la billetera y la
+  // elección automática de tarjeta podía voltear a la tarjeta
+  // predeterminada A MITAD del pago — y como la sección incrustada
+  // solo vive cuando no hay tarjeta elegida, el formulario se
+  // desmontaba con el cargo en vuelo. Dos cerrojos: (1) mientras
+  // la fase sea «processing»/«verifying» hay un pago en curso y la
+  // elección automática no toca nada; (2) el guardado del perfil
+  // de un intento incrustado se DIFIERE hasta que el pago se
+  // resuelve (pagado, respaldo o cierre del carrito).
+  const embeddedInFlightRef = useRef(false);
+  const pendingProfileSaveRef = useRef<{
+    name: string;
+    phone: string;
+    email?: string;
+  } | null>(null);
   const [embeddedPhase, setEmbeddedPhase] =
     useState<EmbeddedPhase>("loading");
   const [embeddedUnavailable, setEmbeddedUnavailable] = useState(false);
   // Permiso del cliente con cuenta para guardar la tarjeta que use
   // en el pago incrustado (la crea su billetera para la próxima).
   const [saveCard, setSaveCard] = useState(false);
+  // La fase manda sobre el cerrojo de la carrera: «processing» y
+  // «verifying» = hay un cargo en vuelo dentro del formulario
+  // incrustado; cualquier otra fase lo libera.
+  useEffect(() => {
+    embeddedInFlightRef.current =
+      embeddedPhase === "processing" || embeddedPhase === "verifying";
+  }, [embeddedPhase]);
   const [trackingKey, setTrackingKey] = useState<string | null>(() =>
     typeof localStorage !== "undefined"
       ? localStorage.getItem("mariachi.tracking")
@@ -14284,6 +14351,11 @@ export function App() {
   );
   useEffect(() => {
     if (!wallet.data) return;
+    // Con un pago incrustado en vuelo, la elección automática se
+    // queda quieta: voltearla desmontaría el formulario a mitad
+    // del cargo (la sección solo vive sin tarjeta elegida). Al
+    // resolverse el pago, la app ya navega al seguimiento.
+    if (embeddedInFlightRef.current) return;
     setSelectedCardId((current) => {
       if (current && wallet.data.cards.some((card) => card.id === current)) {
         return current;
@@ -14374,6 +14446,17 @@ export function App() {
       .catch(() => {
         // El perfil se puede guardar a mano en la pestaña Perfil.
       });
+  };
+
+  // El guardado diferido del pago incrustado (ver la nota de la
+  // carrera junto a embeddedInFlightRef): se suelta cuando el pago
+  // ya se resolvió — pagado, respaldo o cierre del carrito — y el
+  // refresco de la billetera ya no puede desmontar nada.
+  const flushPendingProfileSave = () => {
+    const pending = pendingProfileSaveRef.current;
+    if (!pending) return;
+    pendingProfileSaveRef.current = null;
+    saveProfileSilently(pending);
   };
 
   // Contenido de Marketing tal como el dueño lo dejó en el Portal:
@@ -15742,11 +15825,26 @@ export function App() {
     onSuccess: (data, variables) => {
       embeddedKeyRef.current = variables.key;
       rememberOrder(variables);
-      saveProfileSilently({
-        name: variables.name,
-        phone: variables.phone,
-        email: guestEmail,
-      });
+      // Si el pago sigue en el formulario incrustado (hay secreto y
+      // no hay página de Stripe esperando), el guardado del perfil
+      // se DIFIERE: su refresco de billetera a mitad del cargo era
+      // la mitad de la carrera que desmontaba el formulario. Se
+      // suelta al resolverse el pago (onEmbeddedPaid, el respaldo
+      // o el cierre del carrito). En los demás desenlaces (pedido
+      // nacido pagado o página de Stripe) se guarda como siempre.
+      if (!data.checkoutUrl && data.clientSecret) {
+        pendingProfileSaveRef.current = {
+          name: variables.name,
+          phone: variables.phone,
+          email: guestEmail,
+        };
+      } else {
+        saveProfileSilently({
+          name: variables.name,
+          phone: variables.phone,
+          email: guestEmail,
+        });
+      }
       setTrackingKey(variables.key);
       localStorage.setItem("mariachi.tracking", variables.key);
       if (data.checkoutUrl) {
@@ -18389,6 +18487,7 @@ export function App() {
                 ? (stripeStatus.data?.publishableKey ?? null)
                 : null
             }
+            returnBaseUrl={stripeStatus.data?.appUrl || null}
             onEmbeddedUnavailable={() => setEmbeddedUnavailable(true)}
             onBack={() => setView(accountToken ? "credito" : "menu")}
             onDone={() => setView(accountToken ? "credito" : "menu")}
@@ -18572,6 +18671,7 @@ export function App() {
               ? (stripeStatus.data?.publishableKey ?? null)
               : null
           }
+          embeddedReturnBaseUrl={stripeStatus.data?.appUrl || null}
           embeddedPayRef={embeddedPayRef}
           embeddedPhase={embeddedPhase}
           onEmbeddedPhase={setEmbeddedPhase}
@@ -18590,9 +18690,18 @@ export function App() {
               }
               confirmEmbeddedCardPayment.mutate({ key });
             }
+            // El cargo ya se resolvió en el formulario: el
+            // guardado diferido del perfil se suelta ahora, cuando
+            // su refresco de billetera ya no desmonta nada.
+            flushPendingProfileSave();
           }}
           onEmbeddedUnavailable={() => setEmbeddedUnavailable(true)}
           onEmbeddedFallback={() => {
+            // El camino incrustado se abandona: el guardado
+            // diferido se suelta antes de seguir por el respaldo
+            // (cuyos propios desenlaces guardan el perfil otra
+            // vez; el guardado se salta solo si nada cambió).
+            flushPendingProfileSave();
             const cardArgs = lastCardArgsRef.current;
             if (cardArgs) {
               // El pedido ya nació en el intento incrustado: la
@@ -18620,7 +18729,13 @@ export function App() {
           appliedPromo={appliedPromo}
           onApplyPromo={setAppliedPromo}
           onRemovePromo={() => setAppliedPromo(null)}
-          onClose={() => setCartOpen(false)}
+          onClose={() => {
+            // Cerrar el carrito también suelta el guardado
+            // diferido: el cliente se fue sin pagar en el panel y
+            // sus datos igual quedan para la próxima.
+            flushPendingProfileSave();
+            setCartOpen(false);
+          }}
           onSubmit={submitOrder}
           creditChoice={creditChoice}
           setCreditChoice={setCreditChoice}
