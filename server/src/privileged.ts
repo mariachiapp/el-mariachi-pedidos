@@ -154,6 +154,38 @@ export const privileged = definePrivilegedContracts({
     }),
     timeoutMs: 30000,
   },
+  // Guardar una tarjeta SIN salir de la app (registro completo y
+  // billetera): el SetupIntent nace sin confirmar y el cliente lo
+  // confirma desde el Payment Element incrustado con Stripe.js; la
+  // tarjeta queda adjunta a su cliente de Stripe, igual que con la
+  // página de Checkout en modo setup, pero sin abandonar el flujo.
+  stripeCreateSetupIntent: {
+    request: z.object({
+      customerId: z.string().min(1).max(120),
+    }),
+    response: z.object({
+      setupIntentId: z.string(),
+      clientSecret: z.string(),
+      status: z.string(),
+      livemode: z.boolean(),
+    }),
+    timeoutMs: 30000,
+  },
+  stripeGetSetupIntent: {
+    request: z.object({
+      setupIntentId: z.string().min(1).max(120),
+    }),
+    response: z.object({
+      status: z.string(),
+      // Tarjeta que quedó guardada (pm_…); null si el intento aún
+      // no guarda ninguna.
+      paymentMethodId: z.string().nullable(),
+      // Cliente dueño del intento (cus_…); null si no trae.
+      customerId: z.string().nullable(),
+      livemode: z.boolean(),
+    }),
+    timeoutMs: 30000,
+  },
   stripeDetachPaymentMethod: {
     request: z.object({ paymentMethodId: z.string().min(1).max(120) }),
     response: z.object({ ok: z.literal(true) }),
@@ -793,6 +825,14 @@ async function callStripeTool(
         break;
       case "GetPaymentIntentsIntent":
         result = await stripe.paymentIntents.retrieve(String(params.id));
+        break;
+      case "PostSetupIntents":
+        result = await stripe.setupIntents.create(
+          params as unknown as Stripe.SetupIntentCreateParams,
+        );
+        break;
+      case "GetSetupIntentsIntent":
+        result = await stripe.setupIntents.retrieve(String(params.id));
         break;
       default:
         throw new Error(
@@ -1813,6 +1853,69 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     return {
       sessionId: session.id,
       url: session.url,
+      livemode: account.livemode,
+    };
+  },
+
+  // El SetupIntent del guardado incrustado de tarjeta: nace sin
+  // confirmar, adjunto al cliente de Stripe del perfil; el cliente
+  // lo confirma desde el Payment Element de la app y la tarjeta
+  // queda guardada para cobros futuros (usage off_session).
+  async stripeCreateSetupIntent(args) {
+    const account = await resolveAccount();
+    if (!account) {
+      throw new Error("La cuenta de Stripe no está conectada.");
+    }
+    const intent = await callStripeTool("stripe_api_write", {
+      stripe_api_operation_id: "PostSetupIntents",
+      stripe_context: account.context,
+      livemode: account.livemode,
+      parameters: {
+        customer: args.customerId,
+        payment_method_types: ["card"],
+        usage: "off_session",
+        metadata: { app: "el-mariachi-pedidos", purpose: "wallet" },
+      },
+    });
+    if (
+      typeof intent.id !== "string" ||
+      typeof intent.client_secret !== "string"
+    ) {
+      throw new Error("Stripe no devolvió el guardado de la tarjeta.");
+    }
+    return {
+      setupIntentId: intent.id,
+      clientSecret: intent.client_secret,
+      status: typeof intent.status === "string" ? intent.status : "",
+      livemode: account.livemode,
+    };
+  },
+
+  async stripeGetSetupIntent(args) {
+    const account = await resolveAccount();
+    if (!account) {
+      throw new Error("La cuenta de Stripe no está conectada.");
+    }
+    const intent = await callStripeTool("stripe_api_read", {
+      stripe_api_operation_id: "GetSetupIntentsIntent",
+      stripe_context: account.context,
+      livemode: account.livemode,
+      parameters: { id: args.setupIntentId },
+    });
+    const paymentMethod = intent.payment_method;
+    const paymentMethodId =
+      typeof paymentMethod === "string"
+        ? paymentMethod
+        : typeof paymentMethod === "object" && paymentMethod !== null
+          ? String(
+              (paymentMethod as Record<string, unknown>).id ?? "",
+            ) || null
+          : null;
+    return {
+      status: typeof intent.status === "string" ? intent.status : "",
+      paymentMethodId,
+      customerId:
+        typeof intent.customer === "string" ? intent.customer : null,
       livemode: account.livemode,
     };
   },

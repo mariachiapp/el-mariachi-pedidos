@@ -15344,6 +15344,91 @@ export const Actions = {
     },
   }),
 
+  startWalletCardSetup: defineAction({
+    description:
+      "Prepara el guardado INCRUSTADO de una tarjeta para la cuenta con sesión vigente (el paso «Pago» del registro completo y cualquier guardado sin salir de la app): crea su cliente de Stripe si hace falta y abre un SetupIntent; el cliente devuelve el secreto con el que el Payment Element confirma el guardado con Stripe.js, sin que la tarjeta pase por la app. La tarjeta vieja de la billetera por página (addWalletCard) sigue existiendo; este es el camino sin salir.",
+    request: z.object({
+      token: z.string().min(1).max(200),
+    }),
+    response: z.object({
+      setupIntentId: z.string(),
+      clientSecret: z.string(),
+      livemode: z.boolean(),
+    }),
+    privileged: [
+      privileged.stripeStatus,
+      privileged.stripeUpsertCustomer,
+      privileged.stripeCreateSetupIntent,
+    ],
+    async handler(ctx, args) {
+      const account = await findCustomerBySession(ctx, args.token);
+      if (!account) {
+        throw new Error("Tu sesión venció. Inicia sesión de nuevo.");
+      }
+      const customer = await ensureStripeCustomer(ctx, account);
+      if (!customer.stripeCustomerId) {
+        throw new Error("No se pudo preparar tu billetera en Stripe.");
+      }
+      const intent = await ctx.executePrivileged(
+        privileged.stripeCreateSetupIntent,
+        { customerId: customer.stripeCustomerId },
+      );
+      return {
+        setupIntentId: intent.setupIntentId,
+        clientSecret: intent.clientSecret,
+        livemode: intent.livemode,
+      };
+    },
+  }),
+
+  confirmWalletCardSetup: defineAction({
+    description:
+      "Confirma en el servidor que el guardado incrustado de la tarjeta SÍ quedó hecho en Stripe: lee el SetupIntent, exige que haya terminado («succeeded») y que sea del cliente de Stripe de ESTA cuenta, y sincroniza la billetera (la lista de Stripe manda) para devolverla ya con la tarjeta nueva. Si el intento no terminó o es de otro cliente, falla sin tocar nada.",
+    request: z.object({
+      token: z.string().min(1).max(200),
+      setupIntentId: z.string().min(1).max(120),
+    }),
+    response: walletViewSchema,
+    privileged: [
+      privileged.stripeStatus,
+      privileged.stripeGetSetupIntent,
+      privileged.stripeListPaymentMethods,
+    ],
+    async handler(ctx, args): Promise<WalletView> {
+      const account = await findCustomerBySession(ctx, args.token);
+      if (!account) {
+        throw new Error("Tu sesión venció. Inicia sesión de nuevo.");
+      }
+      if (!account.stripeCustomerId) {
+        throw new Error(
+          "El guardado de tu tarjeta aún no se completa. Inténtalo de nuevo.",
+        );
+      }
+      const intent = await ctx.executePrivileged(
+        privileged.stripeGetSetupIntent,
+        { setupIntentId: args.setupIntentId },
+      );
+      if (
+        intent.customerId &&
+        intent.customerId !== account.stripeCustomerId
+      ) {
+        throw new Error(
+          "El guardado de tu tarjeta aún no se completa. Inténtalo de nuevo.",
+        );
+      }
+      if (intent.status !== "succeeded") {
+        throw new Error(
+          "El guardado de tu tarjeta aún no se completa. Inténtalo de nuevo.",
+        );
+      }
+      // La sincronización con Stripe es la prueba: la tarjeta solo
+      // aparece en la billetera si de verdad quedó adjunta.
+      await syncWalletCards(ctx, account);
+      ctx.invalidateQueries();
+      return loadWalletView(ctx, account.profileKey);
+    },
+  }),
+
   removeWalletCard: defineAction({
     description:
       "Quita una tarjeta de la billetera del cliente: la despega de su cliente en Stripe (deja de existir para cobros) y la borra de la copia local. Si era la predeterminada, la siguiente tarjeta queda como predeterminada. Devuelve la billetera actualizada.",

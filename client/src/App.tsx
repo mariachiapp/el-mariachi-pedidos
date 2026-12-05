@@ -68,9 +68,11 @@ import { MascotMini, MascotTracking } from "./mascot";
 import { PhoneInput, isValidPhoneValue } from "./phone-input";
 import {
   EmbeddedPaymentSection,
+  WalletCardSetupSection,
   preloadEmbeddedStripe,
   type EmbeddedPayFn,
   type EmbeddedPhase,
+  type SetupSaveFn,
 } from "./embedded-payment";
 import {
 BRANCH_CITY_LINES,
@@ -185,7 +187,7 @@ export type AdminPromotionData = ApiResponse<
   typeof api,
   "listPromotions"
 >["promotions"][number];
-type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "regalar" | "regalo" | "invita" | "pantalla" | "equipo";
+type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "regalar" | "regalo" | "invita" | "pantalla" | "equipo" | "registro";
 
 
 export const money = (cents: number) => "$" + (cents / 100).toFixed(2);
@@ -4578,6 +4580,1052 @@ function EmailLoginForm({
   );
 }
 
+// ---------- Registro completo («Crear cuenta») ----------
+//
+// La pantalla de registro que el dueño pidió el 2026-12-05: hoy
+// «Crear cuenta» solo pedía el correo y el código, y la cuenta
+// nacía a medias (el nombre, el teléfono, la dirección y la
+// tarjeta se llenaban después, cada uno en su rincón del Perfil).
+// Esta vista — pantalla completa, como Pedidos, nunca una
+// ventanita — registra TODO de una vez, en orden:
+//   1. Datos: nombre, correo y teléfono (con su selector de país).
+//   2. Verificación: el código de 6 dígitos por correo de siempre,
+//      con todas sus protecciones (la cuenta NACE aquí, con la
+//      liga de «Invita a un amigo» de siempre).
+//   3. Dirección: buscador de Google Places, etiqueta Casa/
+//      Trabajo/Otra, guardada como la PREDETERMINADA del
+//      dispositivo (la misma lista del Perfil → Direcciones: el
+//      pago la llena sola).
+//   4. Pago (opcional): guardar una tarjeta sin salir de la app
+//      (SetupIntent incrustado); «Ahora no» siempre está y nunca
+//      bloquea.
+// Al verificar (paso 2) la sesión se abre de una vez: si el
+// cliente abandona a mitad de camino, su cuenta ya existe y entra
+// con el código de siempre — nunca queda una media cuenta que
+// rompa la entrada. Y si el correo YA tenía cuenta, no se crea
+// ninguna duplicada: la verificación entra a ESA cuenta (es el
+// mismo mecanismo correo + código de la entrada normal) y la
+// pantalla lo dice con claridad, sin pasos de registro.
+type RegisterStep = "datos" | "codigo" | "direccion" | "pago" | "listo";
+
+function RegisterView({
+  profileKey,
+  onAdoptProfileKey,
+  prefillName,
+  prefillPhone,
+  prefillEmail,
+  savedAddresses,
+  onSavedAddressesChange,
+  publishableKey,
+  returnBaseUrl,
+  hasOrderToLink,
+  onSession,
+  onFinish,
+  onCancel,
+}: {
+  profileKey: string;
+  onAdoptProfileKey: (key: string) => void;
+  prefillName?: string;
+  prefillPhone?: string;
+  prefillEmail?: string;
+  savedAddresses: CustomerLocation[];
+  onSavedAddressesChange: (next: CustomerLocation[]) => void;
+  publishableKey: string | null;
+  returnBaseUrl?: string | null;
+  // El registro vino de la oferta tras comprar como invitado: al
+  // entrar, ese pedido se liga solo a la cuenta nueva.
+  hasOrderToLink?: boolean;
+  onSession: (
+    token: string,
+    account: NonNullable<AccountData>,
+    isNewAccount: boolean,
+  ) => void;
+  onFinish: () => void;
+  onCancel: () => void;
+}) {
+  const { t, terr, lang } = useLang();
+  const queryClient = useQueryClient();
+  const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
+  const [step, setStep] = useState<RegisterStep>("datos");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  // Paso 1: datos.
+  const [name, setName] = useState(prefillName ?? "");
+  const [email, setEmail] = useState(prefillEmail ?? "");
+  const [phone, setPhone] = useState(prefillPhone ?? "");
+  const [acceptTerms, setAcceptTerms] = useState(false);
+  const [marketing, setMarketing] = useState(false);
+  const [legalOpen, setLegalOpen] = useState(false);
+  // La invitación, igual que en el formulario de entrada: el
+  // código del enlace guardado en el dispositivo o el que el
+  // cliente escribe a mano; se comprueba en vivo y viaja con la
+  // verificación (solo liga si la cuenta NACE aquí).
+  const [inviteCode, setInviteCode] = useState<string>(() =>
+    loadPendingInviteCode(),
+  );
+  const [inviteCheck, setInviteCheck] = useState<{
+    code: string;
+    valid: boolean;
+    inviterName: string | null;
+  } | null>(null);
+  useEffect(() => {
+    const clean = inviteCode.trim().toUpperCase();
+    if (clean.length < 4) {
+      setInviteCheck(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api
+        .checkReferralCode({ code: clean })
+        .then((res) => {
+          if (!cancelled) {
+            setInviteCheck({
+              code: clean,
+              valid: res.valid,
+              inviterName: res.inviterName,
+            });
+          }
+        })
+        .catch(() => {
+          // Sin red no se bloquea el registro.
+        });
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [inviteCode]);
+  // Paso 2: verificación.
+  const [code, setCode] = useState("");
+  const [resendSeconds, setResendSeconds] = useState(0);
+  useEffect(() => {
+    if (resendSeconds <= 0) return;
+    const timer = window.setTimeout(
+      () => setResendSeconds((value) => Math.max(0, value - 1)),
+      1000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [resendSeconds]);
+  const [session, setSession] = useState<{
+    token: string;
+    account: NonNullable<AccountData>;
+    isNewAccount: boolean;
+  } | null>(null);
+  // Paso 3: dirección.
+  const [addrQuery, setAddrQuery] = useState("");
+  const [suggestions, setSuggestions] = useState<AddressSuggestion[]>([]);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [street, setStreet] = useState("");
+  const [city, setCity] = useState("");
+  const [postal, setPostal] = useState("");
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(
+    null,
+  );
+  const [pickedLabel, setPickedLabel] = useState("");
+  const pickedStreetRef = useRef("");
+  const [kind, setKind] = useState<"casa" | "trabajo" | "otra">("casa");
+  const addrQueryRef = useRef("");
+  // Paso 4: tarjeta.
+  const setupSaveRef = useRef<SetupSaveFn | null>(null);
+  const setupIntentIdRef = useRef("");
+  const [cardPhase, setCardPhase] = useState<EmbeddedPhase>("loading");
+  const [savedCard, setSavedCard] = useState<{
+    brand: string;
+    last4: string;
+  } | null>(null);
+  const [cardCheckError, setCardCheckError] = useState("");
+  const [cardPending, setCardPending] = useState(false);
+  const handleCardPhase = useCallback(
+    (phase: EmbeddedPhase) => setCardPhase(phase),
+    [],
+  );
+
+  const fail = (err: unknown, fallback: string) => {
+    setNotice("");
+    setError(err instanceof Error ? terr(err.message) : t(fallback));
+  };
+
+  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
+  const datosValid =
+    name.trim().length >= 2 && emailValid && isValidPhoneValue(phone) && acceptTerms;
+
+  const requestCode = useMutation({
+    mutationFn: () => api.requestEmailLoginCode({ email: email.trim(), lang }),
+    onSuccess: () => {
+      setStep("codigo");
+      setCode("");
+      setResendSeconds(60);
+      setError("");
+      setNotice(
+        t("Te mandamos un código de 6 dígitos a {email}.", {
+          email: email.trim().toLowerCase(),
+        }),
+      );
+    },
+    onError: (err) =>
+      fail(err, "No se pudo mandar el código. Inténtalo de nuevo."),
+  });
+
+  const resendCode = useMutation({
+    mutationFn: () => api.requestEmailLoginCode({ email: email.trim(), lang }),
+    onSuccess: () => {
+      setResendSeconds(60);
+      setError("");
+      setNotice(t("Te mandamos un código nuevo por correo."));
+    },
+    onError: (err) =>
+      fail(err, "No se pudo mandar el código. Inténtalo de nuevo."),
+  });
+
+  const verify = useMutation({
+    mutationFn: () =>
+      api.verifyEmailLoginCode({
+        email: email.trim(),
+        code,
+        profileKey,
+        name: name.trim(),
+        phone: phone.trim(),
+        acceptTerms,
+        marketingConsent: marketing,
+        referralCode: inviteCode.trim().toUpperCase() || undefined,
+      }),
+    onSuccess: (data) => {
+      setError("");
+      setNotice("");
+      // La invitación cumplió su ciclo (el servidor ya ligó si la
+      // cuenta nació) y este dispositivo adopta la clave de la
+      // cuenta, como en la entrada de siempre.
+      clearPendingInviteCode();
+      if (data.account.profileKey !== profileKey) {
+        onAdoptProfileKey(data.account.profileKey);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["wallet"] });
+      void queryClient.invalidateQueries({ queryKey: ["my-account"] });
+      setSession({
+        token: data.token,
+        account: data.account,
+        isNewAccount: data.isNewAccount,
+      });
+      // La sesión se abre YA: abandonar después de este paso no
+      // deja ninguna media cuenta — la cuenta existe y entra con
+      // el código de siempre.
+      onSession(data.token, data.account, data.isNewAccount);
+      // ¿El correo ya tenía cuenta? No se creó ninguna duplicada:
+      // la verificación entró a la cuenta de siempre. Se dice con
+      // claridad y el registro termina aquí, sin pasos de cuenta
+      // nueva.
+      setStep(data.isNewAccount ? "direccion" : "listo");
+    },
+    onError: (err) =>
+      fail(err, "No se pudo entrar con el código. Inténtalo de nuevo."),
+  });
+
+  // ---------- Paso 3: buscador de direcciones ----------
+  const suggest = useMutation({
+    mutationFn: (query: string) => api.suggestAddresses({ query }),
+    onSuccess: (data, query) => {
+      if (addrQueryRef.current !== query) return;
+      setSuggestions(data.suggestions);
+      setSuggestionsOpen(data.suggestions.length > 0);
+    },
+    onError: (_err, query) => {
+      if (addrQueryRef.current !== query) return;
+      setSuggestions([]);
+      setSuggestionsOpen(false);
+    },
+  });
+  const suggestMutate = suggest.mutate;
+  useEffect(() => {
+    if (step !== "direccion") return;
+    const typed = addrQuery.trim();
+    addrQueryRef.current = typed;
+    if (typed.length < 3 || typed === pickedLabel) {
+      setSuggestions([]);
+      setSuggestionsOpen(false);
+      return;
+    }
+    const timer = window.setTimeout(() => suggestMutate(typed), 350);
+    return () => window.clearTimeout(timer);
+  }, [step, addrQuery, pickedLabel, suggestMutate]);
+
+  const resolvePickRef = useRef<AddressSuggestion | null>(null);
+  const resolve = useMutation({
+    mutationFn: (placeId: string) => api.resolveAddress({ placeId }),
+    onSuccess: (data) => {
+      const picked = resolvePickRef.current;
+      resolvePickRef.current = null;
+      if (!picked) return;
+      const streetValue = data.streetAddress || picked.streetAddress;
+      setStreet(streetValue);
+      pickedStreetRef.current = streetValue;
+      setCity(data.city || picked.city);
+      if (data.postalCode) setPostal(data.postalCode);
+      if (data.lat !== null && data.lng !== null) {
+        setCoords({ lat: data.lat, lng: data.lng });
+      }
+      const label = data.label || picked.label || streetValue;
+      setPickedLabel(label);
+      setAddrQuery(label);
+      setSuggestions([]);
+      setSuggestionsOpen(false);
+    },
+    onError: () => {
+      setError(
+        t(
+          "No pudimos ubicar esa dirección. Prueba de nuevo o escríbela a mano.",
+        ),
+      );
+    },
+  });
+
+  const pickSuggestion = (suggestion: AddressSuggestion) => {
+    setError("");
+    resolvePickRef.current = suggestion;
+    resolve.mutate(suggestion.placeId);
+  };
+
+  const postalClean = postal.trim().toUpperCase();
+  const addressValid =
+    street.trim().length >= 8 &&
+    /^[A-Z]\d[A-Z]\s?\d[A-Z]\d$/.test(postalClean);
+
+  const saveAddress = () => {
+    const location: CustomerLocation = {
+      source: "address",
+      label:
+        pickedLabel && street.trim() === pickedStreetRef.current
+          ? pickedLabel
+          : `${street.trim()}, ${city.trim() || "Montréal"}`,
+      streetAddress: street.trim(),
+      city: city.trim(),
+      postalCode: postalClean,
+      // Sin elección de la lista no hay coordenadas: la dirección
+      // igual sirve para el llenado del pago (calle y código
+      // postal); las coordenadas solo alimentan el cambio de
+      // sucursal por cercanía cuando se fija desde Inicio.
+      lat: coords?.lat ?? 0,
+      lng: coords?.lng ?? 0,
+      kind,
+      isDefault: true,
+    };
+    const rest = savedAddresses
+      .filter(
+        (saved) =>
+          saved.streetAddress !== location.streetAddress ||
+          saved.postalCode !== location.postalCode,
+      )
+      .map((saved) => ({ ...saved, isDefault: undefined }));
+    onSavedAddressesChange(
+      [location, ...rest].slice(0, MAX_SAVED_ADDRESSES),
+    );
+    setError("");
+    setStep("pago");
+  };
+
+  // ---------- Paso 4: guardar la tarjeta ----------
+  const checkSavedCard = useCallback(async () => {
+    if (!session || !setupIntentIdRef.current) return;
+    setCardCheckError("");
+    try {
+      const wallet = await api.confirmWalletCardSetup({
+        token: session.token,
+        setupIntentId: setupIntentIdRef.current,
+      });
+      const card =
+        wallet.cards.find((candidate) => candidate.isDefault) ??
+        wallet.cards[wallet.cards.length - 1];
+      if (card) {
+        setSavedCard({ brand: card.brand, last4: card.last4 });
+        setCardPending(false);
+        void queryClient.invalidateQueries({ queryKey: ["wallet"] });
+      } else {
+        setCardCheckError(
+          t("Esa tarjeta no quedó guardada. Inténtalo de nuevo."),
+        );
+      }
+    } catch (err) {
+      setCardCheckError(
+        err instanceof Error
+          ? terr(err.message)
+          : t("Esa tarjeta no quedó guardada. Inténtalo de nuevo."),
+      );
+    }
+  }, [session, queryClient, t, terr]);
+
+  const handleCardSaved = useCallback(() => {
+    void checkSavedCard();
+  }, [checkSavedCard]);
+
+  const handleCardPending = useCallback(() => {
+    setCardPending(true);
+  }, []);
+
+  const createSetup = useCallback(async () => {
+    const result = await api.startWalletCardSetup({
+      token: session?.token ?? "",
+    });
+    setupIntentIdRef.current = result.setupIntentId;
+    return { clientSecret: result.clientSecret };
+  }, [session]);
+
+  const saveCard = () => {
+    setCardCheckError("");
+    if (setupSaveRef.current) {
+      void setupSaveRef.current(createSetup).catch(() => {
+        setCardCheckError(
+          t("No se pudo guardar la tarjeta. Inténtalo de nuevo."),
+        );
+      });
+    }
+  };
+
+  // ---------- Encabezado y progreso ----------
+  const stepNumber =
+    step === "datos"
+      ? 1
+      : step === "codigo"
+        ? 2
+        : step === "direccion"
+          ? 3
+          : 4;
+  const stepName =
+    step === "datos"
+      ? t("Tus datos")
+      : step === "codigo"
+        ? t("Verificación")
+        : step === "direccion"
+          ? t("Tu dirección")
+          : t("Tu tarjeta");
+  const goBack = () => {
+    setError("");
+    setNotice("");
+    if (step === "datos" || step === "listo") {
+      onCancel();
+    } else if (step === "codigo") {
+      setStep("datos");
+    } else if (step === "direccion") {
+      // La cuenta ya nació y la sesión está abierta: volver aquí
+      // sale del registro (la cuenta queda creada y entra con el
+      // código de siempre).
+      onCancel();
+    } else {
+      setStep("direccion");
+    }
+  };
+
+  const inputClass =
+    "mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black";
+  const primaryClass =
+    "min-h-12 w-full rounded-full bg-[#a31621] px-4 font-semibold text-white disabled:opacity-50";
+  const ghostClass =
+    "min-h-11 rounded-full px-3 text-sm font-semibold underline";
+
+  return (
+    <div className="mx-auto w-full max-w-xl pb-44">
+      <button type="button" onClick={goBack} className={ghostClass}>
+        {step === "datos" ? t("Cancelar") : t("Volver")}
+      </button>
+      <h1 className="text-2xl font-bold">{t("Crear cuenta")}</h1>
+
+      {step !== "listo" ? (
+        <div className="mt-4">
+          <div
+            className="flex gap-1.5"
+            role="progressbar"
+            aria-valuemin={1}
+            aria-valuemax={4}
+            aria-valuenow={stepNumber}
+            aria-label={t("Paso {step} de {total}", {
+              step: stepNumber,
+              total: 4,
+            })}
+          >
+            {[1, 2, 3, 4].map((n) => (
+              <span
+                key={n}
+                className={
+                  "h-1.5 flex-1 rounded-full " +
+                  (n <= stepNumber ? "bg-[#a31621]" : "bg-[var(--border)]")
+                }
+              />
+            ))}
+          </div>
+          <p className="mt-2 text-sm font-semibold">
+            {t("Paso {step} de {total}", { step: stepNumber, total: 4 })}
+            {" · "}
+            {stepName}
+          </p>
+        </div>
+      ) : null}
+
+      {error ? (
+        <p
+          role="alert"
+          className="mt-4 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {error}
+        </p>
+      ) : null}
+      {notice ? (
+        <p className="mt-4 rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
+          {notice}
+        </p>
+      ) : null}
+
+      {step === "datos" ? (
+        <div className="mt-5 space-y-4">
+          <p className="text-sm text-[var(--dim)]">
+            {t(
+              "Regístrate una sola vez con todo: tus datos, tu dirección y, si quieres, tu tarjeta. Después tus pedidos se llenan solos.",
+            )}
+          </p>
+          <div>
+            <label htmlFor={`${uid}-name`} className="text-sm font-semibold">
+              {t("Nombre")}
+            </label>
+            <input
+              id={`${uid}-name`}
+              {...FIELDS.verifyEmailLoginCode.name}
+              type="text"
+              autoComplete="name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label htmlFor={`${uid}-email`} className="text-sm font-semibold">
+              {t("Correo")}
+            </label>
+            <input
+              id={`${uid}-email`}
+              {...FIELDS.requestEmailLoginCode.email}
+              type="email"
+              autoComplete="email"
+              inputMode="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="tucorreo@ejemplo.com"
+              className={inputClass}
+            />
+            {email.trim() && !emailValid ? (
+              <p className="mt-1 text-sm font-semibold text-[#8a5a00]">
+                {t("Revisa tu correo: parece incompleto.")}
+              </p>
+            ) : null}
+          </div>
+          <div>
+            <label htmlFor={`${uid}-phone`} className="text-sm font-semibold">
+              {t("Teléfono")}
+            </label>
+            <PhoneInput
+              id={`${uid}-phone`}
+              value={phone}
+              onChange={setPhone}
+              className="mt-1"
+              inputClassName="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+            />
+            {phone.trim() && !isValidPhoneValue(phone) ? (
+              <p className="mt-1 text-sm font-semibold text-[#8a5a00]">
+                {t("Revisa tu teléfono: elige tu país y escribe tu número.")}
+              </p>
+            ) : null}
+          </div>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={acceptTerms}
+              onChange={(event) => setAcceptTerms(event.target.checked)}
+              className="mt-1 size-4 shrink-0 accent-black"
+            />
+            <span>
+              {t("Acepto los")}{" "}
+              <button
+                type="button"
+                onClick={() => setLegalOpen(true)}
+                className="font-semibold underline"
+              >
+                {t("Términos y la Política de privacidad")}
+              </button>
+              .
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={marketing}
+              onChange={(event) => setMarketing(event.target.checked)}
+              className="mt-1 size-4 shrink-0 accent-black"
+            />
+            <span>
+              {t("Quiero recibir promociones por mensaje de texto (opcional).")}
+            </span>
+          </label>
+          <div>
+            <label
+              htmlFor={`${uid}-invita`}
+              className="text-sm font-semibold"
+            >
+              {t("¿Tienes un código de invitación?")}
+            </label>
+            <input
+              id={`${uid}-invita`}
+              type="text"
+              autoComplete="off"
+              autoCapitalize="characters"
+              value={inviteCode}
+              onChange={(event) =>
+                setInviteCode(
+                  event.target.value
+                    .toUpperCase()
+                    .replace(/[^A-Z0-9]/g, "")
+                    .slice(0, 12),
+                )
+              }
+              placeholder={t("Código de invitación (opcional)")}
+              className={`${inputClass} uppercase tracking-[0.2em]`}
+            />
+            {inviteCheck?.valid && inviteCheck.inviterName ? (
+              <p className="mt-1 text-sm font-semibold text-[#177245]">
+                {t("Te invitó {name}", { name: inviteCheck.inviterName })}
+              </p>
+            ) : inviteCode.trim().length >= 4 &&
+              inviteCheck &&
+              !inviteCheck.valid ? (
+              <p className="mt-1 text-sm font-semibold text-[#8a5a00]">
+                {t(
+                  "Ese código de invitación no existe. Revísalo o sigue sin código.",
+                )}
+              </p>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            disabled={!datosValid || requestCode.isPending}
+            onClick={() => {
+              setError("");
+              requestCode.mutate();
+            }}
+            className={primaryClass}
+          >
+            {requestCode.isPending
+              ? t("Enviando el código…")
+              : t("Continuar")}
+          </button>
+        </div>
+      ) : null}
+
+      {step === "codigo" ? (
+        <div className="mt-5 space-y-4">
+          <p className="text-sm text-[var(--dim)]">
+            {t("Escribe el código de 6 dígitos que te mandamos por correo.")}
+          </p>
+          <div>
+            <label htmlFor={`${uid}-code`} className="text-sm font-semibold">
+              {t("Código de 6 dígitos")}
+            </label>
+            <input
+              id={`${uid}-code`}
+              {...FIELDS.verifyEmailLoginCode.code}
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              autoFocus
+              value={code}
+              onChange={(event) =>
+                setCode(event.target.value.replace(/\D/g, "").slice(0, 6))
+              }
+              placeholder="123456"
+              className={`${inputClass} text-center text-2xl font-bold tracking-[0.4em]`}
+            />
+          </div>
+          <button
+            type="button"
+            disabled={verify.isPending || code.length !== 6}
+            onClick={() => {
+              setError("");
+              verify.mutate();
+            }}
+            className={primaryClass}
+          >
+            {verify.isPending ? t("Verificando…") : t("Crear mi cuenta")}
+          </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setStep("datos");
+                setCode("");
+                setError("");
+                setNotice("");
+              }}
+              className={ghostClass}
+            >
+              {t("Corregir el correo")}
+            </button>
+            <button
+              type="button"
+              disabled={resendCode.isPending || resendSeconds > 0}
+              onClick={() => {
+                setError("");
+                resendCode.mutate();
+              }}
+              className={ghostClass + " disabled:opacity-50"}
+            >
+              {resendSeconds > 0
+                ? t("Reenviar en {seconds} s", { seconds: resendSeconds })
+                : t("Reenviar código")}
+            </button>
+          </div>
+          <p className="text-xs text-[var(--dim)]">
+            {t("El código vence en 10 minutos.")}
+          </p>
+        </div>
+      ) : null}
+
+      {step === "direccion" ? (
+        <div className="mt-5 space-y-4">
+          <p className="text-sm text-[var(--dim)]">
+            {t(
+              "La guardamos como tu dirección predeterminada: cuando pidas a domicilio, el pago la llena sola.",
+            )}
+          </p>
+          <div className="relative">
+            <label htmlFor={`${uid}-addr`} className="text-sm font-semibold">
+              {t("Busca tu dirección")}
+            </label>
+            <input
+              id={`${uid}-addr`}
+              type="text"
+              autoComplete="street-address"
+              value={addrQuery}
+              onChange={(event) => {
+                setAddrQuery(event.target.value);
+                setError("");
+              }}
+              onFocus={() => {
+                if (suggestions.length > 0) setSuggestionsOpen(true);
+              }}
+              placeholder={t("Calle y número, ciudad…")}
+              className={inputClass}
+            />
+            {suggestionsOpen && suggestions.length > 0 ? (
+              <ul
+                aria-label={t("Direcciones sugeridas")}
+                className="absolute inset-x-0 top-full z-20 mt-1 overflow-hidden rounded-xl border border-[var(--border)] bg-white shadow-lg"
+              >
+                {suggestions.map((suggestion) => (
+                  <li key={suggestion.placeId}>
+                    <button
+                      type="button"
+                      disabled={resolve.isPending}
+                      onClick={() => pickSuggestion(suggestion)}
+                      className="min-h-12 w-full px-4 py-2 text-left text-sm hover:bg-[var(--space-surface-alt)] disabled:opacity-50"
+                    >
+                      <span className="font-semibold">
+                        {suggestion.streetAddress}
+                      </span>
+                      <span className="block text-[var(--dim)]">
+                        {suggestion.label || suggestion.city}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+          <div>
+            <label
+              htmlFor={`${uid}-street`}
+              className="text-sm font-semibold"
+            >
+              {t("Dirección")}
+            </label>
+            <input
+              id={`${uid}-street`}
+              type="text"
+              autoComplete="street-address"
+              value={street}
+              onChange={(event) => {
+                setStreet(event.target.value);
+                if (event.target.value !== pickedStreetRef.current) {
+                  setCoords(null);
+                }
+              }}
+              className={inputClass}
+            />
+          </div>
+          <div className="flex gap-3">
+            <div className="flex-1">
+              <label
+                htmlFor={`${uid}-city`}
+                className="text-sm font-semibold"
+              >
+                {t("Ciudad")}
+              </label>
+              <input
+                id={`${uid}-city`}
+                type="text"
+                autoComplete="address-level2"
+                value={city}
+                onChange={(event) => setCity(event.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div className="w-32 shrink-0">
+              <label
+                htmlFor={`${uid}-postal`}
+                className="text-sm font-semibold"
+              >
+                {t("Código postal")}
+              </label>
+              <input
+                id={`${uid}-postal`}
+                type="text"
+                autoComplete="postal-code"
+                value={postal}
+                onChange={(event) => setPostal(event.target.value)}
+                placeholder="H1Z 3E2"
+                className={`${inputClass} uppercase`}
+              />
+            </div>
+          </div>
+          <div>
+            <p className="text-sm font-semibold">{t("Etiqueta")}</p>
+            <div className="mt-1.5 flex gap-2">
+              {(
+                [
+                  ["casa", t("Casa")],
+                  ["trabajo", t("Trabajo")],
+                  ["otra", t("Otra")],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={kind === value}
+                  onClick={() => setKind(value)}
+                  className={
+                    "min-h-11 flex-1 rounded-full px-3 text-sm font-semibold " +
+                    (kind === value
+                      ? "bg-black text-white"
+                      : "bg-[var(--space-surface-alt)]")
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={!addressValid}
+            onClick={saveAddress}
+            className={primaryClass}
+          >
+            {t("Guardar y continuar")}
+          </button>
+          <p className="text-xs text-[var(--dim)]">
+            {t(
+              "Elige tu dirección de la lista para guardarla con su código postal, o escríbela completa a mano.",
+            )}
+          </p>
+        </div>
+      ) : null}
+
+      {step === "pago" ? (
+        <div className="mt-5 space-y-4">
+          <p className="text-sm text-[var(--dim)]">
+            {t(
+              "Si quieres, guarda tu tarjeta ahora y tus próximos pedidos se pagan en un toque. No se hace ningún cargo: solo queda guardada en tu Billetera.",
+            )}
+          </p>
+          {savedCard ? (
+            <>
+              <p className="rounded-lg bg-[#e6f7ee] px-4 py-3 text-sm font-semibold text-[#0a6b38]">
+                {t("Tu tarjeta quedó guardada: {brand} •••• {last4}", {
+                  brand: savedCard.brand,
+                  last4: savedCard.last4,
+                })}
+              </p>
+              <button
+                type="button"
+                onClick={() => setStep("listo")}
+                className={primaryClass}
+              >
+                {t("Continuar")}
+              </button>
+            </>
+          ) : publishableKey ? (
+            <>
+              <div id="registro-tarjeta">
+                <WalletCardSetupSection
+                  publishableKey={publishableKey}
+                  returnBaseUrl={returnBaseUrl ?? undefined}
+                  lang={lang}
+                  saveRef={setupSaveRef}
+                  onSaved={handleCardSaved}
+                  onPending={handleCardPending}
+                  onPhase={handleCardPhase}
+                  onUnavailable={() => setCardPhase("failed")}
+                />
+              </div>
+              {cardCheckError ? (
+                <p
+                  role="alert"
+                  className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+                >
+                  {cardCheckError}
+                </p>
+              ) : null}
+              {cardPending ? (
+                <p className="rounded-lg bg-[#fff7e6] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
+                  {t(
+                    "Tu banco está confirmando la tarjeta. En unos segundos toca «Revisar mi tarjeta».",
+                  )}
+                </p>
+              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                {cardPhase !== "failed" ? (
+                  <button
+                    type="button"
+                    disabled={
+                      cardPhase !== "ready" && cardPhase !== "verifying"
+                    }
+                    onClick={saveCard}
+                    className="min-h-12 flex-1 rounded-full bg-[#a31621] px-4 font-semibold text-white disabled:opacity-50"
+                  >
+                    {cardPhase === "processing" || cardPhase === "verifying"
+                      ? t("Guardando…")
+                      : cardPhase === "loading"
+                        ? t("Cargando el formulario…")
+                        : t("Guardar tarjeta")}
+                  </button>
+                ) : null}
+                {cardPending || cardCheckError ? (
+                  <button
+                    type="button"
+                    onClick={() => void checkSavedCard()}
+                    className="min-h-12 flex-1 rounded-full border border-[var(--border)] px-4 font-semibold"
+                  >
+                    {t("Revisar mi tarjeta")}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setStep("listo")}
+                  className={ghostClass}
+                >
+                  {t("Ahora no")}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm">
+                {t(
+                  "El pago en línea no está disponible en este momento: puedes agregar tu tarjeta después, en tu Billetera.",
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={() => setStep("listo")}
+                className={primaryClass}
+              >
+                {t("Continuar")}
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {step === "listo" ? (
+        <div className="mt-5 space-y-4">
+          {session && !session.isNewAccount ? (
+            <>
+              <p className="rounded-lg bg-[#e6f7ee] px-4 py-3 font-semibold text-[#0a6b38]">
+                {t("Ya tenías una cuenta con este correo.")}
+              </p>
+              <p className="text-sm text-[var(--dim)]">
+                {t(
+                  "No se creó ninguna cuenta nueva: entraste a tu cuenta de siempre, con tus datos, tus direcciones y tu historial tal como estaban.",
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={onFinish}
+                className={primaryClass}
+              >
+                {t("Entrar a mi cuenta")}
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="rounded-lg bg-[#e6f7ee] px-4 py-3 font-semibold text-[#0a6b38]">
+                {t("¡Tu cuenta está completa!")}
+              </p>
+              {session?.account.welcomeEligible ? (
+                <div className="rounded-lg bg-[#fff7e6] px-4 py-3">
+                  <p className="text-sm font-bold">
+                    {session.account.invitedByName
+                      ? t(
+                          "Fuiste invitado por {name}: tu primer pedido tiene 30% de descuento",
+                          { name: session.account.invitedByName },
+                        )
+                      : t("Tu primer pedido tiene 30% de descuento")}
+                  </p>
+                  <p className="mt-0.5 text-sm text-[var(--dim)]">
+                    {t(
+                      "Se aplica solo, sin código, sobre el subtotal de tu primer pedido.",
+                    )}
+                  </p>
+                </div>
+              ) : null}
+              <ul className="space-y-2 text-sm">
+                <li>
+                  <b>{t("Nombre")}:</b> {session?.account.name || name}
+                </li>
+                <li>
+                  <b>{t("Correo")}:</b> {session?.account.email || email}
+                </li>
+                <li>
+                  <b>{t("Dirección")}:</b>{" "}
+                  {street.trim()
+                    ? `${street.trim()}, ${postalClean}`
+                    : t("Sin dirección guardada")}
+                </li>
+                <li>
+                  <b>{t("Tarjeta")}:</b>{" "}
+                  {savedCard
+                    ? `${savedCard.brand} •••• ${savedCard.last4}`
+                    : t(
+                        "Sin tarjeta guardada — agrégala cuando quieras en tu Billetera.",
+                      )}
+                </li>
+              </ul>
+              {hasOrderToLink ? (
+                <p className="text-sm font-semibold text-[#0a6b38]">
+                  {t("Tu pedido ya quedó en tu historial.")}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                onClick={onFinish}
+                className={primaryClass}
+              >
+                {t("Empezar a pedir")}
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {legalOpen ? <LegalSheet onClose={() => setLegalOpen(false)} /> : null}
+    </div>
+  );
+}
+
 // Panel «Mi cuenta» del Perfil: entrada con código por correo (sin
 // contraseñas) y, ya dentro, los datos guardados de la cuenta. La
 // sesión es el token de 90 días que vive en la App.
@@ -4586,11 +5634,16 @@ function AccountPanel({
   onAdoptProfileKey,
   token,
   onTokenChange,
+  onOpenRegister,
 }: {
   profileKey: string;
   onAdoptProfileKey: (key: string) => void;
   token: string | null;
   onTokenChange: (token: string | null) => void;
+  // Abre el registro completo (pantalla «Crear cuenta»): el
+  // registro nuevo pasa por ahí; este formulario queda como la
+  // entrada de siempre para quien ya tiene cuenta.
+  onOpenRegister?: () => void;
 }) {
   const { t, terr } = useLang();
   const queryClient = useQueryClient();
@@ -4803,6 +5856,20 @@ function AccountPanel({
         </div>
       ) : (
         <div className="mt-4">
+          {onOpenRegister ? (
+            <div className="mb-4">
+              <button
+                type="button"
+                onClick={onOpenRegister}
+                className="min-h-12 w-full rounded-full bg-[#a31621] px-4 font-semibold text-white"
+              >
+                {t("Crear mi cuenta")}
+              </button>
+              <p className="mt-3 text-sm font-semibold">
+                {t("¿Ya tienes cuenta? Entra con tu correo:")}
+              </p>
+            </div>
+          ) : null}
           <EmailLoginForm
             profileKey={profileKey}
             onAdoptProfileKey={onAdoptProfileKey}
@@ -6632,6 +7699,7 @@ function GuestAccountOffer({
   onAdoptProfileKey,
   guestEmail,
   onAccountSession,
+  onOpenRegister,
 }: {
   order: { name: string; phone: string };
   orderKey: string;
@@ -6639,6 +7707,9 @@ function GuestAccountOffer({
   onAdoptProfileKey: (key: string) => void;
   guestEmail: string;
   onAccountSession: (token: string | null) => void;
+  // Abre el registro completo (con los datos de este pedido ya
+  // escritos y el pedido listo para ligarse solo).
+  onOpenRegister?: () => void;
 }) {
   const { t, terr } = useLang();
   const queryClient = useQueryClient();
@@ -6662,6 +7733,15 @@ function GuestAccountOffer({
           "Este pedido queda en tu historial y tus próximos pedidos se llenan solos: nombre, teléfono y dirección ya están escritos.",
         )}
       </p>
+      {onOpenRegister ? (
+        <button
+          type="button"
+          onClick={onOpenRegister}
+          className="mt-3 min-h-12 w-full rounded-full bg-[#a31621] px-4 font-semibold text-white"
+        >
+          {t("Crear mi cuenta")}
+        </button>
+      ) : null}
       <div className="mt-3">
         <EmailLoginForm
           profileKey={profileKey}
@@ -6982,6 +8062,7 @@ function ProfileView({
   onAccountTokenChange,
   onOpenCredit,
   onOpenReferral,
+  onOpenRegister,
 }: {
   profileKey: string;
   onAdoptProfileKey: (key: string) => void;
@@ -6989,6 +8070,7 @@ function ProfileView({
   onAccountTokenChange: (token: string | null) => void;
   onOpenCredit: () => void;
   onOpenReferral: () => void;
+  onOpenRegister: () => void;
   wallet: WalletData | null;
   walletLoading: boolean;
   favorites: { item: MenuItemData; index: number }[];
@@ -8336,6 +9418,7 @@ function ProfileView({
                   onAdoptProfileKey={onAdoptProfileKey}
                   token={accountToken}
                   onTokenChange={onAccountTokenChange}
+                  onOpenRegister={onOpenRegister}
                 />
               </div>
             </div>
@@ -8786,6 +9869,7 @@ function CartPanel({
   onAdoptProfileKey,
   accountToken,
   onAccountSession,
+  onOpenRegister,
   guestEmail,
   setGuestEmail,
   fieldErrors,
@@ -8893,6 +9977,9 @@ function CartPanel({
   onAdoptProfileKey: (key: string) => void;
   accountToken: string | null;
   onAccountSession: (token: string | null) => void;
+  // Abre el registro completo desde el pago (el carrito y los
+  // datos del pedido se conservan; al terminar se regresa aquí).
+  onOpenRegister: (prefill: { name?: string; phone?: string }) => void;
   // Correo opcional del invitado y errores junto a cada campo.
   guestEmail: string;
   setGuestEmail: (value: string) => void;
@@ -10504,6 +11591,20 @@ function CartPanel({
                             }
                           }}
                         />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenRegister({
+                              name: name || undefined,
+                              phone: phone || undefined,
+                            })
+                          }
+                          className="mt-3 min-h-11 w-full rounded-full border border-[var(--border)] px-4 text-sm font-semibold"
+                        >
+                          {t(
+                            "¿No tienes cuenta? Crea la tuya en un minuto",
+                          )}
+                        </button>
                       </div>
                     ) : null}
                   </>
@@ -13459,6 +14560,44 @@ export function App() {
   const openReferral = (from: View) => {
     setInvitaOrigin(from);
     setView("invita");
+  };
+  // Registro completo («Crear cuenta»): de dónde se abrió (al
+  // terminar o cancelar se regresa ahí), si venía del carrito (al
+  // regresar, el carrito se reabre con todo intacto), los datos
+  // que el cliente ya había escrito (del pedido, para no
+  // preguntarle dos veces) y el pedido de invitado que se liga
+  // solo cuando la cuenta nace desde la oferta tras comprar.
+  const [registroOrigin, setRegistroOrigin] = useState<View>("perfil");
+  const [registroFromCart, setRegistroFromCart] = useState(false);
+  const [registroPrefill, setRegistroPrefill] = useState<{
+    name?: string;
+    phone?: string;
+    email?: string;
+  }>({});
+  const [registroLinkOrderKey, setRegistroLinkOrderKey] = useState<
+    string | null
+  >(null);
+  const openRegister = (
+    from: View,
+    opts?: {
+      fromCart?: boolean;
+      prefill?: { name?: string; phone?: string; email?: string };
+      linkOrderKey?: string;
+    },
+  ) => {
+    setRegistroOrigin(from);
+    setRegistroFromCart(opts?.fromCart ?? false);
+    setRegistroPrefill(opts?.prefill ?? {});
+    setRegistroLinkOrderKey(opts?.linkOrderKey ?? null);
+    if (opts?.fromCart) setCartOpen(false);
+    setView("registro");
+  };
+  const closeRegister = () => {
+    setView(registroOrigin);
+    if (registroFromCart) setCartOpen(true);
+    setRegistroFromCart(false);
+    setRegistroLinkOrderKey(null);
+    setRegistroPrefill({});
   };
   // El código de la tarjeta de regalo que trajo el enlace
   // ?regalo=<code> (o el que el cliente escribió en su pantalla de
@@ -16912,7 +18051,7 @@ export function App() {
             {!accountToken && pendingInviteCode ? (
               <InviteLandingBanner
                 code={pendingInviteCode}
-                onCreateAccount={() => setView("perfil")}
+                onCreateAccount={() => openRegister("menu")}
                 onInvalid={() => {
                   clearPendingInviteCode();
                   setPendingInviteCode("");
@@ -18023,6 +19162,16 @@ export function App() {
                     onAdoptProfileKey={adoptProfileKey}
                     guestEmail={guestEmail}
                     onAccountSession={changeAccountToken}
+                    onOpenRegister={() =>
+                      openRegister("pedido", {
+                        prefill: {
+                          name: trackedOrder.name,
+                          phone: trackedOrder.phone,
+                          email: guestEmail || undefined,
+                        },
+                        linkOrderKey: trackingKey ?? undefined,
+                      })
+                    }
                   />
                 ) : null}
               </section>
@@ -18563,6 +19712,7 @@ export function App() {
             onAccountTokenChange={changeAccountToken}
             onOpenCredit={() => openCredit("perfil")}
             onOpenReferral={() => openReferral("perfil")}
+            onOpenRegister={() => openRegister("perfil")}
             wallet={wallet.data ?? null}
             walletLoading={wallet.isPending}
             favorites={myFavorites}
@@ -18635,6 +19785,50 @@ export function App() {
             onBack={() => setView(accountToken ? "credito" : "menu")}
             onGoCredit={() => openCredit("menu")}
             onGoMenu={() => setView("menu")}
+          />
+        ) : null}
+
+        {view === "registro" ? (
+          <RegisterView
+            profileKey={profileKey}
+            onAdoptProfileKey={adoptProfileKey}
+            prefillName={registroPrefill.name}
+            prefillPhone={registroPrefill.phone}
+            prefillEmail={registroPrefill.email}
+            savedAddresses={savedAddresses}
+            onSavedAddressesChange={changeSavedAddresses}
+            publishableKey={
+              stripeStatus.data?.connected &&
+              stripeStatus.data.publishableKey
+                ? stripeStatus.data.publishableKey
+                : null
+            }
+            returnBaseUrl={stripeStatus.data?.appUrl || null}
+            hasOrderToLink={registroLinkOrderKey != null}
+            onSession={(newToken) => {
+              changeAccountToken(newToken);
+              // La oferta tras comprar como invitado: su pedido se
+              // liga solo a la cuenta que acaba de nacer/entrar.
+              if (registroLinkOrderKey) {
+                const orderKeyToLink = registroLinkOrderKey;
+                void api
+                  .linkGuestOrder({ token: newToken, orderKey: orderKeyToLink })
+                  .then(() => {
+                    void queryClient.invalidateQueries({
+                      queryKey: ["account-orders"],
+                    });
+                    void queryClient.invalidateQueries({
+                      queryKey: ["my-orders"],
+                    });
+                  })
+                  .catch(() => {
+                    // El pedido sigue consultable con su enlace
+                    // privado; la liga se puede hacer a mano.
+                  });
+              }
+            }}
+            onFinish={closeRegister}
+            onCancel={closeRegister}
           />
         ) : null}
 
@@ -18956,6 +20150,9 @@ export function App() {
           onAdoptProfileKey={adoptProfileKey}
           accountToken={accountToken}
           onAccountSession={changeAccountToken}
+          onOpenRegister={(prefill) =>
+            openRegister("menu", { fromCart: true, prefill })
+          }
           guestEmail={guestEmail}
           setGuestEmail={setGuestEmail}
           fieldErrors={cartFieldErrors}

@@ -1021,6 +1021,22 @@ export const FIELDS = {
       "name": "lang"
     }
   },
+  "startWalletCardSetup": {
+    "token": {
+      "name": "token",
+      "required": true
+    }
+  },
+  "confirmWalletCardSetup": {
+    "token": {
+      "name": "token",
+      "required": true
+    },
+    "setupIntentId": {
+      "name": "setupIntentId",
+      "required": true
+    }
+  },
   "removeWalletCard": {
     "profileKey": {
       "name": "profileKey",
