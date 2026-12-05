@@ -1,0 +1,11 @@
+-- Seguridad del código de verificación por SMS (migración 0056,
+-- auditoría de seguridad 2026-12-04): intentos fallidos contra el
+-- código vigente de la cuenta. El código se quema al quinto intento
+-- fallido (como ya hacía el código de entrada por correo), para que
+-- adivinarlo por fuerza bruta deje de ser viable: antes no había
+-- contador y un atacante podía probar el millón de combinaciones
+-- contra «verificar cuenta» o «restablecer contraseña» sin freno.
+-- issueVerificationCode lo reinicia a 0 cada vez que manda un
+-- código nuevo; checkVerificationCode suma los fallos y quema el
+-- código al llegar al límite.
+ALTER TABLE `customers` ADD COLUMN `verify_code_attempts` integer DEFAULT 0 NOT NULL;
