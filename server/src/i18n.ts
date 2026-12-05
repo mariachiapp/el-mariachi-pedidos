@@ -9510,3 +9510,144 @@ Object.assign(STRINGS, {
     en: "The dish couldn't be deleted. Try again.",
   },
 });
+
+// Registro completo («Crear cuenta», 2026-12-05): la pantalla que
+// registra datos, verificación, dirección y tarjeta opcional de
+// una vez. Todas sus frases nuevas, en los tres idiomas.
+Object.assign(STRINGS, {
+  "Paso {step} de {total}": {
+    fr: "Étape {step} sur {total}",
+    en: "Step {step} of {total}",
+  },
+  "Verificación": { fr: "Vérification", en: "Verification" },
+  "Tu tarjeta": { fr: "Ta carte", en: "Your card" },
+  "Ciudad": { fr: "Ville", en: "City" },
+  "Regístrate una sola vez con todo: tus datos, tu dirección y, si quieres, tu tarjeta. Después tus pedidos se llenan solos.": {
+    fr: "Inscris-toi une seule fois avec tout : tes infos, ton adresse et, si tu veux, ta carte. Ensuite, tes commandes se remplissent toutes seules.",
+    en: "Sign up once with everything: your details, your address and, if you like, your card. After that, your orders fill themselves in.",
+  },
+  "Revisa tu correo: parece incompleto.": {
+    fr: "Vérifie ton courriel : il semble incomplet.",
+    en: "Check your email: it looks incomplete.",
+  },
+  "Revisa tu teléfono: elige tu país y escribe tu número.": {
+    fr: "Vérifie ton téléphone : choisis ton pays et écris ton numéro.",
+    en: "Check your phone: pick your country and enter your number.",
+  },
+  "La guardamos como tu dirección predeterminada: cuando pidas a domicilio, el pago la llena sola.": {
+    fr: "On l'enregistre comme ton adresse par défaut : quand tu commandes en livraison, le paiement la remplit tout seul.",
+    en: "We save it as your default address: when you order delivery, checkout fills it in for you.",
+  },
+  "Busca tu dirección": {
+    fr: "Cherche ton adresse",
+    en: "Search your address",
+  },
+  "Calle y número, ciudad…": {
+    fr: "Rue et numéro, ville…",
+    en: "Street and number, city…",
+  },
+  "No pudimos ubicar esa dirección. Prueba de nuevo o escríbela a mano.": {
+    fr: "On n'a pas pu situer cette adresse. Réessaie ou écris-la à la main.",
+    en: "We couldn't locate that address. Try again or type it in by hand.",
+  },
+  "Elige tu dirección de la lista para guardarla con su código postal, o escríbela completa a mano.": {
+    fr: "Choisis ton adresse dans la liste pour l'enregistrer avec son code postal, ou écris-la au complet à la main.",
+    en: "Pick your address from the list to save it with its postal code, or type it in full by hand.",
+  },
+  "Si quieres, guarda tu tarjeta ahora y tus próximos pedidos se pagan en un toque. No se hace ningún cargo: solo queda guardada en tu Billetera.": {
+    fr: "Si tu veux, enregistre ta carte maintenant et tes prochaines commandes se paient en un toucher. Aucun frais : elle reste simplement enregistrée dans ton Portefeuille.",
+    en: "If you like, save your card now and your next orders pay in one tap. No charge is made: it just stays saved in your Wallet.",
+  },
+  "Guardar tarjeta": { fr: "Enregistrer la carte", en: "Save card" },
+  "Guardando…": { fr: "Enregistrement…", en: "Saving…" },
+  "Cargando el formulario…": {
+    fr: "Chargement du formulaire…",
+    en: "Loading the form…",
+  },
+  "Tu tarjeta quedó guardada: {brand} •••• {last4}": {
+    fr: "Ta carte est enregistrée : {brand} •••• {last4}",
+    en: "Your card is saved: {brand} •••• {last4}",
+  },
+  "Esa tarjeta no quedó guardada. Inténtalo de nuevo.": {
+    fr: "Cette carte n'a pas été enregistrée. Réessaie.",
+    en: "That card wasn't saved. Try again.",
+  },
+  "No se pudo guardar la tarjeta. Inténtalo de nuevo.": {
+    fr: "Impossible d'enregistrer la carte. Réessaie.",
+    en: "The card couldn't be saved. Try again.",
+  },
+  "No se pudo guardar la tarjeta. Revisa los datos o inténtalo de nuevo.": {
+    fr: "Impossible d'enregistrer la carte. Vérifie les infos ou réessaie.",
+    en: "The card couldn't be saved. Check the details or try again.",
+  },
+  "No se pudo guardar la tarjeta en Stripe.": {
+    fr: "Impossible d'enregistrer la carte dans Stripe.",
+    en: "The card couldn't be saved in Stripe.",
+  },
+  "No se pudo consultar el guardado de la tarjeta en Stripe.": {
+    fr: "Impossible de vérifier l'enregistrement de la carte dans Stripe.",
+    en: "The card save couldn't be checked in Stripe.",
+  },
+  "El guardado de tu tarjeta aún no se completa. Inténtalo de nuevo.": {
+    fr: "L'enregistrement de ta carte n'est pas encore terminé. Réessaie.",
+    en: "Your card save isn't complete yet. Try again.",
+  },
+  "La cuenta de Stripe no está conectada": {
+    fr: "Le compte Stripe n'est pas connecté",
+    en: "The Stripe account isn't connected",
+  },
+  "Tu banco está confirmando la tarjeta. En unos segundos toca «Revisar mi tarjeta».": {
+    fr: "Ta banque confirme la carte. Dans quelques secondes, touche « Vérifier ma carte ».",
+    en: "Your bank is confirming the card. In a few seconds, tap “Check my card”.",
+  },
+  "Revisar mi tarjeta": {
+    fr: "Vérifier ma carte",
+    en: "Check my card",
+  },
+  "El formulario de la tarjeta no cargó bien. Puedes seguir sin guardar una tarjeta y agregarla después en tu Billetera.": {
+    fr: "Le formulaire de la carte ne s'est pas bien chargé. Tu peux continuer sans enregistrer de carte et l'ajouter plus tard dans ton Portefeuille.",
+    en: "The card form didn't load properly. You can continue without saving a card and add it later in your Wallet.",
+  },
+  "El pago en línea no está disponible en este momento: puedes agregar tu tarjeta después, en tu Billetera.": {
+    fr: "Le paiement en ligne n'est pas disponible en ce moment : tu pourras ajouter ta carte plus tard, dans ton Portefeuille.",
+    en: "Online payment isn't available right now: you can add your card later, in your Wallet.",
+  },
+  "Se aplica solo, sin código, sobre el subtotal de tu primer pedido.": {
+    fr: "Il s'applique tout seul, sans code, sur le sous-total de ta première commande.",
+    en: "It applies on its own, no code needed, to your first order's subtotal.",
+  },
+  "Ya tenías una cuenta con este correo.": {
+    fr: "Tu avais déjà un compte avec ce courriel.",
+    en: "You already had an account with this email.",
+  },
+  "No se creó ninguna cuenta nueva: entraste a tu cuenta de siempre, con tus datos, tus direcciones y tu historial tal como estaban.": {
+    fr: "Aucun nouveau compte n'a été créé : tu es entré dans ton compte habituel, avec tes infos, tes adresses et ton historique tels qu'ils étaient.",
+    en: "No new account was created: you signed in to your usual account, with your details, addresses and history just as they were.",
+  },
+  "Entrar a mi cuenta": { fr: "Entrer dans mon compte", en: "Go to my account" },
+  "¡Tu cuenta está completa!": {
+    fr: "Ton compte est complet !",
+    en: "Your account is complete!",
+  },
+  "Sin dirección guardada": {
+    fr: "Aucune adresse enregistrée",
+    en: "No saved address",
+  },
+  "Sin tarjeta guardada — agrégala cuando quieras en tu Billetera.": {
+    fr: "Aucune carte enregistrée — ajoute-la quand tu veux dans ton Portefeuille.",
+    en: "No saved card — add one whenever you like in your Wallet.",
+  },
+  "Tu pedido ya quedó en tu historial.": {
+    fr: "Ta commande est déjà dans ton historique.",
+    en: "Your order is already in your history.",
+  },
+  "Empezar a pedir": { fr: "Commencer à commander", en: "Start ordering" },
+  "¿Ya tienes cuenta? Entra con tu correo:": {
+    fr: "Tu as déjà un compte ? Entre avec ton courriel :",
+    en: "Already have an account? Sign in with your email:",
+  },
+  "¿No tienes cuenta? Crea la tuya en un minuto": {
+    fr: "Pas de compte ? Crée le tien en une minute",
+    en: "No account? Create yours in a minute",
+  },
+});
