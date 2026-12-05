@@ -257,6 +257,13 @@ export const privileged = definePrivilegedContracts({
     request: z.object({
       paymentIntentId: z.string().min(1).max(120),
       amountCents: z.number().int().positive().optional(),
+      // Clave de idempotencia: si el llamador reintenta el MISMO
+      // reembolso lógico (misma clave y mismos parámetros), Stripe
+      // devuelve el reembolso original en vez de crear otro. Sin
+      // ella, un reembolso que sí se creó pero cuya respuesta se
+      // perdió en la red se duplicaba al reintentar (auditoría
+      // 2026-12-04).
+      idempotencyKey: z.string().min(1).max(160).optional(),
     }),
     response: z.object({
       refundId: z.string(),
@@ -422,6 +429,9 @@ export const privileged = definePrivilegedContracts({
         payAtPickupTotal: z.number().int(),
         pickupCount: z.number().int().nonnegative(),
         deliveryCount: z.number().int().nonnegative(),
+        // «Comer aquí» contado aparte (auditoría 2026-12-04);
+        // optional para no romper llamadores viejos del PDF.
+        salaCount: z.number().int().nonnegative().optional(),
         days: z.array(
           z.object({
             orderCount: z.number().int().nonnegative(),
@@ -740,11 +750,16 @@ async function callStripeTool(
       case "PostCheckoutSessionsSessionExpire":
         result = await stripe.checkout.sessions.expire(String(params.id));
         break;
-      case "PostRefunds":
+      case "PostRefunds": {
+        const idempotencyKey = args.idempotency_key;
         result = await stripe.refunds.create(
           params as Stripe.RefundCreateParams,
+          typeof idempotencyKey === "string" && idempotencyKey
+            ? { idempotencyKey }
+            : undefined,
         );
         break;
+      }
       case "PostCustomers":
         result = await stripe.customers.create(
           params as Stripe.CustomerCreateParams,
@@ -928,6 +943,8 @@ const PDF_TEXT: Record<
     noOrders: "No hubo pedidos en este periodo.",
     delivery: "A domicilio",
     pickup: "Para recoger",
+    dineIn: "En el local",
+    salaCountLine: "{s} en el local",
     online: "En línea",
     atPickup: "Al recoger",
     cancelledKept: "En línea · Cancelado",
@@ -989,6 +1006,8 @@ const PDF_TEXT: Record<
     noOrders: "Il n'y a eu aucune commande dans cette période.",
     delivery: "Livraison",
     pickup: "À récupérer",
+    dineIn: "Sur place",
+    salaCountLine: "{s} sur place",
     online: "En ligne",
     atPickup: "À la récupération",
     cancelledKept: "En ligne · Annulée",
@@ -1050,6 +1069,8 @@ const PDF_TEXT: Record<
     noOrders: "There were no orders in this period.",
     delivery: "Delivery",
     pickup: "Pickup",
+    dineIn: "Dine-in",
+    salaCountLine: "{s} dine-in",
     online: "Online",
     atPickup: "At pickup",
     cancelledKept: "Online · Cancelled",
@@ -1158,12 +1179,53 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
               ),
             };
           });
-          const scaledTotal = scaled.reduce(
-            (sum, line) => sum + line.unitAmount * line.quantity,
+          let scaledTotal = scaled.reduce(
+            (sum, line) => sum + line.unitAmount,
             0,
           );
+          // La suma escalada tiene que ser EXACTAMENTE el objetivo:
+          // antes, un resto negativo grande (muchas líneas con el
+          // piso de 1¢ y un objetivo de pocos centavos, p. ej. un
+          // pedido casi cubierto por crédito) se DESCARTABA y la
+          // página de Stripe cobraba más que el total del pedido
+          // (auditoría 2026-12-04). Ahora el exceso se rebaja de
+          // las líneas mayores (sin bajar de 1¢) y, si ni así
+          // alcanza porque el objetivo es menor que el número de
+          // líneas, se retiran las líneas menores (su valor ya es
+          // 1¢) hasta cuadrar.
+          while (scaledTotal > target) {
+            let largestIdx = -1;
+            scaled.forEach((line, index) => {
+              if (
+                line.unitAmount > 1 &&
+                (largestIdx === -1 ||
+                  line.unitAmount > (scaled[largestIdx]?.unitAmount ?? 0))
+              ) {
+                largestIdx = index;
+              }
+            });
+            if (largestIdx === -1) break;
+            const line = scaled[largestIdx];
+            if (!line) break;
+            const cut = Math.min(line.unitAmount - 1, scaledTotal - target);
+            line.unitAmount -= cut;
+            scaledTotal -= cut;
+          }
+          while (scaledTotal > target && scaled.length > 1) {
+            let smallestIdx = 0;
+            scaled.forEach((line, index) => {
+              if (
+                line.unitAmount < (scaled[smallestIdx]?.unitAmount ?? 0)
+              ) {
+                smallestIdx = index;
+              }
+            });
+            const removed = scaled.splice(smallestIdx, 1)[0];
+            if (!removed) break;
+            scaledTotal -= removed.unitAmount;
+          }
           const remainder = target - scaledTotal;
-          if (remainder !== 0) {
+          if (remainder > 0) {
             let largest = 0;
             scaled.forEach((line, index) => {
               if (line.unitAmount > (scaled[largest]?.unitAmount ?? 0)) {
@@ -1171,9 +1233,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
               }
             });
             const biggest = scaled[largest];
-            if (biggest && biggest.unitAmount + remainder >= 1) {
-              biggest.unitAmount += remainder;
-            }
+            if (biggest) biggest.unitAmount += remainder;
           }
           lines = scaled;
         }
@@ -1621,6 +1681,9 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       stripe_context: account.context,
       livemode: account.livemode,
       parameters,
+      ...(args.idempotencyKey
+        ? { idempotency_key: args.idempotencyKey }
+        : {}),
     });
     if (typeof refund.id !== "string") {
       throw new Error("Stripe no devolvió el reembolso.");
@@ -2106,7 +2169,21 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       font,
       DIM,
     );
-    y -= 22;
+    if ((report.salaCount ?? 0) > 0) {
+      // Los «Comer aquí» van en su propia línea: ya no se esconden
+      // dentro del conteo de recogida (auditoría 2026-12-04).
+      y -= 12;
+      drawText(
+        pt("salaCountLine", { s: report.salaCount ?? 0 }),
+        MARGIN,
+        9,
+        font,
+        DIM,
+      );
+      y -= 10;
+    } else {
+      y -= 22;
+    }
 
     // Tablas con columnas de montos: encabezado con regla, filas y
     // fila de total; el encabezado se repite si la tabla salta de
@@ -2218,7 +2295,11 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           order.date,
           order.time,
           shortPdfBranchName(order.branch),
-          order.fulfillment === "entrega" ? pt("delivery") : pt("pickup"),
+          order.fulfillment === "entrega"
+            ? pt("delivery")
+            : order.fulfillment === "sala"
+              ? pt("dineIn")
+              : pt("pickup"),
           order.paymentStatus === "pagado"
             ? order.cancelled
               ? pt("cancelledKept")

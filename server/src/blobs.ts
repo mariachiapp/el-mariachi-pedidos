@@ -3,7 +3,7 @@
 // contenido se guarda en un archivo .meta.json junto a cada blob.
 
 import { join } from "node:path";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 
 export type BlobPutData = string | ArrayBuffer | ArrayBufferView | Blob;
 
@@ -68,6 +68,17 @@ export const blobs = {
   // imagen) sigue funcionando sin cambios.
   async getUrl(key: string): Promise<string> {
     return "./files/" + encodeKey(key);
+  },
+
+  // Existencia sin leer el contenido (la versión de exhibición de
+  // una foto se genera una sola vez y luego solo se comprueba).
+  async exists(key: string): Promise<boolean> {
+    try {
+      await access(join(blobsDir(), safeKey(key)));
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   async read(

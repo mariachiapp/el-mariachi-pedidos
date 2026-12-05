@@ -279,6 +279,10 @@ export const menuItems = sqliteTable("menu_items", {  id: integer("id").primaryK
   // Mapa {presentación: clave del blob} con la foto propia de cada
   // presentación (migración 0040); '{}' = ninguna tiene foto propia.
   variantPhotosJson: text("variant_photos_json").notNull().default("{}"),
+  // Mapa {grupo: {opción: clave del blob}} con la foto propia de
+  // cada OPCIÓN de un grupo de elección (migración 0057); '{}' =
+  // ninguna opción tiene foto propia.
+  choicePhotosJson: text("choice_photos_json").notNull().default("{}"),
   choicesJson: text("choices_json").notNull().default("{}"),
   meat: text("meat"),
   description: text("description").notNull().default(""),
@@ -714,6 +718,11 @@ export const customers = sqliteTable(
     verifyCodeExpiresAt: integer("verify_code_expires_at", {
       mode: "timestamp_ms",
     }),
+    // Intentos fallidos contra el código vigente (migración 0056):
+    // al quinto, el código se quema y hay que pedir otro. Sin este
+    // contador, el código de 6 dígitos se podía adivinar por fuerza
+    // bruta sin límite (verificar cuenta / restablecer contraseña).
+    verifyCodeAttempts: integer("verify_code_attempts").notNull().default(0),
     // Cuándo aceptó los Términos y la Política de privacidad y qué
     // versión aceptó (LEGAL_VERSION en server/src/actions.ts).
     termsAcceptedAt: integer("terms_accepted_at", {
