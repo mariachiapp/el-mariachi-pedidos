@@ -3085,6 +3085,14 @@ Object.assign(STRINGS, {
     fr: "Accès du personnel",
     en: "Staff access",
   },
+  "Equipo": {
+    fr: "Équipe",
+    en: "Team",
+  },
+  "Entra con tu usuario y contraseña: llegas directo a tu área.": {
+    fr: "Entre ton nom d'utilisateur et ton mot de passe : tu arrives directement dans ta section.",
+    en: "Sign in with your username and password: you land right in your area.",
+  },
   "Esta área pide usuario y contraseña.": {
     fr: "Cette section demande un nom d'utilisateur et un mot de passe.",
     en: "This area requires a username and password.",
