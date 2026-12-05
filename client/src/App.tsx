@@ -53,6 +53,9 @@ const PortalArea = lazy(
 const CourierArea = lazy(
   () => import("./staff-views").then((m) => ({ default: m.CourierArea })),
 );
+const EquipoArea = lazy(
+  () => import("./staff-views").then((m) => ({ default: m.EquipoArea })),
+);
 // Pantalla «Ahora sirviendo» (la TV del restaurante): también va
 // en su propio trozo — casi ningún teléfono de cliente la abre, y
 // el televisor la descarga una sola vez al encender.
@@ -182,7 +185,7 @@ export type AdminPromotionData = ApiResponse<
   typeof api,
   "listPromotions"
 >["promotions"][number];
-type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "regalar" | "regalo" | "invita" | "pantalla";
+type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "regalar" | "regalo" | "invita" | "pantalla" | "equipo";
 
 
 export const money = (cents: number) => "$" + (cents / 100).toFixed(2);
@@ -2483,6 +2486,13 @@ function staffTokenStorage(area: StaffArea): string {
   return "mariachi.staffToken." + area;
 }
 
+// Aviso interno de la cáscara: una sesión del personal apareció o
+// desapareció en este dispositivo (entró por su candado o por la
+// puerta /equipo, o cerró sesión). La navegación inferior depende
+// de qué sesiones guarda el aparato, así que escucha este evento
+// para enseñar u ocultar las áreas del personal al momento.
+const STAFF_SESSION_EVENT = "mariachi:staff-session";
+
 export function loadStaffToken(area: StaffArea): string | null {
   try {
     const saved = window.localStorage.getItem(staffTokenStorage(area));
@@ -2497,10 +2507,31 @@ export function saveStaffToken(area: StaffArea, token: string | null): void {
     if (token) {
       window.localStorage.setItem(staffTokenStorage(area), token);
     } else {
+      // Cerrar una sesión la cierra en TODO el dispositivo: el
+      // mismo token puede estar guardado bajo varias áreas (la
+      // puerta /equipo lo guarda en las que el rol autoriza) y
+      // una sesión cerrada o muerta no debe seguir abriendo
+      // ninguna — el servidor ya la borró entera.
+      const closing = window.localStorage.getItem(staffTokenStorage(area));
       window.localStorage.removeItem(staffTokenStorage(area));
+      if (closing) {
+        for (const other of ["admin", "cocina", "repartidor"] as const) {
+          if (other === area) continue;
+          if (
+            window.localStorage.getItem(staffTokenStorage(other)) === closing
+          ) {
+            window.localStorage.removeItem(staffTokenStorage(other));
+          }
+        }
+      }
     }
   } catch {
     // Sin almacenamiento: la sesión vale mientras la app esté abierta.
+  }
+  try {
+    window.dispatchEvent(new Event(STAFF_SESSION_EVENT));
+  } catch {
+    // Sin eventos: la cáscara relee las sesiones al enfocar la app.
   }
 }
 
@@ -13309,6 +13340,110 @@ export function App() {
     installKitchenAudioArming();
   }, []);
   const [view, setView] = useState<View>("menu");
+  // ---- Separación cliente / personal ----
+  // La tienda pública es solo del cliente: la barra inferior
+  // enseña Inicio y Pedidos, y NADA del personal. Las áreas del
+  // personal (Cocina, Portal, Repartidor) solo aparecen en la
+  // navegación de un dispositivo que YA guarda una sesión del
+  // personal vigente — la tablet de cocina con su sesión entra
+  // como siempre; el teléfono de un cliente jamás las ve. La
+  // entrada del personal es su propia puerta (vista «equipo»,
+  // ?vista=equipo): ahí se entra una vez y la app lleva a cada
+  // quien a su área. Esto es presentación: el candado de cada
+  // vista y el servidor siguen validando la sesión igual que
+  // siempre antes de pintar cualquier dato.
+  const [staffTokens, setStaffTokens] = useState(() => ({
+    admin: loadStaffToken("admin"),
+    cocina: loadStaffToken("cocina"),
+    repartidor: loadStaffToken("repartidor"),
+  }));
+  useEffect(() => {
+    const refresh = () =>
+      setStaffTokens({
+        admin: loadStaffToken("admin"),
+        cocina: loadStaffToken("cocina"),
+        repartidor: loadStaffToken("repartidor"),
+      });
+    window.addEventListener(STAFF_SESSION_EVENT, refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.removeEventListener(STAFF_SESSION_EVENT, refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
+  // Validación de las sesiones guardadas, con las MISMAS claves de
+  // consulta que usan los candados de las vistas: un solo sondeo
+  // compartido para la cáscara y para cada área.
+  const staffSessionAdmin = useQuery({
+    queryKey: ["staff-session", "admin", staffTokens.admin],
+    queryFn: () => api.getStaffSession({ token: staffTokens.admin ?? "" }),
+    enabled: staffTokens.admin != null,
+    ...STAFF_CACHE,
+  });
+  const staffSessionCocina = useQuery({
+    queryKey: ["staff-session", "cocina", staffTokens.cocina],
+    queryFn: () => api.getStaffSession({ token: staffTokens.cocina ?? "" }),
+    enabled: staffTokens.cocina != null,
+    ...STAFF_CACHE,
+  });
+  const staffSessionRepartidor = useQuery({
+    queryKey: ["staff-session", "repartidor", staffTokens.repartidor],
+    queryFn: () =>
+      api.getStaffSession({ token: staffTokens.repartidor ?? "" }),
+    enabled: staffTokens.repartidor != null,
+    ...STAFF_CACHE,
+  });
+  // Token que el servidor ya no reconoce (la cuenta se desactivó
+  // o la sesión se cerró en otro lado): se retira del dispositivo
+  // y su entrada desaparece sola, sin dejar una pestaña fantasma
+  // que solo llevaría al formulario de acceso.
+  useEffect(() => {
+    const checks = [
+      ["admin", staffTokens.admin, staffSessionAdmin.data],
+      ["cocina", staffTokens.cocina, staffSessionCocina.data],
+      ["repartidor", staffTokens.repartidor, staffSessionRepartidor.data],
+    ] as const;
+    for (const [area, token, data] of checks) {
+      if (token && data && data.session === null) {
+        saveStaffToken(area, null);
+      }
+    }
+  }, [
+    staffTokens,
+    staffSessionAdmin.data,
+    staffSessionCocina.data,
+    staffSessionRepartidor.data,
+  ]);
+  // Rol que aporta cada sesión guardada. Mientras la validación
+  // está en curso se confía en el área donde se guardó el token
+  // (la tablet de cocina ve su Cocina al instante, sin parpadeo);
+  // cuando el servidor responde, manda el rol verdadero — una
+  // sesión de admin guardada bajo otra área abre las tres.
+  const staffRoleOf = (
+    area: StaffArea,
+    token: string | null,
+    data: { session: { role: string } | null } | undefined,
+  ): string | null => {
+    if (!token) return null;
+    if (data?.session) return data.session.role;
+    if (data && data.session === null) return null;
+    return area;
+  };
+  const staffRoles = new Set(
+    [
+      staffRoleOf("admin", staffTokens.admin, staffSessionAdmin.data),
+      staffRoleOf("cocina", staffTokens.cocina, staffSessionCocina.data),
+      staffRoleOf(
+        "repartidor",
+        staffTokens.repartidor,
+        staffSessionRepartidor.data,
+      ),
+    ].filter((role): role is string => role != null),
+  );
+  const canCocina = staffRoles.has("admin") || staffRoles.has("cocina");
+  const canPortal = staffRoles.has("admin");
+  const canRepartidor =
+    staffRoles.has("admin") || staffRoles.has("repartidor");
   // De dónde se abrió la pantalla «Crédito Mariachi»: su «Volver»
   // regresa a esa vista (Inicio desde la pastilla del encabezado;
   // Perfil desde su bloque de crédito).
@@ -13342,12 +13477,15 @@ export function App() {
       // Aviso push del personal tocado (?vista=cocina o
       // ?vista=repartidor): la app abre directo en esa área, igual
       // que el service worker le pide al hacer clic en la
-      // notificación con la pantalla bloqueada.
+      // notificación con la pantalla bloqueada. La puerta del
+      // personal (?vista=equipo) abre su pantalla de acceso — o
+      // lleva directo al área si este dispositivo ya trae sesión.
       const targetView = params.get("vista");
       if (
         targetView === "cocina" ||
         targetView === "repartidor" ||
-        targetView === "pantalla"
+        targetView === "pantalla" ||
+        targetView === "equipo"
       ) {
         setView(targetView);
       }
@@ -13429,6 +13567,7 @@ export function App() {
         targetView !== "cocina" &&
         targetView !== "repartidor" &&
         targetView !== "pantalla" &&
+        targetView !== "equipo" &&
         !params.has("billetera") &&
         !regaloCode &&
         !invitaCode &&
@@ -16343,7 +16482,7 @@ export function App() {
     }
     return picks;
   }, [favoriteKeys, availableItems]);
-  const navItems: { value: View; label: string; icon: ReactNode }[] = [
+  const allNavItems: { value: View; label: string; icon: ReactNode }[] = [
     {
       value: "menu",
       label: "Inicio",
@@ -16401,6 +16540,17 @@ export function App() {
       ),
     },
   ];
+  // Separación cliente / personal: la barra del cliente trae solo
+  // Inicio y Pedidos. Cocina, Portal y Repartidor se suman SOLO en
+  // un dispositivo con sesión del personal vigente para esa área
+  // (ver la presencia calculada arriba): para cualquier cliente o
+  // invitado, esas pestañas sencillamente no existen.
+  const navItems = allNavItems.filter((item) => {
+    if (item.value === "cocina") return canCocina;
+    if (item.value === "portal") return canPortal;
+    if (item.value === "repartidor") return canRepartidor;
+    return true;
+  });
 
   // La pantalla «Ahora sirviendo» (la TV del restaurante) vive
   // sola, a pantalla completa y sin la cáscara de la tienda: ni
@@ -18425,6 +18575,14 @@ export function App() {
           </Suspense>
         ) : null}
 
+        {view === "equipo" ? (
+          <Suspense
+            fallback={<StaffViewSkeleton area="admin" title={t("Equipo")} />}
+          >
+            <EquipoArea onNavigate={(target) => setView(target)} />
+          </Suspense>
+        ) : null}
+
         {view === "perfil" ? (
           <ProfileView
             profileKey={profileKey}
@@ -18575,7 +18733,12 @@ export function App() {
         aria-label={t("Navegación principal")}
         className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border)] bg-[var(--surface)] pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="mx-auto grid w-full max-w-3xl grid-cols-5">
+        <div
+          className="mx-auto grid w-full max-w-3xl"
+          style={{
+            gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))`,
+          }}
+        >
           {navItems.map((item) => (
             <button
               key={item.value}
