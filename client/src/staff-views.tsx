@@ -19252,3 +19252,184 @@ export function CourierArea({ sharing }: { sharing: CourierSharingState }) {
     </StaffGate>
   );
 }
+// ---------- Puerta del personal (?vista=equipo) ----------
+//
+// La tienda pública ya no enseña las áreas del personal en su
+// navegación: el personal entra por esta puerta. Sin sesión en el
+// dispositivo hay UN solo formulario para las tres áreas (antes
+// cada área pedía su propio acceso desde la barra del cliente);
+// al entrar, el token se guarda en las áreas que el rol autoriza
+// — admin: las tres; cocina: Cocina; repartidor: Repartidor — y
+// la app lleva a la persona directo a su área. Con una sesión ya
+// guardada y vigente no hay formulario: la puerta detecta el rol
+// y lleva directo al área (admin → Portal, cocina → Cocina,
+// repartidor → Repartidor). Los candados de cada vista no
+// cambian: cada área sigue validando su sesión antes de pintar.
+export function EquipoArea({
+  onNavigate,
+}: {
+  onNavigate: (view: "portal" | "cocina" | "repartidor") => void;
+}) {
+  const { t, terr } = useLang();
+  const [tokens] = useState(() => ({
+    admin: loadStaffToken("admin"),
+    cocina: loadStaffToken("cocina"),
+    repartidor: loadStaffToken("repartidor"),
+  }));
+  const sessionAdmin = useQuery({
+    queryKey: ["staff-session", "admin", tokens.admin],
+    queryFn: () => api.getStaffSession({ token: tokens.admin ?? "" }),
+    enabled: tokens.admin != null,
+    ...STAFF_CACHE,
+  });
+  const sessionCocina = useQuery({
+    queryKey: ["staff-session", "cocina", tokens.cocina],
+    queryFn: () => api.getStaffSession({ token: tokens.cocina ?? "" }),
+    enabled: tokens.cocina != null,
+    ...STAFF_CACHE,
+  });
+  const sessionRepartidor = useQuery({
+    queryKey: ["staff-session", "repartidor", tokens.repartidor],
+    queryFn: () => api.getStaffSession({ token: tokens.repartidor ?? "" }),
+    enabled: tokens.repartidor != null,
+    ...STAFF_CACHE,
+  });
+  // La mejor sesión vigente manda: admin primero (su casa es el
+  // Portal), luego cocina, luego repartidor.
+  const activeRole =
+    sessionAdmin.data?.session?.role ??
+    sessionCocina.data?.session?.role ??
+    sessionRepartidor.data?.session?.role ??
+    null;
+  const stillChecking =
+    (tokens.admin != null && sessionAdmin.isPending) ||
+    (tokens.cocina != null && sessionCocina.isPending) ||
+    (tokens.repartidor != null && sessionRepartidor.isPending);
+  const navigatedRef = useRef(false);
+  useEffect(() => {
+    if (navigatedRef.current || !activeRole) return;
+    navigatedRef.current = true;
+    onNavigate(
+      activeRole === "admin"
+        ? "portal"
+        : activeRole === "cocina"
+          ? "cocina"
+          : "repartidor",
+    );
+  }, [activeRole, onNavigate]);
+  // Token guardado que el servidor ya no reconoce: se retira
+  // para que la puerta quede en el formulario, limpia.
+  useEffect(() => {
+    const checks = [
+      ["admin", tokens.admin, sessionAdmin.data],
+      ["cocina", tokens.cocina, sessionCocina.data],
+      ["repartidor", tokens.repartidor, sessionRepartidor.data],
+    ] as const;
+    for (const [area, token, data] of checks) {
+      if (token && data && data.session === null) {
+        saveStaffToken(area, null);
+      }
+    }
+  }, [tokens, sessionAdmin.data, sessionCocina.data, sessionRepartidor.data]);
+
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const login = useMutation({
+    mutationFn: () => api.staffLogin({ username, password }),
+    onSuccess: (data) => {
+      // El token es de la PERSONA, no del área: se guarda en
+      // cada área que su rol puede abrir, para que su navegación
+      // enseñe sus áreas y cada candado lo valide sin pedirle la
+      // contraseña otra vez por área.
+      if (data.role === "admin") {
+        saveStaffToken("admin", data.token);
+        saveStaffToken("cocina", data.token);
+        saveStaffToken("repartidor", data.token);
+      } else if (data.role === "cocina") {
+        saveStaffToken("cocina", data.token);
+      } else if (data.role === "repartidor") {
+        saveStaffToken("repartidor", data.token);
+      }
+      setPassword("");
+      setError("");
+      onNavigate(
+        data.role === "admin"
+          ? "portal"
+          : data.role === "cocina"
+            ? "cocina"
+            : "repartidor",
+      );
+    },
+    onError: (err) => {
+      setError(
+        err instanceof Error
+          ? terr(err.message)
+          : t("Usuario o contraseña incorrectos."),
+      );
+    },
+  });
+
+  if (activeRole || stillChecking) {
+    // Con sesión vigente la puerta no enseña el formulario ni un
+    // instante: esqueleto breve mientras el efecto lleva al área.
+    return <StaffViewSkeleton area="admin" title={t("Equipo")} />;
+  }
+  return (
+    <main className="mx-auto mt-8 w-full max-w-sm px-1">
+      <h2 className="text-2xl font-bold">{t("Equipo")}</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Acceso del personal")}
+      </p>
+      <p className="mt-3 text-sm">
+        {t("Entra con tu usuario y contraseña: llegas directo a tu área.")}
+      </p>
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {error}
+        </p>
+      ) : null}
+      <div className="mt-4 space-y-3">
+        <div>
+          <label htmlFor="staff-user-equipo" className="text-sm font-semibold">
+            {t("Usuario")}
+          </label>
+          <input
+            id="staff-user-equipo"
+            {...FIELDS.staffLogin.username}
+            value={username}
+            onChange={(event) => setUsername(event.target.value)}
+            autoComplete="username"
+            autoCapitalize="none"
+            className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+          />
+        </div>
+        <div>
+          <label htmlFor="staff-pass-equipo" className="text-sm font-semibold">
+            {t("Contraseña")}
+          </label>
+          <input
+            id="staff-pass-equipo"
+            {...FIELDS.staffLogin.password}
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            autoComplete="current-password"
+            className="mt-1 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none focus:ring-2 focus:ring-black"
+          />
+        </div>
+        <button
+          type="button"
+          disabled={login.isPending || !username || !password}
+          onClick={() => login.mutate()}
+          className="min-h-12 w-full rounded-full bg-black px-4 font-semibold text-white disabled:opacity-50"
+        >
+          {login.isPending ? t("Enviando…") : t("Entrar")}
+        </button>
+      </div>
+    </main>
+  );
+}
