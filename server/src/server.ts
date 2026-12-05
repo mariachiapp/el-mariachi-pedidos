@@ -49,8 +49,89 @@ function jsonResponse(
 ): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "strict-origin-when-cross-origin",
+    },
   });
+}
+
+// ---------- Freno de peticiones por IP (auditoría 2026-12-04) ----------
+//
+// /actions no tenía NINGÚN límite: un robot podía probar
+// contraseñas del personal, códigos de verificación, cupones y
+// códigos impresos (prefijo conocido + 6 caracteres) sin freno, y
+// crear pedidos fantasma o quemar la cuota de Google Places a
+// velocidad de máquina. Tres cubetas por IP y minuto, contadas en
+// memoria (el servicio corre en una sola instancia):
+// - general: todo /actions (la app sondea seguido: seguimiento,
+//   tablero de TV, cocina — el tope va holgado para no estorbar);
+// - sensibles: entradas, códigos y oráculos de códigos ajenos;
+// - pedidos: creación de pedidos y de pagos (el fraude de cocina
+//   fantasma nace aquí).
+const RATE_WINDOW_MS = 60_000;
+const RATE_GENERAL_PER_MIN = 900;
+const RATE_SENSITIVE_PER_MIN = 60;
+const RATE_ORDER_PER_MIN = 30;
+const SENSITIVE_ACTIONS = new Set([
+  "staffLogin",
+  "loginAccount",
+  "verifyAccount",
+  "resendVerificationCode",
+  "requestPasswordReset",
+  "resetPasswordWithCode",
+  "requestEmailLoginCode",
+  "verifyEmailLoginCode",
+  "validateCoupon",
+  "checkReferralCode",
+  "getGiftCard",
+  "claimGiftCard",
+]);
+const ORDER_ACTIONS = new Set([
+  "createOrder",
+  "startCardPayment",
+  "startEmbeddedCardPayment",
+  "payWithSavedCard",
+  "startGiftCardPayment",
+  "createGiftCardCheckout",
+]);
+const rateBuckets = new Map<string, number[]>();
+
+function rateLimitHit(bucket: string, key: string, limit: number): boolean {
+  const now = Date.now();
+  const mapKey = bucket + ":" + key;
+  const hits = (rateBuckets.get(mapKey) ?? []).filter(
+    (at) => now - at < RATE_WINDOW_MS,
+  );
+  if (hits.length >= limit) {
+    rateBuckets.set(mapKey, hits);
+    return true;
+  }
+  hits.push(now);
+  rateBuckets.set(mapKey, hits);
+  // Higiene: el mapa no crece sin fin con IPs de un solo uso.
+  if (rateBuckets.size > 5000) {
+    for (const [candidate, list] of rateBuckets) {
+      if (list.every((at) => now - at >= RATE_WINDOW_MS)) {
+        rateBuckets.delete(candidate);
+      }
+    }
+  }
+  return false;
+}
+
+function clientIp(request: Request, server: { requestIP: (req: Request) => { address: string } | null }): string {
+  // En Render la IP real del cliente llega en x-forwarded-for
+  // (la primera de la lista); sin proxy, la del socket.
+  const forwarded = request.headers.get("x-forwarded-for") ?? "";
+  const first = forwarded.split(",")[0]?.trim();
+  if (first) return first;
+  try {
+    return server.requestIP(request)?.address ?? "desconocida";
+  } catch {
+    return "desconocida";
+  }
 }
 
 // Los errores del negocio (validaciones con mensaje en español para
@@ -140,6 +221,10 @@ async function handleAction(request: Request): Promise<Response> {
     const status = actionErrorStatus(error);
     if (status === 500) {
       console.error(`[actions] ${name} 500:`, error);
+      // El detalle interno (SQL, rutas, tipos) queda en el
+      // registro del servidor; al cliente solo le llega el aviso
+      // genérico (auditoría de seguridad 2026-12-04).
+      return jsonResponse({ error: "Error interno." }, 500);
     }
     return jsonResponse({ error: message }, status);
   }
@@ -210,6 +295,45 @@ async function handleStripeWebhook(request: Request): Promise<Response> {
       );
     } else if (orderKey) {
       const db = getDb();
+      // Verificación de monto (auditoría 2026-12-04): el pago
+      // incrustado ya exigía el monto exacto; el webhook marcaba
+      // «pagado» sin mirar cuánto cobró Stripe. Si el monto del
+      // evento no es el total del pedido, NO se marca pagado y
+      // queda registrado en voz alta para revisión manual.
+      const eventObject = event.data.object as {
+        amount_received?: number;
+        amount_total?: number;
+      };
+      const paidAmount =
+        typeof eventObject.amount_received === "number"
+          ? eventObject.amount_received
+          : typeof eventObject.amount_total === "number"
+            ? eventObject.amount_total
+            : null;
+      const candidates = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.orderKey, orderKey))
+        .limit(1);
+      const candidate = candidates[0];
+      if (
+        candidate &&
+        candidate.paymentStatus === "procesando" &&
+        !candidate.cancelledAt &&
+        paidAmount !== null &&
+        paidAmount !== candidate.total
+      ) {
+        console.error(
+          "Stripe confirmó un pago de " +
+            paidAmount +
+            " centavos para el pedido #" +
+            candidate.id +
+            ", pero su total es " +
+            candidate.total +
+            ": NO se marca pagado; hay que revisarlo a mano.",
+        );
+        return new Response("ok", { status: 200 });
+      }
       const updated = await db
         .update(schema.orders)
         .set({ paymentStatus: "pagado" })
@@ -346,6 +470,8 @@ async function serveStatic(pathname: string): Promise<Response | null> {
     headers: {
       "content-type": CONTENT_TYPES[ext] ?? "application/octet-stream",
       "cache-control": cacheControl,
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "strict-origin-when-cross-origin",
     },
   });
 }
@@ -373,9 +499,42 @@ function withCompression(request: Request, response: Response): Response {
   );
 }
 
+// Prefijos del almacén que NUNCA se sirven por /files/ (auditoría
+// de seguridad 2026-12-04): son documentos del negocio — cierres y
+// relevés contables, reportes de ventas, los PDF de lotes de
+// códigos impresos (¡con todos sus códigos sin usar!), facturas
+// del socio y comprobantes de pago a repartidores — y sus claves
+// eran adivinables (número de cierre/relevé, fecha del reporte,
+// nombre del lote). Ninguna pantalla los abre por URL: siempre
+// viajan dentro de acciones con sesión de admin que los devuelven
+// en base64, así que bloquear la ruta no rompe nada y cierra la
+// descarga anónima. Las fotos de platillos, portadas, imágenes de
+// envíos (Twilio las recoge por URL) y las fotos de entrega y de
+// perfil siguen públicas como hasta ahora.
+const PRIVATE_FILE_PREFIXES = [
+  "closings/",
+  "releves/",
+  "reportes/",
+  "tarjetas/",
+  "uber-invoices/",
+  "delivery-proofs/",
+];
+
 async function handleFiles(pathname: string): Promise<Response> {
   const key = decodeURIComponent(pathname.slice("/files/".length));
   if (!key) return new Response("not found", { status: 404 });
+  // La misma normalización que aplica el almacén al guardar y al
+  // leer: sin segmentos «..» ni vacíos, para que el prefijo
+  // revisado sea el prefijo real del archivo.
+  const normalizedKey = key
+    .split("/")
+    .filter((part) => part !== "" && part !== "." && part !== "..")
+    .join("/");
+  if (
+    PRIVATE_FILE_PREFIXES.some((prefix) => normalizedKey.startsWith(prefix))
+  ) {
+    return new Response("not found", { status: 404 });
+  }
   const stored = await blobs.read(key);
   if (!stored) return new Response("not found", { status: 404 });
   return new Response(stored.bytes, {
@@ -385,6 +544,8 @@ async function handleFiles(pathname: string): Promise<Response> {
       // la URL nunca cambia de contenido: el navegador puede
       // guardarla un año y la portada sale al instante al volver.
       "cache-control": "public, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "strict-origin-when-cross-origin",
     },
   });
 }
@@ -395,12 +556,48 @@ await migrate();
 
 const server = Bun.serve({
   port: PORT,
-  async fetch(request) {
+  async fetch(request, server) {
     const url = new URL(request.url);
     if (url.pathname === "/healthz") {
       return new Response("ok", { status: 200 });
     }
     if (url.pathname === "/actions" && request.method === "POST") {
+      // Freno por IP antes de ejecutar nada (ver rateLimitHit):
+      // primero la cubeta general y, según la acción, la suya.
+      const ip = clientIp(request, server);
+      if (rateLimitHit("general", ip, RATE_GENERAL_PER_MIN)) {
+        return jsonResponse(
+          { error: "Demasiadas peticiones. Espera un momento e inténtalo de nuevo." },
+          429,
+        );
+      }
+      let actionName = "";
+      try {
+        const peek = (await request.clone().json()) as {
+          action?: unknown;
+        };
+        actionName = typeof peek.action === "string" ? peek.action : "";
+      } catch {
+        // Cuerpo ilegible: handleAction responde su 400 de siempre.
+      }
+      if (
+        SENSITIVE_ACTIONS.has(actionName) &&
+        rateLimitHit("sensible", ip, RATE_SENSITIVE_PER_MIN)
+      ) {
+        return jsonResponse(
+          { error: "Demasiados intentos. Espera un minuto e inténtalo de nuevo." },
+          429,
+        );
+      }
+      if (
+        ORDER_ACTIONS.has(actionName) &&
+        rateLimitHit("pedidos", ip, RATE_ORDER_PER_MIN)
+      ) {
+        return jsonResponse(
+          { error: "Demasiados pedidos seguidos. Espera un minuto e inténtalo de nuevo." },
+          429,
+        );
+      }
       return handleAction(request);
     }
     if (url.pathname === "/webhooks/stripe" && request.method === "POST") {

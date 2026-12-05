@@ -180,6 +180,12 @@ function EmbeddedSkeleton() {
 
 function EmbeddedForm(props: {
   amountCents: number;
+  // Base oficial de la URL de retorno (APP_URL del servidor, vía
+  // getStripeStatus): si el banco saca al cliente a su página, el
+  // regreso cae en la dirección pública de la app, no en el origen
+  // que el navegador traiga puesto. Sin base (el servidor no la
+  // mandó), se usa el origen actual, como antes.
+  returnBaseUrl?: string;
   payRef: MutableRefObject<EmbeddedPayFn | null>;
   // El estado final del PaymentIntent al confirmar («succeeded»,
   // «processing» o «requires_action»): la App decide con él, p.
@@ -303,10 +309,13 @@ function EmbeddedForm(props: {
         redirect: "if_required",
         confirmParams: {
           // Solo se usa si el banco exige salir a su página: al
-          // volver, el seguimiento confirma el pago solo.
+          // volver, el seguimiento confirma el pago solo. La base
+          // es la dirección pública oficial (APP_URL): el regreso
+          // no depende del origen desde el que se abrió la app.
           return_url:
-            window.location.origin +
-            window.location.pathname +
+            (props.returnBaseUrl
+              ? props.returnBaseUrl.replace(/\/+$/, "") + "/"
+              : window.location.origin + window.location.pathname) +
             "?pago=verificado",
         },
       });
@@ -442,6 +451,9 @@ class EmbeddedErrorBoundary extends Component<
 export function EmbeddedPaymentSection(props: {
   publishableKey: string;
   amountCents: number;
+  // Base oficial (APP_URL) para la URL de retorno del banco;
+  // ver EmbeddedForm. Opcional: sin ella se usa el origen actual.
+  returnBaseUrl?: string;
   lang: Lang;
   payRef: MutableRefObject<EmbeddedPayFn | null>;
   onPaid: (status: string) => void;
@@ -495,6 +507,7 @@ export function EmbeddedPaymentSection(props: {
         >
           <EmbeddedForm
             amountCents={props.amountCents}
+            returnBaseUrl={props.returnBaseUrl}
             payRef={props.payRef}
             onPaid={props.onPaid}
             onPhase={props.onPhase}

@@ -9,11 +9,19 @@
 import Stripe from "stripe";
 
 export function appUrl(): string {
-  const url = (process.env.APP_URL ?? "").trim().replace(/\/+$/, "");
+  const url = appUrlOrEmpty();
   if (!url) {
     throw new Error("Falta la variable de entorno APP_URL.");
   }
   return url;
+}
+
+// La misma dirección pública sin lanzar cuando falta: para
+// exponerla al cliente (p. ej. la base de las URL de retorno de
+// Stripe), donde un hueco debe degradar al origen del navegador y
+// no tumbar la pantalla que la pide.
+export function appUrlOrEmpty(): string {
+  return (process.env.APP_URL ?? "").trim().replace(/\/+$/, "");
 }
 
 export function isLiveKey(): boolean {

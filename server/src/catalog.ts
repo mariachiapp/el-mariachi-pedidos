@@ -348,11 +348,22 @@ const dairyChoices: Record<string, string[]> = {
   Queso: ["Con queso", "Sin queso"],
   Crema: ["Sin crema", "Con crema"],
 };
-for (const name of ["Enchiladas", "Chilaquiles"]) {
-  item("Especialidades", name, "specialty", {
-    Pollo: 2250, Steak: 2299, Chorizo: 2199, Campechano: 2299, Pastor: 2199, "Sin carne": 1799,
-  }, { ...dairyChoices, Huevo: ["Sin huevo extra", "Con huevo (+$1.99)"] });
-}
+item("Especialidades", "Enchiladas", "specialty", {
+  Pollo: 2250, Steak: 2299, Chorizo: 2199, Campechano: 2299, Pastor: 2199, "Sin carne": 1799,
+}, {
+  ...dairyChoices,
+  Huevo: ["Sin huevo extra", "Con huevo (+$1.99)"],
+  // Grupo «Salsa» (pedido del dueño, 2026-12-04): obligatorio, una
+  // sola opción, SIN diferencia de precio. Va AL FINAL de los
+  // grupos para no mover las posiciones de Queso/Crema/Huevo que
+  // ya guardan los pedidos anteriores. Cada opción puede llevar
+  // su foto (choice_photos_json, migración 0057): al elegirla en
+  // la ficha, el cliente ve la foto de esa salsa.
+  Salsa: ["Rojas", "Verdes"],
+});
+item("Especialidades", "Chilaquiles", "specialty", {
+  Pollo: 2250, Steak: 2299, Chorizo: 2199, Campechano: 2299, Pastor: 2199, "Sin carne": 1799,
+}, { ...dairyChoices, Huevo: ["Sin huevo extra", "Con huevo (+$1.99)"] });
 item("Especialidades", "Enmoladas", "specialty",
   Object.fromEntries(MEATS.map((meat) => [meat, 1999])), dairyChoices);
 for (const name of ["Horchata", "Jamaica", "Tamarindo"]) {
@@ -553,8 +564,23 @@ export function priceLine(input: LineInput, menu: MenuEntry[] = MENU): PricedLin
     if (quesabirrias && !CHEESE_OPTIONS.includes(cheese)) {
       throw new Error("Elige una opción de queso");
     }
+    // La etiqueta de una especialidad nombra cada grupo de
+    // elección con su opción («Queso: … · Crema: … · Salsa: …»),
+    // en el orden de los grupos: así un grupo nuevo (la «Salsa»
+    // de las Enchiladas) llega solo a la comanda, al detalle del
+    // Portal y al ticket impreso, sin tocar este código. El grupo
+    // «Huevo» no va aquí: su opción pagada se nombra abajo como
+    // «Extra: Huevo», como siempre.
+    const specialtyDish = (): string[] => {
+      const parts = [entry.name, "Carne: " + input.variant];
+      Object.keys(entry.choices).forEach((group, index) => {
+        if (group === "Huevo") return;
+        parts.push(group + ": " + (input.options[index] ?? ""));
+      });
+      return parts;
+    };
     const dish: string[] = specialty
-      ? [entry.name, "Carne: " + input.variant, "Queso: " + (input.options[0] ?? ""), "Crema: " + (input.options[1] ?? "")]
+      ? specialtyDish()
       : flautas
         ? ["5 flautas de " + input.variant.toLowerCase() + " + bebida"]
         : antojito

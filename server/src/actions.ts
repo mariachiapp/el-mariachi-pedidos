@@ -4,10 +4,11 @@
 // el cliente solo para mostrar; el servidor siempre recalcula). Los
 // pedidos se guardan en la tabla `orders` y la cocina avanza su etapa.
 
-import { randomInt } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { defineAction, z, type ActionsModule, type Ctx } from "./sdk";
 import { privileged } from "./privileged";
-import { appUrl } from "./stripe";
+import { appUrl, appUrlOrEmpty } from "./stripe";
+import { customerPhotoUrl, warmDisplayVersion } from "./images";
 import {
   createUberDelivery,
   cancelUberDelivery,
@@ -28,7 +29,7 @@ import {
   notifyKitchenSwapPush,
   vapidPublicKey,
 } from "./push";
-import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, like, lt, ne, or } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, like, lt, ne, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import {
 MONTH_NAMES_I18N,
@@ -603,6 +604,29 @@ function proratedLineValueCents(row: OrderRow, line: PricedLine): number {
   return Math.round((lineTotal * (row.subtotal - discount)) / row.subtotal);
 }
 
+// La parte de los impuestos del pedido (TPS+TVQ) que corresponde a
+// un monto de PRODUCTOS ya repartido con el descuento. El impuesto
+// se cobró sobre la base gravable (productos con descuento MENOS el
+// crédito que cayó en productos, MÁS el envío): el crédito redujo
+// la base antes de calcular el impuesto, así que la porción de un
+// monto de productos dentro de esa base se reduce en la misma
+// proporción (productos gravables / productos con descuento). Sin
+// esa reducción, al usar crédito el reparto cobraba el impuesto a
+// la tasa inflada de la base chica contra líneas de la base grande
+// y la devolución salía mayor que lo que el cliente pagó de
+// impuesto por esa línea (hallazgo de la auditoría 2026-12-04).
+function lineTaxShareCents(row: OrderRow, proratedAmount: number): number {
+  if (proratedAmount <= 0) return 0;
+  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
+  const productsBase = row.subtotal - discount;
+  if (productsBase <= 0) return 0;
+  const productsTaxable = productsBase - creditOnProductsCents(row);
+  const taxableBase = productsTaxable + row.deliveryFee;
+  if (taxableBase <= 0) return 0;
+  const baseShare = (proratedAmount * productsTaxable) / productsBase;
+  return Math.round(((row.tps + row.tvq) * baseShare) / taxableBase);
+}
+
 // Cuánto se devuelve por UN artículo no disponible, SIN tope: su
 // línea (precio × cantidad) con el descuento del pedido repartido,
 // más su parte proporcional de los impuestos del pedido (TPS+TVQ se
@@ -611,15 +635,8 @@ function proratedLineValueCents(row: OrderRow, line: PricedLine): number {
 function itemRefundGrossCents(row: OrderRow, line: PricedLine): number {
   const lineTotal = line.cents * line.count;
   if (lineTotal <= 0 || row.subtotal <= 0) return 0;
-  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
   const effectiveLine = proratedLineValueCents(row, line);
-  const taxableBase =
-    row.subtotal - discount - creditOnProductsCents(row) + row.deliveryFee;
-  const taxShare =
-    taxableBase > 0
-      ? Math.round(((row.tps + row.tvq) * effectiveLine) / taxableBase)
-      : 0;
-  return effectiveLine + taxShare;
+  return effectiveLine + lineTaxShareCents(row, effectiveLine);
 }
 
 // Cuánto se devuelve por UN artículo no disponible: el bruto de
@@ -654,12 +671,10 @@ function swapDifferenceCents(
     prorate(oldLine.cents * oldLine.count) -
     prorate(newLine.cents * newLine.count);
   if (diff === 0) return 0;
-  const taxableBase =
-    row.subtotal - discount - creditOnProductsCents(row) + row.deliveryFee;
-  const taxShare =
-    taxableBase > 0
-      ? Math.round(((row.tps + row.tvq) * Math.abs(diff)) / taxableBase)
-      : 0;
+  // La misma regla del reembolso por artículo: la diferencia es un
+  // monto de productos y su impuesto se reparte con la reducción
+  // del crédito en productos ya aplicada (lineTaxShareCents).
+  const taxShare = lineTaxShareCents(row, Math.abs(diff));
   return diff > 0 ? diff + taxShare : -(Math.abs(diff) + taxShare);
 }
 
@@ -788,34 +803,38 @@ async function insertCreditMovement(
     return false;
   }
   try {
-    await db.insert(schema.creditMovements).values({
-      customerId: input.customerId,
-      orderId: input.orderId,
-      type: input.type,
-      amount: input.amount,
-      reason: input.reason ?? null,
-      actor: input.actor ?? null,
+    // El asiento y el saldo se escriben en UNA transacción: antes
+    // eran dos escrituras separadas y un corte entre ambas dejaba
+    // el libro y el saldo en desacuerdo para siempre (los tipos
+    // sin índice único — gift, invitacion, spend_return — no
+    // tenían camino de recuperación). El saldo se suma con una
+    // expresión SQL atómica, sin leer-escribir (auditoría
+    // 2026-12-04).
+    db.transaction((tx) => {
+      tx.insert(schema.creditMovements)
+        .values({
+          customerId: input.customerId,
+          orderId: input.orderId,
+          type: input.type,
+          amount: input.amount,
+          reason: input.reason ?? null,
+          actor: input.actor ?? null,
+        })
+        .run();
+      tx.update(schema.customers)
+        .set({
+          creditBalance: sql`coalesce(${schema.customers.creditBalance}, 0) + ${input.amount}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.customers.id, input.customerId))
+        .run();
     });
   } catch {
     // El índice único por (pedido, tipo) frenó un duplicado
-    // simultáneo: el movimiento ya quedó asentado por el otro.
+    // simultáneo: el movimiento ya quedó asentado por el otro (y
+    // la transacción deshizo cualquier escritura a medias).
     if (input.type === "earn" || input.type === "spend") return false;
     throw new Error("No se pudo registrar el movimiento de crédito.");
-  }
-  const rows = await db
-    .select()
-    .from(schema.customers)
-    .where(eq(schema.customers.id, input.customerId))
-    .limit(1);
-  const customer = rows[0];
-  if (customer) {
-    await db
-      .update(schema.customers)
-      .set({
-        creditBalance: (customer.creditBalance ?? 0) + input.amount,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.customers.id, input.customerId));
   }
   ctx.invalidateQueries();
   return true;
@@ -1102,6 +1121,48 @@ async function settleGiftCard(
   card: GiftCardRow,
   options: { silent?: boolean } = {},
 ): Promise<GiftCardRow> {
+  if (card.status === "anulada") {
+    // Pago tardío: si el cargo de una tarjeta anulada SÍ pasó por
+    // el monto exacto, se devuelve solo (idempotente; el webhook
+    // hace lo mismo por su camino). Sin cargo confirmado, nada.
+    if (!card.refundId) {
+      try {
+        let paidIntentId: string | null = null;
+        if (card.stripePaymentIntentId) {
+          const intent = await ctx.executePrivileged(
+            privileged.stripeGetPaymentIntent,
+            { paymentIntentId: card.stripePaymentIntentId },
+          );
+          if (
+            intent.status === "succeeded" &&
+            intent.amountReceived === card.amount
+          ) {
+            paidIntentId = card.stripePaymentIntentId;
+          }
+        } else if (card.stripeSessionId) {
+          const session = await ctx.executePrivileged(
+            privileged.stripeGetCheckout,
+            { sessionId: card.stripeSessionId },
+          );
+          if (
+            session.paymentStatus === "paid" &&
+            session.amountTotal === card.amount &&
+            session.paymentIntentId
+          ) {
+            paidIntentId = session.paymentIntentId;
+          }
+        }
+        if (paidIntentId) {
+          await refundLateGiftPayment(ctx, card, paidIntentId);
+          const fresh = await findGiftCardByCode(ctx, card.code);
+          if (fresh) return fresh;
+        }
+      } catch {
+        // La detección del pago tardío nunca rompe una lectura.
+      }
+    }
+    return card;
+  }
   if (card.status !== "pendiente") return card;
   let paid = false;
   let paymentIntentId = card.stripePaymentIntentId ?? null;
@@ -1133,6 +1194,63 @@ async function settleGiftCard(
   return activateGiftCard(ctx, card, paymentIntentId, options);
 }
 
+// Una tarjeta ANULADA cuyo pago llega DESPUÉS (el comprador
+// completó el formulario que seguía abierto al anularse): el
+// dinero no puede quedarse en la casa con la tarjeta muerta — se
+// devuelve solo, con clave de idempotencia para que webhook,
+// confirmación y lecturas no lo devuelvan dos veces, y queda
+// registrado en voz alta en el log (antes este caso era silencio
+// total: auditoría 2026-12-04). Nunca lanza.
+async function refundLateGiftPayment(
+  ctx: Ctx,
+  card: GiftCardRow,
+  paymentIntentId: string | null,
+): Promise<void> {
+  if (!paymentIntentId) {
+    console.error(
+      "[regalos] La tarjeta anulada " +
+        card.code +
+        " recibió un pago confirmado pero sin PaymentIntent localizable: hay que devolver $" +
+        (card.amount / 100).toFixed(2) +
+        " a mano desde Stripe.",
+    );
+    return;
+  }
+  try {
+    const refund = await ctx.executePrivileged(
+      privileged.stripeRefundPayment,
+      {
+        paymentIntentId,
+        idempotencyKey: "gift-latepay-" + card.id,
+      },
+    );
+    const db = ctx.db<typeof schema>();
+    await db
+      .update(schema.giftCards)
+      .set({ refundId: refund.refundId, updatedAt: new Date() })
+      .where(
+        and(
+          eq(schema.giftCards.id, card.id),
+          eq(schema.giftCards.status, "anulada"),
+        ),
+      );
+    console.error(
+      "[regalos] La tarjeta anulada " +
+        card.code +
+        " recibió su pago tarde: se devolvió automáticamente (reembolso " +
+        refund.refundId +
+        ").",
+    );
+  } catch (error) {
+    console.error(
+      "[regalos] No se pudo devolver el pago tardío de la tarjeta anulada " +
+        card.code +
+        ": hay que devolverlo a mano desde Stripe.",
+      error,
+    );
+  }
+}
+
 // El camino del webhook de Stripe (server.ts): el evento ya viene
 // con la firma verificada y su monto; si coincide con el de la
 // tarjeta, se activa sin volver a preguntar. Nunca lanza.
@@ -1144,7 +1262,25 @@ export async function settleGiftCardByCode(
 ): Promise<void> {
   try {
     const card = await findGiftCardByCode(ctx, code);
-    if (!card || card.status !== "pendiente") return;
+    if (!card) return;
+    if (card.status === "anulada") {
+      // Pago tardío sobre una tarjeta anulada: se devuelve solo.
+      if (paidAmountCents === card.amount) {
+        await refundLateGiftPayment(ctx, card, paymentIntentId);
+      } else if (paidAmountCents > 0) {
+        console.error(
+          "[regalos] La tarjeta anulada " +
+            card.code +
+            " recibió un pago de " +
+            paidAmountCents +
+            " centavos que no coincide con su monto " +
+            card.amount +
+            ": hay que revisarlo a mano.",
+        );
+      }
+      return;
+    }
+    if (card.status !== "pendiente") return;
     if (paidAmountCents !== card.amount) {
       console.error(
         "[regalos] El webhook confirmó " +
@@ -1200,18 +1336,40 @@ async function claimGiftCardFor(
     }
     throw new Error("Esa tarjeta todavía no está activa: su pago no se ha confirmado.");
   }
-  await withCustomerCreditLock(account.id, async () => {
-    await insertCreditMovement(ctx, {
-      customerId: account.id,
-      orderId: null,
-      type: "gift",
-      amount: claimed.amount,
-      reason: claimed.buyerName
-        ? "Tarjeta de regalo de " + claimed.buyerName
-        : "Tarjeta de regalo",
-      actor: null,
+  try {
+    await withCustomerCreditLock(account.id, async () => {
+      await insertCreditMovement(ctx, {
+        customerId: account.id,
+        orderId: null,
+        type: "gift",
+        amount: claimed.amount,
+        reason: claimed.buyerName
+          ? "Tarjeta de regalo de " + claimed.buyerName
+          : "Tarjeta de regalo",
+        actor: null,
+      });
     });
-  });
+  } catch (error) {
+    // El crédito no se asentó: la tarjeta vuelve a 'activa' para
+    // que el canje se pueda reintentar (antes quedaba 'canjeada'
+    // sin crédito y el dinero se perdía: auditoría 2026-12-04).
+    await db
+      .update(schema.giftCards)
+      .set({
+        status: "activa",
+        claimedBy: null,
+        claimedAt: null,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(schema.giftCards.id, card.id),
+          eq(schema.giftCards.status, "canjeada"),
+          eq(schema.giftCards.claimedBy, account.id),
+        ),
+      );
+    throw error;
+  }
   ctx.invalidateQueries();
   return claimed;
 }
@@ -1290,7 +1448,12 @@ function creditEarnCentsFor(row: OrderRow, lines: PricedLine[]): number {
 // dispositivo ya era de OTRA cuenta (su fila ya es una cuenta
 // distinta), la cuenta nueva que nazca ahí no se liga ni paga:
 // invitarse a uno mismo con otro correo en el mismo teléfono no
-// funciona.
+// funciona. Además hay un cruce por teléfono: si el teléfono de
+// la cuenta nueva ya es de OTRA cuenta, no se liga (decisión de
+// Brian, 2026-12-04) — cierra la rotación de la clave de perfil
+// (borrar los datos del navegador y registrarse otra vez con el
+// mismo número), al costo aceptado de que los familiares que
+// comparten número no pueden ligar una invitación con él.
 
 const REFERRAL_REWARD_CENTS = 500;
 const REFERRAL_MIN_PRODUCTS_CENTS = 1500;
@@ -1365,11 +1528,23 @@ function firstNameOf(name: string | null | undefined): string {
   return first || "Un amigo";
 }
 
+// Clave canónica para COMPARAR teléfonos ya guardados: solo
+// dígitos y sin el «1» inicial de Canadá/EE. UU., porque el mismo
+// número puede estar guardado de 10 dígitos o con su código de
+// país, y para el cruce de referidos es el mismo teléfono.
+function canonicalPhoneKey(phone: string | null | undefined): string {
+  const digits = (phone ?? "").replace(/[^0-9]/g, "");
+  return digits.length === 11 && digits.startsWith("1")
+    ? digits.slice(1)
+    : digits;
+}
+
 // Liga la cuenta RECIÉN creada con quien la invitó. Nunca lanza:
 // un problema de invitación jamás debe tumbar un registro. Solo
 // liga si la cuenta aún no tiene invitador, el código es de una
-// CUENTA real y distinta, y el dispositivo del registro no era ya
-// de otra cuenta (anti-abuso). Devuelve si ligó.
+// CUENTA real y distinta, el dispositivo del registro no era ya
+// de otra cuenta (anti-abuso) y el teléfono de la cuenta nueva
+// no es ya de otra cuenta (cruce por teléfono). Devuelve si ligó.
 async function bindReferral(
   ctx: Ctx,
   input: {
@@ -1397,6 +1572,36 @@ async function bindReferral(
       }
     }
     const db = ctx.db<typeof schema>();
+    // Cruce por teléfono (auditoría de seguridad 2026-12-04;
+    // ACTIVADO por decisión de Brian esa misma noche): si el
+    // teléfono de la cuenta nueva ya es de OTRA cuenta, no liga.
+    // La fila se relee porque algún camino de registro llama con
+    // la fila de antes de guardar el teléfono. Sin teléfono no
+    // hay nada que cruzar y la liga sigue su curso.
+    const freshRows = await db
+      .select()
+      .from(schema.customers)
+      .where(eq(schema.customers.id, account.id))
+      .limit(1);
+    const ownPhone = canonicalPhoneKey(
+      freshRows[0]?.phone ?? account.phone,
+    );
+    if (ownPhone) {
+      const others = await db
+        .select()
+        .from(schema.customers)
+        .where(
+          and(
+            ne(schema.customers.id, account.id),
+            ne(schema.customers.phone, ""),
+          ),
+        );
+      const clash = others.some(
+        (row) =>
+          isAccountRow(row) && canonicalPhoneKey(row.phone) === ownPhone,
+      );
+      if (clash) return false;
+    }
     const updated = await db
       .update(schema.customers)
       .set({
@@ -1491,16 +1696,37 @@ async function maybePayReferralReward(
       )
       .returning();
     if (!claimed[0]) return;
-    await withCustomerCreditLock(inviterId, async () => {
-      await insertCreditMovement(ctx, {
-        customerId: inviterId,
-        orderId: row.id,
-        type: "invitacion",
-        amount: REFERRAL_REWARD_CENTS,
-        reason:
-          "Crédito por invitar a " + (friend.name.trim() || "un amigo"),
+    try {
+      await withCustomerCreditLock(inviterId, async () => {
+        await insertCreditMovement(ctx, {
+          customerId: inviterId,
+          orderId: row.id,
+          type: "invitacion",
+          amount: REFERRAL_REWARD_CENTS,
+          reason:
+            "Crédito por invitar a " + (friend.name.trim() || "un amigo"),
+        });
       });
-    });
+    } catch (error) {
+      // El asiento falló DESPUÉS de reclamar: se suelta la
+      // reclamación para que el próximo asentamiento reintente el
+      // pago (antes el error se tragaba con la reclamación puesta
+      // y los $5 se perdían sin rastro: auditoría 2026-12-04).
+      await db
+        .update(schema.customers)
+        .set({
+          referralRewardOrderId: null,
+          referralRewardAt: null,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.customers.id, friend.id),
+            eq(schema.customers.referralRewardOrderId, row.id),
+          ),
+        );
+      throw error;
+    }
     ctx.invalidateQueries();
   } catch (error) {
     console.error(
@@ -1872,7 +2098,14 @@ async function executeItemRefund(
         }
         const refund = await ctx.executePrivileged(
           privileged.stripeRefundPayment,
-          { paymentIntentId, amountCents: cardCents },
+          {
+            paymentIntentId,
+            amountCents: cardCents,
+            // Un reintento de ESTE reembolso (respuesta perdida)
+            // devuelve el mismo reembolso de Stripe, no otro.
+            idempotencyKey:
+              "item-refund-" + row.id + "-" + lineIndex + "-" + cardCents,
+          },
         );
         line.swap = { ...line.swap, refundId: refund.refundId };
         await saveOrderLines(ctx, row.id, lines);
@@ -2038,7 +2271,22 @@ async function settleSwapAcceptance(
         }
         const refund = await ctx.executePrivileged(
           privileged.stripeRefundPayment,
-          { paymentIntentId, amountCents: stripeAmount },
+          {
+            paymentIntentId,
+            amountCents: stripeAmount,
+            // La oferta (offeredAt) identifica ESTA liquidación: un
+            // reintento devuelve el mismo reembolso, y un cambio
+            // nuevo sobre la misma línea lleva otra clave.
+            idempotencyKey:
+              "swap-diff-" +
+              row.id +
+              "-" +
+              lineIndex +
+              "-" +
+              (line.swap?.offeredAt ?? 0) +
+              "-" +
+              stripeAmount,
+          },
         );
         updated.swap = { ...newSwap, diffRefundId: refund.refundId };
         lines[lineIndex] = updated;
@@ -2926,6 +3174,10 @@ const salesReportSchema = z.object({
   payAtPickupTotal: z.number(),
   pickupCount: z.number(),
   deliveryCount: z.number(),
+  // Los pedidos «Comer aquí» (sala) se cuentan APARTE: antes
+  // caían dentro de «para recoger» en todos los desgloses aunque
+  // el dinero sí sumaba bien (auditoría 2026-12-04).
+  salaCount: z.number(),
   days: z.array(reportTotalsSchema.extend({ date: z.string(), label: z.string() })),
   branches: z.array(reportTotalsSchema.extend({ branch: z.string() })),
   orders: z.array(reportOrderRowSchema),
@@ -2971,6 +3223,7 @@ async function buildSalesReport(
   period: ReportPeriod,
   anchor: string,
   lang: Lang = "fr",
+  options: { excludeTest?: boolean } = {},
 ): Promise<SalesReport> {
   const range = reportPeriodRange(period, anchor, lang);
   const startUtc = torontoDayStartUtc(range.startDate);
@@ -3003,10 +3256,16 @@ async function buildSalesReport(
   // desaparecían del reporte y de los totales por sucursal.
   const rows = fetched.filter(
     (row) =>
-      row.paymentStatus !== "procesando" ||
-      row.pickedUpAt != null ||
-      row.deliveredAt != null ||
-      row.stage >= DELIVERY_FINAL_STAGE,
+      (row.paymentStatus !== "procesando" ||
+        row.pickedUpAt != null ||
+        row.deliveredAt != null ||
+        row.stage >= DELIVERY_FINAL_STAGE) &&
+      // El relevé mensual (documento de la contadora) excluye los
+      // pedidos de prueba, igual que el cierre mensual: antes el
+      // relevé los incluía y los dos documentos no cuadraban
+      // (auditoría 2026-12-04). El reporte operativo del Portal
+      // los sigue mostrando como hasta hoy.
+      (!options.excludeTest || row.isTest !== 1),
   );
 
   const totals = emptyReportTotals();
@@ -3016,6 +3275,7 @@ async function buildSalesReport(
   let payAtPickupTotal = 0;
   let pickupCount = 0;
   let deliveryCount = 0;
+  let salaCount = 0;
 
   const dates: string[] = [];
   const dayMap = new Map<string, ReportTotals>();
@@ -3047,6 +3307,7 @@ async function buildSalesReport(
     }
     const fulfillment = row.fulfillment ?? FULFILLMENT_PICKUP;
     if (fulfillment === FULFILLMENT_DELIVERY) deliveryCount += 1;
+    else if (fulfillment === FULFILLMENT_DINE_IN) salaCount += 1;
     else pickupCount += 1;
     reportOrders.push(toReportOrderRow(row));
   }
@@ -3063,6 +3324,7 @@ async function buildSalesReport(
     payAtPickupTotal,
     pickupCount,
     deliveryCount,
+    salaCount,
     days: dates.map((date) => ({
       date,
       label: longDate(lang, date),
@@ -3459,7 +3721,9 @@ async function buildMonthlyStatementFigures(
   branch: string,
 ): Promise<MonthlyStatementFigures> {
   const anchor = reportDateString(year, month, 1);
-  const report = await buildSalesReport(ctx, "mes", anchor, "fr");
+  const report = await buildSalesReport(ctx, "mes", anchor, "fr", {
+    excludeTest: true,
+  });
   const orders =
     branch === STATEMENT_CONSOLIDATED_BRANCH
       ? report.orders
@@ -5217,6 +5481,12 @@ async function buildClosingData(
             ? "En préparation"
             : "Reçue";
   const etatLivraison = (c: OrderCalc): string => {
+    if (
+      (c.row.fulfillment ?? FULFILLMENT_PICKUP) === FULFILLMENT_DINE_IN
+    ) {
+      // «Comer aquí» no es «Cueillette»: se sirve en el local.
+      return c.row.pickedUpAt != null ? "Servie (sur place)" : "Sur place";
+    }
     if ((c.row.fulfillment ?? FULFILLMENT_PICKUP) !== FULFILLMENT_DELIVERY) {
       return c.row.pickedUpAt != null ? "Récupérée" : "Cueillette";
     }
@@ -5236,6 +5506,8 @@ async function buildClosingData(
   for (const c of calcs) {
     const isDelivery =
       (c.row.fulfillment ?? FULFILLMENT_PICKUP) === FULFILLMENT_DELIVERY;
+    const isSala =
+      (c.row.fulfillment ?? FULFILLMENT_PICKUP) === FULFILLMENT_DINE_IN;
     commandesSheet.push([
       c.row.code ?? "",
       c.row.id,
@@ -5243,7 +5515,7 @@ async function buildClosingData(
       torontoTimeString(c.row.createdAt),
       statementShortBranchName(c.row.branch),
       c.row.customerName,
-      isDelivery ? "Livraison" : "Cueillette",
+      isDelivery ? "Livraison" : isSala ? "Sur place" : "Cueillette",
       isDelivery
         ? c.row.deliveryMode === "expres"
           ? "Uber Direct"
@@ -6935,12 +7207,17 @@ type HeroSlideRow = typeof schema.heroSlides.$inferSelect;
 async function toHeroSlide(
   ctx: Ctx,
   row: HeroSlideRow,
+  options: { displayPhotos?: boolean } = {},
 ): Promise<z.infer<typeof heroSlideSchema>> {
   return {
     id: row.id,
     position: row.position,
+    // La lista pública sirve la versión de exhibición (liviana);
+    // el Portal sigue viendo el original (ver images.ts).
     imageUrl: row.imageBlobKey
-      ? await ctx.blobs.getUrl(row.imageBlobKey)
+      ? options.displayPhotos
+        ? await customerPhotoUrl(ctx, row.imageBlobKey)
+        : await ctx.blobs.getUrl(row.imageBlobKey)
       : null,
     title: row.title,
     subtitle: row.subtitle,
@@ -7316,6 +7593,7 @@ const siteContentSchema = z.object({
 async function buildSiteContent(
   ctx: Ctx,
   lang: Lang = "fr",
+  options: { displayPhotos?: boolean } = {},
 ): Promise<z.infer<typeof siteContentSchema>> {
   const settings = await loadSiteSettings(ctx);
   const db = ctx.db<typeof schema>();
@@ -7361,7 +7639,9 @@ async function buildSiteContent(
         : rawHeroSubtitle,
     heroItemKey: settings.heroItemKey,
     heroImageUrl: settings.heroImageBlobKey
-      ? await ctx.blobs.getUrl(settings.heroImageBlobKey)
+      ? options.displayPhotos
+        ? await customerPhotoUrl(ctx, settings.heroImageBlobKey)
+        : await ctx.blobs.getUrl(settings.heroImageBlobKey)
       : null,
     logoUrl: settings.logoBlobKey
       ? await ctx.blobs.getUrl(settings.logoBlobKey)
@@ -7525,9 +7805,15 @@ const menuItemSchema = z.object({
   // con sus opciones, tal como están en el catálogo: el portal los
   // usa para los interruptores por opción y el cliente para armar el
   // platillo. La presentación-carne va aparte (ver unavailableOptions
-  // con grupo «__variant__»).
+  // con grupo «__variant__»). `optionPhotos` trae, por opción, la
+  // foto propia que el dueño le subió (migración 0057) o null si esa
+  // opción se ve con la foto del platillo.
   choices: z.array(
-    z.object({ group: z.string(), options: z.array(z.string()) }),
+    z.object({
+      group: z.string(),
+      options: z.array(z.string()),
+      optionPhotos: z.record(z.string(), z.string().nullable()),
+    }),
   ),
   description: z.string(),
   available: z.boolean(),
@@ -7720,7 +8006,17 @@ async function rowToPublicItem(
   unavailable?: Map<string, string[]>,
   unavailableOptions?: Map<string, UnavailableOptionWithBranch[]>,
   memberships?: Map<number, string[]>,
+  options: { displayPhotos?: boolean } = {},
 ): Promise<z.infer<typeof menuItemSchema>> {
+  // Con displayPhotos (el menú que lee el cliente) las fotos van
+  // en su versión de exhibición liviana; el Portal sigue viendo
+  // los originales (ver images.ts).
+  const photoUrlFor = async (blobKey: string | null | undefined) =>
+    blobKey
+      ? options.displayPhotos
+        ? await customerPhotoUrl(ctx, blobKey)
+        : await ctx.blobs.getUrl(blobKey)
+      : null;
   const variants = parseRecord<Record<string, number>>(row.variantsJson, {});
   const variantPhotos = parseRecord<Record<string, string>>(
     row.variantPhotosJson ?? "{}",
@@ -7728,6 +8024,10 @@ async function rowToPublicItem(
   );
   const choicesRecord = parseRecord<Record<string, string[]>>(
     row.choicesJson,
+    {},
+  );
+  const choicePhotos = parseRecord<Record<string, Record<string, string>>>(
+    row.choicePhotosJson ?? "{}",
     {},
   );
   const map = unavailable ?? (await loadUnavailableBranches(ctx));
@@ -7749,7 +8049,23 @@ async function rowToPublicItem(
     variantList.push({
       label,
       cents: Number(cents),
-      photoUrl: blobKey ? await ctx.blobs.getUrl(blobKey) : null,
+      photoUrl: await photoUrlFor(blobKey),
+    });
+  }
+  const choiceList: z.infer<typeof menuItemSchema>["choices"] = [];
+  for (const [group, groupOptions] of Object.entries(choicesRecord)) {
+    const optionPhotos: Record<string, string | null> = {};
+    for (const option of Array.isArray(groupOptions) ? groupOptions : []) {
+      optionPhotos[String(option)] = await photoUrlFor(
+        choicePhotos[group]?.[String(option)],
+      );
+    }
+    choiceList.push({
+      group,
+      options: Array.isArray(groupOptions)
+        ? groupOptions.map(String)
+        : [],
+      optionPhotos,
     });
   }
   return {
@@ -7760,18 +8076,13 @@ async function rowToPublicItem(
     name: row.name,
     kind: row.kind,
     variants: variantList,
-    choices: Object.entries(choicesRecord).map(([group, options]) => ({
-      group,
-      options: Array.isArray(options) ? options.map(String) : [],
-    })),
+    choices: choiceList,
     description: row.description,
     available: row.available === 1,
     unavailableBranches: map.get(row.itemKey) ?? [],
     unavailableOptions: optionsMap.get(row.itemKey) ?? [],
     custom: !MENU.some((entry) => entry.key === row.itemKey),
-    photoUrl: row.photoBlobKey
-      ? await ctx.blobs.getUrl(row.photoBlobKey)
-      : null,
+    photoUrl: await photoUrlFor(row.photoBlobKey),
   };
 }
 
@@ -11108,6 +11419,52 @@ async function loadWalletView(
 
 const LEGAL_VERSION = "2026-11-27";
 const VERIFY_CODE_MINUTES = 15;
+// Seguridad del código por SMS (auditoría 2026-12-04): el código
+// se quema al quinto intento fallido y sus envíos tienen freno por
+// teléfono (60 s entre envíos, 5 por hora, contados en sms_log).
+// Antes no había ni contador ni freno: el código se podía adivinar
+// por fuerza bruta y los reenvíos drenaban el saldo de Twilio (o
+// bombardeaban el teléfono de un tercero registrado por otro).
+const VERIFY_CODE_MAX_ATTEMPTS = 5;
+const VERIFY_SMS_COOLDOWN_MS = 60_000;
+const VERIFY_SMS_MAX_PER_HOUR = 5;
+// Reenvíos del SMS de una tarjeta de regalo: tope por teléfono
+// destinatario y hora (el comprador no puede bombardear al
+// destinatario con el saldo de Twilio del negocio).
+const GIFT_SMS_MAX_PER_HOUR = 4;
+// Freno de adivinación de contraseñas por CUENTA (auditoría
+// 2026-12-04): el freno por IP del servidor no detiene a quien
+// ataca desde muchas IPs a la vez; este cuenta los fallos por
+// usuario/correo en memoria — 25 fallos en 15 minutos bloquean
+// nuevos intentos hasta que la ventana pasa, y un acierto limpia
+// la cuenta. El dueño y su personal jamás llegan ni cerca
+// tecleando; un robot sí.
+const LOGIN_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_FAIL_MAX = 25;
+const loginFailures = new Map<string, number[]>();
+
+function loginFailuresBlocked(key: string): boolean {
+  const now = Date.now();
+  const hits = (loginFailures.get(key) ?? []).filter(
+    (at) => now - at < LOGIN_FAIL_WINDOW_MS,
+  );
+  loginFailures.set(key, hits);
+  return hits.length >= LOGIN_FAIL_MAX;
+}
+
+function recordLoginFailure(key: string): void {
+  const hits = loginFailures.get(key) ?? [];
+  hits.push(Date.now());
+  loginFailures.set(key, hits);
+  if (loginFailures.size > 1000) {
+    const now = Date.now();
+    for (const [candidate, list] of loginFailures) {
+      if (list.every((at) => now - at >= LOGIN_FAIL_WINDOW_MS)) {
+        loginFailures.delete(candidate);
+      }
+    }
+  }
+}
 const CUSTOMER_SESSION_DAYS = 90;
 const STAFF_SESSION_DAYS = 30;
 const BROADCAST_MAX_AUDIENCE = 300;
@@ -11401,6 +11758,47 @@ async function issueVerificationCode(
   lang: Lang,
 ): Promise<{ sent: boolean }> {
   const db = ctx.db<typeof schema>();
+  // Freno de envíos por teléfono (auditoría de seguridad
+  // 2026-12-04): 60 segundos entre códigos y máximo 5 por hora,
+  // contados en sms_log (cada intento de este mismo flujo deja su
+  // renglón «verificacion», salga o no). Si el freno actúa NO se
+  // genera código nuevo: el que ya llegó por SMS sigue vigente y
+  // el cliente lo puede usar; solo se corta el gasto y el acoso.
+  const throttleTo = smsToE164(customer.phone);
+  if (throttleTo) {
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    const recentSends = await db
+      .select({ createdAt: schema.smsLog.createdAt })
+      .from(schema.smsLog)
+      .where(
+        and(
+          eq(schema.smsLog.event, "verificacion"),
+          eq(schema.smsLog.toPhone, throttleTo),
+          gte(schema.smsLog.createdAt, hourAgo),
+        ),
+      )
+      .orderBy(desc(schema.smsLog.id));
+    const lastSendAt = recentSends[0]?.createdAt?.getTime() ?? 0;
+    if (
+      recentSends.length >= VERIFY_SMS_MAX_PER_HOUR ||
+      Date.now() - lastSendAt < VERIFY_SMS_COOLDOWN_MS
+    ) {
+      try {
+        await db.insert(schema.smsLog).values({
+          orderId: null,
+          toPhone: throttleTo,
+          event: "verificacion",
+          body: "",
+          status: "omitido",
+          detail:
+            "Freno de seguridad: demasiados códigos pedidos a este teléfono. El código anterior sigue vigente.",
+        });
+      } catch {
+        // El registro nunca bloquea.
+      }
+      return { sent: false };
+    }
+  }
   const { code } = await ctx.executePrivileged(privileged.authRandomCode, {});
   const codeHash = await hashValue(ctx, code);
   await db
@@ -11410,6 +11808,8 @@ async function issueVerificationCode(
       verifyCodeExpiresAt: new Date(
         Date.now() + VERIFY_CODE_MINUTES * 60_000,
       ),
+      // Código nuevo = contador de intentos en cero.
+      verifyCodeAttempts: 0,
       updatedAt: new Date(),
     })
     .where(eq(schema.customers.id, customer.id));
@@ -11449,7 +11849,11 @@ async function issueVerificationCode(
 }
 
 // El código que escribió el cliente contra el vigente de su cuenta:
-// debe existir, no haber vencido y coincidir el hash.
+// debe existir, no haber vencido y coincidir el hash. Cada fallo
+// suma un intento (migración 0056) y al quinto el código se quema:
+// sin este freno, el millón de combinaciones de 6 dígitos se podía
+// probar sin límite contra la verificación de cuenta y contra el
+// restablecimiento de contraseña (que abre sesión).
 async function checkVerificationCode(
   ctx: Ctx,
   customer: CustomerRow,
@@ -11459,8 +11863,32 @@ async function checkVerificationCode(
     return false;
   }
   if (customer.verifyCodeExpiresAt.getTime() < Date.now()) return false;
+  if ((customer.verifyCodeAttempts ?? 0) >= VERIFY_CODE_MAX_ATTEMPTS) {
+    return false;
+  }
   const codeHash = await hashValue(ctx, code.trim());
-  return codeHash === customer.verifyCodeHash;
+  if (codeHash === customer.verifyCodeHash) return true;
+  const db = ctx.db<typeof schema>();
+  const attempts = (customer.verifyCodeAttempts ?? 0) + 1;
+  if (attempts >= VERIFY_CODE_MAX_ATTEMPTS) {
+    // Quemado: ni el código correcto sirve ya; hay que pedir otro
+    // (y el freno de envíos pone su propio ritmo a ese pedido).
+    await db
+      .update(schema.customers)
+      .set({
+        verifyCodeHash: null,
+        verifyCodeExpiresAt: null,
+        verifyCodeAttempts: 0,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.customers.id, customer.id));
+  } else {
+    await db
+      .update(schema.customers)
+      .set({ verifyCodeAttempts: attempts, updatedAt: new Date() })
+      .where(eq(schema.customers.id, customer.id));
+  }
+  return false;
 }
 
 async function clearVerificationCode(
@@ -11892,7 +12320,14 @@ export const Actions = {
       const memberships = await loadMembershipMap(ctx);
       const items = await Promise.all(
         rows.map((row) =>
-          rowToPublicItem(ctx, row, unavailable, unavailableOptions, memberships),
+          rowToPublicItem(
+            ctx,
+            row,
+            unavailable,
+            unavailableOptions,
+            memberships,
+            { displayPhotos: true },
+          ),
         ),
       );
       const categoryRows = await loadMenuCategoryRows(ctx);
@@ -12208,7 +12643,11 @@ export const Actions = {
     }),
     response: z.object({ content: siteContentSchema }),
     async handler(ctx, args) {
-      return { content: await buildSiteContent(ctx, args.lang) };
+      return {
+        content: await buildSiteContent(ctx, args.lang, {
+          displayPhotos: true,
+        }),
+      };
     },
   }),
 
@@ -12276,6 +12715,7 @@ export const Actions = {
       await ctx.blobs.put(blobKey, bytes, {
         contentType: args.image.mimeType,
       });
+      await warmDisplayVersion(ctx, blobKey);
       const db = ctx.db<typeof schema>();
       await db
         .update(schema.siteSettings)
@@ -12363,7 +12803,9 @@ export const Actions = {
     async handler(ctx) {
       const rows = await listHeroSlideRows(ctx, true);
       return {
-        slides: await Promise.all(rows.map((row) => toHeroSlide(ctx, row))),
+        slides: await Promise.all(
+          rows.map((row) => toHeroSlide(ctx, row, { displayPhotos: true })),
+        ),
       };
     },
   }),
@@ -12491,6 +12933,7 @@ export const Actions = {
       await ctx.blobs.put(imageBlobKey, bytes, {
         contentType: args.image.mimeType,
       });
+      await warmDisplayVersion(ctx, imageBlobKey);
       await db
         .update(schema.heroSlides)
         .set({ imageBlobKey, updatedAt: new Date() })
@@ -13367,7 +13810,7 @@ export const Actions = {
 
   getStripeStatus: defineAction({
     description:
-      "Dice si la cuenta de Stripe del restaurante está conectada y si opera en modo real o de prueba, para mostrar la opción de pago con tarjeta.",
+      "Dice si la cuenta de Stripe del restaurante está conectada y si opera en modo real o de prueba, para mostrar la opción de pago con tarjeta. También devuelve la dirección pública de la app (APP_URL): el cliente la usa como base de la URL de retorno del pago incrustado, para que el regreso del banco caiga siempre en la dirección oficial y no en el origen que el navegador traiga puesto.",
     request: z.object({}),
     response: z.object({
       connected: z.boolean(),
@@ -13376,10 +13819,15 @@ export const Actions = {
       // Clave publicable para el pago incrustado (Stripe.js);
       // vacía = la app usa la página de Stripe de siempre.
       publishableKey: z.string(),
+      // Dirección pública de la app (APP_URL, sin barra final);
+      // vacía solo si el servidor no la tiene configurada, y en ese
+      // caso el cliente cae al origen del navegador, como antes.
+      appUrl: z.string(),
     }),
     privileged: [privileged.stripeStatus],
     async handler(ctx) {
-      return await ctx.executePrivileged(privileged.stripeStatus, {});
+      const status = await ctx.executePrivileged(privileged.stripeStatus, {});
+      return { ...status, appUrl: appUrlOrEmpty() };
     },
   }),
 
@@ -14214,15 +14662,15 @@ export const Actions = {
           livemode: existingRow.stripeLivemode === 1,
         };
       }
-      if (
-        !existingRow &&
-        priced.totals.total === 0 &&
-        priced.totals.creditApplied > 0
-      ) {
-        // Crédito Mariachi completo: el pedido nace PAGADO con su
-        // crédito, sin página de Stripe (nada que cobrar). Sale el
-        // mismo aviso de «recibido» y la entrega exprés si aplica,
-        // como cuando un pago se confirma.
+      if (!existingRow && priced.totals.total === 0) {
+        // Total CERO: el pedido nace PAGADO sin página de Stripe
+        // (nada que cobrar). Antes solo entraba el cero que venía
+        // del Crédito Mariachi; un cupón del 100% sin crédito
+        // mandaba al cliente a una sesión de Stripe por $0 que
+        // Stripe rechaza y el pedido se caía (auditoría
+        // 2026-12-04). Sale el mismo aviso de «recibido» y la
+        // entrega exprés si aplica, como cuando un pago se
+        // confirma.
         const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
           paymentStatus: "pagado",
           customerId: coupon.accountId ?? walletCustomer?.id ?? null,
@@ -14357,7 +14805,11 @@ export const Actions = {
       if (row.paymentStatus !== "procesando" || !row.stripeSessionId) {
         return { order: toOrder(row) };
       }
-      let session: { status: string; paymentStatus: string };
+      let session: {
+        status: string;
+        paymentStatus: string;
+        amountTotal?: number;
+      };
       try {
         session = await ctx.executePrivileged(privileged.stripeGetCheckout, {
           sessionId: row.stripeSessionId,
@@ -14368,6 +14820,27 @@ export const Actions = {
         return { order: toOrder(row) };
       }
       const db = ctx.db<typeof schema>();
+      if (
+        session.paymentStatus === "paid" &&
+        typeof session.amountTotal === "number" &&
+        session.amountTotal > 0 &&
+        session.amountTotal !== row.total
+      ) {
+        // El monto cobrado no es el total del pedido: NO se marca
+        // pagado (el pago incrustado ya verificaba el monto exacto;
+        // este camino no lo hacía — auditoría 2026-12-04). Queda
+        // en «procesando» y registrado en voz alta para revisión.
+        console.error(
+          "[pagos] La sesión de Stripe del pedido #" +
+            row.id +
+            " cobró " +
+            session.amountTotal +
+            " centavos pero el total del pedido es " +
+            row.total +
+            ": NO se marca pagado; hay que revisarlo a mano.",
+        );
+        return { order: toOrder(row) };
+      }
       if (session.paymentStatus === "paid") {
         await db
           .update(schema.orders)
@@ -15227,6 +15700,25 @@ export const Actions = {
         return { order: toOrder(row) };
       }
       const db = ctx.db<typeof schema>();
+      if (
+        intent.status === "succeeded" &&
+        intent.amountReceived !== row.total
+      ) {
+        // Cobro por un monto distinto al total del pedido: no se
+        // marca pagado y queda registrado para revisión (el pago
+        // incrustado ya lo verificaba; este camino no —
+        // auditoría 2026-12-04).
+        console.error(
+          "[pagos] El intento de la tarjeta guardada del pedido #" +
+            row.id +
+            " cobró " +
+            intent.amountReceived +
+            " centavos pero el total del pedido es " +
+            row.total +
+            ": NO se marca pagado; hay que revisarlo a mano.",
+        );
+        return { order: toOrder(row) };
+      }
       if (intent.status === "succeeded") {
         await db
           .update(schema.orders)
@@ -15505,6 +15997,9 @@ export const Actions = {
       try {
         await ctx.executePrivileged(privileged.stripeRefundPayment, {
           paymentIntentId,
+          // La cancelación de ESTE pedido devuelve su cobro una
+          // sola vez aunque la respuesta de Stripe se pierda.
+          idempotencyKey: "cancel-refund-" + row.id,
         });
       } catch (error) {
         // Sin reembolso NO hay cancelación: el pedido sigue su
@@ -16318,20 +16813,39 @@ export const Actions = {
         );
       }
       const db = ctx.db<typeof schema>();
-      await db
-        .delete(schema.menuItems)
-        .where(eq(schema.menuItems.id, args.id));
-      // Sus membresías de secciones ya no aplican (migración 0055).
-      await db
-        .delete(schema.menuItemCategories)
-        .where(eq(schema.menuItemCategories.itemId, args.id));
-      // Sus marcas de disponibilidad por sucursal ya no aplican.
-      await db
-        .delete(schema.menuItemAvailability)
-        .where(eq(schema.menuItemAvailability.itemKey, row.itemKey));
-      await db
-        .delete(schema.menuItemOptionAvailability)
-        .where(eq(schema.menuItemOptionAvailability.itemKey, row.itemKey));
+      // Primero se borran las filas HIJAS del platillo y al final
+      // el platillo, todo en UNA transacción: las membresías de
+      // secciones (menu_item_categories) llevan una llave foránea
+      // a menu_items, así que borrar el platillo antes que sus
+      // membresías reventaba con un «FOREIGN KEY constraint
+      // failed» crudo frente al dueño (bug visto en vivo,
+      // 2026-12-04). Los pedidos históricos NO se tocan: sus
+      // líneas guardan nombre y precio como foto (lines_json),
+      // así que el historial y los reportes quedan idénticos.
+      try {
+        db.transaction((tx) => {
+          tx.delete(schema.menuItemCategories)
+            .where(eq(schema.menuItemCategories.itemId, args.id))
+            .run();
+          // Sus marcas de disponibilidad por sucursal ya no aplican.
+          tx.delete(schema.menuItemAvailability)
+            .where(eq(schema.menuItemAvailability.itemKey, row.itemKey))
+            .run();
+          tx.delete(schema.menuItemOptionAvailability)
+            .where(
+              eq(schema.menuItemOptionAvailability.itemKey, row.itemKey),
+            )
+            .run();
+          tx.delete(schema.menuItems)
+            .where(eq(schema.menuItems.id, args.id))
+            .run();
+        });
+      } catch {
+        // Nunca el error crudo de la base frente al dueño.
+        throw new Error(
+          "No se pudo eliminar el platillo. Inténtalo de nuevo.",
+        );
+      }
       ctx.invalidateQueries();
       return { ok: true as const };
     },
@@ -16557,7 +17071,7 @@ export const Actions = {
       ).length;
       if (dishCount > 0) {
         throw new Error(
-          `La sección «${current.name}» todavía tiene ${dishCount} platillos: quítalos de la sección o elimínalos antes de borrarla.`,
+          `La sección «${current.name}» todavía tiene ${dishCount} platillos: muévelos a otra sección o elimínalos antes de borrarla.`,
         );
       }
       const db = ctx.db<typeof schema>();
@@ -16720,6 +17234,7 @@ export const Actions = {
       await ctx.blobs.put(blobKey, bytes, {
         contentType: args.image.mimeType,
       });
+      await warmDisplayVersion(ctx, blobKey);
       const db = ctx.db<typeof schema>();
       await db
         .update(schema.menuItems)
@@ -16826,6 +17341,7 @@ export const Actions = {
       await ctx.blobs.put(blobKey, bytes, {
         contentType: args.image.mimeType,
       });
+      await warmDisplayVersion(ctx, blobKey);
       const photos = parseRecord<Record<string, string>>(
         row.variantPhotosJson ?? "{}",
         {},
@@ -16865,6 +17381,133 @@ export const Actions = {
       await db
         .update(schema.menuItems)
         .set({ variantPhotosJson: JSON.stringify(photos) })
+        .where(eq(schema.menuItems.id, args.id));
+      ctx.invalidateQueries();
+      const updated = await findMenuItem(ctx, args.id);
+      if (!updated) throw new Error("No se pudo quitar la foto.");
+      return { item: await rowToPublicItem(ctx, updated) };
+    },
+  }),
+
+  setMenuItemChoicePhoto: defineAction({
+    description:
+      "Sube la foto propia de UNA opción de un grupo de elección de un platillo en el portal del restaurante (migración 0057): al elegir esa opción en la ficha, el cliente ve ESA foto en vez de la del platillo (p. ej. la salsa «Rojas» y la «Verdes» de las Enchiladas, cada una con su foto). Las demás opciones no cambian.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      group: z.string().trim().min(1).max(60),
+      option: z.string().trim().min(1).max(60),
+      image: z.object({
+        dataBase64: z.string().min(1),
+        mimeType: z.string(),
+      }),
+    }),
+    response: z.object({ item: menuItemSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const extensions: Record<string, string> = {
+        "image/jpeg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp",
+      };
+      const extension = extensions[args.image.mimeType];
+      if (!extension) {
+        throw new Error("Esa imagen no sirve: usa una foto JPG, PNG o WebP.");
+      }
+      const base64 = args.image.dataBase64.replace(
+        /^data:[^;]+;base64,/,
+        "",
+      );
+      let bytes: Uint8Array;
+      try {
+        const binary = atob(base64);
+        bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+      } catch {
+        throw new Error("No se pudo leer esa imagen. Elige otra foto.");
+      }
+      if (bytes.length === 0 || bytes.length > 4_500_000) {
+        throw new Error("La foto es demasiado grande: usa una de menos de 4 MB.");
+      }
+      const row = await findMenuItem(ctx, args.id);
+      if (!row) throw new Error("Ese platillo ya no está en el menú.");
+      // El grupo y la opción deben existir en el platillo: el
+      // portal no puede colgar fotos de opciones que el menú no
+      // ofrece (mismo candado que las fotos por presentación).
+      const choices = parseRecord<Record<string, string[]>>(
+        row.choicesJson,
+        {},
+      );
+      if (!(choices[args.group] ?? []).includes(args.option)) {
+        throw new Error("Esa opción no es parte de este platillo.");
+      }
+      const slug = (text: string) =>
+        text
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "") || "opcion";
+      const blobKey =
+        "menu-photos/" +
+        row.itemKey +
+        "-opcion-" +
+        slug(args.group) +
+        "-" +
+        slug(args.option) +
+        "-" +
+        Date.now().toString(36) +
+        "." +
+        extension;
+      await ctx.blobs.put(blobKey, bytes, {
+        contentType: args.image.mimeType,
+      });
+      await warmDisplayVersion(ctx, blobKey);
+      const photos = parseRecord<Record<string, Record<string, string>>>(
+        row.choicePhotosJson ?? "{}",
+        {},
+      );
+      photos[args.group] = { ...(photos[args.group] ?? {}), [args.option]: blobKey };
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.menuItems)
+        .set({ choicePhotosJson: JSON.stringify(photos) })
+        .where(eq(schema.menuItems.id, args.id));
+      ctx.invalidateQueries();
+      const updated = await findMenuItem(ctx, args.id);
+      if (!updated) throw new Error("No se pudo guardar la foto.");
+      return { item: await rowToPublicItem(ctx, updated) };
+    },
+  }),
+
+  removeMenuItemChoicePhoto: defineAction({
+    description:
+      "Quita la foto propia de UNA opción de un grupo de elección de un platillo en el portal del restaurante: esa opción vuelve a mostrar la foto del platillo; las demás opciones no cambian.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      group: z.string().trim().min(1).max(60),
+      option: z.string().trim().min(1).max(60),
+    }),
+    response: z.object({ item: menuItemSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const row = await findMenuItem(ctx, args.id);
+      if (!row) throw new Error("Ese platillo ya no está en el menú.");
+      const photos = parseRecord<Record<string, Record<string, string>>>(
+        row.choicePhotosJson ?? "{}",
+        {},
+      );
+      if (photos[args.group]) {
+        delete photos[args.group]![args.option];
+        if (Object.keys(photos[args.group]!).length === 0) {
+          delete photos[args.group];
+        }
+      }
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.menuItems)
+        .set({ choicePhotosJson: JSON.stringify(photos) })
         .where(eq(schema.menuItems.id, args.id));
       ctx.invalidateQueries();
       const updated = await findMenuItem(ctx, args.id);
@@ -18202,11 +18845,17 @@ export const Actions = {
           "La foto es demasiado grande: usa una de menos de 4 MB.",
         );
       }
+      // La clave lleva un tramo al azar (auditoría de seguridad
+      // 2026-12-04): la foto se sirve por /files/ sin sesión (el
+      // cliente la ve en su seguimiento), y con solo el id del
+      // pedido y la hora aproximada la dirección era adivinable.
       const blobKey =
         "delivery-photos/" +
         row.id +
         "-" +
         Date.now().toString(36) +
+        "-" +
+        randomBytes(8).toString("hex") +
         "." +
         extension;
       await ctx.blobs.put(blobKey, bytes, {
@@ -20431,18 +21080,29 @@ export const Actions = {
       token: string | null;
       account: AccountView | null;
     }> {
+      const failKey = "cust:" + normalizeEmail(args.email);
+      if (loginFailuresBlocked(failKey)) {
+        throw new Error(
+          "Demasiados intentos fallidos con este correo. Espera 15 minutos e inténtalo de nuevo.",
+        );
+      }
       const account = await findAccountByEmail(
         ctx,
         normalizeEmail(args.email),
       );
       if (!account || !account.passwordHash) {
+        recordLoginFailure(failKey);
         throw new Error("Correo o contraseña incorrectos.");
       }
       const { ok } = await ctx.executePrivileged(
         privileged.authVerifyPassword,
         { password: args.password, hash: account.passwordHash },
       );
-      if (!ok) throw new Error("Correo o contraseña incorrectos.");
+      if (!ok) {
+        recordLoginFailure(failKey);
+        throw new Error("Correo o contraseña incorrectos.");
+      }
+      loginFailures.delete(failKey);
       if (account.emailVerified !== 1) {
         await issueVerificationCode(ctx, account, args.lang);
         return {
@@ -20747,11 +21407,16 @@ export const Actions = {
         throw new Error("Tu sesión venció. Inicia sesión de nuevo.");
       }
       const { bytes, extension } = decodePortalImage(args.image);
+      // Tramo al azar en la clave (auditoría de seguridad
+      // 2026-12-04): la foto se sirve por /files/ sin sesión y el
+      // id de la cuenta es un entero predecible.
       const blobKey =
         "customer-photos/" +
         account.id +
         "-" +
         Date.now().toString(36) +
+        "-" +
+        randomBytes(8).toString("hex") +
         "." +
         extension;
       await ctx.blobs.put(blobKey, bytes, {
@@ -21282,6 +21947,12 @@ export const Actions = {
       branch: string | null;
     }> {
       const username = args.username.trim().toLowerCase();
+      const failKey = "staff:" + username;
+      if (loginFailuresBlocked(failKey)) {
+        throw new Error(
+          "Demasiados intentos fallidos con este usuario. Espera 15 minutos e inténtalo de nuevo.",
+        );
+      }
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -21290,13 +21961,18 @@ export const Actions = {
         .limit(1);
       const user = rows[0];
       if (!user || user.active !== 1) {
+        recordLoginFailure(failKey);
         throw new Error("Usuario o contraseña incorrectos.");
       }
       const { ok } = await ctx.executePrivileged(
         privileged.authVerifyPassword,
         { password: args.password, hash: user.passwordHash },
       );
-      if (!ok) throw new Error("Usuario o contraseña incorrectos.");
+      if (!ok) {
+        recordLoginFailure(failKey);
+        throw new Error("Usuario o contraseña incorrectos.");
+      }
+      loginFailures.delete(failKey);
       const { token } = await ctx.executePrivileged(
         privileged.authRandomToken,
         {},
@@ -21455,6 +22131,34 @@ export const Actions = {
     ): Promise<{ user: StaffUserView }> {
       await requireAdminAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
+      if (!args.active) {
+        // Candado contra el modo de arranque (auditoría de
+        // seguridad 2026-12-04): los candados del personal se
+        // encienden «en cuanto existe» un usuario activo de cada
+        // rol, así que desactivar al ÚLTIMO admin activo — o al
+        // último usuario activo en total — los apagaría TODOS y
+        // el Portal, la cocina y los reembolsos quedarían abiertos
+        // a cualquiera sin sesión. Eso no se permite: primero hay
+        // que activar (o crear) a otro.
+        const allUsers = await db.select().from(schema.staffUsers);
+        const target = allUsers.find((user) => user.id === args.id);
+        if (target && target.active === 1) {
+          const activeUsers = allUsers.filter((user) => user.active === 1);
+          const activeAdmins = activeUsers.filter(
+            (user) => user.role === "admin",
+          );
+          if (activeUsers.length <= 1) {
+            throw new Error(
+              "No puedes desactivar al último usuario activo del personal: los accesos quedarían abiertos. Crea o activa otra cuenta primero.",
+            );
+          }
+          if (target.role === "admin" && activeAdmins.length <= 1) {
+            throw new Error(
+              "No puedes desactivar al último administrador activo: el Portal quedaría abierto. Crea o activa otro administrador primero.",
+            );
+          }
+        }
+      }
       const updated = await db
         .update(schema.staffUsers)
         .set({ active: args.active ? 1 : 0 })
@@ -22159,6 +22863,37 @@ export const Actions = {
       if (card.status !== "activa") {
         throw new Error("Esa tarjeta ya no está activa.");
       }
+      // Freno de reenvíos (auditoría de seguridad 2026-12-04): el
+      // SMS sale del saldo de Twilio del negocio y llega al
+      // teléfono del destinatario; sin tope, el comprador podía
+      // reenviarlo sin límite (gasto y acoso). Máximo
+      // GIFT_SMS_MAX_PER_HOUR envíos «regalo» por hora a ese
+      // teléfono, contados en sms_log (el envío original cuenta).
+      const recipientTo = card.recipientPhone
+        ? smsToE164(card.recipientPhone)
+        : null;
+      if (recipientTo) {
+        const db = ctx.db<typeof schema>();
+        const sentRows = await db
+          .select({ id: schema.smsLog.id })
+          .from(schema.smsLog)
+          .where(
+            and(
+              eq(schema.smsLog.event, "regalo"),
+              eq(schema.smsLog.toPhone, recipientTo),
+              eq(schema.smsLog.status, "enviado"),
+              gte(
+                schema.smsLog.createdAt,
+                new Date(Date.now() - 60 * 60 * 1000),
+              ),
+            ),
+          );
+        if (sentRows.length >= GIFT_SMS_MAX_PER_HOUR) {
+          throw new Error(
+            "Ya se reenvió esta tarjeta varias veces en la última hora. Espera un poco antes de reenviarla de nuevo.",
+          );
+        }
+      }
       const sent = await sendGiftCardSms(ctx, card);
       const fresh = (await findGiftCardByCode(ctx, card.code)) ?? card;
       return { card: toGiftCardView(fresh), sent };
@@ -22279,38 +23014,68 @@ export const Actions = {
       // como cualquier otra activa; si no, se anula sin reembolso.
       const card = await settleGiftCard(ctx, found, { silent: true });
       const db = ctx.db<typeof schema>();
-      let refundId: string | null = null;
-      if (card.status === "activa") {
-        if (!card.stripePaymentIntentId) {
-          throw new Error(
-            "Esa tarjeta no tiene un cargo de Stripe que reembolsar.",
-          );
-        }
-        const refund = await ctx.executePrivileged(
-          privileged.stripeRefundPayment,
-          { paymentIntentId: card.stripePaymentIntentId },
+      if (card.status === "activa" && !card.stripePaymentIntentId) {
+        throw new Error(
+          "Esa tarjeta no tiene un cargo de Stripe que reembolsar.",
         );
-        refundId = refund.refundId;
       }
+      // PRIMERO se reclama el estado 'anulada' (condicionado al
+      // estado exacto recién asentado) y DESPUÉS se reembolsa.
+      // Antes el reembolso salía primero: si el destinatario
+      // canjeaba la tarjeta mientras la llamada a Stripe estaba en
+      // curso, la anulación fallaba pero el dinero YA se había
+      // devuelto — la casa perdía el crédito y el efectivo
+      // (auditoría 2026-12-04).
       const now = new Date();
-      const updated = await db
+      const claimed = await db
         .update(schema.giftCards)
-        .set({
-          status: "anulada",
-          voidedAt: now,
-          refundId,
-          updatedAt: now,
-        })
+        .set({ status: "anulada", voidedAt: now, updatedAt: now })
         .where(
           and(
             eq(schema.giftCards.id, card.id),
-            ne(schema.giftCards.status, "canjeada"),
+            eq(schema.giftCards.status, card.status),
           ),
         )
         .returning();
-      const voided = updated[0];
+      const voided = claimed[0];
       if (!voided) {
-        throw new Error("Una tarjeta canjeada ya no se puede anular.");
+        const fresh = await findGiftCardByCode(ctx, card.code);
+        if (fresh?.status === "canjeada") {
+          throw new Error("Una tarjeta canjeada ya no se puede anular.");
+        }
+        throw new Error("Esa tarjeta ya está anulada.");
+      }
+      if (card.status === "activa") {
+        try {
+          const refund = await ctx.executePrivileged(
+            privileged.stripeRefundPayment,
+            {
+              paymentIntentId: card.stripePaymentIntentId as string,
+              idempotencyKey: "gift-void-" + card.id,
+            },
+          );
+          const withRefund = await db
+            .update(schema.giftCards)
+            .set({ refundId: refund.refundId, updatedAt: new Date() })
+            .where(eq(schema.giftCards.id, card.id))
+            .returning();
+          ctx.invalidateQueries();
+          return { card: toGiftCardView(withRefund[0] ?? voided) };
+        } catch (error) {
+          // El reembolso NO salió: se devuelve la tarjeta a
+          // 'activa' para que el encargado pueda reintentar (nadie
+          // pudo canjearla mientras tanto: ya estaba 'anulada').
+          await db
+            .update(schema.giftCards)
+            .set({ status: "activa", voidedAt: null, updatedAt: new Date() })
+            .where(
+              and(
+                eq(schema.giftCards.id, card.id),
+                eq(schema.giftCards.status, "anulada"),
+              ),
+            );
+          throw error;
+        }
       }
       ctx.invalidateQueries();
       return { card: toGiftCardView(voided) };
