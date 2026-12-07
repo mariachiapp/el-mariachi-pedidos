@@ -219,6 +219,15 @@ export const orders = sqliteTable("orders", {
   // fecha = nunca se cobró nada (pago en línea sin completar o
   // pagar al recoger).
   cancelledAt: integer("cancelled_at", { mode: "timestamp_ms" }),
+  // Anulación automática por no aceptación (migración 0058): el
+  // sistema anula el pedido si la cocina no lo acepta en 2 horas
+  // desde que vence (ver UNACCEPTED_ORDER_TTL_MINUTES en
+  // actions.ts). Guarda el mismo instante que `cancelledAt` y
+  // distingue la anulación automática de la cancelación del
+  // cliente (en las del cliente queda null).
+  autoCancelledAt: integer("auto_cancelled_at", {
+    mode: "timestamp_ms",
+  }),
   // Marca manual de PRUEBA (migración 0048): el dueño la pone en
   // el detalle del pedido del Portal («Marcar como prueba») a los
   // pedidos que él o el personal hicieron para probar. El cierre
