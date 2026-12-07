@@ -17749,13 +17749,14 @@ export const Actions = {
 
   getKitchenAvailability: defineAction({
     description:
-      "El menú completo con su estado de agotado EN UNA sucursal, para la pestaña «Disponibilidad del menú» de la cocina: cada platillo y cada opción de sus grupos de elección trae si está apagado en esa sucursal y con qué modo ('today' = se reactiva solo mañana, 'hour' = se reactiva a la hora elegida de hoy, 'close' = se reactiva al cierre de la sucursal hoy, 'until' = hasta reactivarlo). Los apagados con vencimiento ya pasado ya no cuentan como apagados.",
+      "El menú completo con su estado de agotado EN UNA sucursal, para la pestaña «Disponibilidad del menú» de la cocina: cada platillo y cada opción de sus grupos de elección trae si está apagado en esa sucursal y con qué modo ('today' = se reactiva solo mañana, 'hour' = se reactiva a la hora elegida de hoy, 'close' = se reactiva al cierre de la sucursal hoy, 'until' = hasta reactivarlo). Los apagados con vencimiento ya pasado ya no cuentan como apagados. Cada platillo trae además la dirección de su foto en versión de exhibición (la misma que ve el cliente, o null si no tiene foto propia) y la respuesta trae las secciones del menú en su orden oficial, para agrupar las tarjetas igual que en el menú del cliente.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
     }),
     response: z.object({
       branch: z.string(),
+      sections: z.array(z.string()),
       items: z.array(
         z.object({
           id: z.number(),
@@ -17763,6 +17764,7 @@ export const Actions = {
           name: z.string(),
           category: z.string(),
           kind: z.string(),
+          photoUrl: z.string().nullable(),
           // Precio de cada presentación: la cocina lo usa para
           // ofrecer solo cambios del mismo precio.
           variants: z.record(z.string(), z.number()),
@@ -17837,31 +17839,36 @@ export const Actions = {
           ]),
       );
       const rows = await loadMenuRows(ctx);
+      const sectionRows = await loadMenuCategoryRows(ctx);
       return {
         branch: args.branch,
-        items: rows.map((row) => {
-          const entry = rowToEntry(row);
-          const groups = optionGroupsFor(entry);
-          return {
-            id: row.id,
-            key: row.itemKey,
-            name: row.name,
-            category: row.category,
-            kind: row.kind,
-            variants: entry.variants,
-            globalAvailable: row.available === 1,
-            off: itemOff.get(row.itemKey) ?? null,
-            options: Object.entries(groups).flatMap(([group, options]) =>
-              options.map((option) => ({
-                group,
-                option,
-                off:
-                  optionOff.get(row.itemKey + "|" + group + "|" + option) ??
-                  null,
-              })),
-            ),
-          };
-        }),
+        sections: sectionRows.map((row) => row.name),
+        items: await Promise.all(
+          rows.map(async (row) => {
+            const entry = rowToEntry(row);
+            const groups = optionGroupsFor(entry);
+            return {
+              id: row.id,
+              key: row.itemKey,
+              name: row.name,
+              category: row.category,
+              kind: row.kind,
+              photoUrl: await customerPhotoUrl(ctx, row.photoBlobKey),
+              variants: entry.variants,
+              globalAvailable: row.available === 1,
+              off: itemOff.get(row.itemKey) ?? null,
+              options: Object.entries(groups).flatMap(([group, options]) =>
+                options.map((option) => ({
+                  group,
+                  option,
+                  off:
+                    optionOff.get(row.itemKey + "|" + group + "|" + option) ??
+                    null,
+                })),
+              ),
+            };
+          }),
+        ),
       };
     },
   }),
