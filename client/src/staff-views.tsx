@@ -2537,6 +2537,10 @@ function KitchenAvailability({
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  // Tarjetas con foto (2026-12-07): la tarjeta cuyo desplegable
+  // discreto «Más opciones» (los demás modos de agotado) está
+  // abierto; una sola a la vez en toda la pestaña.
+  const [moreKey, setMoreKey] = useState<string | null>(null);
   // «Agotado hasta una hora»: la fila que está eligiendo la hora y
   // la hora escrita (una sola a la vez en toda la pestaña).
   const [hourPickKey, setHourPickKey] = useState<string | null>(null);
@@ -2629,6 +2633,35 @@ function KitchenAvailability({
       option.option.toLowerCase().includes(q),
     );
   });
+
+  // Tarjetas agrupadas por sección (2026-12-07): el orden oficial
+  // del menú (el que trae la respuesta del servidor, el mismo del
+  // menú del cliente) y, dentro de cada sección, el orden del
+  // menú. Un platillo con varias secciones se muestra SOLO bajo
+  // su categoría primaria: la disponibilidad es por platillo, no
+  // por sección, y repetir la tarjeta invitaría a tocarla dos
+  // veces para lo mismo. Una categoría que no esté en la lista
+  // oficial va al final, con su propio encabezado (la misma red
+  // de seguridad del menú del cliente).
+  const sectionGroups: { name: string; items: typeof visible }[] = [];
+  {
+    const byCategory = new Map<string, typeof visible>();
+    for (const item of visible) {
+      const list = byCategory.get(item.category) ?? [];
+      list.push(item);
+      byCategory.set(item.category, list);
+    }
+    for (const name of availability.data?.sections ?? []) {
+      const list = byCategory.get(name);
+      if (list && list.length > 0) {
+        sectionGroups.push({ name, items: list });
+        byCategory.delete(name);
+      }
+    }
+    for (const [name, list] of byCategory) {
+      if (list.length > 0) sectionGroups.push({ name, items: list });
+    }
+  }
 
   const markButtons = (
     target: "item" | "option",
@@ -2745,6 +2778,205 @@ function KitchenAvailability({
     </button>
   );
 
+  // El botón GRANDE de la tarjeta (2026-12-07): un solo toque y
+  // sin pensar — «Marcar agotado» agota POR HOY (el modo que se
+  // reactiva solo mañana) y «Volver a activar» lo regresa al
+  // momento. Los demás modos viven en «Más opciones».
+  const bigMarkButton = (item: (typeof items)[number]) => (
+    <button
+      type="button"
+      data-testid={"cocina-dispo-agotar-" + item.key}
+      disabled={busy}
+      onClick={() =>
+        setSoldOut.mutate({
+          target: "item",
+          itemKey: item.key,
+          mode: "today",
+          label: tx(item.name),
+        })
+      }
+      className="min-h-12 w-full rounded-full bg-[#a31621] px-4 text-base font-extrabold text-white disabled:opacity-50"
+    >
+      {t("Marcar agotado")}
+    </button>
+  );
+  const bigReactivateButton = (item: (typeof items)[number]) => (
+    <button
+      type="button"
+      data-testid={"cocina-dispo-reactivar-" + item.key}
+      disabled={busy}
+      onClick={() =>
+        setSoldOut.mutate({
+          target: "item",
+          itemKey: item.key,
+          mode: "on",
+          label: tx(item.name),
+        })
+      }
+      className="min-h-12 w-full rounded-full bg-[#06c167] px-4 text-base font-extrabold text-white disabled:opacity-50"
+    >
+      {t("Volver a activar")}
+    </button>
+  );
+
+  // La tarjeta de UN platillo: su foto (la misma que ve el
+  // cliente), su nombre y UN botón grande. Agotado, la tarjeta
+  // entera se apaga — foto en gris, insignia roja «AGOTADO»,
+  // nombre tachado y el texto de hasta cuándo — para que se
+  // distinga de un vistazo desde el otro lado de la cocina.
+  const renderItemCard = (item: (typeof items)[number]) => {
+    const expanded = searching || expandedKey === item.key;
+    const moreOpen = moreKey === item.key;
+    const off = item.off;
+    return (
+      <article
+        key={item.key}
+        data-testid={"cocina-dispo-card-" + item.key}
+        data-soldout={off ? "true" : "false"}
+        className={
+          "flex flex-col overflow-hidden rounded-2xl border bg-[var(--surface)] " +
+          (off ? "border-[#b02a12]" : "border-[var(--border)]")
+        }
+      >
+        <div className="relative">
+          <img
+            src={productPhoto(item as unknown as MenuItemData)}
+            alt={tx(item.name)}
+            loading="lazy"
+            className={
+              "aspect-[4/3] w-full object-cover " +
+              (off ? "opacity-40 grayscale" : "")
+            }
+          />
+          {off ? (
+            <span className="absolute left-3 top-3 rounded-full bg-[#b02a12] px-3 py-1.5 text-sm font-extrabold uppercase tracking-wide text-white">
+              {t("Agotado")}
+            </span>
+          ) : null}
+          {!item.globalAvailable ? (
+            <span className="absolute bottom-3 left-3 rounded-full bg-black/70 px-2.5 py-1 text-xs font-bold text-white">
+              {t("Apagado en general (Portal)")}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-1 flex-col p-4">
+          <h4
+            className={
+              "text-lg font-extrabold leading-tight " +
+              (off ? "text-[var(--dim)] line-through" : "")
+            }
+          >
+            {tx(item.name)}
+          </h4>
+          {off ? (
+            <p className="mt-1 text-sm font-bold text-[#b02a12]">
+              {soldOutChipText(t, off, lang)}
+            </p>
+          ) : null}
+          <div className="mt-auto pt-3">
+            {off ? bigReactivateButton(item) : bigMarkButton(item)}
+          </div>
+          <button
+            type="button"
+            data-testid={"cocina-dispo-mas-" + item.key}
+            aria-expanded={moreOpen}
+            onClick={() => setMoreKey(moreOpen ? null : item.key)}
+            className="mt-2 flex min-h-11 items-center justify-center gap-1 text-sm font-bold text-[var(--dim)]"
+          >
+            {moreOpen ? t("Ocultar opciones") : t("Más opciones")}
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className={
+                "h-4 w-4 transition-transform " + (moreOpen ? "rotate-180" : "")
+              }
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </button>
+          {moreOpen ? (
+            <div className="border-t border-[var(--border)] pt-3">
+              {markButtons("item", item.key, tx(item.name))}
+            </div>
+          ) : null}
+          {item.options.length > 0 ? (
+            <>
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() =>
+                  setExpandedKey(expanded && !searching ? null : item.key)
+                }
+                className="mt-1 flex min-h-11 items-center gap-1 text-sm font-bold text-[var(--dim)]"
+              >
+                {expanded
+                  ? t("Ocultar opciones")
+                  : t("Opciones ({n})", { n: item.options.length })}
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  className={
+                    "h-4 w-4 transition-transform " +
+                    (expanded ? "rotate-180" : "")
+                  }
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </button>
+              {expanded ? (
+                <ul className="mt-1 divide-y divide-[var(--border)]">
+                  {item.options.map((option) => (
+                    <li
+                      key={option.group + "|" + option.option}
+                      className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                    >
+                      <span className="min-w-0 text-sm">
+                        <span className="font-semibold text-[var(--dim)]">
+                          {tx(optionGroupLabel(option.group, item.kind))}:{" "}
+                        </span>
+                        <b>{tx(option.option)}</b>
+                        {option.off ? (
+                          <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#b02a12]">
+                            {soldOutChipText(t, option.off, lang)}
+                          </span>
+                        ) : null}
+                      </span>
+                      {option.off
+                        ? reactivateButton(
+                            "option",
+                            item.key,
+                            tx(option.option),
+                            option.group,
+                            option.option,
+                          )
+                        : markButtons(
+                            "option",
+                            item.key,
+                            tx(option.option),
+                            option.group,
+                            option.option,
+                          )}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      </article>
+    );
+  };
+
   return (
     <section className="mt-4">
       {lockedBranch ? (
@@ -2821,111 +3053,17 @@ function KitchenAvailability({
           {t("Nada en el menú coincide con tu búsqueda.")}
         </p>
       ) : (
-        <div className="mt-3 space-y-3">
-          {visible.map((item) => {
-            const expanded = searching || expandedKey === item.key;
-            return (
-              <article
-                key={item.key}
-                className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <h4 className="text-lg font-extrabold leading-tight">
-                      {tx(item.name)}
-                    </h4>
-                    <p className="text-sm text-[var(--dim)]">
-                      {tx(item.category)}
-                      {!item.globalAvailable
-                        ? " · " + t("Apagado en general (Portal)")
-                        : ""}
-                    </p>
-                  </div>
-                  {item.off ? (
-                    <span className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-[#fdecea] px-3 py-1.5 text-sm font-bold text-[#b02a12]">
-                        {soldOutChipText(t, item.off, lang)}
-                      </span>
-                      {reactivateButton("item", item.key, tx(item.name))}
-                    </span>
-                  ) : (
-                    markButtons("item", item.key, tx(item.name))
-                  )}
-                </div>
-                {item.options.length > 0 ? (
-                  <>
-                    <button
-                      type="button"
-                      aria-expanded={expanded}
-                      onClick={() =>
-                        setExpandedKey(expanded && !searching ? null : item.key)
-                      }
-                      className="mt-3 flex min-h-11 items-center gap-1 text-sm font-bold text-[var(--dim)]"
-                    >
-                      {expanded
-                        ? t("Ocultar opciones")
-                        : t("Opciones ({n})", { n: item.options.length })}
-                      <svg
-                        aria-hidden="true"
-                        viewBox="0 0 24 24"
-                        className={
-                          "h-4 w-4 transition-transform " +
-                          (expanded ? "rotate-180" : "")
-                        }
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M6 9l6 6 6-6" />
-                      </svg>
-                    </button>
-                    {expanded ? (
-                      <ul className="mt-1 divide-y divide-[var(--border)]">
-                        {item.options.map((option) => (
-                          <li
-                            key={option.group + "|" + option.option}
-                            className="flex flex-wrap items-center justify-between gap-2 py-2.5"
-                          >
-                            <span className="min-w-0 text-sm">
-                              <span className="font-semibold text-[var(--dim)]">
-                                {tx(
-                                  optionGroupLabel(option.group, item.kind),
-                                )}
-                                :{" "}
-                              </span>
-                              <b>{tx(option.option)}</b>
-                              {option.off ? (
-                                <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#b02a12]">
-                                  {soldOutChipText(t, option.off, lang)}
-                                </span>
-                              ) : null}
-                            </span>
-                            {option.off
-                              ? reactivateButton(
-                                  "option",
-                                  item.key,
-                                  tx(option.option),
-                                  option.group,
-                                  option.option,
-                                )
-                              : markButtons(
-                                  "option",
-                                  item.key,
-                                  tx(option.option),
-                                  option.group,
-                                  option.option,
-                                )}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                  </>
-                ) : null}
-              </article>
-            );
-          })}
+        <div className="mt-3 space-y-7">
+          {sectionGroups.map((group) => (
+            <div key={group.name}>
+              <h3 className="text-base font-extrabold uppercase tracking-wide text-[var(--dim)]">
+                {tx(group.name)}
+              </h3>
+              <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-4">
+                {group.items.map((item) => renderItemCard(item))}
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </section>
@@ -4139,7 +4277,6 @@ function KitchenHistory({
   );
 }
 
-
 function KitchenDisplay({
   branch,
   branchNotice,
@@ -4458,7 +4595,6 @@ function KitchenDisplay({
       ]);
     }
   }, [kitchen.data, orders]);
-
 
   // Avisos de entregas exprés al refrescar el tablero: cuando el
   // estado de una entrega cambia (ya viene el repartidor, o el
@@ -19252,6 +19388,7 @@ export function CourierArea({ sharing }: { sharing: CourierSharingState }) {
     </StaffGate>
   );
 }
+
 // ---------- Puerta del personal (?vista=equipo) ----------
 //
 // La tienda pública ya no enseña las áreas del personal en su
