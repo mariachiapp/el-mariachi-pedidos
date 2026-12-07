@@ -1711,6 +1711,15 @@ Object.assign(STRINGS, {
     fr: "Épuisé jusqu'à réactivation",
     en: "Sold out until reactivated",
   },
+  // Tarjetas con foto de «Disponibilidad del menú» (2026-12-07):
+  // el botón grande de reactivar, la insignia de agotado y el
+  // desplegable discreto de los demás modos.
+  "Volver a activar": {
+    fr: "Remettre en vente",
+    en: "Back on sale",
+  },
+  "Agotado": { fr: "Épuisé", en: "Sold out" },
+  "Más opciones": { fr: "Plus d'options", en: "More options" },
   "{name} está disponible otra vez en esta sucursal.": {
     fr: "{name} est de nouveau disponible dans cette succursale.",
     en: "{name} is available again at this branch.",
