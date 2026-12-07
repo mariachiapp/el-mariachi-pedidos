@@ -29,7 +29,7 @@ import {
   notifyKitchenSwapPush,
   vapidPublicKey,
 } from "./push";
-import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, like, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, like, lt, lte, ne, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import {
 MONTH_NAMES_I18N,
@@ -287,6 +287,10 @@ const orderSchema = z.object({
   // reembolso (entrega exprés), "not-paid" = nunca se cobró nada.
   cancelledAt: z.string().nullable(),
   cancellationRefund: z.enum(["full", "none", "not-paid"]).nullable(),
+  // Anulación automática por no aceptación (null = no anulado
+  // así): el sistema lo anuló solo porque la cocina no lo
+  // aceptó en 2 horas. cancelledAt trae el mismo instante.
+  autoCancelledAt: z.string().nullable(),
   // Idioma en que el cliente pidió ("es" | "fr" | "en").
   lang: z.string(),
   checkoutUrl: z.string().nullable(),
@@ -1828,6 +1832,315 @@ async function maybeSettleCredit(ctx: Ctx, row: OrderRow): Promise<void> {
   await settleCreditOnCompletion(ctx, row);
 }
 
+// ---------- Anulación automática por no aceptación ----------
+//
+// La regla del dueño (2026-12-07): un pedido que la cocina no
+// acepta en UNACCEPTED_ORDER_TTL_MINUTES desde que VENCE se
+// anula solo: sale del tablero activo de Cocina, queda en el
+// Historial marcado «Anulado automático» y avisa al cliente por
+// SMS. «Vence» = cuando el pedido empieza a correr: su creación
+// si es «lo antes posible»; si es programado, su hora elegida
+// (la misma lectura de promisedAtOf: la «HH:MM» del día de
+// Montréal en que se creó) — un programado para más tarde jamás
+// se anula antes de su hora ni por su antigüedad al crearlo. Un
+// pedido YA aceptado (acceptedAt o etapa > 0) no se toca nunca.
+//
+// El dinero sigue EXACTAMENTE la maquinaria de la cancelación
+// del cliente (cancelOrder), sin su ventana de 5 minutos ni sus
+// errores al cliente — la anulación es de la casa, no suya:
+//  - Sin pagar (al recoger o pago en línea sin completar): se
+//    expira la sesión de Stripe si quedó abierta (mejor
+//    esfuerzo) y se libera su código impreso de un solo uso.
+//  - Pagado con tarjeta (recogida o entrega básica): reembolso
+//    COMPLETO por stripeRefundPayment con la MISMA llave de
+//    idempotencia de la cancelación («cancel-refund-<id>»), así
+//    ningún camino puede devolver el mismo cobro dos veces. Si
+//    el reembolso falla, la anulación se deshace y se reintenta
+//    en el siguiente barrido (sin reembolso no hay anulación,
+//    como en cancelOrder).
+//  - Pagado solo con Crédito Mariachi (sin cargo a tarjeta):
+//    no hay nada que reembolsar en Stripe; queda «reembolsado».
+//  - Pagado con entrega exprés: TAMBIÉN se reembolsa completo
+//    (decisión del dueño, 2026-12-07 — solo en la anulación
+//    automática; la cancelación exprés DEL CLIENTE sigue sin
+//    reembolso, como siempre). Si la entrega ya se creó con el
+//    socio, se intenta cancelarla (mejor esfuerzo) DESPUÉS de
+//    asegurado el reembolso: que el socio se quede su tarifa
+//    es costo de la casa y nunca bloquea la devolución.
+// En todos los casos, el Crédito Mariachi apartado vuelve solo
+// al saldo disponible: su reserva se deriva de los pedidos
+// vivos (customerCreditAvailable salta los cancelados).
+//
+// Exactamente una vez: la anulación se RECLAMA con una
+// actualización condicionada (solo si el pedido sigue sin
+// cancelar, sin aceptar y en etapa 0, con .returning() como en
+// acceptOrder); quien pierde la carrera no hace nada más. El
+// SMS sale una sola vez, tras reclamar y resolver el dinero.
+function orderDueAt(row: OrderRow): Date {
+  const pickupTime = row.pickupTime ?? PICKUP_ASAP;
+  if (pickupTime !== PICKUP_ASAP) {
+    return promisedAtOf(row) ?? row.createdAt;
+  }
+  return row.createdAt;
+}
+
+async function maybeAutoAnnulOrder(
+  ctx: Ctx,
+  row: OrderRow,
+): Promise<OrderRow> {
+  if (row.cancelledAt || row.autoCancelledAt) return row;
+  if (row.stage !== 0 || row.acceptedAt) return row;
+  if (row.pickedUpAt || row.deliveredAt) return row;
+  const now = new Date();
+  if (
+    now.getTime() - orderDueAt(row).getTime() <=
+    UNACCEPTED_ORDER_TTL_MS
+  ) {
+    return row;
+  }
+  const db = ctx.db<typeof schema>();
+  const claim = async (
+    extra: { paymentStatus?: string } = {},
+  ): Promise<boolean> => {
+    const updated = await db
+      .update(schema.orders)
+      .set({ cancelledAt: now, autoCancelledAt: now, ...extra })
+      .where(
+        and(
+          eq(schema.orders.id, row.id),
+          isNull(schema.orders.cancelledAt),
+          isNull(schema.orders.acceptedAt),
+          eq(schema.orders.stage, 0),
+        ),
+      )
+      .returning();
+    return updated.length > 0;
+  };
+  const unclaim = async (): Promise<void> => {
+    await db
+      .update(schema.orders)
+      .set({ cancelledAt: null, autoCancelledAt: null })
+      .where(
+        and(
+          eq(schema.orders.id, row.id),
+          eq(schema.orders.autoCancelledAt, now),
+        ),
+      );
+  };
+  const isExpress =
+    row.fulfillment === FULFILLMENT_DELIVERY &&
+    row.deliveryMode === DELIVERY_MODE_EXPRESS;
+
+  // Cancelar con el socio la entrega exprés ya creada (mejor
+  // esfuerzo). Solo se llama con el dinero del cliente ya
+  // asegurado (el reembolso salió, o el pedido era solo
+  // crédito): un fallo aquí jamás deshace la anulación ni
+  // bloquea el reembolso — se anota en voz alta para
+  // cancelarla a mano en el panel del socio. La tarifa que
+  // el socio retenga es costo de la casa (decisión del
+  // dueño, 2026-12-07).
+  const cancelPartnerDelivery = async (): Promise<void> => {
+    if (!isExpress || !row.uberDeliveryId) return;
+    const config = uberConfigFromEnv();
+    if (!config) {
+      console.error(
+        "El pedido #" +
+          row.id +
+          " se anuló automáticamente con entrega exprés creada, pero el servidor no tiene las credenciales del socio para cancelarla: hay que cancelarla a mano en el panel del socio.",
+      );
+      return;
+    }
+    try {
+      await cancelUberDelivery(config, row.uberDeliveryId);
+    } catch (error) {
+      console.error(
+        "No se pudo cancelar la entrega exprés del pedido #" +
+          row.id +
+          " al anularlo automáticamente:",
+        error,
+      );
+    }
+  };
+
+  // --- Pagado (recogida, entrega básica O exprés): reembolso
+  // completo por la vía de la cancelación, con su misma llave
+  // de idempotencia. La exprés entra aquí desde la decisión
+  // del dueño de 2026-12-07: anulada por el sistema, también
+  // se devuelve completa.
+  if (row.paymentStatus === "pagado") {
+    // Pagado SOLO con Crédito Mariachi (sin intento ni sesión
+    // de Stripe): no hay cargo que devolver; el crédito vuelve
+    // solo al saldo porque su reserva se deriva de los pedidos
+    // vivos y este deja de estarlo.
+    if (
+      !row.stripePaymentIntentId &&
+      !row.stripeSessionId &&
+      (row.creditUsed ?? 0) > 0
+    ) {
+      if (!(await claim({ paymentStatus: "reembolsado" }))) return row;
+      await cancelPartnerDelivery();
+      ctx.invalidateQueries();
+      await releaseUniquePromoCode(ctx, row);
+      const updated: OrderRow = {
+        ...row,
+        cancelledAt: now,
+        autoCancelledAt: now,
+        paymentStatus: "reembolsado",
+      };
+      await notifyOrderSms(ctx, updated, "anulado", null, "refunded");
+      return updated;
+    }
+    // El cargo a reembolsar: con tarjeta guardada el
+    // PaymentIntent quedó en el pedido; con Checkout se lee de
+    // la sesión (el pedido solo guarda el id de la sesión) —
+    // igual que en cancelOrder.
+    let paymentIntentId = row.stripePaymentIntentId ?? null;
+    if (!paymentIntentId && row.stripeSessionId) {
+      try {
+        const session = await ctx.executePrivileged(
+          privileged.stripeGetCheckout,
+          { sessionId: row.stripeSessionId },
+        );
+        paymentIntentId = session.paymentIntentId;
+      } catch {
+        paymentIntentId = null;
+      }
+    }
+    if (!paymentIntentId) {
+      // Sin cargo localizable NO se anula: queda en el tablero
+      // (visible) y el barrido lo reintenta; anotado en voz
+      // alta para revisión, como hace confirmCardPayment.
+      console.error(
+        "[anulacion] El pedido pagado #" +
+          row.id +
+          " venció sin aceptarse pero no se encontró su cargo de Stripe: NO se anuló; hay que revisarlo a mano.",
+      );
+      return row;
+    }
+    if (!(await claim())) return row;
+    try {
+      await ctx.executePrivileged(privileged.stripeRefundPayment, {
+        paymentIntentId,
+        idempotencyKey: "cancel-refund-" + row.id,
+      });
+    } catch (error) {
+      // Sin reembolso NO hay anulación: se suelta el reclamo y
+      // el siguiente barrido lo reintenta.
+      console.error(
+        "No se pudo reembolsar el pedido #" +
+          row.id +
+          " al anularlo automáticamente; la anulación se deshizo y se reintentará:",
+        error,
+      );
+      await unclaim();
+      return row;
+    }
+    await db
+      .update(schema.orders)
+      .set({ paymentStatus: "reembolsado" })
+      .where(eq(schema.orders.id, row.id));
+    // El reembolso ya salió: ahora sí, cancelar la entrega
+    // exprés con el socio si se había creado (mejor esfuerzo;
+    // su tarifa la absorbe la casa, nunca el cliente).
+    await cancelPartnerDelivery();
+    ctx.invalidateQueries();
+    await releaseUniquePromoCode(ctx, row);
+    const updated: OrderRow = {
+      ...row,
+      cancelledAt: now,
+      autoCancelledAt: now,
+      paymentStatus: "reembolsado",
+    };
+    await notifyOrderSms(ctx, updated, "anulado", null, "refunded");
+    return updated;
+  }
+
+  // --- Sin pagar (pago en línea sin completar o pagar al
+  // recoger/recibir): anular es gratis, como en cancelOrder.
+  // (Un pedido ya «reembolsado» por otra vía cae aquí también:
+  // su dinero ya volvió, no hay nada más que devolver.)
+  if (row.stripeSessionId) {
+    try {
+      await ctx.executePrivileged(privileged.stripeExpireCheckout, {
+        sessionId: row.stripeSessionId,
+      });
+    } catch (error) {
+      // Mejor esfuerzo: la sesión pudo ya expirar sola o
+      // haberse completado en el último segundo (ese cargo lo
+      // revisa el restaurante, como en la cancelación del
+      // cliente); la anulación sigue.
+      console.error(
+        "No se pudo expirar la sesión de Stripe del pedido #" +
+          row.id +
+          " al anularlo automáticamente:",
+        error,
+      );
+    }
+  }
+  if (!(await claim())) return row;
+  ctx.invalidateQueries();
+  await releaseUniquePromoCode(ctx, row);
+  const updated: OrderRow = {
+    ...row,
+    cancelledAt: now,
+    autoCancelledAt: now,
+  };
+  await notifyOrderSms(
+    ctx,
+    updated,
+    "anulado",
+    null,
+    row.paymentStatus === "reembolsado" ? "refunded" : "not-charged",
+  );
+  return updated;
+}
+
+// Barrido de anulaciones automáticas: busca los pedidos sin
+// aceptar cuyo plazo ya venció y los anula de uno en uno (cada
+// uno con su reclamo atómico, así correr el barrido de más — o
+// desde dos caminos a la vez — no duplica nada). Nunca lanza:
+// un pedido problemático se anota y el barrido sigue. Lo
+// disparan el barrido por horas del servidor y la apertura del
+// tablero de cocina (listKitchenOrders), el mismo patrón
+// perezoso de evaluateSwapTimers y healExpressDeliveryIfStuck.
+// Devuelve cuántos pedidos anuló.
+export async function runAutoAnnulSweep(ctx: Ctx): Promise<number> {
+  const db = ctx.db<typeof schema>();
+  const cutoff = new Date(Date.now() - UNACCEPTED_ORDER_TTL_MS);
+  const candidates = await db
+    .select()
+    .from(schema.orders)
+    .where(
+      and(
+        eq(schema.orders.stage, 0),
+        isNull(schema.orders.cancelledAt),
+        isNull(schema.orders.acceptedAt),
+        // Filtro previo amplio: el vencimiento exacto (con la
+        // hora programada) lo decide maybeAutoAnnulOrder; como
+        // la hora programada nunca es anterior a la creación,
+        // ningún anulable queda fuera por este corte.
+        lte(schema.orders.createdAt, cutoff),
+      ),
+    )
+    .orderBy(asc(schema.orders.id))
+    .limit(200);
+  let annulled = 0;
+  for (const row of candidates) {
+    try {
+      const after = await maybeAutoAnnulOrder(ctx, row);
+      if (after.autoCancelledAt) annulled += 1;
+    } catch (error) {
+      console.error(
+        "[anulacion] No se pudo evaluar el pedido #" +
+          row.id +
+          " en el barrido de anulaciones:",
+        error,
+      );
+    }
+  }
+  return annulled;
+}
+
 // Reparte una devolución de dinero de UN pedido entre tarjeta y
 // crédito, en la misma proporción en que el pedido se pagó: a
 // Stripe (o a lo por cobrar) solo vuelve lo que la tarjeta puso; el
@@ -2472,6 +2785,9 @@ function toOrder(
     paymentStatus: row.paymentStatus,
     cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
     cancellationRefund: cancellationRefundOf(row),
+    autoCancelledAt: row.autoCancelledAt
+      ? row.autoCancelledAt.toISOString()
+      : null,
     lang: isLang(row.lang) ? row.lang : "fr",
     checkoutUrl: row.stripeCheckoutUrl ?? null,
     courierId: row.courierId ?? null,
@@ -3099,6 +3415,10 @@ const reportOrderRowSchema = z.object({
   // exprés): la venta SÍ cuenta (el dinero se quedó) y la fila
   // lo marca para que se distinga en el Portal y en el PDF.
   cancelled: z.boolean(),
+  // Anulado automáticamente por el sistema (la cocina no lo
+  // aceptó en 2 horas): la fila lo marca «Anulado automático»
+  // en vez de la etiqueta de cancelación del cliente.
+  autoAnnulled: z.boolean(),
   subtotal: z.number(),
   discount: z.number(),
   // "welcome" si el descuento fue el de bienvenida del primer
@@ -3146,6 +3466,7 @@ function toReportOrderRow(row: OrderRow): ReportOrderRow {
     fulfillment,
     paymentStatus: row.paymentStatus,
     cancelled: row.cancelledAt != null,
+    autoAnnulled: row.autoCancelledAt != null,
     subtotal: row.subtotal,
     discount: row.discount ?? 0,
     discountSource: row.discountSource ?? null,
@@ -9010,6 +9331,17 @@ const DELIVERY_MODE_EXPRESS = "expres";
 // el socio cobra por servicio en cuanto se crea la entrega y ese
 // cobro no se recupera.
 const CANCEL_REFUND_WINDOW_MS = 5 * 60 * 1000;
+// Anulación automática por no aceptación (decisión del dueño,
+// 2026-12-07): si la cocina no acepta un pedido en este plazo
+// desde que VENCE — su creación si es «lo antes posible», o su
+// hora programada si es programado — el sistema lo anula solo
+// (maybeAutoAnnulOrder): sale del tablero activo, queda en el
+// Historial marcado «Anulado automático» y, si ya estaba pagado,
+// se reembolsa completo por la misma vía de la cancelación del
+// cliente (sin la ventana de 5 minutos: la anulación es de la
+// casa, no del cliente). Un pedido ya aceptado jamás se toca.
+export const UNACCEPTED_ORDER_TTL_MINUTES = 120;
+const UNACCEPTED_ORDER_TTL_MS = UNACCEPTED_ORDER_TTL_MINUTES * 60 * 1000;
 // Teléfono de recogida cuando la sucursal no tiene un teléfono de
 // avisos configurado: el teléfono de pedidos del negocio.
 const EXPRESS_FALLBACK_PHONE = "+15149795528";
@@ -10794,6 +11126,11 @@ function smsEventEnabled(row: SmsSettingsRow, event: SmsEvent): boolean {
       return row.onArrived === 1;
     case "entregado":
       return row.onDelivered === 1;
+    case "anulado":
+      // La anulación automática no tiene interruptor propio en
+      // el Portal: es un aviso transaccional (como el de la
+      // cancelación) y lo manda el interruptor general de SMS.
+      return true;
   }
 }
 
@@ -10829,6 +11166,7 @@ function smsBodyFor(
   event: SmsEvent,
   order: OrderRow,
   courierName?: string | null,
+  moneyOutcome?: "not-charged" | "refunded",
 ): string {
   const lang: Lang = isLang(order.lang) ? order.lang : "fr";
   return smsBodyForLang(lang, event, {
@@ -10843,6 +11181,7 @@ function smsBodyFor(
     isDelivery: order.fulfillment === FULFILLMENT_DELIVERY,
     courierName: courierName ?? null,
     address: order.deliveryAddress ?? null,
+    moneyOutcome,
   });
 }
 
@@ -10907,6 +11246,9 @@ export async function notifyOrderSms(
   order: OrderRow,
   event: SmsEvent,
   courierName?: string | null,
+  // Solo el evento «anulado» lo usa: cómo quedó el dinero, para
+  // que el texto lo diga (sin cargo o reembolsado completo).
+  moneyOutcome?: "not-charged" | "refunded",
 ): Promise<void> {
   // Avisos push al personal en los mismos momentos que el SMS al
   // cliente, pero independientes de Twilio: «recibido» avisa a la
@@ -10925,7 +11267,7 @@ export async function notifyOrderSms(
   }
   try {
     const settings = await loadSmsSettings(ctx);
-    const body = smsBodyFor(event, order, courierName);
+    const body = smsBodyFor(event, order, courierName, moneyOutcome);
     const to = smsToE164(order.phone);
     const skip = async (detail: string) => {
       try {
@@ -16167,7 +16509,7 @@ export const Actions = {
 
   listKitchenOrders: defineAction({
     description:
-      "Lista los pedidos más recientes de una sucursal para el tablero de cocina, del más antiguo al más nuevo dentro de esa ventana reciente. Los pedidos de entrega incluyen el repartidor asignado y el estado de su entrega (sin repartidor, asignado, en camino o entregado) para que la cocina vea quién lo lleva. Los pedidos cancelados por el cliente NO salen en las columnas activas ni disparan el aviso de pedido nuevo: vienen aparte en `cancelled`, solo los de hoy, para la sección «Cancelados» del tablero. Abrir el tablero también reintenta crear las entregas exprés pagadas que se quedaron sin crear al confirmarse el pago (autorreparación, con freno por pedido).",
+      "Lista los pedidos más recientes de una sucursal para el tablero de cocina, del más antiguo al más nuevo dentro de esa ventana reciente. Los pedidos de entrega incluyen el repartidor asignado y el estado de su entrega (sin repartidor, asignado, en camino o entregado) para que la cocina vea quién lo lleva. Los pedidos cancelados por el cliente NO salen en las columnas activas ni disparan el aviso de pedido nuevo: vienen aparte en `cancelled`, solo los de hoy, para la sección «Cancelados» del tablero. Abrir el tablero también reintenta crear las entregas exprés pagadas que se quedaron sin crear al confirmarse el pago (autorreparación, con freno por pedido). Y barre la anulación automática: un pedido que la cocina no aceptó en 2 horas desde que venció se anula solo (con reembolso completo si ya estaba pagado) y sale de las columnas activas antes de armar la respuesta.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
@@ -16181,12 +16523,31 @@ export const Actions = {
       // pedidos exprés activos.
       expressTracking: z.array(expressTrackingEntrySchema),
     }),
+    privileged: [
+      privileged.stripeExpireCheckout,
+      privileged.stripeGetCheckout,
+      privileged.stripeRefundPayment,
+    ],
     async handler(ctx, args) {
       await requireKitchenAccess(ctx, args.staffToken);
       // Sucursal fija (Etapa 2): una cuenta de cocina atada a otra
       // sucursal no ve ni el tablero de esta.
       await assertKitchenBranchAccess(ctx, args.staffToken, args.branch);
       await ensureOrderCodesBackfilled(ctx);
+      // Anulación automática por no aceptación: el barrido corre
+      // ANTES de leer los pedidos, para que un pedido vencido ya
+      // no salga en las columnas activas de ESTA respuesta (y sí
+      // en los cancelados de hoy). Nunca bloquea el tablero: si
+      // el barrido falla, el tablero sale igual y el siguiente
+      // sondeo lo reintenta.
+      try {
+        await runAutoAnnulSweep(ctx);
+      } catch (error) {
+        console.error(
+          "[anulacion] El barrido al abrir el tablero falló:",
+          error,
+        );
+      }
       const db = ctx.db<typeof schema>();
       // Se toman los MÁS RECENTES (id descendente) y se devuelven en
       // orden ascendente: con orden ascendente + límite, en cuanto la
@@ -16372,7 +16733,7 @@ export const Actions = {
 
   listKitchenHistory: defineAction({
     description:
-      "Historial de pedidos para la sección «Historial» de Cocina: los pedidos de UN rango libre de días de Montréal (desde/hasta) en la sucursal del tablero, con las MISMAS reglas de venta del reporte del Portal — fuera los reembolsados y los pagos en línea nunca confirmados ni completados; los cancelados con el cobro en firme quedan dentro y marcados — y el resumen del periodo (cuántos pedidos y cuánto se vendió). Una cuenta de cocina con sucursal fija solo ve su sucursal; sin sucursal fija manda la pedida. El rango va acotado en el servidor (un año como máximo) para que la consulta nunca recorra todo el historial.",
+      "Historial de pedidos para la sección «Historial» de Cocina: los pedidos de UN rango libre de días de Montréal (desde/hasta) en la sucursal del tablero, con las MISMAS reglas de venta del reporte del Portal — fuera los reembolsados y los pagos en línea nunca confirmados ni completados; los cancelados con el cobro en firme quedan dentro y marcados — y el resumen del periodo (cuántos pedidos y cuánto se vendió). Aparte, en `annulled`, los pedidos del rango anulados AUTOMÁTICAMENTE por no aceptación que NO son venta (sin pagar o reembolsados): no cuentan en el resumen, pero quedan visibles y marcados «Anulado automático» (desde la decisión del dueño de 2026-12-07, todo anulado automático pagado se reembolsa, también el exprés, así que ninguno va en `orders`). Una cuenta de cocina con sucursal fija solo ve su sucursal; sin sucursal fija manda la pedida. El rango va acotado en el servidor (un año como máximo) para que la consulta nunca recorra todo el historial.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.string().min(1).max(120).optional(),
@@ -16385,6 +16746,10 @@ export const Actions = {
     }),
     response: z.object({
       orders: z.array(reportOrderRowSchema),
+      // Anulados automáticamente que no son venta (ver la
+      // descripción): visibles en su propia sección del
+      // Historial, fuera del resumen del periodo.
+      annulled: z.array(reportOrderRowSchema),
       totalOrders: z.number(),
       totalSold: z.number(),
       branch: z.string().nullable(),
@@ -16443,12 +16808,32 @@ export const Actions = {
           row.stage >= DELIVERY_FINAL_STAGE,
       );
       const orders = rows.map(toReportOrderRow);
+      // Anulados automáticamente del rango que NO entraron en
+      // las filas de venta: los sin pagar y los reembolsados.
+      // (Desde la decisión del dueño de 2026-12-07, TODO
+      // anulado automático pagado se reembolsa — también el
+      // exprés — así que ningún anulado automático queda como
+      // venta: todos vienen en esta lista.) No cuentan en el
+      // resumen: no se vendió nada.
+      const annulledFilters = [
+        gte(schema.orders.createdAt, startUtc),
+        lt(schema.orders.createdAt, endUtc),
+        isNotNull(schema.orders.autoCancelledAt),
+        ne(schema.orders.paymentStatus, "pagado"),
+      ];
+      if (branch) annulledFilters.push(eq(schema.orders.branch, branch));
+      const annulledRows = await db
+        .select()
+        .from(schema.orders)
+        .where(and(...annulledFilters))
+        .orderBy(asc(schema.orders.createdAt), asc(schema.orders.id));
       // El resumen del periodo cuadra con los encabezados por día
       // de la lista agrupada (el mismo componente del Portal, que
       // suma TODAS las filas listadas): un cancelado cobrado SÍ
       // fue venta (el dinero se quedó) y cuenta en ambos sitios.
       return {
         orders,
+        annulled: annulledRows.map(toReportOrderRow),
         totalOrders: orders.length,
         totalSold: orders.reduce((sum, order) => sum + order.total, 0),
         branch,

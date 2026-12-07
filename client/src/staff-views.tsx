@@ -4238,24 +4238,52 @@ function KitchenHistory({
             {t("Reintentar")}
           </button>
         </p>
-      ) : orders.length === 0 ? (
+      ) : orders.length === 0 &&
+        (history.data?.annulled.length ?? 0) === 0 ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("Sin pedidos en este periodo.")}
         </p>
       ) : (
         <>
-          <GroupedReportOrders
-            key={branch + "|" + range.from + "|" + range.to}
-            orders={visibleOrders}
-            dayLabel={dayLabel}
-            onOpenOrder={(id) => detailMutation.mutate(id)}
-          />
+          {orders.length > 0 ? (
+            <GroupedReportOrders
+              key={branch + "|" + range.from + "|" + range.to}
+              orders={visibleOrders}
+              dayLabel={dayLabel}
+              onOpenOrder={(id) => detailMutation.mutate(id)}
+            />
+          ) : null}
           {orders.length > visibleOrders.length ? (
             <p className="mt-2 text-sm text-[var(--dim)]">
               {t("…y {n} pedidos más en este periodo.", {
                 n: orders.length - visibleOrders.length,
               })}
             </p>
+          ) : null}
+          {history.data && history.data.annulled.length > 0 ? (
+            <div className="mt-5">
+              <h4 className="flex items-center gap-2 text-base font-extrabold">
+                {t("Anulados automáticamente")}
+                <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold tabular-nums text-[var(--text)]">
+                  {history.data.annulled.length}
+                </span>
+              </h4>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                {t(
+                  "Pedidos que la cocina no aceptó en 2 horas: se anularon solos y ya no están en el tablero.",
+                )}
+              </p>
+              <ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)]">
+                {history.data.annulled.map((order) => (
+                  <li key={order.id}>
+                    <ReportOrderCompactRow
+                      order={order}
+                      onOpen={() => detailMutation.mutate(order.id)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </div>
           ) : null}
         </>
       )}
@@ -5910,6 +5938,11 @@ function KitchenDisplay({
                     ),
                   })}
                 </span>
+                {order.autoCancelledAt ? (
+                  <span className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#b02a12]">
+                    {t("Anulado automático")}
+                  </span>
+                ) : null}
                 <span className="ml-auto rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold">
                   {order.cancellationRefund === "full"
                     ? t("Reembolsado")
@@ -8364,9 +8397,16 @@ function ReportOrderCompactRow({
             ? t("A domicilio")
             : t("Para recoger")}
           {" · "}
-          {order.cancelled
-            ? t("Cancelado · Cobrado (Exprés)")
-            : paymentStatusText(order.paymentStatus, t)}
+          {order.autoAnnulled
+            ? t("Anulado automático") +
+              (order.paymentStatus === "pagado"
+                ? " · " + t("Cobrado (Exprés)")
+                : order.paymentStatus === "reembolsado"
+                  ? " · " + t("Reembolsado")
+                  : " · " + t("Sin pago"))
+            : order.cancelled
+              ? t("Cancelado · Cobrado (Exprés)")
+              : paymentStatusText(order.paymentStatus, t)}
         </span>
       </span>
       <span className="shrink-0 font-extrabold">{money(order.total)}</span>
@@ -8564,7 +8604,9 @@ function AdminOrderDetailModal({
   const isDelivery = order.fulfillment === "entrega";
   const stageText =
     order.cancelledAt != null
-      ? t("Cancelado")
+      ? order.autoCancelledAt != null
+        ? t("Anulado automático")
+        : t("Cancelado")
       : order.stage === 0
         ? t("Recibido")
         : order.stage === 1

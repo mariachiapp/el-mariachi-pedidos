@@ -17,6 +17,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import {
   Actions,
   backfillOrderCodes,
+  runAutoAnnulSweep,
   claimUniquePromoCode,
   ensureExpressDelivery,
   notifyOrderSms,
@@ -649,6 +650,12 @@ const runStatementSweep = () => {
   // los pedidos anteriores a la función que aún no tengan el suyo
   // (sin pendientes, no hace nada).
   void backfillOrderCodes(ctx).catch(() => undefined);
+  // Anulación automática por no aceptación: el mismo barrido
+  // anula los pedidos que la cocina lleva 2 horas sin aceptar
+  // (con su reembolso si ya estaban pagados). Entre semana el
+  // tablero de cocina lo barre además en cada sondeo; este pase
+  // por horas cubre las horas en que nadie abre el tablero.
+  void runAutoAnnulSweep(ctx).catch(() => undefined);
 };
 setTimeout(runStatementSweep, 5 * 60 * 1000);
 setInterval(runStatementSweep, 60 * 60 * 1000);
