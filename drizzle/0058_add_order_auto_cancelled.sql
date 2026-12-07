@@ -1,0 +1,14 @@
+-- Anulación automática de pedidos sin aceptar (migración 0058):
+-- si la cocina no acepta un pedido en 2 horas desde que vence (su
+-- creación, o su hora programada si es programado), el sistema lo
+-- anula solo: sale del tablero activo de Cocina y queda marcado
+-- aquí. `cancelled_at` guarda el momento de la anulación (el mismo
+-- instante) y esta columna distingue la anulación AUTOMÁTICA de
+-- la cancelación que hace el propio cliente desde su seguimiento
+-- (en esas, esta columna queda NULL). El resultado del dinero se
+-- lee, como siempre, de `payment_status`: en una anulación
+-- automática el pagado queda siempre «reembolsado» (la devolución
+-- es completa, también en la entrega exprés, por decisión del
+-- dueño) y cualquier otro estado significa que nunca se cobró.
+-- NULL en todos los pedidos anteriores a esta función.
+ALTER TABLE `orders` ADD COLUMN `auto_cancelled_at` integer;
