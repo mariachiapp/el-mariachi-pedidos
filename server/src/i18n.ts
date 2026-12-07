@@ -734,7 +734,10 @@ export type SmsEvent =
   | "listo"
   | "en-camino"
   | "llego"
-  | "entregado";
+  | "entregado"
+  // Anulación automática: la cocina no aceptó el pedido en 2
+  // horas y el sistema lo anuló solo (el cliente no canceló).
+  | "anulado";
 
 // El texto del SMS de cada momento del pedido, en el idioma que el
 // cliente eligió al pedir. En español reproduce palabra por palabra
@@ -752,6 +755,14 @@ export interface SmsBodyData {
   isDelivery: boolean;
   courierName: string | null;
   address: string | null;
+  // Solo para el evento «anulado»: cómo quedó el dinero —
+  // "not-charged" = nunca se cobró (pagar al recoger o pago en
+  // línea sin completar, o el crédito volvió al saldo),
+  // "refunded" = el cobro volvió completo a la tarjeta (también
+  // en la exprés: anulada por el sistema, se devuelve completa
+  // por decisión del dueño, 2026-12-07). Sin valor =
+  // "not-charged".
+  moneyOutcome?: "not-charged" | "refunded";
 }
 
 export function smsBodyForLang(
@@ -793,6 +804,10 @@ export function smsBodyForLang(
           return `El Mariachi : Ton livreur est arrivé chez toi avec la commande #${data.id}. Viens la recevoir, s'il te plaît.`;
         case "entregado":
           return `El Mariachi : Ta commande #${data.id} a été livrée. Bon appétit et merci d'avoir commandé chez Pozoleria El Mariachi !`;
+        case "anulado":
+          return data.moneyOutcome === "refunded"
+            ? `El Mariachi : Désolé ${data.firstName}, ta commande #${data.id} a été annulée parce que la cuisine n'a pas pu l'accepter à temps. On t'a remboursé le total (${data.total}) sur ta carte. Tu peux commander de nouveau quand tu veux.`
+            : `El Mariachi : Désolé ${data.firstName}, ta commande #${data.id} a été annulée parce que la cuisine n'a pas pu l'accepter à temps. Aucun frais ne t'a été chargé. Tu peux commander de nouveau quand tu veux.`;
       }
       break;
     case "en":
@@ -825,6 +840,10 @@ export function smsBodyForLang(
           return `El Mariachi: Your courier has arrived at your home with order #${data.id}. Please come out to meet them.`;
         case "entregado":
           return `El Mariachi: Your order #${data.id} was delivered. Enjoy, and thanks for ordering from Pozoleria El Mariachi!`;
+        case "anulado":
+          return data.moneyOutcome === "refunded"
+            ? `El Mariachi: Sorry ${data.firstName}, your order #${data.id} was cancelled because the kitchen couldn't accept it in time. We refunded the full total (${data.total}) to your card. Feel free to order again anytime.`
+            : `El Mariachi: Sorry ${data.firstName}, your order #${data.id} was cancelled because the kitchen couldn't accept it in time. You were not charged. Feel free to order again anytime.`;
       }
       break;
     default:
@@ -895,6 +914,20 @@ export function smsBodyForLang(
             data.id +
             " fue entregado. ¡Buen provecho y gracias por pedir en Pozoleria El Mariachi!"
           );
+        case "anulado":
+          return data.moneyOutcome === "refunded"
+            ? "El Mariachi: Lo sentimos " +
+              data.firstName +
+              ", tu pedido #" +
+              data.id +
+              " se anuló porque la cocina no alcanzó a aceptarlo a tiempo. Te reembolsamos el total (" +
+              data.total +
+              ") a tu tarjeta. Puedes pedir de nuevo cuando gustes."
+            : "El Mariachi: Lo sentimos " +
+              data.firstName +
+              ", tu pedido #" +
+              data.id +
+              " se anuló porque la cocina no alcanzó a aceptarlo a tiempo. No se te hizo ningún cargo. Puedes pedir de nuevo cuando gustes.";
       }
   }
   return "";
@@ -1720,6 +1753,21 @@ Object.assign(STRINGS, {
   },
   "Agotado": { fr: "Épuisé", en: "Sold out" },
   "Más opciones": { fr: "Plus d'options", en: "More options" },
+  // Anulación automática por no aceptación (2026-12-07): la
+  // insignia en el tablero y en el detalle, y la sección propia
+  // del Historial de Cocina.
+  "Anulado automático": {
+    fr: "Annulé automatiquement",
+    en: "Auto-cancelled",
+  },
+  "Anulados automáticamente": {
+    fr: "Annulés automatiquement",
+    en: "Auto-cancelled",
+  },
+  "Pedidos que la cocina no aceptó en 2 horas: se anularon solos y ya no están en el tablero.": {
+    fr: "Commandes que la cuisine n'a pas acceptées en 2 heures : elles ont été annulées automatiquement et ne sont plus sur le tableau.",
+    en: "Orders the kitchen didn't accept within 2 hours: they were cancelled automatically and are no longer on the board.",
+  },
   "{name} está disponible otra vez en esta sucursal.": {
     fr: "{name} est de nouveau disponible dans cette succursale.",
     en: "{name} is available again at this branch.",
