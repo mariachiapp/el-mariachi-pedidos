@@ -612,7 +612,7 @@ const server = Bun.serve({
     }
     if (request.method === "GET" || request.method === "HEAD") {
       if (url.pathname === "/favicon.ico") {
-        const icon = await serveStatic("/icon.webp");
+        const icon = await serveStatic("/favicon.ico");
         if (icon) return withCompression(request, icon);
       }
       const file = await serveStatic(url.pathname);
