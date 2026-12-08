@@ -66,7 +66,7 @@ const builtIndex = join(OUTDIR, "index.html");
 let indexHtml = await Bun.file(builtIndex).text();
 indexHtml = indexHtml.replace(
   "</head>",
-  '    <link rel="icon" href="/icon.webp" />\n    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />\n    <meta name="apple-mobile-web-app-title" content="Mariachi Delivery" />\n    <link rel="manifest" href="/manifest.webmanifest" />\n  </head>',
+  '    <link rel="icon" type="image/x-icon" href="/favicon.ico" />\n    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />\n    <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png" />\n    <link rel="icon" href="/icon.webp" />\n    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />\n    <meta name="apple-mobile-web-app-title" content="Mariachi Delivery" />\n    <link rel="manifest" href="/manifest.webmanifest" />\n  </head>',
 );
 await Bun.write(builtIndex, indexHtml);
 console.log("Cliente compilado en ./client/dist");
