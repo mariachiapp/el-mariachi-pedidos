@@ -41,3 +41,7 @@ services:
       name: el-mariachi-data
       mountPath: /data
       sizeGB: 5
+    domains:
+      - mariachidelivery.ca
+      - www.mariachidelivery.ca
+ 
