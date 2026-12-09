@@ -3521,6 +3521,61 @@ Object.assign(STRINGS, {
   "Marcando…": { fr: "Marquage…", en: "Marking…" },
   "Imprimir comanda": { fr: "Imprimer le bon", en: "Print ticket" },
   "Imprimir": { fr: "Imprimer", en: "Print" },
+  "Impresoras": { fr: "Imprimantes", en: "Printers" },
+  "La impresora térmica Bluetooth se conecta en este aparato y las comandas salen en papel al entrar cada pedido.": {
+    fr: "L'imprimante thermique Bluetooth se connecte sur cet appareil et les bons sortent sur papier à l'arrivée de chaque commande.",
+    en: "The Bluetooth thermal printer connects on this device and tickets come out on paper as each order arrives.",
+  },
+  "Este navegador no puede hablar con impresoras Bluetooth: el Safari del iPhone y del iPad no trae esa función.": {
+    fr: "Ce navigateur ne peut pas communiquer avec les imprimantes Bluetooth : le Safari de l'iPhone et de l'iPad n'offre pas cette fonction.",
+    en: "This browser cannot talk to Bluetooth printers: Safari on iPhone and iPad does not offer that feature.",
+  },
+  "Para conectar la impresora, abre la cocina en la app Bluefy (en iPhone o iPad) o en un aparato Android con Chrome.": {
+    fr: "Pour connecter l'imprimante, ouvrez la cuisine dans l'app Bluefy (sur iPhone ou iPad) ou sur un appareil Android avec Chrome.",
+    en: "To connect the printer, open the kitchen in the Bluefy app (on iPhone or iPad) or on an Android device with Chrome.",
+  },
+  "Conectada": { fr: "Connectée", en: "Connected" },
+  "Conectar impresora": { fr: "Connecter l'imprimante", en: "Connect printer" },
+  "Desconectar": { fr: "Déconnecter", en: "Disconnect" },
+  "Impresión de prueba": { fr: "Impression de test", en: "Test print" },
+  "Si lees esto completo, la impresora quedó lista.": {
+    fr: "Si vous lisez ceci au complet, l'imprimante est prête.",
+    en: "If you can read all of this, the printer is ready.",
+  },
+  "Tamaños de letra de la comanda:": {
+    fr: "Tailles de caractères du bon :",
+    en: "Ticket text sizes:",
+  },
+  "Si algún acento sale raro, avísanos.": {
+    fr: "Si un accent sort mal, dites-le-nous.",
+    en: "If any accent looks wrong, let us know.",
+  },
+  "La impresión de prueba salió: revisa el papel.": {
+    fr: "L'impression de test est sortie : vérifiez le papier.",
+    en: "The test print came out: check the paper.",
+  },
+  "Imprimir comandas automáticamente": {
+    fr: "Imprimer les bons automatiquement",
+    en: "Print tickets automatically",
+  },
+  "Cada pedido nuevo de esta sucursal sale en papel al entrar, sin tocar nada.": {
+    fr: "Chaque nouvelle commande de cette succursale sort sur papier à son arrivée, sans rien toucher.",
+    en: "Every new order for this branch comes out on paper as it arrives, hands-free.",
+  },
+  "Ancho del papel": { fr: "Largeur du papier", en: "Paper width" },
+  "La conexión queda guardada en este aparato: al volver a abrir Cocina, la app intenta reconectar sola.": {
+    fr: "La connexion reste enregistrée sur cet appareil : en rouvrant la Cuisine, l'app essaie de se reconnecter toute seule.",
+    en: "The connection stays saved on this device: when you reopen the Kitchen, the app tries to reconnect on its own.",
+  },
+  "Imprimir en la impresora": {
+    fr: "Imprimer sur l'imprimante",
+    en: "Print on the printer",
+  },
+  "No se pudo imprimir la comanda del pedido {code}.": {
+    fr: "Impossible d'imprimer le bon de la commande {code}.",
+    en: "The ticket for order {code} could not be printed.",
+  },
+  "Descartar": { fr: "Ignorer", en: "Dismiss" },
   "Delivery Exprés": { fr: "Livraison express", en: "Express delivery" },
   "NOTAS": { fr: "NOTES", en: "NOTES" },
   "Comanda": { fr: "Bon de cuisine", en: "Kitchen ticket" },
