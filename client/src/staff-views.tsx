@@ -30,6 +30,20 @@ import {
   ExpressImminentTracker,
 } from "./express-announce";
 import {
+  buildOrderTicket,
+  buildTestTicket,
+  loadAutoPrint,
+  loadPaperWidth,
+  loadPrintedIds,
+  printerManager,
+  saveAutoPrint,
+  savePaperWidth,
+  savePrintedIds,
+  usePrinterState,
+  type OrderTicketData,
+  type PaperWidth,
+} from "./printer";
+import {
   BRANCHES,
   BRANCH_COORDS,
   CATEGORIES,
@@ -52,6 +66,7 @@ import {
 } from "../../server/src/catalog";
 import {
   useLang,
+  type LangApi,
 } from "./i18n";
 import {
   DAY_NAMES_I18N,
@@ -986,6 +1001,8 @@ function KitchenTicket({
   onPickedUp,
   onExtend,
   onPrint,
+  onPrintBluetooth,
+  printerReady,
   onAssign,
 }: {
   order: Order;
@@ -1002,6 +1019,10 @@ function KitchenTicket({
   onPickedUp: (order: Order) => void;
   onExtend: (order: Order, minutes: number) => void;
   onPrint: (order: Order) => void;
+  // Impresión en la térmica Bluetooth conectada (sección
+  // «Impresoras»): el botón solo aparece con la impresora lista.
+  onPrintBluetooth?: (order: Order) => void;
+  printerReady?: boolean;
   onAssign: (order: Order, courierId: number) => void;
 }) {
   const L = useLang();
@@ -1737,6 +1758,21 @@ function KitchenTicket({
             </span>
           ) : null}
         </button>
+        {printerReady && onPrintBluetooth ? (
+          <button
+            type="button"
+            data-testid={"kitchen-print-bt-" + order.id}
+            onClick={() => onPrintBluetooth(order)}
+            className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#a31621] px-4 font-bold text-white"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M6 9V3h12v6" />
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+              <path d="M6 14h12v7H6z" />
+            </svg>
+            {t("Imprimir en la impresora")}
+          </button>
+        ) : null}
         {/* «Resolver problema» (Etapa 2): la puerta única a las
             herramientas de línea de esta comanda — ofrecer un
             cambio cuando algo se acabó y marcar el platillo
@@ -4305,6 +4341,372 @@ function KitchenHistory({
   );
 }
 
+// ---------- Impresora térmica Bluetooth (sección «Impresoras») ----------
+//
+// La comanda de papel de UN pedido, armada con los textos ya
+// traducidos de la app: el constructor ESC/POS (./printer) solo
+// pone bytes. Las líneas se desglosan con el mismo ticketRows de
+// la comanda en pantalla (los «sin…» separados, para gritarlos en
+// el papel) y cada parte se traduce como en la hoja de imprimir
+// del navegador.
+function orderTicketData(
+  order: Order,
+  L: LangApi,
+): OrderTicketData {
+  const { t, lang } = L;
+  const lines = order.lines.map((line) => {
+    const { dish, rows, removals } = ticketRows(line);
+    return {
+      count: line.count,
+      dish: translateTicketPart(lang, "dish", dish),
+      details: rows.map(
+        (row): [string, string] => [
+          translateTicketPart(lang, "field", row.field),
+          translateTicketPart(lang, "value", row.value),
+        ],
+      ),
+      removals: removals.map((removal) =>
+        translateTicketPart(lang, "value", removal.value),
+      ),
+    };
+  });
+  const whenLabel =
+    order.pickupTime !== PICKUP_ASAP
+      ? t("Recoger a las {time}", { time: order.pickupTime })
+      : order.promisedAt
+        ? t("Listo hacia las {time}", {
+            time: clockTime(order.promisedAt, lang),
+          })
+        : t("Lo antes posible");
+  const paymentLabel =
+    order.paymentStatus === "pagado"
+      ? t("Pagado en línea")
+      : order.paymentStatus === "procesando"
+        ? t("Pago en línea en proceso")
+        : order.fulfillment === "sala"
+          ? t("Pagar en sala")
+          : order.fulfillment === "entrega"
+            ? t("Pago al recibir")
+            : t("Paga al recoger");
+  const created = new Date(order.createdAt);
+  const dateLabel =
+    created.toLocaleDateString(localeFor(lang), {
+      day: "numeric",
+      month: "short",
+    }) +
+    " · " +
+    clockTime(order.createdAt, lang);
+  return {
+    code: orderCodeLabel(order),
+    branch: order.branch,
+    fulfillment: order.fulfillment,
+    deliveryMode: order.deliveryMode,
+    whenLabel,
+    lines,
+    note: order.deliveryNotes,
+    totalLabel:
+      t("Total") + " " + money(order.total) + " · " + paymentLabel,
+    dateLabel,
+  };
+}
+
+function orderTicketStrings(L: LangApi) {
+  const { t } = L;
+  return {
+    brand: "MARIACHI DELIVERY",
+    eatHere: t("Comer aquí"),
+    takeaway: t("Para llevar"),
+    deliveryBasic: t("Delivery básico"),
+    deliveryExpress: t("Delivery Exprés"),
+    noteLabel: t("NOTAS"),
+    totalLabel: t("Total"),
+  };
+}
+
+// Imprime la comanda de un pedido en la impresora conectada.
+// Devuelve el error (o null): quien llama decide cómo avisarlo —
+// la impresión NUNCA bloquea el tablero, el sonido ni los avisos.
+async function printOrderOnPrinter(
+  order: Order,
+  L: LangApi,
+): Promise<string | null> {
+  try {
+    await printerManager.print(
+      buildOrderTicket(
+        orderTicketData(order, L),
+        orderTicketStrings(L),
+        loadPaperWidth(),
+      ),
+    );
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+// La sección «Impresoras»: conectar la térmica Bluetooth del
+// restaurante en ESTE aparato, probarla con un ticket de prueba y
+// dejar la impresión automática de comandas a punto. La conexión
+// vive solo en este aparato (Web Bluetooth): si el navegador no
+// trae la API (Safari de iPhone/iPad), el panel lo dice claro y
+// guía hacia Bluefy o hacia un Android con Chrome, sin botones
+// muertos.
+function KitchenPrinters({ branch }: { branch: Branch }) {
+  const L = useLang();
+  const { t, lang } = L;
+  const printer = usePrinterState();
+  const [autoPrint, setAutoPrint] = useState<boolean>(() =>
+    loadAutoPrint(),
+  );
+  const [paperWidth, setPaperWidth] = useState<PaperWidth>(() =>
+    loadPaperWidth(),
+  );
+  const [connectError, setConnectError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [testBusy, setTestBusy] = useState(false);
+
+  const connect = async () => {
+    setConnectError("");
+    setNotice("");
+    try {
+      await printerManager.connect();
+    } catch (error) {
+      setConnectError(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  };
+
+  const printTest = async () => {
+    setTestBusy(true);
+    setNotice("");
+    try {
+      const now = new Date();
+      const dateLabel =
+        now.toLocaleDateString(localeFor(lang), {
+          day: "numeric",
+          month: "short",
+        }) +
+        " · " +
+        now.toLocaleTimeString(localeFor(lang), {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      await printerManager.print(
+        buildTestTicket(
+          branch,
+          dateLabel,
+          {
+            brand: "MARIACHI DELIVERY",
+            title: t("Impresión de prueba"),
+            okLine: t(
+              "Si lees esto completo, la impresora quedó lista.",
+            ),
+            sizesLabel: t("Tamaños de letra de la comanda:"),
+            accentsLabel:
+              "á é í ó ú ñ ¡ ¿ à è ê ë ç · " +
+              t("Si algún acento sale raro, avísanos."),
+            sampleCode: "C9D8E",
+          },
+          paperWidth,
+        ),
+      );
+      setNotice(t("La impresión de prueba salió: revisa el papel."));
+    } catch (error) {
+      setConnectError(
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      setTestBusy(false);
+    }
+  };
+
+  const toggleAutoPrint = (on: boolean) => {
+    setAutoPrint(on);
+    saveAutoPrint(on);
+  };
+  const chooseWidth = (width: PaperWidth) => {
+    setPaperWidth(width);
+    savePaperWidth(width);
+  };
+
+  const toggleRow = (
+    <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-white px-4 py-3">
+      <span>
+        <span className="block text-base font-bold">
+          {t("Imprimir comandas automáticamente")}
+        </span>
+        <span className="block text-xs font-medium text-[var(--dim)]">
+          {t(
+            "Cada pedido nuevo de esta sucursal sale en papel al entrar, sin tocar nada.",
+          )}
+        </span>
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={autoPrint}
+        data-testid="printer-autoprint-toggle"
+        data-on={autoPrint ? "true" : "false"}
+        onClick={() => toggleAutoPrint(!autoPrint)}
+        className={
+          "flex h-9 w-16 shrink-0 items-center rounded-full px-1 transition-colors " +
+          (autoPrint ? "bg-[#06c167]" : "bg-[#d8cfc4]")
+        }
+      >
+        <span
+          className={
+            "h-7 w-7 rounded-full bg-white shadow transition-transform " +
+            (autoPrint ? "translate-x-7" : "translate-x-0")
+          }
+        />
+      </button>
+    </div>
+  );
+
+  return (
+    <section
+      aria-label={t("Impresoras")}
+      data-testid="printer-panel"
+      className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--space-surface)] px-4 py-4"
+    >
+      <h3 className="text-lg font-extrabold">{t("Impresoras")}</h3>
+      <p className="mt-0.5 text-sm font-medium text-[var(--dim)]">
+        {t(
+          "La impresora térmica Bluetooth se conecta en este aparato y las comandas salen en papel al entrar cada pedido.",
+        )}
+      </p>
+      {printer.status === "unsupported" ? (
+        <div
+          data-testid="printer-guidance"
+          className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]"
+        >
+          <p>
+            {t(
+              "Este navegador no puede hablar con impresoras Bluetooth: el Safari del iPhone y del iPad no trae esa función.",
+            )}
+          </p>
+          <p className="mt-2">
+            {t(
+              "Para conectar la impresora, abre la cocina en la app Bluefy (en iPhone o iPad) o en un aparato Android con Chrome.",
+            )}
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span
+              data-testid="printer-state"
+              data-state={printer.status}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--space-surface-alt)] px-3 py-1.5 text-sm font-bold"
+            >
+              <span
+                aria-hidden="true"
+                className={
+                  "h-2 w-2 shrink-0 rounded-full " +
+                  (printer.status === "connected"
+                    ? "bg-[#06c167]"
+                    : printer.status === "connecting"
+                      ? "bg-[#e8a33d]"
+                      : "bg-[#d8cfc4]")
+                }
+              />
+              {printer.status === "connected"
+                ? t("Conectada")
+                : printer.status === "connecting"
+                  ? t("Conectando…")
+                  : t("Sin conectar")}
+            </span>
+            {printer.status === "connected" && printer.deviceName ? (
+              <span
+                data-testid="printer-name"
+                className="text-sm font-bold"
+              >
+                {printer.deviceName}
+              </span>
+            ) : null}
+          </div>
+          {connectError || printer.lastError ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            >
+              {connectError || printer.lastError}
+            </p>
+          ) : null}
+          {notice ? (
+            <p
+              aria-live="polite"
+              className="mt-3 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]"
+            >
+              {notice}
+            </p>
+          ) : null}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {printer.status === "connected" ? (
+              <>
+                <button
+                  type="button"
+                  data-testid="printer-test-btn"
+                  disabled={testBusy}
+                  onClick={() => void printTest()}
+                  className="min-h-12 rounded-full bg-[#a31621] px-5 font-bold text-white disabled:opacity-50"
+                >
+                  {t("Impresión de prueba")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="printer-disconnect-btn"
+                  onClick={() => printerManager.disconnect()}
+                  className="min-h-12 rounded-full px-4 font-bold underline underline-offset-2"
+                >
+                  {t("Desconectar")}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                data-testid="printer-connect-btn"
+                disabled={printer.status === "connecting"}
+                onClick={() => void connect()}
+                className="min-h-12 rounded-full bg-[#a31621] px-5 font-bold text-white disabled:opacity-50"
+              >
+                {t("Conectar impresora")}
+              </button>
+            )}
+          </div>
+          {toggleRow}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="text-sm font-bold">{t("Ancho del papel")}</span>
+            {([58, 80] as PaperWidth[]).map((width) => (
+              <button
+                key={width}
+                type="button"
+                data-testid={"printer-width-" + width}
+                aria-pressed={paperWidth === width}
+                onClick={() => chooseWidth(width)}
+                className={
+                  "min-h-11 rounded-full px-4 font-bold " +
+                  (paperWidth === width
+                    ? "bg-black text-white"
+                    : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+                }
+              >
+                {width} mm
+              </button>
+            ))}
+          </div>
+          <p className="mt-3 text-xs font-medium text-[var(--dim)]">
+            {t(
+              "La conexión queda guardada en este aparato: al volver a abrir Cocina, la app intenta reconectar sola.",
+            )}
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
 function KitchenDisplay({
   branch,
   branchNotice,
@@ -4478,14 +4880,15 @@ function KitchenDisplay({
   // «Pedidos» (SOLO el tablero de comandas), «Disponibilidad del
   // menú» (apagar lo que se acabó en esta sucursal, por hoy o hasta
   // reactivarlo), «Sonido y avisos» (el timbre a elegir, el sonido
-  // propio y los avisos con pantalla bloqueada) e
+  // propio y los avisos con pantalla bloqueada), «Impresoras» (la
+  // térmica Bluetooth de este aparato y su impresión automática) e
   // «Historial» (los pedidos de la sucursal por día, semana, mes o
   // rango libre, solo consulta). Cada cosa en su pantalla: el tablero ya no
   // carga con los ajustes encima. Al entrar a Cocina se abre
   // siempre en «Pedidos». `notice` muestra el resultado de cada
   // cambio de disponibilidad.
   const [section, setSection] = useState<
-    "pedidos" | "disponibilidad" | "sonido" | "historial"
+    "pedidos" | "disponibilidad" | "sonido" | "historial" | "impresoras"
   >("pedidos");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [notice, setNotice] = useState("");
@@ -4623,6 +5026,92 @@ function KitchenDisplay({
       ]);
     }
   }, [kitchen.data, orders]);
+
+  // Impresión automática de comandas en la térmica Bluetooth: el
+  // mismo camino de detección de pedidos nuevos que el timbre.
+  // Cada pedido nuevo de la sucursal se marca «atendido» por la
+  // impresora UNA sola vez — guardado en este aparato, para que
+  // una recarga no reimprima el tablero — y sale en papel solo si
+  // la impresora está conectada y el interruptor de la sección
+  // «Impresoras» está encendido. Una falla deja una banda discreta
+  // en «Pedidos»: la impresión nunca frena el tablero, el sonido
+  // ni los avisos push.
+  const langApi = useLang();
+  const printerStateForBoard = usePrinterState();
+  const [printWarning, setPrintWarning] = useState("");
+  const printHandledRef = useRef<Set<number> | null>(null);
+  // Reconexión silenciosa al abrir Cocina: si este aparato ya
+  // tenía una impresora concedida, se intenta conectar sola.
+  useEffect(() => {
+    void printerManager.tryReconnect();
+  }, []);
+  useEffect(() => {
+    if (!kitchen.data) return;
+    if (printHandledRef.current === null) {
+      printHandledRef.current = new Set(loadPrintedIds());
+      const handled = printHandledRef.current;
+      // Primera carga: como el aviso a pantalla completa, solo
+      // cuentan como nuevos los sin aceptar de hace <15 minutos;
+      // el resto del tablero ya estaba a la vista y no se imprime.
+      const cutoff = Date.now() - 15 * 60 * 1000;
+      for (const order of orders) {
+        const isRecentNew =
+          order.stage === 0 &&
+          new Date(order.createdAt).getTime() >= cutoff;
+        if (!isRecentNew) handled.add(order.id);
+      }
+      savePrintedIds([...handled]);
+    }
+    const handled = printHandledRef.current;
+    const fresh = orders.filter(
+      (order) => order.stage === 0 && !handled.has(order.id),
+    );
+    if (fresh.length === 0) return;
+    for (const order of fresh) handled.add(order.id);
+    savePrintedIds([...handled]);
+    if (printerStateForBoard.status !== "connected" || !loadAutoPrint()) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      for (const order of fresh) {
+        const printError = await printOrderOnPrinter(order, langApi);
+        if (cancelled) return;
+        if (printError) {
+          setPrintWarning(
+            t("No se pudo imprimir la comanda del pedido {code}.", {
+              code: orderCodeLabel(order),
+            }),
+          );
+          return;
+        }
+      }
+      setPrintWarning("");
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // langApi cambia de identidad con el idioma: no debe
+    // re-disparar la impresión; los pedidos frescos ya quedaron
+    // marcados arriba y el efecto solo corre por datos nuevos o
+    // por el cambio de conexión.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kitchen.data, orders, printerStateForBoard.status]);
+  // Impresión manual desde la comanda (botón «Imprimir en la
+  // impresora» de la vista de detalle): imprime ese pedido al
+  // momento, salga o no por la vía automática.
+  const printViaBluetooth = (order: Order) => {
+    void (async () => {
+      const printError = await printOrderOnPrinter(order, langApi);
+      setPrintWarning(
+        printError
+          ? t("No se pudo imprimir la comanda del pedido {code}.", {
+              code: orderCodeLabel(order),
+            })
+          : "",
+      );
+    })();
+  };
 
   // Avisos de entregas exprés al refrescar el tablero: cuando el
   // estado de una entrega cambia (ya viene el repartidor, o el
@@ -5123,7 +5612,8 @@ function KitchenDisplay({
       | "pedidos"
       | "disponibilidad"
       | "sonido"
-      | "historial",
+      | "historial"
+      | "impresoras",
   ) => {
     setSection(next);
     setNotice("");
@@ -5140,7 +5630,9 @@ function KitchenDisplay({
         ? "Disponibilidad del menú"
         : section === "historial"
           ? "Historial"
-          : "Sonido y avisos";
+          : section === "impresoras"
+            ? "Impresoras"
+            : "Sonido y avisos";
   const navItemClass = (isActive: boolean) =>
     "flex min-h-12 w-full items-center gap-4 rounded-lg px-3 text-left text-[15px] " +
     (isActive
@@ -5185,6 +5677,21 @@ function KitchenDisplay({
               <path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" />
             </PortalNavIcon>
             {t("Sonido y avisos")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={() => goSection("impresoras")}
+            aria-current={section === "impresoras" ? "page" : undefined}
+            className={navItemClass(section === "impresoras")}
+          >
+            <PortalNavIcon>
+              <path d="M6 9V3h12v6" />
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+              <path d="M6 14h12v7H6z" />
+            </PortalNavIcon>
+            {t("Impresoras")}
           </button>
         </li>
         <li>
@@ -5498,6 +6005,8 @@ function KitchenDisplay({
       onPickedUp={(o) => markPickedUp.mutate(o)}
       onExtend={(o, minutes) => extend.mutate({ order: o, minutes })}
       onPrint={openPrint}
+      onPrintBluetooth={printViaBluetooth}
+      printerReady={printerStateForBoard.status === "connected"}
       onAssign={(o, courierId) => assign.mutate({ order: o, courierId })}
     />
   );
@@ -5739,6 +6248,9 @@ function KitchenDisplay({
           lockedBranch={boundBranch != null}
         />
       ) : null}
+      {section === "impresoras" ? (
+        <KitchenPrinters branch={effectiveBranch} />
+      ) : null}
       {section === "pedidos" ? (
         <>
       {kitchen.isPending && !kitchen.data ? (
@@ -5759,6 +6271,22 @@ function KitchenDisplay({
               className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-bold text-[#b02a12]"
             >
               {t("Sin conexión: los pedidos nuevos no llegarán hasta que vuelva. La app reintenta sola.")}
+            </p>
+          ) : null}
+          {printWarning ? (
+            <p
+              data-testid="kitchen-print-warning"
+              role="alert"
+              className="mt-4 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-bold text-[#8a5a00]"
+            >
+              {printWarning}{" "}
+              <button
+                type="button"
+                className="underline underline-offset-2"
+                onClick={() => setPrintWarning("")}
+              >
+                {t("Descartar")}
+              </button>
             </p>
           ) : null}
           {/* Pestañas de etapas en el teléfono: las tres etapas de
