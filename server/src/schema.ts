@@ -295,6 +295,38 @@ export const menuItems = sqliteTable("menu_items", {  id: integer("id").primaryK
   choicesJson: text("choices_json").notNull().default("{}"),
   meat: text("meat"),
   description: text("description").notNull().default(""),
+  // Traducciones del nombre y la descripción (Etapa 3, migración
+  // 0060): mapas JSON {"es": "...", "en": "..."}; el principal
+  // sigue en `name`/`description` y un idioma sin traducción cae
+  // a él. '{}' = sin traducciones.
+  nameI18nJson: text("name_i18n_json").notNull().default("{}"),
+  descriptionI18nJson: text("description_i18n_json").notNull().default("{}"),
+  // Precio por sucursal (migración 0060): {sucursal:
+  // {presentación: centavos}}; manda sobre el base solo en esa
+  // sucursal. '{}' = sin precios por sucursal.
+  branchPricesJson: text("branch_prices_json").notNull().default("{}"),
+  // Precio por modalidad (migración 0060): {"pickup": {...},
+  // "delivery": {...}} con {presentación: centavos}; manda sobre
+  // el base en esa modalidad. '{}' = sin precios por modalidad.
+  fulfillmentPricesJson: text("fulfillment_prices_json")
+    .notNull()
+    .default("{}"),
+  // Precio promocional con vigencia (migración 0060):
+  // {"variants": {presentación: centavos}, "startsAt": ms,
+  // "endsAt": ms}; dentro de la ventana manda sobre todo lo
+  // demás. '{}' = sin promoción.
+  promoPriceJson: text("promo_price_json").notNull().default("{}"),
+  // Costo de producción en centavos (migración 0060). PRIVADO:
+  // solo lo lee el Portal; nunca sale en el menú público.
+  costCents: integer("cost_cents"),
+  // Código interno del platillo (migración 0060), solo Portal.
+  internalCode: text("internal_code"),
+  // Límite de unidades de este platillo por pedido (migración
+  // 0060); el servidor lo valida al ordenar. NULL = sin límite.
+  orderLimit: integer("order_limit"),
+  // Tiempo de preparación informativo en minutos (migración
+  // 0060), solo Portal: no cambia las promesas al cliente.
+  prepMinutes: integer("prep_minutes"),
   photoBlobKey: text("photo_blob_key"),
   // 1 = se ofrece a los clientes; 0 = oculto (no se puede pedir).
   available: integer("available").notNull().default(1),

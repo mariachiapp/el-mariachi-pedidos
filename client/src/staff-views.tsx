@@ -17565,6 +17565,16 @@ function parsePriceToCents(text: string): number | null {
   return cents >= 1 && cents <= 100000 ? cents : null;
 }
 
+// Como parsePriceToCents pero acepta 0: las capas de precio de la
+// Etapa 3 (sucursal, modalidad, promoción) y el costo pueden
+// valer $0 (una presentación gratis en una sucursal, p. ej.).
+function parseLayerPriceToCents(text: string): number | null {
+  const normalized = text.trim().replace(",", ".");
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) return null;
+  const cents = Math.round(Number(normalized) * 100);
+  return cents >= 0 && cents <= 100000 ? cents : null;
+}
+
 // ---------- Editor de grupos de opciones (Portal → Menú) ----------
 //
 // Los grupos de elección del platillo («Carne», «Salsa», «Verdura»…)
@@ -19222,6 +19232,202 @@ function AdminChoiceGroupsEditor({
   );
 }
 
+// Recorte de la foto del platillo a CUADRADO antes de subirla
+// (Etapa 3): el dueño encuadra la foto arrastrándola dentro del
+// visor cuadrado y acercándola con el control de zoom; al
+// confirmar, el recorte se dibuja en un lienzo de 1000 × 1000 y
+// ese archivo sube por el camino de siempre (la optimización de
+// exhibición del servidor no cambia). La foto sigue siendo
+// cuadrada completa, como manda la regla de las fotos del menú.
+function AdminPhotoCropper({
+  file,
+  onConfirm,
+  onCancel,
+}: {
+  file: File;
+  onConfirm: (file: File) => void;
+  onCancel: () => void;
+}) {
+  const { t } = useLang();
+  const VIEW = 280;
+  const [url, setUrl] = useState("");
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(
+    null,
+  );
+  const [zoom, setZoom] = useState(1);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    baseX: number;
+    baseY: number;
+  } | null>(null);
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+  const baseScale = natural
+    ? Math.max(VIEW / natural.w, VIEW / natural.h)
+    : 1;
+  const scale = baseScale * zoom;
+  const dispW = natural ? natural.w * scale : VIEW;
+  const dispH = natural ? natural.h * scale : VIEW;
+  const clamp = (x: number, y: number) => ({
+    x: Math.min(0, Math.max(VIEW - dispW, x)),
+    y: Math.min(0, Math.max(VIEW - dispH, y)),
+  });
+  const confirm = () => {
+    if (!natural || !url) return;
+    const img = new Image();
+    img.onload = () => {
+      const side = VIEW / scale;
+      const canvas = document.createElement("canvas");
+      canvas.width = 1000;
+      canvas.height = 1000;
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      context.drawImage(
+        img,
+        -offset.x / scale,
+        -offset.y / scale,
+        side,
+        side,
+        0,
+        0,
+        1000,
+        1000,
+      );
+      canvas.toBlob(
+        (blob) => {
+          if (blob) {
+            onConfirm(
+              new File([blob], "foto-recortada.jpg", {
+                type: "image/jpeg",
+              }),
+            );
+          }
+        },
+        "image/jpeg",
+        0.92,
+      );
+    };
+    img.src = url;
+  };
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      role="dialog"
+      aria-label={t("Encuadra la foto")}
+    >
+      <div className="w-full max-w-sm rounded-2xl bg-white p-4 shadow-xl">
+        <h4 className="font-bold">{t("Encuadra la foto")}</h4>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          {t("Arrastra la foto para centrar el platillo: la foto del menú es cuadrada y así se verá.")}
+        </p>
+        <div
+          className="relative mx-auto mt-3 touch-none overflow-hidden rounded-xl bg-[#f7f5f1] ring-1 ring-black/10"
+          style={{ width: VIEW, height: VIEW }}
+          onPointerDown={(event) => {
+            dragRef.current = {
+              startX: event.clientX,
+              startY: event.clientY,
+              baseX: offset.x,
+              baseY: offset.y,
+            };
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerMove={(event) => {
+            const drag = dragRef.current;
+            if (!drag) return;
+            setOffset(
+              clamp(
+                drag.baseX + (event.clientX - drag.startX),
+                drag.baseY + (event.clientY - drag.startY),
+              ),
+            );
+          }}
+          onPointerUp={() => {
+            dragRef.current = null;
+          }}
+          onPointerCancel={() => {
+            dragRef.current = null;
+          }}
+        >
+          {url ? (
+            <img
+              src={url}
+              alt={t("Foto por recortar")}
+              draggable={false}
+              onLoad={(event) => {
+                const target = event.currentTarget;
+                const w = target.naturalWidth;
+                const h = target.naturalHeight;
+                setNatural({ w, h });
+                const s = Math.max(VIEW / w, VIEW / h);
+                setOffset({
+                  x: (VIEW - w * s) / 2,
+                  y: (VIEW - h * s) / 2,
+                });
+                setZoom(1);
+              }}
+              className="absolute left-0 top-0 max-w-none select-none"
+              style={{
+                width: dispW,
+                height: dispH,
+                transform:
+                  "translate(" + offset.x + "px, " + offset.y + "px)",
+              }}
+            />
+          ) : null}
+        </div>
+        <label htmlFor="admin-crop-zoom" className="mt-3 block text-sm font-semibold">
+          {t("Acercamiento")}
+        </label>
+        <input
+          id="admin-crop-zoom"
+          type="range"
+          min={1}
+          max={3}
+          step={0.01}
+          value={zoom}
+          onChange={(event) => {
+            const nextZoom = Number(event.target.value);
+            setZoom(nextZoom);
+            if (natural) {
+              const s = baseScale * nextZoom;
+              const w = natural.w * s;
+              const h = natural.h * s;
+              setOffset((current) => ({
+                x: Math.min(0, Math.max(VIEW - w, current.x)),
+                y: Math.min(0, Math.max(VIEW - h, current.y)),
+              }));
+            }
+          }}
+          className="mt-1 w-full"
+        />
+        <div className="mt-3 flex gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="min-h-11 flex-1 rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold"
+          >
+            {t("Cancelar")}
+          </button>
+          <button
+            type="button"
+            onClick={confirm}
+            disabled={!natural}
+            className="min-h-11 flex-1 rounded-full bg-black px-4 font-semibold text-white disabled:opacity-40"
+          >
+            {t("Usar esta foto")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AdminItemEditor({
   item,
   categories,
@@ -19284,6 +19490,80 @@ function AdminItemEditor({
       ]),
     ),
   );
+  // ---------- Artículo profesional (Etapa 3) ----------
+  // Las capas de precio salen del platillo público; los datos
+  // PRIVADOS y las traducciones crudas llegan de la acción de
+  // administrador getMenuItemAdminDetails (el menú público jamás
+  // trae el costo, el código interno ni la preparación).
+  const priceTextsFrom = (map?: Record<string, number>) =>
+    Object.fromEntries(
+      item.variants.map((variant) => [
+        variant.label,
+        map?.[variant.label] != null
+          ? ((map[variant.label] as number) / 100).toFixed(2)
+          : "",
+      ]),
+    );
+  const [branchPriceTexts, setBranchPriceTexts] = useState<
+    Record<string, Record<string, string>>
+  >(() =>
+    Object.fromEntries(
+      BRANCHES.map((branch) => [
+        branch,
+        priceTextsFrom(item.branchPrices?.[branch]),
+      ]),
+    ),
+  );
+  const [pickupPriceTexts, setPickupPriceTexts] = useState(() =>
+    priceTextsFrom(item.fulfillmentPrices?.pickup),
+  );
+  const [deliveryPriceTexts, setDeliveryPriceTexts] = useState(() =>
+    priceTextsFrom(item.fulfillmentPrices?.delivery),
+  );
+  const [promoPriceTexts, setPromoPriceTexts] = useState(() =>
+    priceTextsFrom(item.promoPrice?.variants),
+  );
+  const [promoStart, setPromoStart] = useState("");
+  const [promoEnd, setPromoEnd] = useState("");
+  const [nameEs, setNameEs] = useState("");
+  const [nameEn, setNameEn] = useState("");
+  const [descriptionEs, setDescriptionEs] = useState("");
+  const [descriptionEn, setDescriptionEn] = useState("");
+  const [costText, setCostText] = useState("");
+  const [internalCode, setInternalCode] = useState("");
+  const [orderLimitText, setOrderLimitText] = useState(
+    item.orderLimit != null ? String(item.orderLimit) : "",
+  );
+  const [prepMinutesText, setPrepMinutesText] = useState("");
+  const [detailsLoaded, setDetailsLoaded] = useState(false);
+  const detailsQuery = useQuery({
+    queryKey: ["menu-item-admin-details", item.id],
+    queryFn: () => api.getMenuItemAdminDetails({ staffToken, id: item.id }),
+    staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
+  });
+  useEffect(() => {
+    const details = detailsQuery.data;
+    if (!details || detailsLoaded) return;
+    setNameEs(details.nameEs);
+    setNameEn(details.nameEn);
+    setDescriptionEs(details.descriptionEs);
+    setDescriptionEn(details.descriptionEn);
+    setCostText(
+      details.costCents != null
+        ? (details.costCents / 100).toFixed(2)
+        : "",
+    );
+    setInternalCode(details.internalCode);
+    setPrepMinutesText(
+      details.prepMinutes != null ? String(details.prepMinutes) : "",
+    );
+    setPromoStart(details.promoStartsAtLocal);
+    setPromoEnd(details.promoEndsAtLocal);
+    setDetailsLoaded(true);
+  }, [detailsQuery.data, detailsLoaded]);
+  // La foto principal pasa primero por el recorte a cuadrado.
+  const [cropFile, setCropFile] = useState<File | null>(null);
   const [error, setError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -19321,9 +19601,37 @@ function AdminItemEditor({
       available: boolean;
       variants: { label: string; cents: number }[];
       choices: SavedChoiceGroup[];
+      // Campos profesionales (Etapa 3): el editor siempre los
+      // manda completos; son su fuente de verdad al guardar.
+      translations: {
+        nameEs: string;
+        nameEn: string;
+        descriptionEs: string;
+        descriptionEn: string;
+      };
+      branchPrices: Record<string, Record<string, number>>;
+      fulfillmentPrices: {
+        pickup?: Record<string, number>;
+        delivery?: Record<string, number>;
+      };
+      promoPrice: {
+        variants: Record<string, number>;
+        startsAtLocal: string;
+        endsAtLocal: string;
+      } | null;
+      costCents: number | null;
+      internalCode: string | null;
+      orderLimit: number | null;
+      prepMinutes: number | null;
     }) => api.updateMenuItem({ ...args, staffToken }),
     onSuccess: () => {
       invalidateMenu();
+      // Los datos privados recién guardados (Etapa 3) se
+      // invalidan también: al reabrir el editor se leen frescos
+      // del servidor, no la copia de antes de guardar.
+      void queryClient.invalidateQueries({
+        queryKey: ["menu-item-admin-details", item.id],
+      });
       onNotice(
         t("«{name}» quedó guardado: el menú de los clientes ya muestra el cambio.", {
           name: name.trim(),
@@ -19609,6 +19917,124 @@ function AdminItemEditor({
       setError(choicesProblem);
       return;
     }
+    // Campos profesionales (Etapa 3): sin los datos privados ya
+    // cargados no se guarda, para no borrarlos por accidente.
+    if (!detailsLoaded) {
+      setError(
+        t("Espera un momento: todavía se están cargando los datos del platillo."),
+      );
+      return;
+    }
+    // Convierte los textos de una capa de precio a centavos;
+    // campo vacío = esa presentación no tiene precio en la capa.
+    const layerPrices = (
+      texts: Record<string, string>,
+      where: string,
+    ): Record<string, number> | null => {
+      const out: Record<string, number> = {};
+      for (const variant of item.variants) {
+        const text = (texts[variant.label] ?? "").trim();
+        if (!text) continue;
+        const cents = parseLayerPriceToCents(text);
+        if (cents == null) {
+          setError(
+            t("Revisa el precio {where} de «{label}»: escribe un monto como 12.50.", {
+              where,
+              label: tx(variant.label),
+            }),
+          );
+          return null;
+        }
+        out[variant.label] = cents;
+      }
+      return out;
+    };
+    const branchPrices: Record<string, Record<string, number>> = {};
+    for (const branch of BRANCHES) {
+      const parsed = layerPrices(
+        branchPriceTexts[branch] ?? {},
+        t("por sucursal"),
+      );
+      if (!parsed) return;
+      if (Object.keys(parsed).length > 0) branchPrices[branch] = parsed;
+    }
+    const pickupPrices = layerPrices(pickupPriceTexts, t("de recogida"));
+    if (!pickupPrices) return;
+    const deliveryPrices = layerPrices(deliveryPriceTexts, t("de entrega"));
+    if (!deliveryPrices) return;
+    const fulfillmentPrices: {
+      pickup?: Record<string, number>;
+      delivery?: Record<string, number>;
+    } = {};
+    if (Object.keys(pickupPrices).length > 0) {
+      fulfillmentPrices.pickup = pickupPrices;
+    }
+    if (Object.keys(deliveryPrices).length > 0) {
+      fulfillmentPrices.delivery = deliveryPrices;
+    }
+    // Promoción del artículo: con al menos un precio capturado,
+    // la vigencia es obligatoria; sin ningún precio, se quita.
+    const promoVariants = layerPrices(promoPriceTexts, t("promocional"));
+    if (!promoVariants) return;
+    let promoPrice: {
+      variants: Record<string, number>;
+      startsAtLocal: string;
+      endsAtLocal: string;
+    } | null = null;
+    if (Object.keys(promoVariants).length > 0) {
+      if (!promoStart || !promoEnd) {
+        setError(
+          t("La promoción necesita la fecha y hora de inicio y de fin."),
+        );
+        return;
+      }
+      if (promoEnd <= promoStart) {
+        setError(
+          t("La promoción debe terminar después de empezar: revisa las fechas."),
+        );
+        return;
+      }
+      promoPrice = {
+        variants: promoVariants,
+        startsAtLocal: promoStart,
+        endsAtLocal: promoEnd,
+      };
+    }
+    let costCents: number | null = null;
+    if (costText.trim()) {
+      const parsed = parseLayerPriceToCents(costText);
+      if (parsed == null) {
+        setError(
+          t("Revisa el costo: escribe un monto como 8.25, o déjalo vacío."),
+        );
+        return;
+      }
+      costCents = parsed;
+    }
+    const parseOptionalInt = (
+      text: string,
+      max: number,
+    ): number | null | undefined => {
+      const trimmed = text.trim();
+      if (!trimmed) return null;
+      if (!/^\d+$/.test(trimmed)) return undefined;
+      const value = Number(trimmed);
+      return value >= 1 && value <= max ? value : undefined;
+    };
+    const orderLimit = parseOptionalInt(orderLimitText, 99);
+    if (orderLimit === undefined) {
+      setError(
+        t("Revisa el límite por pedido: un número entre 1 y 99, o vacío para no limitar."),
+      );
+      return;
+    }
+    const prepMinutes = parseOptionalInt(prepMinutesText, 600);
+    if (prepMinutes === undefined) {
+      setError(
+        t("Revisa el tiempo de preparación: minutos entre 1 y 600, o vacío."),
+      );
+      return;
+    }
     setError("");
     save.mutate({
       id: item.id,
@@ -19618,6 +20044,19 @@ function AdminItemEditor({
       available,
       variants,
       choices: choiceGroupsToSave(choiceGroups, libraryGroups),
+      translations: {
+        nameEs: nameEs.trim(),
+        nameEn: nameEn.trim(),
+        descriptionEs: descriptionEs.trim(),
+        descriptionEn: descriptionEn.trim(),
+      },
+      branchPrices,
+      fulfillmentPrices,
+      promoPrice,
+      costCents,
+      internalCode: internalCode.trim() ? internalCode.trim() : null,
+      orderLimit,
+      prepMinutes,
     });
   };
 
@@ -19632,6 +20071,57 @@ function AdminItemEditor({
     removeItem.isPending ||
     setBranchAvailability.isPending ||
     setOptionAvailability.isPending;
+
+  // Margen estimado por presentación (Etapa 3): precio base
+  // capturado menos el costo capturado, en vivo mientras escribe.
+  // Solo informativo y solo del Portal: el cliente jamás lo ve.
+  const costCentsForMargin = costText.trim()
+    ? parseLayerPriceToCents(costText)
+    : null;
+  const marginLines =
+    costCentsForMargin == null
+      ? []
+      : item.variants.flatMap((variant) => {
+          const base = parsePriceToCents(prices[variant.label] ?? "");
+          if (base == null) return [];
+          const margin = base - costCentsForMargin;
+          const percent =
+            base > 0 ? Math.round((margin / base) * 1000) / 10 : 0;
+          return [{ label: variant.label, margin, percent }];
+        });
+  // Una fila de precio de una capa (sucursal / modalidad /
+  // promoción): la etiqueta de la presentación y su campo $.
+  const layerPriceRow = (
+    idSuffix: string,
+    label: string,
+    value: string,
+    onChange: (next: string) => void,
+  ) => (
+    <div key={idSuffix} className="flex items-center justify-between gap-3">
+      <label
+        htmlFor={"admin-" + idSuffix}
+        className="min-w-0 flex-1 text-sm"
+      >
+        {label}
+      </label>
+      <span className="flex items-center gap-1">
+        <span aria-hidden="true" className="text-sm text-[var(--dim)]">
+          $
+        </span>
+        <input
+          id={"admin-" + idSuffix}
+          type="number"
+          inputMode="decimal"
+          min="0"
+          max="1000"
+          step="0.01"
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          className="min-h-10 w-28 rounded-lg border border-[var(--border)] px-2 text-right outline-none focus:ring-2 focus:ring-black"
+        />
+      </span>
+    </div>
+  );
 
   return (
     <div ref={editorRootRef} className="mt-3 rounded-xl border border-[var(--border)] p-4">
@@ -19677,7 +20167,9 @@ function AdminItemEditor({
             onChange={(event) => {
               const file = event.target.files?.[0];
               event.target.value = "";
-              if (file) uploadPhoto.mutate(file);
+              // Primero el encuadre a cuadrado (Etapa 3); al
+              // confirmar, el recorte sube como la foto nueva.
+              if (file) setCropFile(file);
             }}
           />
           <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
@@ -19819,6 +20311,306 @@ function AdminItemEditor({
         <p className="mt-1 text-xs text-[var(--dim)]">
           {t("Las presentaciones no cambian desde aquí, solo sus precios.")}
         </p>
+      </div>
+
+      {/* Precios por sucursal (Etapa 3): el precio que manda solo
+          en esa sucursal; vacío = el precio base de arriba. */}
+      <div className="mt-5 border-t border-[var(--border)] pt-4">
+        <p className="text-sm font-semibold">{t("Precios por sucursal")}</p>
+        <p className="mt-0.5 text-xs text-[var(--dim)]">
+          {t("Si una sucursal vende este platillo a otro precio, escríbelo aquí: ese precio manda SOLO en esa sucursal. Vacío = el precio de arriba.")}
+        </p>
+        {BRANCHES.map((branch, branchIndex) => (
+          <div key={branch} className="mt-3">
+            <p className="text-sm font-semibold">{branchShortName(branch)}</p>
+            <div className="mt-1 space-y-2">
+              {item.variants.map((variant) =>
+                layerPriceRow(
+                  "branch-" + item.id + "-" + branchIndex + "-" + variant.label,
+                  tx(variant.label),
+                  branchPriceTexts[branch]?.[variant.label] ?? "",
+                  (next) =>
+                    setBranchPriceTexts((current) => ({
+                      ...current,
+                      [branch]: {
+                        ...(current[branch] ?? {}),
+                        [variant.label]: next,
+                      },
+                    })),
+                ),
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Precios por modalidad (Etapa 3): entrega vs recogida. */}
+      <div className="mt-5 border-t border-[var(--border)] pt-4">
+        <p className="text-sm font-semibold">{t("Precios por modalidad")}</p>
+        <p className="mt-0.5 text-xs text-[var(--dim)]">
+          {t("Si este platillo cuesta distinto en entrega que en recogida, escríbelo aquí. Vacío = el precio de arriba (o el de la sucursal, si esa sucursal tiene el suyo).")}
+        </p>
+        <p className="mt-3 text-sm font-semibold">{t("Entrega a domicilio")}</p>
+        <div className="mt-1 space-y-2">
+          {item.variants.map((variant) =>
+            layerPriceRow(
+              "delivery-" + item.id + "-" + variant.label,
+              tx(variant.label),
+              deliveryPriceTexts[variant.label] ?? "",
+              (next) =>
+                setDeliveryPriceTexts((current) => ({
+                  ...current,
+                  [variant.label]: next,
+                })),
+            ),
+          )}
+        </div>
+        <p className="mt-3 text-sm font-semibold">{t("Recogida y comer en el local")}</p>
+        <div className="mt-1 space-y-2">
+          {item.variants.map((variant) =>
+            layerPriceRow(
+              "pickup-" + item.id + "-" + variant.label,
+              tx(variant.label),
+              pickupPriceTexts[variant.label] ?? "",
+              (next) =>
+                setPickupPriceTexts((current) => ({
+                  ...current,
+                  [variant.label]: next,
+                })),
+            ),
+          )}
+        </div>
+      </div>
+
+      {/* Precio promocional del artículo con vigencia (Etapa 3). */}
+      <div className="mt-5 border-t border-[var(--border)] pt-4">
+        <p className="text-sm font-semibold">{t("Precio promocional")}</p>
+        <p className="mt-0.5 text-xs text-[var(--dim)]">
+          {t("Un precio especial de este platillo con fecha de inicio y de fin (hora de Montreal). Dentro de esas fechas manda sobre todos los demás precios; fuera, es como si no existiera. Esto es aparte de las Promociones (cupones y 2×1), que siguen igual.")}
+        </p>
+        <div className="mt-2 space-y-2">
+          {item.variants.map((variant) =>
+            layerPriceRow(
+              "promo-" + item.id + "-" + variant.label,
+              tx(variant.label),
+              promoPriceTexts[variant.label] ?? "",
+              (next) =>
+                setPromoPriceTexts((current) => ({
+                  ...current,
+                  [variant.label]: next,
+                })),
+            ),
+          )}
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor={"admin-promo-start-" + item.id}
+              className="block text-sm font-semibold"
+            >
+              {t("Empieza")}
+            </label>
+            <input
+              id={"admin-promo-start-" + item.id}
+              type="datetime-local"
+              value={promoStart}
+              onChange={(event) => setPromoStart(event.target.value)}
+              className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-2 outline-none focus:ring-2 focus:ring-black"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={"admin-promo-end-" + item.id}
+              className="block text-sm font-semibold"
+            >
+              {t("Termina")}
+            </label>
+            <input
+              id={"admin-promo-end-" + item.id}
+              type="datetime-local"
+              value={promoEnd}
+              onChange={(event) => setPromoEnd(event.target.value)}
+              className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-2 outline-none focus:ring-2 focus:ring-black"
+            />
+          </div>
+        </div>
+        {item.promoPrice || promoStart || promoEnd ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setPromoPriceTexts(priceTextsFrom(undefined));
+              setPromoStart("");
+              setPromoEnd("");
+            }}
+            className="mt-2 min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+          >
+            {t("Quitar la promoción")}
+          </button>
+        ) : null}
+      </div>
+
+      {/* Nombre y descripción por idioma (Etapa 3). */}
+      <div className="mt-5 border-t border-[var(--border)] pt-4">
+        <p className="text-sm font-semibold">{t("Nombre y descripción por idioma")}</p>
+        <p className="mt-0.5 text-xs text-[var(--dim)]">
+          {t("El nombre y la descripción de arriba son el texto principal (francés). Si escribes la versión en español o en inglés, la ficha del cliente la muestra en su idioma; si la dejas vacía, el cliente ve el principal.")}
+        </p>
+        <label
+          htmlFor={"admin-name-es-" + item.id}
+          className="mt-3 block text-sm font-semibold"
+        >
+          {t("Nombre en español")}
+        </label>
+        <input
+          id={"admin-name-es-" + item.id}
+          value={nameEs}
+          onChange={(event) => setNameEs(event.target.value)}
+          className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
+        />
+        <label
+          htmlFor={"admin-name-en-" + item.id}
+          className="mt-3 block text-sm font-semibold"
+        >
+          {t("Nombre en inglés")}
+        </label>
+        <input
+          id={"admin-name-en-" + item.id}
+          value={nameEn}
+          onChange={(event) => setNameEn(event.target.value)}
+          className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
+        />
+        <label
+          htmlFor={"admin-description-es-" + item.id}
+          className="mt-3 block text-sm font-semibold"
+        >
+          {t("Descripción en español")}
+        </label>
+        <textarea
+          id={"admin-description-es-" + item.id}
+          value={descriptionEs}
+          onChange={(event) => setDescriptionEs(event.target.value)}
+          rows={2}
+          className="mt-1 w-full rounded-lg border border-[var(--border)] px-3 py-2 outline-none focus:ring-2 focus:ring-black"
+        />
+        <label
+          htmlFor={"admin-description-en-" + item.id}
+          className="mt-3 block text-sm font-semibold"
+        >
+          {t("Descripción en inglés")}
+        </label>
+        <textarea
+          id={"admin-description-en-" + item.id}
+          value={descriptionEn}
+          onChange={(event) => setDescriptionEn(event.target.value)}
+          rows={2}
+          className="mt-1 w-full rounded-lg border border-[var(--border)] px-3 py-2 outline-none focus:ring-2 focus:ring-black"
+        />
+      </div>
+
+      {/* Datos internos (Etapa 3): privados, solo Portal. */}
+      <div className="mt-5 border-t border-[var(--border)] pt-4">
+        <p className="text-sm font-semibold">{t("Datos internos (solo los ves tú)")}</p>
+        <p className="mt-0.5 text-xs text-[var(--dim)]">
+          {t("El costo, el código interno y el tiempo de preparación NUNCA los ve el cliente: solo salen en este Portal.")}
+        </p>
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor={"admin-cost-" + item.id}
+              className="block text-sm font-semibold"
+            >
+              {t("Costo de producción")}
+            </label>
+            <span className="mt-1 flex items-center gap-1">
+              <span aria-hidden="true" className="text-sm text-[var(--dim)]">
+                $
+              </span>
+              <input
+                id={"admin-cost-" + item.id}
+                type="number"
+                inputMode="decimal"
+                min="0"
+                max="1000"
+                step="0.01"
+                value={costText}
+                onChange={(event) => setCostText(event.target.value)}
+                className="min-h-11 w-full rounded-lg border border-[var(--border)] px-2 text-right outline-none focus:ring-2 focus:ring-black"
+              />
+            </span>
+          </div>
+          <div>
+            <label
+              htmlFor={"admin-code-" + item.id}
+              className="block text-sm font-semibold"
+            >
+              {t("Código interno")}
+            </label>
+            <input
+              id={"admin-code-" + item.id}
+              value={internalCode}
+              onChange={(event) => setInternalCode(event.target.value)}
+              placeholder={t("Ej. COC-001")}
+              className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={"admin-limit-" + item.id}
+              className="block text-sm font-semibold"
+            >
+              {t("Límite por pedido")}
+            </label>
+            <input
+              id={"admin-limit-" + item.id}
+              type="number"
+              inputMode="numeric"
+              min="1"
+              max="99"
+              step="1"
+              value={orderLimitText}
+              onChange={(event) => setOrderLimitText(event.target.value)}
+              placeholder={t("Sin límite")}
+              className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={"admin-prep-" + item.id}
+              className="block text-sm font-semibold"
+            >
+              {t("Preparación (minutos)")}
+            </label>
+            <input
+              id={"admin-prep-" + item.id}
+              type="number"
+              inputMode="numeric"
+              min="1"
+              max="600"
+              step="1"
+              value={prepMinutesText}
+              onChange={(event) => setPrepMinutesText(event.target.value)}
+              placeholder={t("Ej. 15")}
+              className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] px-3 outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+            />
+          </div>
+        </div>
+        {marginLines.length > 0 ? (
+          <div className="mt-3 space-y-0.5">
+            {marginLines.map((line) => (
+              <p key={line.label} className="text-sm text-[var(--dim)]">
+                {t("Margen estimado en «{label}»: {amount} ({percent}%)", {
+                  label: tx(line.label),
+                  amount: money(line.margin),
+                  percent: String(line.percent).replace(".", ","),
+                })}
+              </p>
+            ))}
+            <p className="text-xs text-[var(--dim)]">
+              {t("Contra el precio base de arriba; es una estimación para ti, no cambia ningún precio.")}
+            </p>
+          </div>
+        ) : null}
       </div>
 
       <div className="mt-4">
@@ -20101,6 +20893,17 @@ function AdminItemEditor({
           {t("Es un platillo del menú original: para quitarlo de la venta, apaga «Disponible para pedir», o apágalo solo en la sucursal donde no haya, en «Disponibilidad por sucursal».")}
         </p>
       )}
+
+      {cropFile ? (
+        <AdminPhotoCropper
+          file={cropFile}
+          onCancel={() => setCropFile(null)}
+          onConfirm={(cropped) => {
+            setCropFile(null);
+            uploadPhoto.mutate(cropped);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

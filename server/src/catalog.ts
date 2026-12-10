@@ -235,6 +235,112 @@ export interface MenuEntry {
   // sucursal elegida. priceLine las rechaza, así la regla no se puede
   // saltar desde el cliente. Sin este campo, todo está disponible.
   unavailableOptions?: UnavailableOption[];
+  // Capas de precio avanzadas (Etapa 3, migración 0060). Todas
+  // opcionales: sin ninguna, el precio es el de `variants` como
+  // siempre. La resolución vive en resolveEntryPrices: el precio
+  // vigente se hornea en `variants` ANTES de cotizar, así que
+  // priceLine y todo lo demás (descuentos, Crédito, reembolsos)
+  // consumen el precio ya resuelto sin saber que existen capas.
+  // Precio por sucursal: {sucursal: {presentación: centavos}}.
+  branchPrices?: Record<string, Record<string, number>>;
+  // Precio por modalidad: {"pickup": {...}, "delivery": {...}}.
+  fulfillmentPrices?: {
+    pickup?: Record<string, number>;
+    delivery?: Record<string, number>;
+  };
+  // Precio promocional con vigencia (instantes UTC en ms).
+  promoPrice?: PromoPriceDef;
+  // Límite de unidades de este platillo por pedido; el servidor lo
+  // valida al cotizar el pedido completo (priceOrderLines).
+  orderLimit?: number;
+}
+
+// Precio promocional de un artículo con su ventana de vigencia
+// (Etapa 3): dentro de la ventana manda sobre los demás precios;
+// fuera, como si no existiera.
+export interface PromoPriceDef {
+  variants: Record<string, number>;
+  // Instante UTC (ms) desde el que la promoción está vigente.
+  startsAt: number;
+  // Instante UTC (ms) en que deja de estar vigente (exclusivo).
+  endsAt: number;
+}
+
+// Modalidad de precio según cómo se cumple el pedido: solo la
+// entrega a domicilio es "delivery"; recoger y comer en el local
+// comparten el precio de recogida.
+export type PriceMode = "pickup" | "delivery";
+
+export function priceModeForFulfillment(
+  fulfillment?: string | null,
+): PriceMode {
+  return fulfillment === FULFILLMENT_DELIVERY ? "delivery" : "pickup";
+}
+
+// Contexto contra el que se resuelve el precio vigente de un
+// platillo: la sucursal del pedido, su modalidad y el instante
+// (para la ventana promocional).
+export interface PriceContext {
+  branch?: string;
+  mode?: PriceMode;
+  nowMs?: number;
+}
+
+// ¿El platillo trae alguna capa de precio avanzada? Sin capas, la
+// resolución es la identidad y el platillo se comporta como hoy.
+export function entryHasPriceLayers(entry: MenuEntry): boolean {
+  return Boolean(
+    entry.promoPrice ||
+      (entry.branchPrices && Object.keys(entry.branchPrices).length > 0) ||
+      (entry.fulfillmentPrices &&
+        ((entry.fulfillmentPrices.pickup &&
+          Object.keys(entry.fulfillmentPrices.pickup).length > 0) ||
+          (entry.fulfillmentPrices.delivery &&
+            Object.keys(entry.fulfillmentPrices.delivery).length > 0))),
+  );
+}
+
+// Precio vigente de UNA presentación, con la precedencia de la
+// Etapa 3: promocional vigente > sucursal > modalidad > base.
+// Una capa solo manda para las presentaciones que define; las
+// demás caen a la siguiente capa. La promoción solo existe
+// dentro de su ventana [startsAt, endsAt).
+export function resolveVariantPrice(
+  entry: MenuEntry,
+  variant: string,
+  ctx: PriceContext = {},
+): number {
+  const nowMs = ctx.nowMs ?? Date.now();
+  const promo = entry.promoPrice;
+  if (promo && nowMs >= promo.startsAt && nowMs < promo.endsAt) {
+    const promoPrice = promo.variants[variant];
+    if (promoPrice != null) return promoPrice;
+  }
+  if (ctx.branch && entry.branchPrices) {
+    const byBranch = entry.branchPrices[ctx.branch]?.[variant];
+    if (byBranch != null) return byBranch;
+  }
+  if (ctx.mode && entry.fulfillmentPrices) {
+    const byMode = entry.fulfillmentPrices[ctx.mode]?.[variant];
+    if (byMode != null) return byMode;
+  }
+  return entry.variants[variant] ?? 0;
+}
+
+// Devuelve el platillo con los precios YA resueltos en `variants`
+// para el contexto dado. Sin capas devuelve la MISMA referencia
+// (cero costo y cero cambio de comportamiento); con capas, una
+// copia con las presentaciones sustituidas por su precio vigente.
+export function resolveEntryPrices(
+  entry: MenuEntry,
+  ctx: PriceContext = {},
+): MenuEntry {
+  if (!entryHasPriceLayers(entry)) return entry;
+  const variants: Record<string, number> = {};
+  for (const label of Object.keys(entry.variants)) {
+    variants[label] = resolveVariantPrice(entry, label, ctx);
+  }
+  return { ...entry, variants };
 }
 
 // Grupo bajo el que se guarda la disponibilidad de la presentación
