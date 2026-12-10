@@ -83,7 +83,9 @@ maxUsefulCreditCents,
 optionGroupsFor,
 orderTotals,
 priceLine,
+priceModeForFulfillment,
 promoDiscountCents,
+resolveEntryPrices,
 selectionsForLine,
 tipCentsFor,
 torontoDayIndex,
@@ -95,6 +97,7 @@ type LineInput,
 type LineSwap,
 type MenuEntry,
 type PricedLine,
+type PromoPriceDef,
 type UnavailableOption,
 type WeekHours,
 } from "./catalog";
@@ -2570,7 +2573,18 @@ async function settleSwapAcceptance(
   }
   swapSettlementsInFlight.add(flightKey);
   try {
-    const updated = applySwapChoiceToLine(entry, line, chosenOption);
+    // El cambio se cotiza con el precio vigente del platillo en
+    // la sucursal y la modalidad DEL PEDIDO (Etapa 3), igual que
+    // al ordenar; la diferencia contra la foto de la línea sigue
+    // la regla de siempre (reembolso o lo absorbe la casa).
+    const updated = applySwapChoiceToLine(
+      resolveEntryPrices(entry, {
+        branch: row.branch,
+        mode: priceModeForFulfillment(row.fulfillment),
+      }),
+      line,
+      chosenOption,
+    );
     const signed = swapDifferenceCents(row, line, updated);
     const paidOnline = row.paymentStatus === "pagado";
     const newSwap: LineSwap = {
@@ -8266,6 +8280,42 @@ const menuItemSchema = z.object({
   // elecciones por grupo (`picks`) con estos atributos.
   extendedChoices: z.boolean(),
   description: z.string(),
+  // Nombre y descripción por idioma (Etapa 3, migración 0060):
+  // el nombre/descripción en cada idioma, YA resueltos con
+  // respaldo al principal (`name`/`description`, que son el
+  // francés): la ficha del cliente muestra el de su idioma sin
+  // que le pueda faltar texto.
+  names: z.object({ fr: z.string(), es: z.string(), en: z.string() }),
+  descriptions: z.object({
+    fr: z.string(),
+    es: z.string(),
+    en: z.string(),
+  }),
+  // Capas de precio avanzadas (Etapa 3): el precio por sucursal
+  // ({sucursal: {presentación: centavos}}), el precio por
+  // modalidad y el precio promocional con su vigencia (fechas
+  // ISO; null = sin promoción). Son datos de PRECIO, visibles
+  // para que el cliente muestre el precio vigente de su
+  // sucursal/modalidad. OJO: el costo de producción, el código
+  // interno y el tiempo de preparación NO van aquí a propósito:
+  // son privados del Portal y jamás salen en esta respuesta (los
+  // lee la acción de administrador getMenuItemAdminDetails).
+  branchPrices: z.record(z.string(), z.record(z.string(), z.number())),
+  fulfillmentPrices: z.object({
+    pickup: z.record(z.string(), z.number()),
+    delivery: z.record(z.string(), z.number()),
+  }),
+  promoPrice: z
+    .object({
+      variants: z.record(z.string(), z.number()),
+      startsAt: z.string(),
+      endsAt: z.string(),
+    })
+    .nullable(),
+  // Límite de unidades de este platillo por pedido (null = sin
+  // límite): el cliente lo respeta en el carrito y el servidor
+  // lo valida al ordenar.
+  orderLimit: z.number().nullable(),
   available: z.boolean(),
   // Sucursales donde el platillo NO se vende aunque esté disponible
   // en general: la disponibilidad por sucursal del portal. Vacío = se
@@ -8300,6 +8350,103 @@ function parseRecord<T>(json: string, fallback: T): T {
     // JSON dañado: se usa el respaldo.
   }
   return fallback;
+}
+
+// ---------- Artículo profesional y precios avanzados (Etapa 3) --
+//
+// Las capas de precio y los datos privados del platillo viven en
+// las columnas de la migración 0060. Aquí se leen (saneadas) para
+// la cotización y para la respuesta pública, y se validan al
+// guardar desde el Portal. El costo, el código interno y el
+// tiempo de preparación son SOLO del Portal: la única salida es
+// la acción de administrador getMenuItemAdminDetails.
+
+// Traducciones guardadas de un texto del platillo:
+// {"es": "...", "en": "..."}; un idioma vacío o ausente no cuenta
+// como traducción (al mostrarse cae al texto principal).
+function parseItemI18n(json: string): { es?: string; en?: string } {
+  const raw = parseRecord<Record<string, unknown>>(json, {});
+  const out: { es?: string; en?: string } = {};
+  for (const lang of ["es", "en"] as const) {
+    const value = raw[lang];
+    if (typeof value === "string" && value.trim()) out[lang] = value;
+  }
+  return out;
+}
+
+// Sanea un mapa {presentación: centavos}: solo centavos enteros
+// entre 0 y un millón, con nombre de presentación no vacío.
+function sanitizeVariantPrices(
+  raw: unknown,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [label, cents] of Object.entries(
+    raw as Record<string, unknown>,
+  )) {
+    if (
+      label.trim() &&
+      typeof cents === "number" &&
+      Number.isInteger(cents) &&
+      cents >= 0 &&
+      cents <= 1_000_000
+    ) {
+      out[label] = cents;
+    }
+  }
+  return out;
+}
+
+// Precio por sucursal guardado: solo sucursales reales del
+// restaurante; una sucursal sin presentaciones válidas se omite.
+function parseBranchPrices(
+  json: string,
+): Record<string, Record<string, number>> {
+  const raw = parseRecord<Record<string, unknown>>(json, {});
+  const out: Record<string, Record<string, number>> = {};
+  for (const branch of BRANCHES) {
+    const prices = sanitizeVariantPrices(raw[branch]);
+    if (Object.keys(prices).length > 0) out[branch] = prices;
+  }
+  return out;
+}
+
+// Precio por modalidad guardado: claves "pickup" y "delivery".
+function parseFulfillmentPrices(json: string): {
+  pickup?: Record<string, number>;
+  delivery?: Record<string, number>;
+} {
+  const raw = parseRecord<Record<string, unknown>>(json, {});
+  const out: {
+    pickup?: Record<string, number>;
+    delivery?: Record<string, number>;
+  } = {};
+  const pickup = sanitizeVariantPrices(raw.pickup);
+  if (Object.keys(pickup).length > 0) out.pickup = pickup;
+  const delivery = sanitizeVariantPrices(raw.delivery);
+  if (Object.keys(delivery).length > 0) out.delivery = delivery;
+  return out;
+}
+
+// Precio promocional guardado: exige presentaciones válidas y
+// una ventana [startsAt, endsAt) sana; cualquier otra cosa se
+// lee como «sin promoción».
+function parsePromoPrice(json: string): PromoPriceDef | null {
+  const raw = parseRecord<Record<string, unknown>>(json, {});
+  const variants = sanitizeVariantPrices(raw.variants);
+  const startsAt = raw.startsAt;
+  const endsAt = raw.endsAt;
+  if (
+    Object.keys(variants).length === 0 ||
+    typeof startsAt !== "number" ||
+    typeof endsAt !== "number" ||
+    !Number.isFinite(startsAt) ||
+    !Number.isFinite(endsAt) ||
+    endsAt <= startsAt
+  ) {
+    return null;
+  }
+  return { variants, startsAt, endsAt };
 }
 
 // Un grupo de elección tal como queda GUARDADO en choices_json
@@ -8449,6 +8596,21 @@ function rowToEntry(row: MenuItemRow): MenuEntry {
   };
   if (stored.extended) entry.choiceDefs = stored.defs;
   if (row.meat) entry.meat = row.meat;
+  // Capas de precio avanzadas (Etapa 3): se adjuntan tal cual; la
+  // resolución al precio vigente pasa en priceOrderLines (y en el
+  // cliente al armar su menú) con la sucursal y la modalidad del
+  // pedido. Sin capas, el platillo cotiza como siempre.
+  const branchPrices = parseBranchPrices(row.branchPricesJson);
+  if (Object.keys(branchPrices).length > 0) entry.branchPrices = branchPrices;
+  const fulfillmentPrices = parseFulfillmentPrices(row.fulfillmentPricesJson);
+  if (fulfillmentPrices.pickup || fulfillmentPrices.delivery) {
+    entry.fulfillmentPrices = fulfillmentPrices;
+  }
+  const promoPrice = parsePromoPrice(row.promoPriceJson);
+  if (promoPrice) entry.promoPrice = promoPrice;
+  if (row.orderLimit != null && row.orderLimit > 0) {
+    entry.orderLimit = row.orderLimit;
+  }
   return entry;
 }
 
@@ -8486,6 +8648,34 @@ function torontoTodayAtMs(hhmm: string, now: Date): number {
     Date.UTC(parsed.y, parsed.m - 1, parsed.d, 0, 0, 0) + minutes * 60000;
   const firstPass = guess - torontoOffsetMs(new Date(guess));
   return guess - torontoOffsetMs(new Date(firstPass));
+}
+
+// Instante UTC de una fecha-hora «YYYY-MM-DDTHH:MM» capturada en
+// hora de Toronto (los campos datetime-local de la vigencia de la
+// promoción del artículo, Etapa 3), con la misma doble pasada
+// anti-cambio-de-horario. NaN si el formato no es válido.
+function torontoLocalDateTimeToMs(local: string): number {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(
+    local.trim(),
+  );
+  if (!match) return Number.NaN;
+  const guess = Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+  );
+  const firstPass = guess - torontoOffsetMs(new Date(guess));
+  return guess - torontoOffsetMs(new Date(firstPass));
+}
+
+// La fecha-hora «YYYY-MM-DDTHH:MM» en hora de Toronto de un
+// instante: el formato que esperan los campos datetime-local del
+// editor (para mostrar la vigencia guardada tal como se capturó).
+function msToTorontoLocalDateTime(ms: number): string {
+  const date = new Date(ms);
+  return torontoDateString(date) + "T" + torontoTimeString(date);
 }
 
 // Modos de agotado que puede elegir la cocina (Etapa 2): «today»
@@ -8686,6 +8876,10 @@ async function rowToPublicItem(
       override: link ? parseStoredOverride(link.overridesJson) : null,
     });
   }
+  const nameI18n = parseItemI18n(row.nameI18nJson);
+  const descriptionI18n = parseItemI18n(row.descriptionI18nJson);
+  const fulfillmentPrices = parseFulfillmentPrices(row.fulfillmentPricesJson);
+  const promoPrice = parsePromoPrice(row.promoPriceJson);
   return {
     id: row.id,
     key: row.itemKey,
@@ -8697,6 +8891,31 @@ async function rowToPublicItem(
     choices: choiceList,
     extendedChoices: storedChoices.extended,
     description: row.description,
+    // Idiomas resueltos con respaldo al principal: la ficha
+    // muestra el del idioma activo y nunca queda un hueco.
+    names: {
+      fr: row.name,
+      es: nameI18n.es ?? row.name,
+      en: nameI18n.en ?? row.name,
+    },
+    descriptions: {
+      fr: row.description,
+      es: descriptionI18n.es ?? row.description,
+      en: descriptionI18n.en ?? row.description,
+    },
+    branchPrices: parseBranchPrices(row.branchPricesJson),
+    fulfillmentPrices: {
+      pickup: fulfillmentPrices.pickup ?? {},
+      delivery: fulfillmentPrices.delivery ?? {},
+    },
+    promoPrice: promoPrice
+      ? {
+          variants: promoPrice.variants,
+          startsAt: new Date(promoPrice.startsAt).toISOString(),
+          endsAt: new Date(promoPrice.endsAt).toISOString(),
+        }
+      : null,
+    orderLimit: row.orderLimit ?? null,
     available: row.available === 1,
     unavailableBranches: map.get(row.itemKey) ?? [],
     unavailableOptions: optionsMap.get(row.itemKey) ?? [],
@@ -9160,6 +9379,176 @@ const variantInputSchema = z.object({
   label: z.string().trim().min(1).max(60),
   cents: z.number().int().min(1).max(100000),
 });
+
+// ---------- Campos profesionales del artículo (Etapa 3) ----------
+//
+// Entradas opcionales de createMenuItem/updateMenuItem. TODAS son
+// opcionales: un cliente del Portal que no las manda (una versión
+// anterior) guarda el platillo sin tocar estos campos.
+
+// Mapa {presentación: centavos} de una capa de precio (sucursal,
+// modalidad o promoción): 0 está permitido (una presentación
+// puede quedar gratis en una capa concreta).
+const priceMapInputSchema = z.record(
+  z.string().trim().min(1).max(60),
+  z.number().int().min(0).max(1_000_000),
+);
+
+// Traducciones del nombre y la descripción: cadena vacía = ese
+// idioma no tiene traducción (al mostrarse cae al principal).
+const itemTranslationsInputSchema = z.object({
+  nameEs: z.string().trim().max(80).default(""),
+  nameEn: z.string().trim().max(80).default(""),
+  descriptionEs: z.string().trim().max(600).default(""),
+  descriptionEn: z.string().trim().max(600).default(""),
+});
+
+// Precio promocional con vigencia capturada en hora de Toronto
+// (el formato de los campos datetime-local del editor).
+const promoPriceInputSchema = z.object({
+  variants: priceMapInputSchema,
+  startsAtLocal: z.string().trim().min(1).max(40),
+  endsAtLocal: z.string().trim().min(1).max(40),
+});
+
+// Los campos profesionales tal como llegan en la petición de
+// guardar/crear un platillo (todos opcionales).
+interface ProfessionalFieldsArgs {
+  translations?: z.infer<typeof itemTranslationsInputSchema>;
+  branchPrices?: Record<string, Record<string, number>>;
+  fulfillmentPrices?: {
+    pickup?: Record<string, number>;
+    delivery?: Record<string, number>;
+  };
+  promoPrice?: z.infer<typeof promoPriceInputSchema> | null;
+  costCents?: number | null;
+  internalCode?: string | null;
+  orderLimit?: number | null;
+  prepMinutes?: number | null;
+}
+
+// Columnas de menu_items que salen de los campos profesionales.
+interface ProfessionalFieldsColumns {
+  nameI18nJson?: string;
+  descriptionI18nJson?: string;
+  branchPricesJson?: string;
+  fulfillmentPricesJson?: string;
+  promoPriceJson?: string;
+  costCents?: number | null;
+  internalCode?: string | null;
+  orderLimit?: number | null;
+  prepMinutes?: number | null;
+}
+
+// Valida los campos profesionales contra las presentaciones del
+// platillo y los convierte a columnas. Solo incluye las columnas
+// que la petición TRAE: lo ausente no se toca (en crear, la base
+// pone sus valores por defecto). Errores claros para el dueño.
+function professionalFieldsColumns(
+  args: ProfessionalFieldsArgs,
+  variantLabels: string[],
+): ProfessionalFieldsColumns {
+  const columns: ProfessionalFieldsColumns = {};
+  const checkLabels = (
+    prices: Record<string, number>,
+    where: string,
+  ): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const [label, cents] of Object.entries(prices)) {
+      if (!variantLabels.includes(label)) {
+        throw new Error(
+          "El precio " +
+            where +
+            " trae la presentación «" +
+            label +
+            "», que este platillo no tiene.",
+        );
+      }
+      out[label] = cents;
+    }
+    return out;
+  };
+  if (args.translations !== undefined) {
+    const names: Record<string, string> = {};
+    if (args.translations.nameEs) names.es = args.translations.nameEs;
+    if (args.translations.nameEn) names.en = args.translations.nameEn;
+    const descriptions: Record<string, string> = {};
+    if (args.translations.descriptionEs) {
+      descriptions.es = args.translations.descriptionEs;
+    }
+    if (args.translations.descriptionEn) {
+      descriptions.en = args.translations.descriptionEn;
+    }
+    columns.nameI18nJson = JSON.stringify(names);
+    columns.descriptionI18nJson = JSON.stringify(descriptions);
+  }
+  if (args.branchPrices !== undefined) {
+    const out: Record<string, Record<string, number>> = {};
+    for (const [branch, prices] of Object.entries(args.branchPrices)) {
+      if (!(BRANCHES as readonly string[]).includes(branch)) {
+        throw new Error(
+          "El precio por sucursal trae «" +
+            branch +
+            "», que no es una sucursal del restaurante.",
+        );
+      }
+      const checked = checkLabels(prices, "por sucursal");
+      if (Object.keys(checked).length > 0) out[branch] = checked;
+    }
+    columns.branchPricesJson = JSON.stringify(out);
+  }
+  if (args.fulfillmentPrices !== undefined) {
+    const out: Record<string, Record<string, number>> = {};
+    if (args.fulfillmentPrices.pickup) {
+      const checked = checkLabels(
+        args.fulfillmentPrices.pickup,
+        "de recogida",
+      );
+      if (Object.keys(checked).length > 0) out.pickup = checked;
+    }
+    if (args.fulfillmentPrices.delivery) {
+      const checked = checkLabels(
+        args.fulfillmentPrices.delivery,
+        "de entrega",
+      );
+      if (Object.keys(checked).length > 0) out.delivery = checked;
+    }
+    columns.fulfillmentPricesJson = JSON.stringify(out);
+  }
+  if (args.promoPrice !== undefined) {
+    if (args.promoPrice === null) {
+      columns.promoPriceJson = "{}";
+    } else {
+      const variants = checkLabels(args.promoPrice.variants, "promocional");
+      if (Object.keys(variants).length === 0) {
+        throw new Error(
+          "La promoción necesita el precio de al menos una presentación.",
+        );
+      }
+      const startsAt = torontoLocalDateTimeToMs(args.promoPrice.startsAtLocal);
+      const endsAt = torontoLocalDateTimeToMs(args.promoPrice.endsAtLocal);
+      if (!Number.isFinite(startsAt) || !Number.isFinite(endsAt)) {
+        throw new Error(
+          "Revisa las fechas de la promoción: elige el día y la hora de inicio y de fin.",
+        );
+      }
+      if (endsAt <= startsAt) {
+        throw new Error(
+          "La promoción debe terminar después de empezar: revisa las fechas.",
+        );
+      }
+      columns.promoPriceJson = JSON.stringify({ variants, startsAt, endsAt });
+    }
+  }
+  if (args.costCents !== undefined) columns.costCents = args.costCents;
+  if (args.internalCode !== undefined) {
+    const code = (args.internalCode ?? "").trim();
+    columns.internalCode = code ? code : null;
+  }
+  if (args.orderLimit !== undefined) columns.orderLimit = args.orderLimit;
+  if (args.prepMinutes !== undefined) columns.prepMinutes = args.prepMinutes;
+  return columns;
+}
 
 // Valida la lista de presentaciones del portal (nombres sin repetir) y
 // la convierte al mapa {etiqueta: centavos} del catálogo.
@@ -10614,11 +11003,46 @@ async function validateOrderRequest(
 // ofrecer un cambio de opción sobre el pedido ya creado y al
 // servidor re-cotizar la línea si el cliente acepta el cambio.
 function priceOrderLines(args: OrderRequest, menu: MenuEntry[]): PricedLine[] {
+  // Precios avanzados (Etapa 3): el precio vigente de cada
+  // platillo se resuelve AQUÍ, en el servidor, con la sucursal y
+  // la modalidad de ESTE pedido (promocional vigente > sucursal >
+  // modalidad > base), y priceLine cotiza sobre el menú ya
+  // resuelto: ningún precio viene del cliente, como siempre. Los
+  // platillos sin capas quedan idénticos (misma referencia).
+  const priceCtx = {
+    branch: args.branch,
+    mode: priceModeForFulfillment(args.fulfillment),
+  };
+  const resolvedMenu = menu.map((entry) =>
+    resolveEntryPrices(entry, priceCtx),
+  );
+  // Límite de unidades por platillo y pedido (Etapa 3): se suman
+  // TODAS las líneas del mismo platillo (aunque vengan en
+  // presentaciones o preparaciones distintas).
+  const unitsByKey = new Map<string, number>();
+  for (const item of args.items) {
+    const entry = menu[item.product];
+    if (!entry) continue;
+    unitsByKey.set(entry.key, (unitsByKey.get(entry.key) ?? 0) + item.count);
+  }
+  for (const entry of menu) {
+    if (!entry.orderLimit) continue;
+    const units = unitsByKey.get(entry.key) ?? 0;
+    if (units > entry.orderLimit) {
+      throw new Error(
+        "De «" +
+          entry.name +
+          "» puedes pedir hasta " +
+          entry.orderLimit +
+          " por pedido.",
+      );
+    }
+  }
   try {
     return args.items.map((item) => {
       const input = item as LineInput;
-      const priced = priceLine(input, menu);
-      const entry = menu[input.product];
+      const priced = priceLine(input, resolvedMenu);
+      const entry = resolvedMenu[input.product];
       if (!entry) return priced;
       // En un platillo con grupos EXTENDIDOS, la foto guarda las
       // elecciones por grupo (`picks`, ya validadas por priceLine)
@@ -18260,6 +18684,27 @@ export const Actions = {
       available: z.boolean(),
       variants: z.array(variantInputSchema).min(1).max(12),
       choices: z.array(choiceGroupInputSchema).max(10).optional(),
+      // Campos profesionales del artículo (Etapa 3), todos
+      // opcionales: sin ellos, esos datos quedan como están.
+      translations: itemTranslationsInputSchema.optional(),
+      branchPrices: z.record(z.string(), priceMapInputSchema).optional(),
+      fulfillmentPrices: z
+        .object({
+          pickup: priceMapInputSchema.optional(),
+          delivery: priceMapInputSchema.optional(),
+        })
+        .optional(),
+      promoPrice: promoPriceInputSchema.nullable().optional(),
+      costCents: z
+        .number()
+        .int()
+        .min(0)
+        .max(100_000_000)
+        .nullable()
+        .optional(),
+      internalCode: z.string().trim().max(40).nullable().optional(),
+      orderLimit: z.number().int().min(1).max(99).nullable().optional(),
+      prepMinutes: z.number().int().min(1).max(600).nullable().optional(),
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
@@ -18300,6 +18745,9 @@ export const Actions = {
           available: args.available ? 1 : 0,
           variantsJson: JSON.stringify(variants),
           ...(choices ? { choicesJson: JSON.stringify(choices.stored) } : {}),
+          // Campos profesionales (Etapa 3): solo las columnas que
+          // el editor mandó; lo demás queda como estaba.
+          ...professionalFieldsColumns(args, newLabels),
         })
         .where(eq(schema.menuItems.id, args.id));
       if (prepared) {
@@ -18342,6 +18790,51 @@ export const Actions = {
     },
   }),
 
+  getMenuItemAdminDetails: defineAction({
+    description:
+      "Lee los datos PRIVADOS y crudos de un platillo para el editor del Portal (Etapa 3): su costo de producción en centavos, su código interno, su tiempo de preparación informativo, sus traducciones de nombre y descripción TAL como están guardadas (cadena vacía = ese idioma no tiene traducción, para que el editor distinga «sin traducir» de «igual al principal») y la vigencia de su precio promocional en hora de Toronto (formato de los campos datetime-local). Es la ÚNICA salida del costo, el código y la preparación: la respuesta pública del menú jamás los incluye. Solo administrador: la cocina y los clientes reciben error.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({
+      id: z.number(),
+      costCents: z.number().nullable(),
+      internalCode: z.string(),
+      prepMinutes: z.number().nullable(),
+      nameEs: z.string(),
+      nameEn: z.string(),
+      descriptionEs: z.string(),
+      descriptionEn: z.string(),
+      promoStartsAtLocal: z.string(),
+      promoEndsAtLocal: z.string(),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const row = await findMenuItem(ctx, args.id);
+      if (!row) throw new Error("Ese platillo ya no está en el menú.");
+      const nameI18n = parseItemI18n(row.nameI18nJson);
+      const descriptionI18n = parseItemI18n(row.descriptionI18nJson);
+      const promoPrice = parsePromoPrice(row.promoPriceJson);
+      return {
+        id: row.id,
+        costCents: row.costCents ?? null,
+        internalCode: row.internalCode ?? "",
+        prepMinutes: row.prepMinutes ?? null,
+        nameEs: nameI18n.es ?? "",
+        nameEn: nameI18n.en ?? "",
+        descriptionEs: descriptionI18n.es ?? "",
+        descriptionEn: descriptionI18n.en ?? "",
+        promoStartsAtLocal: promoPrice
+          ? msToTorontoLocalDateTime(promoPrice.startsAt)
+          : "",
+        promoEndsAtLocal: promoPrice
+          ? msToTorontoLocalDateTime(promoPrice.endsAt)
+          : "",
+      };
+    },
+  }),
+
   createMenuItem: defineAction({
     description:
       "Agrega un platillo nuevo al menú desde el portal del restaurante: nombre, categoría, descripción, una o más presentaciones con su precio en centavos y — si el formulario los trae — sus grupos de elección (choices: grupos como «Carne» o «Salsa», cada uno con sus opciones; el cliente elige una opción de cada grupo en la ficha, y con el modelo extendido un grupo puede ser opcional, permitir varias opciones a la vez y tener opciones con costo extra que el servidor suma al precio de la línea). Queda disponible para pedir de inmediato.",
@@ -18352,6 +18845,27 @@ export const Actions = {
       description: z.string().trim().max(600).default(""),
       variants: z.array(variantInputSchema).min(1).max(12),
       choices: z.array(choiceGroupInputSchema).max(10).optional(),
+      // Campos profesionales del artículo (Etapa 3), todos
+      // opcionales: un platillo puede nacer ya con ellos.
+      translations: itemTranslationsInputSchema.optional(),
+      branchPrices: z.record(z.string(), priceMapInputSchema).optional(),
+      fulfillmentPrices: z
+        .object({
+          pickup: priceMapInputSchema.optional(),
+          delivery: priceMapInputSchema.optional(),
+        })
+        .optional(),
+      promoPrice: promoPriceInputSchema.nullable().optional(),
+      costCents: z
+        .number()
+        .int()
+        .min(0)
+        .max(100_000_000)
+        .nullable()
+        .optional(),
+      internalCode: z.string().trim().max(40).nullable().optional(),
+      orderLimit: z.number().int().min(1).max(99).nullable().optional(),
+      prepMinutes: z.number().int().min(1).max(600).nullable().optional(),
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
@@ -18392,6 +18906,10 @@ export const Actions = {
           meat: null,
           description: args.description,
           sortOrder: maxSort + 1,
+          // Campos profesionales (Etapa 3): solo las columnas que
+          // el formulario mandó; sin ellas, la base pone sus
+          // valores por defecto (sin capas, sin datos privados).
+          ...professionalFieldsColumns(args, Object.keys(variants)),
         })
         .returning();
       const row = inserted[0];

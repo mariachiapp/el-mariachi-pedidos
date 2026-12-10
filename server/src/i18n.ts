@@ -1008,6 +1008,19 @@ export function translateServerMessage(lang: Lang, message: string): string {
       { option: menuText(lang, optionMatch[1] ?? "") },
     );
   }
+  const orderLimitMatch = message.match(
+    /^De «(.+)» puedes pedir hasta (\d+) por pedido\.$/,
+  );
+  if (orderLimitMatch) {
+    return translate(
+      lang,
+      "De «{name}» puedes pedir hasta {limit} por pedido.",
+      {
+        name: menuText(lang, orderLimitMatch[1] ?? ""),
+        limit: orderLimitMatch[2] ?? "",
+      },
+    );
+  }
   const couponPatterns: [RegExp, string, string[]][] = [
     [
       /^El cupón «(.+)» no existe\. Revisa el código e inténtalo de nuevo\.$/,
@@ -10319,5 +10332,162 @@ Object.assign(STRINGS, {
   "No se puede eliminar «{name}»: lo usan {count} platillos ({items}). Desvincúlalo primero de cada platillo.": {
     fr: "Impossible de supprimer «{name}» : {count} plats l'utilisent ({items}). Délie-le d'abord de chaque plat.",
     en: "Can't delete “{name}”: {count} dishes use it ({items}). Unlink it from each dish first.",
+  },
+});
+
+// Etapa 3 del administrador profesional de menús (artículo
+// profesional y precios avanzados): las secciones nuevas del
+// editor del Portal (precios por sucursal y modalidad, precio
+// promocional con vigencia, nombre y descripción por idioma,
+// datos internos con margen), el recorte de la foto a cuadrado,
+// el límite por pedido en el carrito y la ficha, y los errores
+// del servidor de estos campos.
+Object.assign(STRINGS, {
+  "De este platillo puedes pedir hasta {limit} por pedido.": {
+    fr: "De ce plat, tu peux commander jusqu'à {limit} par commande.",
+    en: "You can order up to {limit} of this dish per order.",
+  },
+  "De «{name}» puedes pedir hasta {limit} por pedido.": {
+    fr: "De «{name}», tu peux commander jusqu'à {limit} par commande.",
+    en: "You can order up to {limit} of “{name}” per order.",
+  },
+  "Encuadra la foto": { fr: "Cadre la photo", en: "Frame the photo" },
+  "Arrastra la foto para centrar el platillo: la foto del menú es cuadrada y así se verá.": {
+    fr: "Fais glisser la photo pour centrer le plat : la photo du menu est carrée et c'est ainsi qu'elle apparaîtra.",
+    en: "Drag the photo to center the dish: the menu photo is square and this is how it will look.",
+  },
+  "Foto por recortar": { fr: "Photo à recadrer", en: "Photo to crop" },
+  Acercamiento: { fr: "Zoom", en: "Zoom" },
+  "Usar esta foto": {
+    fr: "Utiliser cette photo",
+    en: "Use this photo",
+  },
+  "Precios por sucursal": {
+    fr: "Prix par succursale",
+    en: "Prices by branch",
+  },
+  "Si una sucursal vende este platillo a otro precio, escríbelo aquí: ese precio manda SOLO en esa sucursal. Vacío = el precio de arriba.": {
+    fr: "Si une succursale vend ce plat à un autre prix, écris-le ici : ce prix s'applique SEULEMENT dans cette succursale. Vide = le prix ci-dessus.",
+    en: "If a branch sells this dish at a different price, enter it here: that price applies ONLY at that branch. Empty = the price above.",
+  },
+  "Precios por modalidad": {
+    fr: "Prix par mode",
+    en: "Prices by fulfillment",
+  },
+  "Si este platillo cuesta distinto en entrega que en recogida, escríbelo aquí. Vacío = el precio de arriba (o el de la sucursal, si esa sucursal tiene el suyo).": {
+    fr: "Si ce plat coûte autrement en livraison qu'en ramassage, écris-le ici. Vide = le prix ci-dessus (ou celui de la succursale, si elle a le sien).",
+    en: "If this dish costs differently for delivery than for pickup, enter it here. Empty = the price above (or the branch's own price, if that branch has one).",
+  },
+  "Entrega a domicilio": {
+    fr: "Livraison à domicile",
+    en: "Home delivery",
+  },
+  "Recogida y comer en el local": {
+    fr: "Ramassage et sur place",
+    en: "Pickup and dine-in",
+  },
+  "Precio promocional": {
+    fr: "Prix promotionnel",
+    en: "Promotional price",
+  },
+  "Un precio especial de este platillo con fecha de inicio y de fin (hora de Montreal). Dentro de esas fechas manda sobre todos los demás precios; fuera, es como si no existiera. Esto es aparte de las Promociones (cupones y 2×1), que siguen igual.": {
+    fr: "Un prix spécial pour ce plat, avec une date de début et de fin (heure de Montréal). Pendant ces dates, il l'emporte sur tous les autres prix; en dehors, c'est comme s'il n'existait pas. C'est en plus des Promotions (coupons et 2 pour 1), qui restent inchangées.",
+    en: "A special price for this dish with a start and end date (Montreal time). Within those dates it wins over every other price; outside, it's as if it didn't exist. This is separate from Promotions (coupons and BOGO), which stay as they are.",
+  },
+  Empieza: { fr: "Commence", en: "Starts" },
+  Termina: { fr: "Se termine", en: "Ends" },
+  "Quitar la promoción": {
+    fr: "Retirer la promotion",
+    en: "Remove the promotion",
+  },
+  "Nombre y descripción por idioma": {
+    fr: "Nom et description par langue",
+    en: "Name and description by language",
+  },
+  "El nombre y la descripción de arriba son el texto principal (francés). Si escribes la versión en español o en inglés, la ficha del cliente la muestra en su idioma; si la dejas vacía, el cliente ve el principal.": {
+    fr: "Le nom et la description ci-dessus sont le texte principal (français). Si tu écris la version en espagnol ou en anglais, la fiche du client l'affiche dans sa langue; si tu la laisses vide, le client voit le principal.",
+    en: "The name and description above are the main text (French). If you write the Spanish or English version, the customer's dish page shows it in their language; if you leave it empty, the customer sees the main one.",
+  },
+  "Nombre en español": { fr: "Nom en espagnol", en: "Name in Spanish" },
+  "Nombre en inglés": { fr: "Nom en anglais", en: "Name in English" },
+  "Descripción en español": {
+    fr: "Description en espagnol",
+    en: "Description in Spanish",
+  },
+  "Descripción en inglés": {
+    fr: "Description en anglais",
+    en: "Description in English",
+  },
+  "Datos internos (solo los ves tú)": {
+    fr: "Données internes (toi seul les vois)",
+    en: "Internal data (only you see this)",
+  },
+  "El costo, el código interno y el tiempo de preparación NUNCA los ve el cliente: solo salen en este Portal.": {
+    fr: "Le coût, le code interne et le temps de préparation ne sont JAMAIS vus par le client : ils n'apparaissent que dans ce Portail.",
+    en: "The cost, the internal code and the prep time are NEVER seen by the customer: they only appear in this Portal.",
+  },
+  "Costo de producción": {
+    fr: "Coût de production",
+    en: "Production cost",
+  },
+  "Código interno": { fr: "Code interne", en: "Internal code" },
+  "Ej. COC-001": { fr: "Ex. COC-001", en: "E.g. COC-001" },
+  "Límite por pedido": {
+    fr: "Limite par commande",
+    en: "Limit per order",
+  },
+  "Sin límite": { fr: "Sans limite", en: "No limit" },
+  "Preparación (minutos)": {
+    fr: "Préparation (minutes)",
+    en: "Prep time (minutes)",
+  },
+  "Ej. 15": { fr: "Ex. 15", en: "E.g. 15" },
+  "Margen estimado en «{label}»: {amount} ({percent}%)": {
+    fr: "Marge estimée sur «{label}» : {amount} ({percent} %)",
+    en: "Estimated margin on “{label}”: {amount} ({percent}%)",
+  },
+  "Contra el precio base de arriba; es una estimación para ti, no cambia ningún precio.": {
+    fr: "Par rapport au prix de base ci-dessus; c'est une estimation pour toi, elle ne change aucun prix.",
+    en: "Against the base price above; it's an estimate for you, it doesn't change any price.",
+  },
+  "Espera un momento: todavía se están cargando los datos del platillo.": {
+    fr: "Attends un moment : les données du plat sont encore en train de se charger.",
+    en: "Wait a moment: the dish's data is still loading.",
+  },
+  "Revisa el precio {where} de «{label}»: escribe un monto como 12.50.": {
+    fr: "Vérifie le prix {where} de «{label}» : écris un montant comme 12,50.",
+    en: "Check the {where} price of “{label}”: enter an amount like 12.50.",
+  },
+  "por sucursal": { fr: "par succursale", en: "branch" },
+  "de recogida": { fr: "de ramassage", en: "pickup" },
+  "de entrega": { fr: "de livraison", en: "delivery" },
+  promocional: { fr: "promotionnel", en: "promotional" },
+  "La promoción necesita la fecha y hora de inicio y de fin.": {
+    fr: "La promotion a besoin de la date et l'heure de début et de fin.",
+    en: "The promotion needs a start and end date and time.",
+  },
+  "La promoción debe terminar después de empezar: revisa las fechas.": {
+    fr: "La promotion doit se terminer après son début : vérifie les dates.",
+    en: "The promotion must end after it starts: check the dates.",
+  },
+  "Revisa las fechas de la promoción: elige el día y la hora de inicio y de fin.": {
+    fr: "Vérifie les dates de la promotion : choisis le jour et l'heure de début et de fin.",
+    en: "Check the promotion dates: pick the start and end day and time.",
+  },
+  "La promoción necesita el precio de al menos una presentación.": {
+    fr: "La promotion a besoin du prix d'au moins une présentation.",
+    en: "The promotion needs a price for at least one size.",
+  },
+  "Revisa el costo: escribe un monto como 8.25, o déjalo vacío.": {
+    fr: "Vérifie le coût : écris un montant comme 8,25, ou laisse-le vide.",
+    en: "Check the cost: enter an amount like 8.25, or leave it empty.",
+  },
+  "Revisa el límite por pedido: un número entre 1 y 99, o vacío para no limitar.": {
+    fr: "Vérifie la limite par commande : un nombre entre 1 et 99, ou vide pour ne pas limiter.",
+    en: "Check the per-order limit: a number between 1 and 99, or empty for no limit.",
+  },
+  "Revisa el tiempo de preparación: minutos entre 1 y 600, o vacío.": {
+    fr: "Vérifie le temps de préparation : des minutes entre 1 et 600, ou vide.",
+    en: "Check the prep time: minutes between 1 and 600, or empty.",
   },
 });
