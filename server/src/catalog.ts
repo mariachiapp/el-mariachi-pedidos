@@ -34,11 +34,110 @@ export interface ChoiceOptionDef {
 // cliente DEBE elegir algo (required: sin esto, el grupo se puede
 // dejar vacío) y si puede marcar VARIAS opciones a la vez (multi:
 // casillas) o solo una (multi = false: círculos, como siempre).
+//
+// Atributos de la Etapa 1 del administrador profesional (2026-12-10,
+// el «motor de modificadores»): todos OPCIONALES — un grupo sin
+// ninguno se comporta exactamente como el modelo v2.
+// - min / max: cuántas selecciones (UNIDADES: una opción repetida
+//   cuenta por cada vez que se pide) debe y puede marcar el
+//   cliente en un grupo de VARIAS. En los grupos de una sola manda
+//   el comportamiento de siempre (obligatorio = exactamente una;
+//   opcional = cero o una) y estos campos no se usan.
+// - repeat / maxPerOption: el grupo permite pedir la MISMA opción
+//   varias veces (las elecciones viajan repetidas en `picks`), con
+//   un tope de cantidad por opción. Solo en grupos de varias.
+// - defaults: las selecciones con las que ARRANCA la ficha. Sin
+//   este campo manda el arranque de siempre (obligatorio de una:
+//   su primera opción disponible; los demás, vacíos). Con el
+//   campo, arranca con estas (las no disponibles en la sucursal se
+//   saltan); una lista VACÍA significa «ninguna marcada».
+// - freeIncluded: las primeras N unidades del grupo NO cobran su
+//   recargo (las más baratas primero: el descuento del grupo es la
+//   suma de los N recargos más baratos elegidos); de la N+1 en
+//   adelante cada unidad cobra el suyo.
 export interface ChoiceGroupDef {
   group: string;
   required: boolean;
   multi: boolean;
   options: ChoiceOptionDef[];
+  min?: number;
+  max?: number;
+  repeat?: boolean;
+  maxPerOption?: number;
+  defaults?: string[];
+  freeIncluded?: number;
+}
+
+// El mínimo de unidades que el cliente debe marcar en el grupo:
+// en los de varias, el `min` configurado con piso de 1 si el grupo
+// es obligatorio; en los de una, el obligatorio de siempre.
+export function choiceGroupMin(def: ChoiceGroupDef): number {
+  if (!def.multi) return def.required ? 1 : 0;
+  return Math.max(def.min ?? 0, def.required ? 1 : 0);
+}
+
+// El máximo de unidades que el cliente puede marcar en el grupo
+// (Infinity = sin tope configurado; en los de una, una).
+export function choiceGroupMax(def: ChoiceGroupDef): number {
+  if (!def.multi) return 1;
+  return def.max ?? Number.POSITIVE_INFINITY;
+}
+
+// El tope de cantidad de UNA misma opción cuando el grupo permite
+// repetir (sin tope configurado, el tope sano de cualquier línea).
+export function choiceOptionMaxQty(def: ChoiceGroupDef): number {
+  return def.maxPerOption ?? 99;
+}
+
+// Las unidades elegidas de un grupo, cada una con el recargo de su
+// definición, en el orden en que el cliente las fue marcando (una
+// opción repetida aparece una vez por porción pedida).
+export function groupUnits(
+  def: ChoiceGroupDef,
+  chosen: string[],
+): { name: string; cents: number }[] {
+  return chosen.map((name) => ({ name, cents: choiceOptionCents(def, name) }));
+}
+
+// Cuántas unidades de cada opción van INCLUIDAS (sin recargo) por
+// el `freeIncluded` del grupo: las unidades más baratas de la
+// elección completa van primero, sin importar el orden en que se
+// marcaron — la regla es la misma en la ficha y en el servidor.
+export function groupFreeUnitCounts(
+  def: ChoiceGroupDef,
+  chosen: string[],
+): Record<string, number> {
+  const free = Math.max(0, Math.floor(def.freeIncluded ?? 0));
+  const counts: Record<string, number> = {};
+  if (free === 0 || chosen.length === 0) return counts;
+  const units = groupUnits(def, chosen)
+    .map((unit, index) => ({ ...unit, index }))
+    .sort((a, b) => a.cents - b.cents || a.index - b.index);
+  for (const unit of units.slice(0, free)) {
+    counts[unit.name] = (counts[unit.name] ?? 0) + 1;
+  }
+  return counts;
+}
+
+// El recargo TOTAL de un grupo por las elecciones del cliente:
+// la suma de sus unidades menos las incluidas gratis del grupo.
+export function groupPicksCents(
+  def: ChoiceGroupDef,
+  chosen: string[],
+): number {
+  const freeCounts = groupFreeUnitCounts(def, chosen);
+  let cents = 0;
+  const spent: Record<string, number> = {};
+  for (const unit of groupUnits(def, chosen)) {
+    const freeForThis = freeCounts[unit.name] ?? 0;
+    const used = spent[unit.name] ?? 0;
+    if (used < freeForThis) {
+      spent[unit.name] = used + 1;
+    } else {
+      cents += unit.cents;
+    }
+  }
+  return cents;
 }
 
 // La forma canónica de los grupos de un platillo a partir del mapa
@@ -70,13 +169,21 @@ export function choiceMapFromDefs(
 }
 
 // ¿Algún grupo se sale del comportamiento de siempre (opcional,
-// varias a la vez o alguna opción con recargo)? Solo entonces el
-// platillo usa el modelo extendido al cotizar.
+// varias a la vez, alguna opción con recargo o algún atributo del
+// motor de modificadores: mínimo/máximo, repetición, selecciones
+// predeterminadas o incluidas gratis)? Solo entonces el platillo
+// usa el modelo extendido al cotizar y se guarda en la forma v2/v3.
 export function choiceDefsExtended(defs: ChoiceGroupDef[]): boolean {
   return defs.some(
     (def) =>
       !def.required ||
       def.multi ||
+      def.min !== undefined ||
+      def.max !== undefined ||
+      def.repeat === true ||
+      def.maxPerOption !== undefined ||
+      def.defaults !== undefined ||
+      (def.freeIncluded ?? 0) > 0 ||
       def.options.some((option) => option.cents > 0),
   );
 }
@@ -591,15 +698,18 @@ export function choiceGroups(entry: MenuEntry, variant: string): Record<string, 
 }
 
 // Cotiza la línea de un platillo con grupos EXTENDIDOS (los del
-// editor del portal: opcionales, de varias a la vez y con recargo
-// por opción). Las elecciones viajan en `picks` ({grupo: [opciones]})
-// y se validan SIEMPRE contra la definición vigente del platillo:
+// editor del portal: opcionales, de varias a la vez, con recargo
+// por opción y, desde la Etapa 1 del administrador profesional,
+// con mínimo/máximo, repetición con cantidad e incluidas gratis).
+// Las elecciones viajan en `picks` ({grupo: [opciones]}) y se
+// validan SIEMPRE contra la definición vigente del platillo:
 // el recargo sale de la definición, nunca del cliente. La etiqueta
-// nombra cada grupo con lo elegido («Verdura: Cebolla, Cilantro»)
-// para que la cocina lo lea sin ambigüedad; el grupo opcional que
-// quedó vacío no aparece. El precio de la línea (presentación +
-// recargos) es el que entra al subtotal, a los impuestos, al
-// crédito y al prorrateo de reembolsos, como cualquier línea.
+// nombra cada grupo con lo elegido («Verdura: Cebolla, Cilantro»;
+// una opción repetida va junta: «Queso extra ×2») para que la
+// cocina lo lea sin ambigüedad; el grupo opcional que quedó vacío
+// no aparece. El precio de la línea (presentación + recargos) es
+// el que entra al subtotal, a los impuestos, al crédito y al
+// prorrateo de reembolsos, como cualquier línea.
 function priceExtendedLine(
   entry: MenuEntry,
   input: LineInput,
@@ -626,30 +736,74 @@ function priceExtendedLine(
       throw new Error("Opción inválida");
     }
     const names = def.options.map((option) => option.name);
-    if (
-      new Set(chosen).size !== chosen.length ||
-      chosen.some((option) => !names.includes(option))
-    ) {
+    if (chosen.some((option) => !names.includes(option))) {
       throw new Error("Opción inválida");
+    }
+    // Cantidad pedida de cada opción (más de 1 solo cuando el
+    // grupo permite repetir).
+    const counts = new Map<string, number>();
+    for (const option of chosen) {
+      counts.set(option, (counts.get(option) ?? 0) + 1);
     }
     if (!def.multi && chosen.length > 1) {
       throw new Error("Opción inválida");
     }
-    if (def.required && chosen.length === 0) {
+    if (def.multi && !def.repeat && counts.size !== chosen.length) {
+      throw new Error("Opción inválida");
+    }
+    if (def.multi && def.repeat) {
+      const cap = choiceOptionMaxQty(def);
+      for (const [option, qty] of counts) {
+        if (qty > cap) {
+          throw new Error(
+            "De «" +
+              option +
+              "» puedes pedir hasta " +
+              cap +
+              (cap === 1 ? " porción." : " porciones."),
+          );
+        }
+      }
+    }
+    const min = choiceGroupMin(def);
+    if (chosen.length < min) {
       throw new Error(
-        def.multi
-          ? "Elige al menos una opción del grupo «" + def.group + "»."
-          : "Elige una opción del grupo «" + def.group + "».",
+        min === 1
+          ? def.multi
+            ? "Elige al menos una opción del grupo «" + def.group + "»."
+            : "Elige una opción del grupo «" + def.group + "»."
+          : "Elige al menos " +
+            min +
+            " opciones del grupo «" +
+            def.group +
+            "».",
       );
     }
-    for (const option of chosen) {
+    const max = choiceGroupMax(def);
+    if (chosen.length > max) {
+      throw new Error(
+        "En el grupo «" +
+          def.group +
+          "» puedes elegir hasta " +
+          max +
+          (max === 1 ? " opción." : " opciones."),
+      );
+    }
+    for (const option of counts.keys()) {
       if (isOptionUnavailable(entry, def.group, option)) {
         throw unavailableOptionError(option);
       }
-      cents += choiceOptionCents(def, option);
     }
+    cents += groupPicksCents(def, chosen);
     if (chosen.length > 0) {
-      parts.push(def.group + ": " + chosen.join(", "));
+      // La etiqueta junta las porciones de una opción repetida
+      // («Queso extra ×2») para que la comanda se lea de un
+      // vistazo; sin repeticiones es la lista de siempre.
+      const labelParts: string[] = [];
+      for (const [option, qty] of counts) {
+        labelParts.push(qty > 1 ? option + " ×" + qty : option);
+      }
+      parts.push(def.group + ": " + labelParts.join(", "));
     }
   }
   return { label: parts.join(" · "), count: input.count, cents };

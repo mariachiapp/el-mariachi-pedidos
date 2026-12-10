@@ -9888,4 +9888,171 @@ Object.assign(STRINGS, {
     fr: "Choisis au moins une option du groupe «{group}».",
     en: "Pick at least one option from the “{group}” group.",
   },
+  // Motor de modificadores (Etapa 1 del administrador
+  // profesional, 2026-12-10): mínimo/máximo, repetición con
+  // cantidad, selecciones predeterminadas e incluidas gratis —
+  // textos del editor del Portal, de la ficha del cliente y de
+  // los errores del servidor al guardar y al pedir.
+  "¿Cuántas debe elegir?": {
+    fr: "Combien doit-il en choisir ?",
+    en: "How many must they pick?",
+  },
+  "Mínimo del grupo «{name}»": {
+    fr: "Minimum du groupe «{name}»",
+    en: "Minimum of the “{name}” group",
+  },
+  "Máximo del grupo «{name}»": {
+    fr: "Maximum du groupe «{name}»",
+    en: "Maximum of the “{name}” group",
+  },
+  "Mín.": { fr: "Min.", en: "Min." },
+  "Máx.": { fr: "Max.", en: "Max." },
+  "¿Puede repetir una opción?": {
+    fr: "Peut-il répéter une option ?",
+    en: "Can they repeat an option?",
+  },
+  Sí: { fr: "Oui", en: "Yes" },
+  "Máximo por opción": {
+    fr: "Maximum par option",
+    en: "Maximum per option",
+  },
+  "Máximo por opción del grupo «{name}»": {
+    fr: "Maximum par option du groupe «{name}»",
+    en: "Maximum per option of the “{name}” group",
+  },
+  "¿Cuántas van incluidas gratis?": {
+    fr: "Combien sont incluses gratuitement ?",
+    en: "How many are included free?",
+  },
+  "Incluidas gratis del grupo «{name}»": {
+    fr: "Incluses gratuitement du groupe «{name}»",
+    en: "Included free of the “{name}” group",
+  },
+  "¿Qué arranca marcado?": {
+    fr: "Qu'est-ce qui démarre coché ?",
+    en: "What starts out selected?",
+  },
+  "Automático: la primera opción": {
+    fr: "Automatique : la première option",
+    en: "Automatic: the first option",
+  },
+  Ninguna: { fr: "Aucune", en: "None" },
+  "Selección predeterminada de «{name}»": {
+    fr: "Sélection par défaut de «{name}»",
+    en: "Default selection of “{name}”",
+  },
+  "Selección predeterminada del grupo «{name}»": {
+    fr: "Sélection par défaut du groupe «{name}»",
+    en: "Default selection of the “{name}” group",
+  },
+  "El mínimo del grupo «{name}» no es un número válido.": {
+    fr: "Le minimum du groupe «{name}» n'est pas un nombre valide.",
+    en: "The minimum of the “{name}” group is not a valid number.",
+  },
+  "El máximo del grupo «{name}» no es un número válido.": {
+    fr: "Le maximum du groupe «{name}» n'est pas un nombre valide.",
+    en: "The maximum of the “{name}” group is not a valid number.",
+  },
+  "En el grupo «{name}» el mínimo no puede ser mayor que el máximo.": {
+    fr: "Dans le groupe «{name}», le minimum ne peut pas dépasser le maximum.",
+    en: "In the “{name}” group, the minimum cannot be greater than the maximum.",
+  },
+  "El máximo por opción del grupo «{name}» no es un número válido.": {
+    fr: "Le maximum par option du groupe «{name}» n'est pas un nombre valide.",
+    en: "The maximum per option of the “{name}” group is not a valid number.",
+  },
+  "Las incluidas gratis del grupo «{name}» no son un número válido.": {
+    fr: "Les incluses gratuitement du groupe «{name}» ne sont pas un nombre valide.",
+    en: "The included-free count of the “{name}” group is not a valid number.",
+  },
+  "Los grupos que el cliente elige en la ficha: la carne, la salsa, la verdura… De cada grupo elige una opción (la primera queda marcada y puede cambiarla). Un grupo puede ser OPCIONAL (el cliente lo puede dejar vacío), de VARIAS opciones a la vez, y cada opción puede llevar un costo extra que se suma al precio. Los grupos de varias pueden pedir un MÍNIMO y un MÁXIMO de selecciones, permitir REPETIR una opción con cantidad, traer selecciones ya marcadas e incluir las primeras selecciones GRATIS. Sin grupos, el platillo se agrega tal cual.": {
+    fr: "Les groupes que le client choisit dans la fiche : la viande, la sauce, les légumes… De chaque groupe, il choisit une option (la première est cochée et il peut la changer). Un groupe peut être OPTIONNEL (le client peut le laisser vide), permettre PLUSIEURS options à la fois, et chaque option peut avoir un coût supplémentaire qui s'ajoute au prix. Les groupes à plusieurs options peuvent exiger un MINIMUM et un MAXIMUM de sélections, permettre de RÉPÉTER une option avec une quantité, arriver avec des sélections déjà cochées et inclure les premières sélections GRATUITEMENT. Sans groupes, le plat s'ajoute tel quel.",
+    en: "The groups the customer picks on the dish sheet: the meat, the sauce, the vegetables… From each group they pick one option (the first one starts out selected and they can change it). A group can be OPTIONAL (the customer can leave it empty), allow SEVERAL options at once, and each option can carry an extra cost added to the price. Multi-option groups can require a MINIMUM and a MAXIMUM of selections, allow REPEATING an option with a quantity, start with selections already made, and include the first selections FREE. With no groups, the dish is added as is.",
+  },
+  Incluida: { fr: "Incluse", en: "Included" },
+  "Incluidas gratis: {free} de {qty}": {
+    fr: "Incluses gratuitement : {free} sur {qty}",
+    en: "Included free: {free} of {qty}",
+  },
+  "1 incluida gratis.": {
+    fr: "1 incluse gratuitement.",
+    en: "1 included free.",
+  },
+  "{n} incluidas gratis.": {
+    fr: "{n} incluses gratuitement.",
+    en: "{n} included free.",
+  },
+  "Elige entre {min} y {max}.": {
+    fr: "Choisis entre {min} et {max}.",
+    en: "Pick between {min} and {max}.",
+  },
+  "Elige al menos {min}.": {
+    fr: "Choisis au moins {min}.",
+    en: "Pick at least {min}.",
+  },
+  "{n} de {max}": { fr: "{n} sur {max}", en: "{n} of {max}" },
+  "Quitar uno de {name}": {
+    fr: "Retirer un «{name}»",
+    en: "Remove one {name}",
+  },
+  "Agregar uno de {name}": {
+    fr: "Ajouter un «{name}»",
+    en: "Add one {name}",
+  },
+  "Elige al menos una opción en «{group}»": {
+    fr: "Choisis au moins une option dans «{group}»",
+    en: "Pick at least one option in “{group}”",
+  },
+  "Elige una opción en «{group}»": {
+    fr: "Choisis une option dans «{group}»",
+    en: "Pick an option in “{group}”",
+  },
+  "Elige al menos {n} opciones en «{group}»": {
+    fr: "Choisis au moins {n} options dans «{group}»",
+    en: "Pick at least {n} options in “{group}”",
+  },
+  "En «{group}» puedes elegir hasta {n}": {
+    fr: "Dans «{group}», tu peux en choisir jusqu'à {n}",
+    en: "In “{group}” you can pick up to {n}",
+  },
+  "Elige al menos {n} opciones del grupo «{group}».": {
+    fr: "Choisis au moins {n} options du groupe «{group}».",
+    en: "Pick at least {n} options from the “{group}” group.",
+  },
+  "En el grupo «{group}» puedes elegir hasta {n} opciones.": {
+    fr: "Dans le groupe «{group}», tu peux choisir jusqu'à {n} options.",
+    en: "In the “{group}” group you can pick up to {n} options.",
+  },
+  "En el grupo «{group}» puedes elegir hasta {n} opción.": {
+    fr: "Dans le groupe «{group}», tu peux choisir jusqu'à {n} option.",
+    en: "In the “{group}” group you can pick up to {n} option.",
+  },
+  "De «{option}» puedes pedir hasta {n} porciones.": {
+    fr: "De «{option}», tu peux commander jusqu'à {n} portions.",
+    en: "You can order up to {n} portions of “{option}”.",
+  },
+  "De «{option}» puedes pedir hasta {n} porción.": {
+    fr: "De «{option}», tu peux commander jusqu'à {n} portion.",
+    en: "You can order up to {n} portion of “{option}”.",
+  },
+  "En el grupo «{group}» el mínimo no puede ser mayor que el máximo.": {
+    fr: "Dans le groupe «{group}», le minimum ne peut pas dépasser le maximum.",
+    en: "In the “{group}” group, the minimum cannot be greater than the maximum.",
+  },
+  "Solo un grupo de varias opciones puede permitir repetir una opción: revisa el grupo «{group}».": {
+    fr: "Seul un groupe à plusieurs options peut permettre de répéter une option : vérifie le groupe «{group}».",
+    en: "Only a multi-option group can allow repeating an option: check the “{group}” group.",
+  },
+  "La selección predeterminada «{option}» no es una opción del grupo «{group}».": {
+    fr: "La sélection par défaut «{option}» n'est pas une option du groupe «{group}».",
+    en: "The default selection “{option}” is not an option of the “{group}” group.",
+  },
+  "El grupo «{group}» es de una sola opción: solo puede traer una selección predeterminada.": {
+    fr: "Le groupe «{group}» est à option unique : il ne peut avoir qu'une seule sélection par défaut.",
+    en: "The “{group}” group takes a single option: it can only carry one default selection.",
+  },
+  "El grupo «{group}» es de una sola opción: no puede llevar mínimo ni máximo.": {
+    fr: "Le groupe «{group}» est à option unique : il ne peut pas avoir de minimum ni de maximum.",
+    en: "The “{group}” group takes a single option: it cannot carry a minimum or maximum.",
+  },
 });

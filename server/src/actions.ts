@@ -8207,6 +8207,19 @@ const menuItemSchema = z.object({
       required: z.boolean(),
       multi: z.boolean(),
       optionCents: z.record(z.string(), z.number()),
+      // Atributos del motor de modificadores (Etapa 1 del
+      // administrador profesional, 2026-12-10): mínimo y máximo de
+      // selecciones del grupo de varias (null = sin configurar),
+      // si una opción se puede repetir con cantidad y su tope,
+      // las selecciones predeterminadas de la ficha (null = el
+      // arranque de siempre; [] = ninguna) y cuántas unidades del
+      // grupo van incluidas gratis.
+      min: z.number().nullable(),
+      max: z.number().nullable(),
+      repeat: z.boolean(),
+      maxPerOption: z.number().nullable(),
+      defaults: z.array(z.string()).nullable(),
+      freeIncluded: z.number(),
     }),
   ),
   // true cuando el platillo se guardó con el modelo extendido de
@@ -8253,12 +8266,20 @@ function parseRecord<T>(json: string, fallback: T): T {
 // Un grupo de elección tal como queda GUARDADO en choices_json
 // cuando el platillo usa el modelo extendido (la forma v2: una
 // lista de grupos con sus atributos). El modelo de siempre guarda
-// el mapa {grupo: [nombres]} y no cambia.
+// el mapa {grupo: [nombres]} y no cambia. Los atributos del motor
+// de modificadores (Etapa 1) solo se escriben cuando el dueño los
+// configuró: un grupo v2 sin ellos se re-guarda byte a byte igual.
 interface StoredChoiceGroup {
   group: string;
   required: boolean;
   multi: boolean;
   options: ChoiceOptionDef[];
+  min?: number;
+  max?: number;
+  repeat?: boolean;
+  maxPerOption?: number;
+  defaults?: string[];
+  freeIncluded?: number;
 }
 
 // Lee choices_json en CUALQUIERA de sus dos formas y devuelve las
@@ -8280,6 +8301,17 @@ function parseStoredChoices(json: string): {
     parsed = null;
   }
   if (Array.isArray(parsed)) {
+    // Entero guardado dentro de un rango sano, o undefined si el
+    // valor no sirve (la lectura de la BD nunca revienta por un
+    // atributo mal puesto: se ignora y manda el resto del grupo).
+    const storedInt = (
+      value: unknown,
+      lo: number,
+      hi: number,
+    ): number | undefined =>
+      typeof value === "number" && Number.isFinite(value)
+        ? Math.min(hi, Math.max(lo, Math.round(value)))
+        : undefined;
     const defs: ChoiceGroupDef[] = [];
     for (const rawGroup of parsed) {
       if (!rawGroup || typeof rawGroup !== "object") continue;
@@ -8288,6 +8320,12 @@ function parseStoredChoices(json: string): {
         required?: unknown;
         multi?: unknown;
         options?: unknown;
+        min?: unknown;
+        max?: unknown;
+        repeat?: unknown;
+        maxPerOption?: unknown;
+        defaults?: unknown;
+        freeIncluded?: unknown;
       };
       if (typeof group.group !== "string" || !Array.isArray(group.options)) {
         continue;
@@ -8311,12 +8349,44 @@ function parseStoredChoices(json: string): {
           });
         }
       }
-      defs.push({
+      const def: ChoiceGroupDef = {
         group: group.group,
         required: group.required !== false,
         multi: group.multi === true,
         options,
-      });
+      };
+      // Atributos del motor de modificadores (Etapa 1): solo se
+      // adoptan si vienen sanos y aplican al tipo de grupo (el
+      // mínimo/máximo y la repetición son de los grupos de varias;
+      // en los de una manda el comportamiento de siempre).
+      if (def.multi) {
+        const min = storedInt(group.min, 0, 99);
+        const max = storedInt(group.max, 1, 99);
+        if (min !== undefined) def.min = min;
+        if (max !== undefined) def.max = max;
+        if (group.repeat === true) {
+          def.repeat = true;
+          const maxPerOption = storedInt(group.maxPerOption, 1, 99);
+          if (maxPerOption !== undefined) def.maxPerOption = maxPerOption;
+        }
+      }
+      if (Array.isArray(group.defaults)) {
+        const names = new Set(options.map((option) => option.name));
+        const defaults = [
+          ...new Set(
+            group.defaults.filter(
+              (name): name is string =>
+                typeof name === "string" && names.has(name),
+            ),
+          ),
+        ];
+        def.defaults = def.multi ? defaults : defaults.slice(0, 1);
+      }
+      const freeIncluded = storedInt(group.freeIncluded, 0, 99);
+      if (freeIncluded !== undefined && freeIncluded > 0) {
+        def.freeIncluded = freeIncluded;
+      }
+      defs.push(def);
     }
     return { map: choiceMapFromDefs(defs), defs, extended: true };
   }
@@ -8544,6 +8614,12 @@ async function rowToPublicItem(
       required: def.required,
       multi: def.multi,
       optionCents,
+      min: def.min ?? null,
+      max: def.max ?? null,
+      repeat: def.repeat === true,
+      maxPerOption: def.maxPerOption ?? null,
+      defaults: def.defaults ? [...def.defaults] : null,
+      freeIncluded: def.freeIncluded ?? 0,
     });
   }
   return {
@@ -9056,6 +9132,18 @@ const choiceGroupInputSchema = z.object({
   // estos campos y todo se comporta como antes.
   required: z.boolean().optional(),
   multi: z.boolean().optional(),
+  // Motor de modificadores (Etapa 1 del administrador profesional):
+  // mínimo/máximo de selecciones y repetición con tope por opción
+  // (solo grupos de varias), selecciones predeterminadas de la
+  // ficha y unidades incluidas gratis. Los acota el esquema; la
+  // coherencia entre ellos la valida choicesRecord con mensajes
+  // amables.
+  min: z.number().int().min(0).max(99).optional(),
+  max: z.number().int().min(1).max(99).optional(),
+  repeat: z.boolean().optional(),
+  maxPerOption: z.number().int().min(1).max(99).optional(),
+  defaults: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+  freeIncluded: z.number().int().min(0).max(99).optional(),
   options: z.array(choiceOptionInputSchema).min(1).max(30),
 });
 
@@ -9095,24 +9183,109 @@ function choicesRecord(
           "» trae una opción repetida: cada opción va una sola vez.",
       );
     }
-    defs.push({
+    const def: ChoiceGroupDef = {
       group: choice.group,
       required: choice.required !== false,
       multi: choice.multi === true,
       options,
-    });
+    };
+    // Motor de modificadores (Etapa 1): coherencia de los
+    // atributos nuevos, con mensajes que el dueño entiende. El
+    // mínimo/máximo y la repetición son de los grupos de varias;
+    // en los de una, un valor que no cambiaría nada se ignora y
+    // uno imposible se rechaza.
+    if (def.multi) {
+      if (
+        choice.min !== undefined &&
+        choice.max !== undefined &&
+        choice.min > choice.max
+      ) {
+        throw new Error(
+          "En el grupo «" +
+            choice.group +
+            "» el mínimo no puede ser mayor que el máximo.",
+        );
+      }
+      if (choice.min !== undefined) def.min = choice.min;
+      if (choice.max !== undefined) def.max = choice.max;
+      if (choice.repeat === true) {
+        def.repeat = true;
+        if (choice.maxPerOption !== undefined) {
+          def.maxPerOption = choice.maxPerOption;
+        }
+      }
+    } else {
+      if (choice.repeat === true) {
+        throw new Error(
+          "Solo un grupo de varias opciones puede permitir repetir una opción: revisa el grupo «" +
+            choice.group +
+            "».",
+        );
+      }
+      if (
+        (choice.min !== undefined && choice.min > 1) ||
+        (choice.max !== undefined && choice.max !== 1)
+      ) {
+        throw new Error(
+          "El grupo «" +
+            choice.group +
+            "» es de una sola opción: no puede llevar mínimo ni máximo.",
+        );
+      }
+    }
+    if (choice.defaults !== undefined) {
+      const defaults = [...new Set(choice.defaults)];
+      for (const name of defaults) {
+        if (!optionNames.includes(name)) {
+          throw new Error(
+            "La selección predeterminada «" +
+              name +
+              "» no es una opción del grupo «" +
+              choice.group +
+              "».",
+          );
+        }
+      }
+      if (!def.multi && defaults.length > 1) {
+        throw new Error(
+          "El grupo «" +
+            choice.group +
+            "» es de una sola opción: solo puede traer una selección predeterminada.",
+        );
+      }
+      def.defaults = defaults;
+    }
+    if (choice.freeIncluded !== undefined && choice.freeIncluded > 0) {
+      def.freeIncluded = choice.freeIncluded;
+    }
+    defs.push(def);
     map[choice.group] = optionNames;
   }
   if (!choiceDefsExtended(defs)) return { stored: map, map };
-  const stored: StoredChoiceGroup[] = defs.map((def) => ({
-    group: def.group,
-    required: def.required,
-    multi: def.multi,
-    options: def.options.map((option) => ({
-      name: option.name,
-      cents: option.cents,
-    })),
-  }));
+  const stored: StoredChoiceGroup[] = defs.map((def) => {
+    const group: StoredChoiceGroup = {
+      group: def.group,
+      required: def.required,
+      multi: def.multi,
+      options: def.options.map((option) => ({
+        name: option.name,
+        cents: option.cents,
+      })),
+    };
+    // Los atributos del motor solo se escriben cuando el dueño
+    // los configuró: un grupo v2 sin ellos se re-guarda igual.
+    if (def.min !== undefined) group.min = def.min;
+    if (def.max !== undefined) group.max = def.max;
+    if (def.repeat === true) {
+      group.repeat = true;
+      if (def.maxPerOption !== undefined) {
+        group.maxPerOption = def.maxPerOption;
+      }
+    }
+    if (def.defaults !== undefined) group.defaults = [...def.defaults];
+    if ((def.freeIncluded ?? 0) > 0) group.freeIncluded = def.freeIncluded;
+    return group;
+  });
   return { stored, map };
 }
 
