@@ -94,6 +94,7 @@ TIP_PERCENTS,
 VARIANT_OPTION_GROUP,
 branchStatusAt,
 choiceGroups,
+deliveryTaxPassThroughCents,
 describeDish,
 discountedCents,
 isCustomKind,
@@ -874,6 +875,31 @@ export function LineSwapNote({ line }: { line: OrderLineData }) {
   );
 }
 
+// ¿El envío de un pedido GUARDADO es exprés con traspaso? Desde el
+// cambio de 2026-12-10, en un pedido exprés el impuesto de la tarifa
+// del socio NO quedó dentro de tps/tvq (es traspaso del costo del
+// socio, no impuesto del negocio): su base de impuestos es solo la
+// de productos. En los exprés anteriores la tarifa sí quedó gravada
+// dentro de tps/tvq. Se reconoce el estilo comparando los impuestos
+// guardados con los que saldrían de la base sin tarifa (el mismo
+// cálculo del servidor), para mostrar y prorratear cada pedido
+// viejo tal como se cobró.
+function orderExpressPassThrough(order: Order): boolean {
+  if (order.deliveryMode !== "expres" || order.deliveryFee <= 0) {
+    return false;
+  }
+  const discount = Math.min(Math.max(order.discount ?? 0, 0), order.subtotal);
+  const creditOnProducts = Math.min(
+    Math.max(order.creditUsed ?? 0, 0),
+    Math.max(0, order.subtotal - discount),
+  );
+  const productsTaxable = order.subtotal - discount - creditOnProducts;
+  const taxOnProducts =
+    Math.round(productsTaxable / 20) +
+    Math.round((productsTaxable * 399) / 4000);
+  return taxOnProducts === (order.tps ?? 0) + (order.tvq ?? 0);
+}
+
 function OrderSwapCards({
   order,
   orderKey,
@@ -961,7 +987,10 @@ function OrderSwapCards({
             (Math.abs(unitDelta) * line.count * (order.subtotal - discount)) /
               order.subtotal,
           );
-          const taxableBase = order.subtotal - discount + order.deliveryFee;
+          const taxableBase =
+            order.subtotal -
+            discount +
+            (orderExpressPassThrough(order) ? 0 : order.deliveryFee);
           const taxShare =
             taxableBase > 0
               ? Math.round(((order.tps + order.tvq) * diffBase) / taxableBase)
@@ -3443,6 +3472,7 @@ export function ReceiptBreakdown({
   couponCode = null,
   discountSource = null,
   deliveryFee = 0,
+  expressPassThrough = false,
   deliveryKm = null,
   showDelivery = false,
   deliveryFeeNode = null,
@@ -3464,6 +3494,13 @@ export function ReceiptBreakdown({
   // primer pedido: su renglón se nombra como tal, no como cupón.
   discountSource?: string | null;
   deliveryFee?: number;
+  // Pedido exprés con traspaso (desde 2026-12-10): la tarifa del
+  // socio NO entra en la base de impuestos (su impuesto no es del
+  // negocio) y el renglón de envío muestra el precio Exprés
+  // completo: tarifa + el impuesto del socio que el cliente
+  // reembolsa. En básico (y en exprés anteriores al cambio) es
+  // false y el desglose es el de siempre.
+  expressPassThrough?: boolean;
   deliveryKm?: number | null;
   showDelivery?: boolean;
   deliveryFeeNode?: ReactNode;
@@ -3495,7 +3532,8 @@ export function ReceiptBreakdown({
     Math.max(creditUsed, 0),
     Math.max(0, subtotal - discount),
   );
-  const taxable = subtotal - discount - creditOnProducts + deliveryFee;
+  const taxable =
+    subtotal - discount - creditOnProducts + (expressPassThrough ? 0 : deliveryFee);
   const rows: { label: string; value: ReactNode; strong?: boolean; isTotal?: boolean }[] = [
     { label: t("Subtotal"), value: money(subtotal) },
   ];
@@ -3520,7 +3558,13 @@ export function ReceiptBreakdown({
       label:
         t("Envío a domicilio") +
         (deliveryKm != null ? " (" + deliveryKm.toFixed(1) + " km)" : ""),
-      value: deliveryFeeNode ?? money(deliveryFee),
+      value:
+        deliveryFeeNode ??
+        money(
+          expressPassThrough
+            ? deliveryFee + deliveryTaxPassThroughCents(deliveryFee)
+            : deliveryFee,
+        ),
     });
   }
   if (deliveryFee > 0 || discount > 0 || creditUsed > 0) {
@@ -3528,7 +3572,7 @@ export function ReceiptBreakdown({
       label: t("Base de impuestos (subtotal{d}{c}{e})", {
         d: discount > 0 ? t(" − descuento") : "",
         c: creditUsed > 0 ? t(" − crédito") : "",
-        e: deliveryFee > 0 ? t(" + envío") : "",
+        e: deliveryFee > 0 && !expressPassThrough ? t(" + envío") : "",
       }),
       value: money(taxable),
     });
@@ -3567,7 +3611,7 @@ export function ReceiptBreakdown({
       money: money(taxable),
       d: discount > 0 ? t(" − descuento") : "",
       c: creditUsed > 0 ? t(" − crédito") : "",
-      e: deliveryFee > 0 ? t(" + envío") : "",
+      e: deliveryFee > 0 && !expressPassThrough ? t(" + envío") : "",
     },
   );
   // Crédito ganado con este pedido: renglón informativo tras el
@@ -10065,6 +10109,11 @@ function CartPanel({
         ? expressQuote.fee
         : deliveryQuote.fee
       : 0;
+  // Exprés elegido y disponible: su tarifa se cobra como traspaso
+  // (el cliente paga la tarifa con los impuestos del socio, pero
+  // esos impuestos no entran en el TPS/TVQ del pedido), con la
+  // misma regla que el servidor aplica al crear el pedido.
+  const expressSelected = deliveryMode === "expres" && expressAvailable;
   // «Completa tu pedido»: el servidor sugiere hasta 3 platillos que
   // acompañan lo que ya trae el carrito (bebida si falta, postre si
   // falta, los más vendidos). Se vuelve a pedir cuando cambia el
@@ -10259,7 +10308,7 @@ function CartPanel({
     }
     return 0;
   };
-  const totals = orderTotals(subtotal, tip, deliveryFee, discount, creditRequested);
+  const totals = orderTotals(subtotal, tip, deliveryFee, discount, creditRequested, expressSelected);
   // Crédito que de verdad se aplica en este resumen (orderTotals lo
   // recorta a lo útil del pedido) y lo que el pedido va a ganar al
   // completarse: 3% de los productos ya con descuentos y con el
@@ -10322,10 +10371,12 @@ function CartPanel({
     !!embeddedPublishableKey;
   // Lo que el cliente paga de envío con impuestos incluidos, para
   // comparar los dos modos en el selector: el total con ese envío
-  // menos el total sin envío (la diferencia es el envío más sus
-  // TPS/TVQ, con la misma regla de orderTotals que usa el servidor).
-  const shippingAllIn = (fee: number): number =>
-    orderTotals(subtotal, tip, fee, discount).total -
+  // menos el total sin envío (en básico, el envío más sus TPS/TVQ;
+  // en exprés, la tarifa más el traspaso de los impuestos del
+  // socio: en ambos casos con la misma regla de orderTotals que
+  // usa el servidor, así el precio mostrado es el cobro exacto).
+  const shippingAllIn = (fee: number, express = false): number =>
+    orderTotals(subtotal, tip, fee, discount, 0, express).total -
     orderTotals(subtotal, tip, 0, discount).total;
   // La tarjeta guardada elegida para pagar sin salir de la app (si
   // eligió una en la sección de pago).
@@ -10965,6 +11016,7 @@ function CartPanel({
                   couponCode={discountIsWelcome ? null : (appliedPromo?.code ?? null)}
                   discountSource={discountIsWelcome ? "welcome" : null}
                   deliveryFee={totals.deliveryFee}
+                  expressPassThrough={expressSelected}
                   deliveryKm={deliveryQuote ? deliveryQuote.km : null}
                   showDelivery={isDelivery}
                   deliveryFeeNode={
@@ -11320,7 +11372,7 @@ function CartPanel({
                                 </span>
                               </span>
                               <b className="ml-auto shrink-0">
-                                {money(shippingAllIn(expressQuote.fee))}
+                                {money(shippingAllIn(expressQuote.fee, true))}
                               </b>
                             </label>
                           ) : null}
@@ -14934,6 +14986,15 @@ export function App() {
         ? activeQuote.express.fee
         : activeQuote.fee
       : 0;
+  // ¿El envío vigente es el exprés? Su tarifa se suma como traspaso
+  // en el total del botón flotante, con la misma regla del checkout
+  // y del servidor (la tarifa fuera de la base de impuestos).
+  const selectedExpress =
+    fulfillment === "entrega" &&
+    activeQuote != null &&
+    deliveryMode === "expres" &&
+    activeQuote.express != null &&
+    pickupTime === PICKUP_ASAP;
   const currentQuoteError =
     quoteError && quoteError.signature === quoteSignature
       ? quoteError.message
@@ -18731,6 +18792,7 @@ export function App() {
                     couponCode={trackedOrder.couponCode}
                     discountSource={trackedOrder.discountSource}
                     deliveryFee={trackedOrder.deliveryFee}
+                    expressPassThrough={orderExpressPassThrough(trackedOrder)}
                     deliveryKm={trackedOrder.deliveryKm}
                     showDelivery={trackedOrder.deliveryFee > 0}
                     tps={trackedOrder.tps}
@@ -19133,6 +19195,7 @@ export function App() {
                     couponCode={trackedOrder.couponCode}
                     discountSource={trackedOrder.discountSource}
                     deliveryFee={trackedOrder.deliveryFee}
+                    expressPassThrough={orderExpressPassThrough(trackedOrder)}
                     deliveryKm={trackedOrder.deliveryKm}
                     showDelivery={trackedOrder.deliveryFee > 0}
                     tps={trackedOrder.tps}
@@ -19524,6 +19587,7 @@ export function App() {
                                   couponCode={order.couponCode}
                                   discountSource={order.discountSource}
                                   deliveryFee={order.deliveryFee}
+                                  expressPassThrough={orderExpressPassThrough(order)}
                                   deliveryKm={order.deliveryKm}
                                   showDelivery={order.deliveryFee > 0}
                                   tps={order.tps}
@@ -19953,6 +20017,9 @@ export function App() {
                     cartSubtotal,
                     0,
                     selectedDeliveryFee,
+                    0,
+                    0,
+                    selectedExpress,
                   ).total,
                 ),
               })}
@@ -19968,6 +20035,9 @@ export function App() {
                     cartSubtotal,
                     0,
                     selectedDeliveryFee,
+                    0,
+                    0,
+                    selectedExpress,
                   ).total,
                 )}
               </span>

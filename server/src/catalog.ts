@@ -666,36 +666,65 @@ export function tipCentsFor(subtotal: number, percent: number): number {
 // descuento nunca supera el subtotal. Sin descuento (discount = 0) el
 // cálculo es exactamente el de siempre.
 //
+// EXCEPCIÓN exprés (expressDelivery, decisión del dueño 2026-12-10):
+// la tarifa del socio NO entra en la base de TPS/TVQ del pedido. El
+// socio factura ESA entrega al negocio con sus impuestos ya
+// desglosados (tarifa + TPS + TVQ en su propia factura), así que el
+// impuesto de la tarifa no es un impuesto cobrado por el negocio ni
+// debe aparecer en sus renglones de TPS/TVQ ni en sus reportes. El
+// cliente SÍ paga la tarifa completa con sus impuestos — es el
+// precio Exprés que eligió — pero ese impuesto se suma al total
+// como TRASPASO (deliveryTaxPassThrough), fuera de tps/tvq: el
+// cliente absorbe el costo completo del socio y el negocio no
+// absorbe ni un centavo ni remite un impuesto que no es suyo.
+//
 // Crédito Mariachi (creditUsed, 5.º parámetro opcional): el crédito
 // funciona como un descuento sobre los PRODUCTOS para los impuestos:
 // la base gravable de productos es max(0, subtotal − descuento −
-// crédito) y el envío se sigue gravando completo. Si el crédito
-// supera los productos, el excedente paga envío/impuestos/propina
-// sin cambiar ya ningún impuesto (solo baja el monto a pagar, 1 a 1).
+// crédito) y el envío básico se sigue gravando completo (en exprés
+// la tarifa nunca entra en la base: ver la excepción de arriba). Si
+// el crédito supera los productos, el excedente paga
+// envío/impuestos/propina sin cambiar ya ningún impuesto (solo baja
+// el monto a pagar, 1 a 1).
 // El crédito aplicado nunca supera el monto que deja el total en 0
 // (maxUsefulCreditCents): nadie gasta más crédito del necesario.
 // Sin crédito (creditUsed = 0) el resultado es idéntico al de
 // siempre, centavo a centavo.
+// Los impuestos (TPS 5% + TVQ 9.975%, cada uno redondeado una sola
+// vez, igual que en orderTotals) que el socio de entrega exprés
+// cobra sobre SU tarifa en su factura al negocio. El cliente los
+// reembolsa como parte del precio Exprés (traspaso): nunca son
+// impuestos del negocio ni entran en sus renglones de TPS/TVQ.
+export function deliveryTaxPassThroughCents(feeCents: number): number {
+  if (feeCents <= 0) return 0;
+  return Math.round(feeCents / 20) + Math.round((feeCents * 399) / 4000);
+}
+
 export function orderTotals(
   subtotal: number,
   tip = 0,
   deliveryFee = 0,
   discount = 0,
   creditUsed = 0,
+  expressDelivery = false,
 ) {
   const appliedDiscount = Math.min(Math.max(discount, 0), subtotal);
   const productBase = subtotal - appliedDiscount;
   const requestedCredit = Math.max(creditUsed, 0);
   const creditApplied = Math.min(
     requestedCredit,
-    maxUsefulCreditCents(subtotal, tip, deliveryFee, appliedDiscount),
+    maxUsefulCreditCents(subtotal, tip, deliveryFee, appliedDiscount, expressDelivery),
   );
   const creditOnProducts = Math.min(creditApplied, productBase);
-  const taxable = productBase - creditOnProducts + deliveryFee;
+  const taxable =
+    productBase - creditOnProducts + (expressDelivery ? 0 : deliveryFee);
   const tps = Math.round(taxable / 20);
   const tvq = Math.round((taxable * 399) / 4000);
+  const deliveryTaxPassThrough = expressDelivery
+    ? deliveryTaxPassThroughCents(deliveryFee)
+    : 0;
   const totalBeforeCredit =
-    productBase + tps + tvq + tip + deliveryFee;
+    productBase + tps + tvq + tip + deliveryFee + deliveryTaxPassThrough;
   return {
     subtotal,
     discount: appliedDiscount,
@@ -703,6 +732,7 @@ export function orderTotals(
     tvq,
     tip,
     deliveryFee,
+    deliveryTaxPassThrough,
     creditApplied,
     creditOnProducts,
     totalBeforeCredit,
@@ -720,14 +750,19 @@ export function maxUsefulCreditCents(
   tip = 0,
   deliveryFee = 0,
   discount = 0,
+  expressDelivery = false,
 ): number {
   const appliedDiscount = Math.min(Math.max(discount, 0), subtotal);
   const productBase = subtotal - appliedDiscount;
   const dueAt = (credit: number) => {
-    const taxable = Math.max(0, productBase - credit) + deliveryFee;
+    const taxable =
+      Math.max(0, productBase - credit) + (expressDelivery ? 0 : deliveryFee);
     const tps = Math.round(taxable / 20);
     const tvq = Math.round((taxable * 399) / 4000);
-    return productBase + tps + tvq + tip + deliveryFee - credit;
+    const passThrough = expressDelivery
+      ? deliveryTaxPassThroughCents(deliveryFee)
+      : 0;
+    return productBase + tps + tvq + tip + deliveryFee + passThrough - credit;
   };
   if (dueAt(0) <= 0) return 0;
   let lo = 0;

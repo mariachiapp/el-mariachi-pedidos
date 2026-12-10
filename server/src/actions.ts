@@ -70,6 +70,7 @@ VARIANT_OPTION_GROUP,
 branchStatusAt,
 defaultWeekHours,
 deliveryFeeCents,
+deliveryTaxPassThroughCents,
 describeDish,
 hhmmToMinutes,
 isMeatVariantKind,
@@ -619,13 +620,31 @@ function proratedLineValueCents(row: OrderRow, line: PricedLine): number {
 // la tasa inflada de la base chica contra líneas de la base grande
 // y la devolución salía mayor que lo que el cliente pagó de
 // impuesto por esa línea (hallazgo de la auditoría 2026-12-04).
+//
+// La base de UN pedido exprés depende de su época: desde el cambio
+// de 2026-12-10 su tarifa NO lleva impuestos dentro de tps/tvq (su
+// impuesto es traspaso del socio y va fuera), así que su base es
+// solo la de productos; en los exprés anteriores la tarifa SÍ quedó
+// gravada dentro de tps/tvq. Se reconoce la base comparando los
+// impuestos guardados con los que saldrían de la base sin tarifa
+// (mismo redondeo de orderTotals): si coinciden, el pedido ya es
+// del estilo nuevo. Así ningún pedido ya creado cambia ni un
+// centavo de prorrateo.
 function lineTaxShareCents(row: OrderRow, proratedAmount: number): number {
   if (proratedAmount <= 0) return 0;
   const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
   const productsBase = row.subtotal - discount;
   if (productsBase <= 0) return 0;
   const productsTaxable = productsBase - creditOnProductsCents(row);
-  const taxableBase = productsTaxable + row.deliveryFee;
+  let taxableBase = productsTaxable + row.deliveryFee;
+  if (row.deliveryMode === DELIVERY_MODE_EXPRESS && row.deliveryFee > 0) {
+    const taxOnProducts =
+      Math.round(productsTaxable / 20) +
+      Math.round((productsTaxable * 399) / 4000);
+    if (taxOnProducts === (row.tps ?? 0) + (row.tvq ?? 0)) {
+      taxableBase = productsTaxable;
+    }
+  }
   if (taxableBase <= 0) return 0;
   const baseShare = (proratedAmount * productsTaxable) / productsBase;
   return Math.round(((row.tps + row.tvq) * baseShare) / taxableBase);
@@ -1389,6 +1408,7 @@ async function resolveOrderCreditCents(
   accountId: number | null,
   requestedCents: number | undefined,
   priced: { subtotal: number; tip: number; deliveryFee: number; discount: number },
+  expressDelivery = false,
 ): Promise<number> {
   if (!accountId || !requestedCents || requestedCents <= 0) return 0;
   const { available } = await customerCreditAvailable(ctx, accountId);
@@ -1398,6 +1418,7 @@ async function resolveOrderCreditCents(
     priced.tip,
     priced.deliveryFee,
     priced.discount,
+    expressDelivery,
   );
   return Math.max(0, Math.min(requestedCents, available, useful));
 }
@@ -9256,10 +9277,10 @@ interface DeliveryQuote {
   km: number;
   fee: number;
   // Modo cotizado: "basico" (fee = $1.49/km) o "expres" (fee = la
-  // tarifa del socio SIN impuestos; orderTotals le cobra al cliente
-  // su TPS/TVQ igual que al envío básico, así el cliente paga la
-  // tarifa + impuestos, que es justo lo que el socio le cobra al
-  // negocio según sus facturas).
+  // tarifa del socio SIN impuestos; el cliente paga esa tarifa con
+  // los impuestos del socio como precio Exprés completo, pero esos
+  // impuestos NO entran en el TPS/TVQ del pedido: son el traspaso
+  // del costo que el socio factura al negocio — ver orderTotals).
   mode: string;
   // Solo en exprés: la cotización del socio que respalda el costo.
   uberQuoteId: string | null;
@@ -9316,8 +9337,10 @@ async function quoteDeliveryFor(
 //
 // El cliente puede elegir «Exprés» en vez del «Delivery básico» de
 // siempre: un socio externo manda a su repartidor y el cliente paga
-// la tarifa del socio más sus impuestos (TPS/TVQ), que es lo que el
-// socio le cobra al negocio. El nombre del socio NUNCA sale hacia
+// la tarifa del socio más los impuestos de esa tarifa, que es lo
+// que el socio le cobra al negocio en su factura; ese impuesto se
+// le traspasa al cliente sin contarse como TPS/TVQ del negocio
+// (decisión del dueño, 2026-12-10: ver orderTotals en el catálogo). El nombre del socio NUNCA sale hacia
 // el cliente: en la interfaz y en los textos solo existe «Exprés»
 // (el módulo ./uber guarda la integración). Sin credenciales en el
 // servidor, o si el socio no responde o no tiene repartidores, la
@@ -9388,24 +9411,23 @@ function normalizeCustomerPhone(
   return null;
 }
 
-// Lo que el cliente paga de envío exprés, impuestos incluidos: la
-// tarifa del socio + su TPS (5%) y su TVQ (9.975%), redondeados
-// igual que en orderTotals. Es el costo total de envío que se le
-// muestra al cliente al elegir; en el pedido, la tarifa sin
-// impuestos queda como deliveryFee y los impuestos salen de
-// orderTotals como en el envío básico.
+// Lo que el cliente paga de envío exprés: la tarifa del socio MÁS
+// los impuestos que el socio cobra sobre ella en su factura al
+// negocio (su TPS 5% y su TVQ 9.975%, redondeados igual que en
+// orderTotals). Es el precio Exprés completo que se le muestra al
+// cliente al elegir; en el pedido, la tarifa sin impuestos queda
+// como deliveryFee y su impuesto se suma al total como traspaso
+// (deliveryTaxPassThrough de orderTotals), FUERA de los renglones
+// de TPS/TVQ del pedido: no es un impuesto del negocio.
 function expressFeeWithTaxesCents(feeCents: number): number {
-  return (
-    feeCents +
-    Math.round(feeCents / 20) +
-    Math.round((feeCents * 399) / 4000)
-  );
+  return feeCents + deliveryTaxPassThroughCents(feeCents);
 }
 
 interface ExpressQuote {
   // Tarifa del socio sin impuestos: se guarda como deliveryFee.
   fee: number;
-  // Lo que el cliente paga de envío, impuestos incluidos.
+  // Lo que el cliente paga de envío: la tarifa con los impuestos
+  // del socio incluidos (traspaso, no impuesto del negocio).
   feeWithTaxes: number;
   etaMinutes: number | null;
   quoteId: string;
@@ -9603,6 +9625,7 @@ function priceOrderItems(
   deliveryFee = 0,
   discount = 0,
   creditUsed = 0,
+  expressDelivery = false,
 ): {
   lines: PricedLine[];
   totals: ReturnType<typeof orderTotals>;
@@ -9622,7 +9645,7 @@ function priceOrderItems(
   }
   return {
     lines,
-    totals: orderTotals(subtotal, tip, deliveryFee, discount, creditUsed),
+    totals: orderTotals(subtotal, tip, deliveryFee, discount, creditUsed, expressDelivery),
   };
 }
 
@@ -14104,6 +14127,7 @@ export const Actions = {
           delivery?.fee ?? 0,
           coupon.discount,
           creditUsed,
+          delivery?.mode === DELIVERY_MODE_EXPRESS,
         );
         const paidWithCredit =
           priced.totals.creditApplied > 0 && priced.totals.total === 0;
@@ -14136,12 +14160,15 @@ export const Actions = {
             menu,
             delivery?.fee ?? 0,
             coupon.discount,
+            0,
+            delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
           const creditUsed = await resolveOrderCreditCents(
             ctx,
             accountId,
             args.creditToUse,
             pre.totals,
+            delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
           return finishCreate(creditUsed);
         });
@@ -14934,6 +14961,7 @@ export const Actions = {
         delivery?.fee ?? 0,
         coupon.discount,
         creditUsed,
+        delivery?.mode === DELIVERY_MODE_EXPRESS,
       );
       // La página de Stripe sale en el idioma del cliente: los
       // nombres de las líneas y el cupón se traducen con su idioma.
@@ -14950,7 +14978,13 @@ export const Actions = {
               ? "Entrega exprés"
               : "Entrega a domicilio",
           ),
-          unitAmount: priced.totals.deliveryFee,
+          // En exprés la línea es el precio Exprés completo: la
+          // tarifa más el traspaso de sus impuestos (así las líneas
+          // de la página suman exactamente el total del pedido; en
+          // básico el traspaso es 0 y la línea es la tarifa de
+          // siempre, cuyos impuestos van en sus propios renglones).
+          unitAmount:
+            priced.totals.deliveryFee + priced.totals.deliveryTaxPassThrough,
           quantity: 1,
         });
       }
@@ -15117,12 +15151,15 @@ export const Actions = {
             menu,
             delivery?.fee ?? 0,
             coupon.discount,
+            0,
+            delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
           const creditUsed = await resolveOrderCreditCents(
             ctx,
             accountId,
             args.creditToUse,
             pre.totals,
+            delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
           return finishStart(creditUsed);
         });
@@ -15314,6 +15351,7 @@ export const Actions = {
           delivery?.fee ?? 0,
           coupon.discount,
           existingRow.creditUsed ?? 0,
+          delivery?.mode === DELIVERY_MODE_EXPRESS,
         );
         if (existingRow.stripePaymentIntentId) {
           let intent: {
@@ -15416,6 +15454,7 @@ export const Actions = {
           delivery?.fee ?? 0,
           coupon.discount,
           creditUsed,
+          delivery?.mode === DELIVERY_MODE_EXPRESS,
         );
         if (priced.totals.total === 0 && priced.totals.creditApplied > 0) {
           const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
@@ -15486,12 +15525,15 @@ export const Actions = {
             menu,
             delivery?.fee ?? 0,
             coupon.discount,
+            0,
+            delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
           const creditUsed = await resolveOrderCreditCents(
             ctx,
             accountId,
             args.creditToUse,
             pre.totals,
+            delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
           return finishEmbedded(creditUsed);
         });
@@ -15960,6 +16002,7 @@ export const Actions = {
         delivery?.fee ?? 0,
         coupon.discount,
         creditUsed,
+        delivery?.mode === DELIVERY_MODE_EXPRESS,
       );
       if (priced.totals.total === 0 && priced.totals.creditApplied > 0) {
         const row = await insertOrder(
@@ -16085,12 +16128,15 @@ export const Actions = {
             menu,
             delivery?.fee ?? 0,
             coupon.discount,
+            0,
+            delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
           const creditUsed = await resolveOrderCreditCents(
             ctx,
             accountId,
             args.creditToUse,
             pre.totals,
+            delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
           return finishSaved(creditUsed);
         });
