@@ -9775,9 +9775,9 @@ Object.assign(STRINGS, {
   // sección «Opciones del platillo» de crear/editar platillo, su
   // «Copiar las opciones de otro platillo» y sus validaciones.
   "Opciones del platillo": { fr: "Options du plat", en: "Dish options" },
-  "Los grupos que el cliente elige en la ficha: la carne, la salsa, la verdura… De cada grupo elige UNA opción (la primera queda marcada y puede cambiarla). Sin grupos, el platillo se agrega tal cual.": {
-    fr: "Les groupes que le client choisit sur la fiche : la viande, la sauce, les légumes… Dans chaque groupe, il choisit UNE option (la première est déjà cochée et il peut la changer). Sans groupes, le plat s'ajoute tel quel.",
-    en: "The groups the customer picks on the dish sheet: the meat, the sauce, the vegetables… From each group they pick ONE option (the first one is pre-selected and they can change it). With no groups, the dish is added as-is.",
+  "Los grupos que el cliente elige en la ficha: la carne, la salsa, la verdura… De cada grupo elige una opción (la primera queda marcada y puede cambiarla). Un grupo puede ser OPCIONAL (el cliente lo puede dejar vacío), de VARIAS opciones a la vez, y cada opción puede llevar un costo extra que se suma al precio. Sin grupos, el platillo se agrega tal cual.": {
+    fr: "Les groupes que le client choisit sur la fiche : la viande, la sauce, les légumes… Dans chaque groupe, il choisit une option (la première est déjà cochée et il peut la changer). Un groupe peut être OPTIONNEL (le client peut le laisser vide), permettre PLUSIEURS options à la fois, et chaque option peut avoir un coût supplémentaire qui s'ajoute au prix. Sans groupes, le plat s'ajoute tel quel.",
+    en: "The groups the customer picks on the dish sheet: the meat, the sauce, the vegetables… From each group they pick one option (the first one is pre-selected and they can change it). A group can be OPTIONAL (the customer can leave it empty), allow SEVERAL options at once, and each option can carry an extra cost that adds to the price. With no groups, the dish is added as-is.",
   },
   "Copiar las opciones de otro platillo": {
     fr: "Copier les options d'un autre plat",
@@ -9850,5 +9850,42 @@ Object.assign(STRINGS, {
   "El grupo «{group}» trae una opción repetida: cada opción va una sola vez.": {
     fr: "Le groupe «{group}» contient une option en double : chaque option ne va qu'une seule fois.",
     en: "The group “{group}” has a repeated option: each option appears only once.",
+  },
+  // Ampliación del modelo de opciones (2026-12-10): los
+  // interruptores del editor (obligatorio/opcional, una/varias), el
+  // costo extra por opción y los textos de la ficha del cliente
+  // para los grupos extendidos.
+  "¿Debe elegir?": { fr: "Doit-il choisir ?", en: "Must they choose?" },
+  Obligatorio: { fr: "Obligatoire", en: "Required" },
+  Opcional: { fr: "Optionnel", en: "Optional" },
+  "¿Cuántas puede marcar?": {
+    fr: "Combien peut-il cocher ?",
+    en: "How many can they check?",
+  },
+  "Una opción": { fr: "Une option", en: "One option" },
+  "Varias opciones": { fr: "Plusieurs options", en: "Several options" },
+  "Costo extra de «{name}» en dólares": {
+    fr: "Coût supplémentaire de «{name}» en dollars",
+    en: "Extra cost of “{name}” in dollars",
+  },
+  "El costo extra de «{name}» no es un monto válido.": {
+    fr: "Le coût supplémentaire de «{name}» n'est pas un montant valide.",
+    en: "The extra cost of “{name}” is not a valid amount.",
+  },
+  "Puedes elegir varias.": {
+    fr: "Tu peux en choisir plusieurs.",
+    en: "You can pick several.",
+  },
+  "Opcional: puedes no elegir ninguna.": {
+    fr: "Optionnel : tu peux n'en choisir aucune.",
+    en: "Optional: you can skip this one.",
+  },
+  "Elige una opción del grupo «{group}».": {
+    fr: "Choisis une option du groupe «{group}».",
+    en: "Pick an option from the “{group}” group.",
+  },
+  "Elige al menos una opción del grupo «{group}».": {
+    fr: "Choisis au moins une option du groupe «{group}».",
+    en: "Pick at least one option from the “{group}” group.",
   },
 });
