@@ -17607,7 +17607,25 @@ interface ChoiceGroupDraft {
   maxPerOption: string;
   freeIncluded: string;
   defaults: string[] | null;
+  // Biblioteca de grupos (Etapa 2): si el grupo está VINCULADO a
+  // la biblioteca, el identificador del grupo compartido y su
+  // nombre interno; las opciones de la biblioteca que ESTE
+  // platillo oculta van en hiddenOptions (no están en `options`).
+  // En un grupo propio (suelto), ambos van vacíos.
+  libraryGroupId: number | null;
+  libraryInternalName: string | null;
+  hiddenOptions: string[];
 }
+
+// Un grupo de la biblioteca tal como lo devuelve listModifierGroups.
+type LibraryGroupData =
+  ApiResponse<typeof api, "listModifierGroups">["groups"][number];
+
+// La capa de ajustes de un platillo sobre su grupo vinculado, tal
+// como viaja en la ficha del platillo y al guardar.
+type ModifierOverrideData = NonNullable<
+  MenuItemData["choices"][number]["override"]
+>;
 
 // Un grupo tal como viaja al servidor al guardar.
 interface SavedChoiceGroup {
@@ -17621,6 +17639,207 @@ interface SavedChoiceGroup {
   maxPerOption?: number;
   defaults?: string[];
   freeIncluded?: number;
+  // Solo en los grupos vinculados: el servidor ignora la
+  // definición de arriba y resuelve desde la biblioteca + este
+  // override (la diferencia entre lo que el dueño dejó en este
+  // platillo y el original compartido).
+  libraryGroupId?: number;
+  override?: ModifierOverrideData;
+}
+
+// El borrador de un grupo a partir de la ficha de un platillo: lo
+// que el cliente ve (la definición vigente, ya resuelta en el
+// servidor) más, si está vinculado, de qué grupo de la biblioteca
+// salió y qué opciones trae ocultas este platillo.
+function choiceToDraft(
+  choice: MenuItemData["choices"][number],
+): ChoiceGroupDraft {
+  return {
+    group: choice.group,
+    required: choice.required,
+    multi: choice.multi,
+    options: choice.options.map((name) => {
+      const cents = choice.optionCents[name] ?? 0;
+      return {
+        name,
+        cents: cents > 0 ? (cents / 100).toFixed(2) : "",
+      };
+    }),
+    min: choice.min != null ? String(choice.min) : "",
+    max: choice.max != null ? String(choice.max) : "",
+    repeat: choice.repeat,
+    maxPerOption:
+      choice.maxPerOption != null ? String(choice.maxPerOption) : "",
+    freeIncluded:
+      choice.freeIncluded > 0 ? String(choice.freeIncluded) : "",
+    defaults: choice.defaults ? [...choice.defaults] : null,
+    libraryGroupId: choice.libraryGroupId,
+    libraryInternalName: choice.libraryInternalName,
+    hiddenOptions: choice.override?.hiddenOptions
+      ? [...choice.override.hiddenOptions]
+      : [],
+  };
+}
+
+// El borrador de un grupo a partir de su definición en la
+// biblioteca (al vincularlo a un platillo, o al abrir el editor
+// del grupo compartido): nace vinculado y sin ajustes.
+function libraryGroupToDraft(lib: LibraryGroupData): ChoiceGroupDraft {
+  const def = lib.group;
+  return {
+    group: lib.title,
+    required: def.required,
+    multi: def.multi,
+    options: def.options.map((option) => ({
+      name: option.name,
+      cents: option.cents > 0 ? (option.cents / 100).toFixed(2) : "",
+    })),
+    min: def.min != null ? String(def.min) : "",
+    max: def.max != null ? String(def.max) : "",
+    repeat: def.repeat,
+    maxPerOption:
+      def.maxPerOption != null ? String(def.maxPerOption) : "",
+    freeIncluded: def.freeIncluded > 0 ? String(def.freeIncluded) : "",
+    defaults: def.defaults ? [...def.defaults] : null,
+    libraryGroupId: lib.id,
+    libraryInternalName: lib.internalName,
+    hiddenOptions: [],
+  };
+}
+
+// La diferencia entre el borrador de un platillo y el original de
+// la biblioteca: eso es el override que se guarda con el vínculo.
+// El servidor lo normaliza otra vez al guardar; esto solo evita
+// mandar ajustes que no ajustan nada.
+function draftLibraryOverride(
+  draft: ChoiceGroupDraft,
+  lib: LibraryGroupData,
+): ModifierOverrideData {
+  const def = lib.group;
+  const override: ModifierOverrideData = {};
+  const title = draft.group.trim();
+  if (title && title !== lib.title) override.title = title;
+  if (draft.required !== def.required) override.required = draft.required;
+  if (draft.multi !== def.multi) override.multi = draft.multi;
+  if (draft.multi) {
+    const min = parseGroupCount(draft.min, 0, 99);
+    if (typeof min === "number" && min !== def.min) override.min = min;
+    const max = parseGroupCount(draft.max, 1, 99);
+    if (typeof max === "number" && max !== def.max) override.max = max;
+    if (draft.repeat !== def.repeat) override.repeat = draft.repeat;
+    if (draft.repeat) {
+      const maxPerOption = parseGroupCount(draft.maxPerOption, 1, 99);
+      if (
+        typeof maxPerOption === "number" &&
+        maxPerOption !== def.maxPerOption
+      ) {
+        override.maxPerOption = maxPerOption;
+      }
+    }
+  }
+  const freeIncluded = parseGroupCount(draft.freeIncluded, 0, 99);
+  if (typeof freeIncluded === "number" && freeIncluded !== def.freeIncluded) {
+    override.freeIncluded = freeIncluded;
+  }
+  if (draft.defaults !== null) {
+    const visible = new Set(
+      draft.options.map((option) => option.name.trim()),
+    );
+    const current = draft.defaults.filter((name) => visible.has(name));
+    const original = def.defaults;
+    if (
+      original === null ||
+      current.length !== original.length ||
+      current.some((name, index) => name !== original[index])
+    ) {
+      override.defaults = current;
+    }
+  }
+  const cents: Record<string, number> = {};
+  for (const option of draft.options) {
+    const name = option.name.trim();
+    if (!name) continue;
+    const original = def.options.find((entry) => entry.name === name);
+    const value = parseOptionCostToCents(option.cents);
+    if (original && value !== null && value !== original.cents) {
+      cents[name] = value;
+    }
+  }
+  if (Object.keys(cents).length > 0) override.optionCents = cents;
+  const hidden = draft.hiddenOptions.filter((name) =>
+    def.options.some((entry) => entry.name === name),
+  );
+  if (hidden.length > 0) override.hiddenOptions = hidden;
+  return override;
+}
+
+// El borrador vigente de un platillo cuando su grupo compartido
+// cambió en la biblioteca: la definición nueva con los ajustes que
+// ESTE platillo ya traía encima (su override, calculado contra el
+// original anterior).
+function draftWithOverride(
+  lib: LibraryGroupData,
+  override: ModifierOverrideData,
+): ChoiceGroupDraft {
+  const base = libraryGroupToDraft(lib);
+  if (override.title !== undefined) base.group = override.title;
+  if (override.required !== undefined) base.required = override.required;
+  if (override.multi !== undefined) base.multi = override.multi;
+  if (override.min !== undefined) base.min = String(override.min);
+  if (override.max !== undefined) base.max = String(override.max);
+  if (override.repeat !== undefined) base.repeat = override.repeat;
+  if (override.maxPerOption !== undefined) {
+    base.maxPerOption = String(override.maxPerOption);
+  }
+  if (override.freeIncluded !== undefined) {
+    base.freeIncluded =
+      override.freeIncluded > 0 ? String(override.freeIncluded) : "";
+  }
+  if (override.defaults !== undefined) {
+    base.defaults = [...override.defaults];
+  }
+  if (override.optionCents) {
+    const cents = override.optionCents;
+    base.options = base.options.map((option) =>
+      cents[option.name] !== undefined
+        ? {
+            ...option,
+            cents:
+              cents[option.name]! > 0
+                ? (cents[option.name]! / 100).toFixed(2)
+                : "",
+          }
+        : option,
+    );
+  }
+  if (override.hiddenOptions && override.hiddenOptions.length > 0) {
+    const hidden = new Set(override.hiddenOptions);
+    base.hiddenOptions = base.options
+      .map((option) => option.name)
+      .filter((name) => hidden.has(name));
+    base.options = base.options.filter((option) => !hidden.has(option.name));
+  }
+  return base;
+}
+
+// Un borrador vacío, para «+ Agregar grupo» y para crear un grupo
+// nuevo en la biblioteca.
+function emptyChoiceGroupDraft(): ChoiceGroupDraft {
+  return {
+    group: "",
+    required: true,
+    multi: false,
+    options: [],
+    min: "",
+    max: "",
+    repeat: false,
+    maxPerOption: "",
+    freeIncluded: "",
+    defaults: null,
+    libraryGroupId: null,
+    libraryInternalName: null,
+    hiddenOptions: [],
+  };
 }
 
 // Un conteo escrito por el dueño en los campos del motor (mínimo,
@@ -17659,6 +17878,7 @@ function parseOptionCostToCents(text: string): number | null {
 // para que un grupo de siempre se re-guarde exactamente igual.
 function choiceGroupsToSave(
   groups: ChoiceGroupDraft[],
+  libraryGroups: LibraryGroupData[] = [],
 ): SavedChoiceGroup[] {
   return groups.map((group) => {
     const saved: SavedChoiceGroup = {
@@ -17693,6 +17913,16 @@ function choiceGroupsToSave(
       const names = new Set(saved.options.map((option) => option.name));
       saved.defaults = group.defaults.filter((name) => names.has(name));
     }
+    // Grupo vinculado (Etapa 2): viaja el identificador y el
+    // override calculado contra el original; el servidor resuelve
+    // la definición desde la biblioteca y normaliza el override.
+    if (group.libraryGroupId !== null) {
+      saved.libraryGroupId = group.libraryGroupId;
+      const lib = libraryGroups.find(
+        (entry) => entry.id === group.libraryGroupId,
+      );
+      if (lib) saved.override = draftLibraryOverride(group, lib);
+    }
     return saved;
   });
 }
@@ -17702,8 +17932,9 @@ function choiceGroupsToSave(
 function choiceGroupsProblem(
   groups: ChoiceGroupDraft[],
   t: (spanish: string, vars?: Record<string, string | number>) => string,
+  libraryGroups: LibraryGroupData[] = [],
 ): string | null {
-  const saved = choiceGroupsToSave(groups);
+  const saved = choiceGroupsToSave(groups, libraryGroups);
   const names = saved.map((group) => group.group);
   for (const group of saved) {
     if (!group.group) {
@@ -17782,6 +18013,21 @@ function choiceGroupsProblem(
   if (new Set(names).size !== names.length) {
     return t("Hay dos grupos de opciones con el mismo nombre.");
   }
+  // Un grupo vinculado cuyo original ya no está en la biblioteca
+  // (lo borraron en otra pantalla): el servidor lo rechaza igual;
+  // esto solo evita el viaje cuando la lista ya cargó.
+  if (libraryGroups.length > 0) {
+    for (const group of groups) {
+      if (
+        group.libraryGroupId !== null &&
+        !libraryGroups.some((entry) => entry.id === group.libraryGroupId)
+      ) {
+        return t(
+          "Un grupo vinculado ya no está en la biblioteca: recarga el menú e inténtalo de nuevo.",
+        );
+      }
+    }
+  }
   return null;
 }
 
@@ -17794,11 +18040,29 @@ function moveInList<T>(list: T[], from: number, to: number): T[] {
   return next;
 }
 
+// La definición de UN grupo tal como la aceptan createModifierGroup
+// y updateModifierGroup: el grupo guardado sin su nombre (el título
+// viaja aparte) y sin datos de vínculo.
+type SavedGroupDef = Omit<
+  SavedChoiceGroup,
+  "group" | "libraryGroupId" | "override"
+>;
+
+function savedGroupDef(draft: ChoiceGroupDraft): SavedGroupDef {
+  const saved = choiceGroupsToSave([
+    { ...draft, libraryGroupId: null, hiddenOptions: [] },
+  ])[0]!;
+  const { group: _groupName, ...def } = saved;
+  return def;
+}
+
 function AdminChoiceGroupsEditor({
   groups,
   onChange,
   copySources,
   idPrefix,
+  libraryGroups = [],
+  bare = false,
 }: {
   groups: ChoiceGroupDraft[];
   onChange: (groups: ChoiceGroupDraft[]) => void;
@@ -17806,12 +18070,38 @@ function AdminChoiceGroupsEditor({
   // tienen): al copiar, sus grupos REEMPLAZAN los de este editor.
   copySources: MenuItemData[];
   idPrefix: string;
+  // Biblioteca de grupos (Etapa 2): los grupos compartidos que se
+  // pueden vincular a este platillo y contra los que se calcula el
+  // ajuste (override) de cada grupo vinculado.
+  libraryGroups?: LibraryGroupData[];
+  // Modo desnudo (editar UN grupo dentro de la biblioteca o el
+  // original de un grupo compartido): sin encabezado, sin copiar
+  // ni vincular y sin agregar/quitar grupos — solo las tarjetas.
+  bare?: boolean;
 }) {
-  const { t, tx } = useLang();
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const staffToken = loadStaffToken("admin") ?? undefined;
   const [copyId, setCopyId] = useState("");
   const [confirmCopy, setConfirmCopy] = useState(false);
   // Texto de la opción nueva de cada grupo (por índice de grupo).
   const [newOption, setNewOption] = useState<Record<number, string>>({});
+  // Vincular un grupo de la biblioteca: el elegido en el selector.
+  const [linkId, setLinkId] = useState("");
+  // Editar el original de un grupo compartido: el índice del grupo
+  // y el borrador del ORIGINAL (no el de este platillo).
+  const [sharedEdit, setSharedEdit] = useState<{
+    index: number;
+    draft: ChoiceGroupDraft;
+  } | null>(null);
+  const [sharedError, setSharedError] = useState("");
+  // Desvincular: el índice que espera confirmación.
+  const [confirmUnlink, setConfirmUnlink] = useState<number | null>(null);
+  // Guardar un grupo propio en la biblioteca: el índice abierto y
+  // el nombre interno escrito.
+  const [saveLibIndex, setSaveLibIndex] = useState<number | null>(null);
+  const [saveLibName, setSaveLibName] = useState("");
+  const [saveLibError, setSaveLibError] = useState("");
 
   const applyCopy = () => {
     const source = copySources.find((item) => item.id === Number(copyId));
@@ -17819,33 +18109,143 @@ function AdminChoiceGroupsEditor({
     // La copia trae TODO del grupo: si es obligatorio u opcional,
     // si es de una o de varias, el costo extra de cada opción y los
     // atributos del motor (mínimo/máximo, repetición y su tope,
-    // predeterminadas e incluidas gratis).
+    // predeterminadas e incluidas gratis). La copia es SUELTA:
+    // aunque el grupo del otro platillo esté vinculado a la
+    // biblioteca, aquí nace como grupo propio de este platillo.
     onChange(
       source.choices.map((choice) => ({
-        group: choice.group,
-        required: choice.required,
-        multi: choice.multi,
-        options: choice.options.map((name) => {
-          const cents = choice.optionCents[name] ?? 0;
-          return {
-            name,
-            cents: cents > 0 ? (cents / 100).toFixed(2) : "",
-          };
-        }),
-        min: choice.min != null ? String(choice.min) : "",
-        max: choice.max != null ? String(choice.max) : "",
-        repeat: choice.repeat,
-        maxPerOption:
-          choice.maxPerOption != null ? String(choice.maxPerOption) : "",
-        freeIncluded:
-          choice.freeIncluded > 0 ? String(choice.freeIncluded) : "",
-        defaults: choice.defaults ? [...choice.defaults] : null,
+        ...choiceToDraft(choice),
+        libraryGroupId: null,
+        libraryInternalName: null,
+        hiddenOptions: [],
       })),
     );
     setConfirmCopy(false);
     setCopyId("");
     setNewOption({});
   };
+
+  const applyLink = () => {
+    const lib = libraryGroups.find((entry) => entry.id === Number(linkId));
+    if (!lib) return;
+    onChange([...groups, libraryGroupToDraft(lib)]);
+    setLinkId("");
+  };
+
+  // Ocultar o volver a mostrar una opción de la biblioteca SOLO en
+  // este platillo: las visibles conservan su borrador (precio
+  // ajustado incluido) y el orden siempre es el de la biblioteca.
+  const setOptionHidden = (index: number, name: string, hidden: boolean) => {
+    const draft = groups[index];
+    if (!draft || draft.libraryGroupId === null) return;
+    const lib = libraryGroups.find(
+      (entry) => entry.id === draft.libraryGroupId,
+    );
+    if (!lib) return;
+    const hiddenSet = new Set(draft.hiddenOptions);
+    if (hidden) hiddenSet.add(name);
+    else hiddenSet.delete(name);
+    const byName = new Map(
+      draft.options.map((option) => [option.name.trim(), option]),
+    );
+    const options = lib.group.options
+      .filter((option) => !hiddenSet.has(option.name))
+      .map(
+        (option) =>
+          byName.get(option.name) ?? {
+            name: option.name,
+            cents: option.cents > 0 ? (option.cents / 100).toFixed(2) : "",
+          },
+      );
+    setGroup(index, {
+      ...draft,
+      options,
+      hiddenOptions: lib.group.options
+        .map((option) => option.name)
+        .filter((optionName) => hiddenSet.has(optionName)),
+      defaults:
+        draft.defaults === null
+          ? null
+          : draft.defaults.filter((optionName) => !hiddenSet.has(optionName)),
+    });
+  };
+
+  const applySharedToAll = useMutation({
+    mutationFn: (args: {
+      index: number;
+      lib: LibraryGroupData;
+      draft: ChoiceGroupDraft;
+    }) =>
+      api.updateModifierGroup({
+        staffToken,
+        id: args.lib.id,
+        internalName: args.lib.internalName,
+        title: args.draft.group.trim(),
+        description: args.lib.description,
+        group: savedGroupDef(args.draft),
+      }),
+    onSuccess: (data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ["modifier-groups"] });
+      void queryClient.invalidateQueries({ queryKey: ["menu"] });
+      // El grupo de este platillo se reconstruye con la definición
+      // nueva y los ajustes que ESTE platillo ya traía encima.
+      const current = groups[variables.index];
+      if (current) {
+        const previousOverride = draftLibraryOverride(
+          current,
+          variables.lib,
+        );
+        setGroup(
+          variables.index,
+          draftWithOverride(data.group, previousOverride),
+        );
+      }
+      setSharedEdit(null);
+      setSharedError("");
+    },
+    onError: (err) =>
+      setSharedError(
+        err instanceof Error &&
+          !/foreign key|sqlite|constraint failed/i.test(err.message)
+          ? terr(err.message)
+          : t("No se pudo guardar el grupo compartido."),
+      ),
+  });
+
+  const saveGroupToLibrary = useMutation({
+    mutationFn: (args: { index: number; internalName: string }) => {
+      const draft = groups[args.index];
+      if (!draft) throw new Error("El grupo ya no está.");
+      return api.createModifierGroup({
+        staffToken,
+        internalName: args.internalName,
+        title: draft.group.trim(),
+        description: "",
+        group: savedGroupDef(draft),
+      });
+    },
+    onSuccess: (data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ["modifier-groups"] });
+      const current = groups[variables.index];
+      if (current) {
+        setGroup(variables.index, {
+          ...current,
+          libraryGroupId: data.group.id,
+          libraryInternalName: data.group.internalName,
+          hiddenOptions: [],
+        });
+      }
+      setSaveLibIndex(null);
+      setSaveLibError("");
+    },
+    onError: (err) =>
+      setSaveLibError(
+        err instanceof Error &&
+          !/foreign key|sqlite|constraint failed/i.test(err.message)
+          ? terr(err.message)
+          : t("No se pudo guardar el grupo en la biblioteca."),
+      ),
+  });
 
   const setGroup = (index: number, next: ChoiceGroupDraft) =>
     onChange(groups.map((group, i) => (i === index ? next : group)));
@@ -17867,12 +18267,16 @@ function AdminChoiceGroupsEditor({
 
   return (
     <div>
-      <p className="text-sm font-semibold">{t("Opciones del platillo")}</p>
-      <p className="mt-0.5 text-xs text-[var(--dim)]">
-        {t("Los grupos que el cliente elige en la ficha: la carne, la salsa, la verdura… De cada grupo elige una opción (la primera queda marcada y puede cambiarla). Un grupo puede ser OPCIONAL (el cliente lo puede dejar vacío), de VARIAS opciones a la vez, y cada opción puede llevar un costo extra que se suma al precio. Los grupos de varias pueden pedir un MÍNIMO y un MÁXIMO de selecciones, permitir REPETIR una opción con cantidad, traer selecciones ya marcadas e incluir las primeras selecciones GRATIS. Sin grupos, el platillo se agrega tal cual.")}
-      </p>
+      {!bare ? (
+        <>
+          <p className="text-sm font-semibold">{t("Opciones del platillo")}</p>
+          <p className="mt-0.5 text-xs text-[var(--dim)]">
+            {t("Los grupos que el cliente elige en la ficha: la carne, la salsa, la verdura… De cada grupo elige una opción (la primera queda marcada y puede cambiarla). Un grupo puede ser OPCIONAL (el cliente lo puede dejar vacío), de VARIAS opciones a la vez, y cada opción puede llevar un costo extra que se suma al precio. Los grupos de varias pueden pedir un MÍNIMO y un MÁXIMO de selecciones, permitir REPETIR una opción con cantidad, traer selecciones ya marcadas e incluir las primeras selecciones GRATIS. Sin grupos, el platillo se agrega tal cual.")}
+          </p>
+        </>
+      ) : null}
 
-      {copySources.length > 0 ? (
+      {!bare && copySources.length > 0 ? (
         <div className="mt-3 rounded-lg bg-[var(--space-surface-alt)] p-3">
           <label htmlFor={idPrefix + "-copy"} className="block text-sm font-semibold">
             {t("Copiar las opciones de otro platillo")}
@@ -17933,6 +18337,51 @@ function AdminChoiceGroupsEditor({
         </div>
       ) : null}
 
+      {!bare && libraryGroups.length > 0 ? (
+        <div className="mt-3 rounded-lg bg-[var(--space-surface-alt)] p-3">
+          <label
+            htmlFor={idPrefix + "-link"}
+            className="block text-sm font-semibold"
+          >
+            {t("Vincular un grupo de la biblioteca")}
+          </label>
+          <p className="mt-0.5 text-xs text-[var(--dim)]">
+            {t("Un grupo vinculado se edita en un solo lugar (la biblioteca) y el cambio llega a todos los platillos que lo usan. Aquí solo le pones los ajustes propios de este platillo.")}
+          </p>
+          <div className="mt-1.5 flex gap-2">
+            <select
+              id={idPrefix + "-link"}
+              value={linkId}
+              onChange={(event) => setLinkId(event.target.value)}
+              className="min-h-10 min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-white px-2 outline-none focus:ring-2 focus:ring-black"
+            >
+              <option value="">{t("Elige un grupo…")}</option>
+              {libraryGroups
+                .filter(
+                  (lib) =>
+                    !groups.some(
+                      (group) => group.libraryGroupId === lib.id,
+                    ),
+                )
+                .map((lib) => (
+                  <option key={lib.id} value={lib.id}>
+                    {lib.internalName} — {tx(lib.title)} (
+                    {lib.group.options.map((option) => tx(option.name)).join(", ")})
+                  </option>
+                ))}
+            </select>
+            <button
+              type="button"
+              disabled={!linkId}
+              onClick={applyLink}
+              className="min-h-10 shrink-0 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+            >
+              {t("Vincular")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {groups.length === 0 ? (
         <p className="mt-3 text-sm text-[var(--dim)]">
           {t("Este platillo no tiene grupos de opciones: el cliente lo agrega tal cual.")}
@@ -17941,6 +18390,12 @@ function AdminChoiceGroupsEditor({
         <div className="mt-3 space-y-3">
           {groups.map((group, groupIndex) => {
             const groupName = group.group.trim() || String(groupIndex + 1);
+            const linked = !bare && group.libraryGroupId !== null;
+            const linkedLib = linked
+              ? libraryGroups.find(
+                  (entry) => entry.id === group.libraryGroupId,
+                )
+              : undefined;
             return (
               <div
                 key={groupIndex}
@@ -17987,16 +18442,90 @@ function AdminChoiceGroupsEditor({
                   >
                     ↓
                   </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChange(groups.filter((_, i) => i !== groupIndex))
-                    }
-                    className="min-h-9 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#b02a12]"
-                  >
-                    {t("Quitar grupo")}
-                  </button>
+                  {!bare ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChange(groups.filter((_, i) => i !== groupIndex))
+                      }
+                      className="min-h-9 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#b02a12]"
+                    >
+                      {t("Quitar grupo")}
+                    </button>
+                  ) : null}
                 </div>
+
+                {linked ? (
+                  <div className="mt-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#b02a12]">
+                        {t("De la biblioteca · {name}", {
+                          name: group.libraryInternalName ?? "",
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!linkedLib) return;
+                          setSharedError("");
+                          setSharedEdit({
+                            index: groupIndex,
+                            draft: {
+                              ...libraryGroupToDraft(linkedLib),
+                              libraryGroupId: null,
+                              libraryInternalName: null,
+                              hiddenOptions: [],
+                            },
+                          });
+                        }}
+                        className="min-h-8 rounded-full bg-black px-3 text-xs font-semibold text-white"
+                      >
+                        {t("Editar el original…")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmUnlink(groupIndex)}
+                        className="min-h-8 rounded-full bg-[var(--space-surface-alt)] px-3 text-xs font-semibold"
+                      >
+                        {t("Desvincular")}
+                      </button>
+                    </div>
+                    <p className="mt-1 text-xs text-[var(--dim)]">
+                      {t("Las opciones y su orden se editan en el original (la biblioteca). Aquí ajustas solo este platillo: el título, las reglas, el costo extra de cada opción y qué opciones se ocultan aquí.")}
+                    </p>
+                    {confirmUnlink === groupIndex ? (
+                      <div className="mt-2 rounded-lg bg-[var(--space-surface-alt)] p-2.5">
+                        <p className="text-sm font-semibold">
+                          {t("Al desvincular, este platillo se queda con una copia propia del grupo tal como se ve aquí; las opciones ocultas no vuelven, y el original de la biblioteca no cambia.")}
+                        </p>
+                        <div className="mt-1.5 flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGroup(groupIndex, {
+                                ...group,
+                                libraryGroupId: null,
+                                libraryInternalName: null,
+                                hiddenOptions: [],
+                              });
+                              setConfirmUnlink(null);
+                            }}
+                            className="min-h-9 flex-1 rounded-lg bg-[#b02a12] px-3 text-sm font-semibold text-white"
+                          >
+                            {t("Sí, desvincular")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmUnlink(null)}
+                            className="min-h-9 rounded-lg bg-white px-3 text-sm font-semibold"
+                          >
+                            {t("Cancelar")}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
                   <div className="flex items-center gap-1.5">
@@ -18324,6 +18853,7 @@ function AdminChoiceGroupsEditor({
                           idPrefix + "-option-" + groupIndex + "-" + optionIndex
                         }
                         value={option.name}
+                        disabled={linked}
                         onChange={(event) =>
                           setGroup(groupIndex, {
                             ...group,
@@ -18334,7 +18864,7 @@ function AdminChoiceGroupsEditor({
                             ),
                           })
                         }
-                        className="min-h-10 min-w-0 flex-1 rounded-lg border border-[var(--border)] px-2 outline-none focus:ring-2 focus:ring-black"
+                        className="min-h-10 min-w-0 flex-1 rounded-lg border border-[var(--border)] px-2 outline-none focus:ring-2 focus:ring-black disabled:bg-[var(--space-surface-alt)] disabled:text-[var(--dim)]"
                       />
                       <label
                         className="sr-only"
@@ -18373,7 +18903,7 @@ function AdminChoiceGroupsEditor({
                       <button
                         type="button"
                         aria-label={t("Subir la opción «{name}»", { name: option.name })}
-                        disabled={optionIndex === 0}
+                        disabled={linked || optionIndex === 0}
                         onClick={() =>
                           setGroup(groupIndex, {
                             ...group,
@@ -18391,7 +18921,9 @@ function AdminChoiceGroupsEditor({
                       <button
                         type="button"
                         aria-label={t("Bajar la opción «{name}»", { name: option.name })}
-                        disabled={optionIndex === group.options.length - 1}
+                        disabled={
+                          linked || optionIndex === group.options.length - 1
+                        }
                         onClick={() =>
                           setGroup(groupIndex, {
                             ...group,
@@ -18406,25 +18938,69 @@ function AdminChoiceGroupsEditor({
                       >
                         ↓
                       </button>
-                      <button
-                        type="button"
-                        aria-label={t("Quitar la opción «{name}»", { name: option.name })}
-                        onClick={() =>
-                          setGroup(groupIndex, {
-                            ...group,
-                            options: group.options.filter(
-                              (_, i) => i !== optionIndex,
-                            ),
-                          })
-                        }
-                        className={smallButton}
-                      >
-                        −
-                      </button>
+                      {linked ? (
+                        <button
+                          type="button"
+                          aria-label={t("Ocultar la opción «{name}» en este platillo", { name: option.name })}
+                          onClick={() =>
+                            setOptionHidden(
+                              groupIndex,
+                              option.name.trim(),
+                              true,
+                            )
+                          }
+                          className="min-h-9 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3 text-xs font-semibold"
+                        >
+                          {t("Ocultar")}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={t("Quitar la opción «{name}»", { name: option.name })}
+                          onClick={() =>
+                            setGroup(groupIndex, {
+                              ...group,
+                              options: group.options.filter(
+                                (_, i) => i !== optionIndex,
+                              ),
+                            })
+                          }
+                          className={smallButton}
+                        >
+                          −
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
 
+                {linked && group.hiddenOptions.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-semibold text-[var(--dim)]">
+                      {t("Ocultas en este platillo:")}
+                    </span>
+                    {group.hiddenOptions.map((name) => (
+                      <span
+                        key={name}
+                        className="flex items-center gap-1.5 rounded-full bg-[var(--space-surface-alt)] py-1 pl-3 pr-1.5 text-xs font-semibold"
+                      >
+                        {tx(name)}
+                        <button
+                          type="button"
+                          aria-label={t("Mostrar la opción «{name}» en este platillo", { name })}
+                          onClick={() =>
+                            setOptionHidden(groupIndex, name, false)
+                          }
+                          className="rounded-full bg-white px-2 py-0.5 text-xs font-bold"
+                        >
+                          {t("Mostrar")}
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+
+                {!linked ? (
                 <div className="mt-2 flex items-center gap-2">
                   <label
                     className="sr-only"
@@ -18459,35 +19035,189 @@ function AdminChoiceGroupsEditor({
                     {t("+ Agregar opción")}
                   </button>
                 </div>
+                ) : null}
+
+                {!bare && !linked ? (
+                  <div className="mt-3 border-t border-[var(--border)] pt-2.5">
+                    {saveLibIndex === groupIndex ? (
+                      <div>
+                        <label
+                          htmlFor={idPrefix + "-libname-" + groupIndex}
+                          className="block text-xs font-semibold text-[var(--dim)]"
+                        >
+                          {t("Nombre interno en la biblioteca")}
+                        </label>
+                        <div className="mt-1 flex gap-2">
+                          <input
+                            id={idPrefix + "-libname-" + groupIndex}
+                            value={saveLibName}
+                            onChange={(event) =>
+                              setSaveLibName(event.target.value)
+                            }
+                            placeholder={t("Ej. Carnes base")}
+                            className="min-h-9 min-w-0 flex-1 rounded-lg border border-[var(--border)] px-2 text-sm outline-none focus:ring-2 focus:ring-black"
+                          />
+                          <button
+                            type="button"
+                            disabled={
+                              !saveLibName.trim() ||
+                              saveGroupToLibrary.isPending
+                            }
+                            onClick={() => {
+                              setSaveLibError("");
+                              saveGroupToLibrary.mutate({
+                                index: groupIndex,
+                                internalName: saveLibName.trim(),
+                              });
+                            }}
+                            className="min-h-9 shrink-0 rounded-full bg-black px-3.5 text-sm font-semibold text-white disabled:opacity-40"
+                          >
+                            {t("Guardar")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSaveLibIndex(null)}
+                            className="min-h-9 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold"
+                          >
+                            {t("Cancelar")}
+                          </button>
+                        </div>
+                        {saveLibError ? (
+                          <p className="mt-1.5 text-sm font-semibold text-[#b02a12]">
+                            {saveLibError}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSaveLibError("");
+                          setSaveLibName(group.group.trim());
+                          setSaveLibIndex(groupIndex);
+                        }}
+                        className="min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold"
+                      >
+                        {t("Guardar en la biblioteca")}
+                      </button>
+                    )}
+                  </div>
+                ) : null}
               </div>
             );
           })}
         </div>
       )}
 
-      <button
-        type="button"
-        onClick={() =>
-          onChange([
-            ...groups,
-            {
-              group: "",
-              required: true,
-              multi: false,
-              options: [],
-              min: "",
-              max: "",
-              repeat: false,
-              maxPerOption: "",
-              freeIncluded: "",
-              defaults: null,
-            },
-          ])
-        }
-        className="mt-3 min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold"
-      >
-        {t("+ Agregar grupo")}
-      </button>
+      {sharedEdit && !bare
+        ? (() => {
+            const current = groups[sharedEdit.index];
+            const lib =
+              current && current.libraryGroupId !== null
+                ? libraryGroups.find(
+                    (entry) => entry.id === current.libraryGroupId,
+                  )
+                : undefined;
+            return (
+              <div className="mt-3 rounded-xl border-2 border-black p-3">
+                <p className="text-sm font-bold">
+                  {t("Editar el grupo compartido «{name}»", {
+                    name: lib?.internalName ?? "",
+                  })}
+                </p>
+                <p className="mt-0.5 text-xs text-[var(--dim)]">
+                  {t("Esto es el ORIGINAL de la biblioteca. Lo que cambies aquí no se aplica hasta que elijas una de las dos salidas de abajo.")}
+                </p>
+                <div className="mt-2">
+                  <AdminChoiceGroupsEditor
+                    bare
+                    groups={[sharedEdit.draft]}
+                    onChange={(next) =>
+                      setSharedEdit({
+                        index: sharedEdit.index,
+                        draft: next[0] ?? sharedEdit.draft,
+                      })
+                    }
+                    copySources={[]}
+                    idPrefix={idPrefix + "-shared"}
+                  />
+                </div>
+                {lib ? (
+                  <p className="mt-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm">
+                    {lib.linkedItems.length === 1
+                      ? t("Este grupo lo usa 1 platillo: {names}.", {
+                          names: lib.linkedItems
+                            .map((entry) => entry.itemName)
+                            .join(", "),
+                        })
+                      : t("Este grupo lo usan {n} platillos: {names}.", {
+                          n: lib.linkedItems.length,
+                          names: lib.linkedItems
+                            .map((entry) => entry.itemName)
+                            .join(", "),
+                        })}{" "}
+                    {t("Con «Aplicar a todos» el cambio llega a cada uno, conservando los ajustes propios de cada platillo.")}
+                  </p>
+                ) : null}
+                {sharedError ? (
+                  <p className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]" role="alert">
+                    {sharedError}
+                  </p>
+                ) : null}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={!lib || applySharedToAll.isPending}
+                    onClick={() => {
+                      if (!lib) return;
+                      setSharedError("");
+                      applySharedToAll.mutate({
+                        index: sharedEdit.index,
+                        lib,
+                        draft: sharedEdit.draft,
+                      });
+                    }}
+                    className="min-h-10 flex-1 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+                  >
+                    {t("Aplicar a todos")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGroup(sharedEdit.index, {
+                        ...sharedEdit.draft,
+                        libraryGroupId: null,
+                        libraryInternalName: null,
+                        hiddenOptions: [],
+                      });
+                      setSharedEdit(null);
+                    }}
+                    className="min-h-10 flex-1 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-semibold"
+                  >
+                    {t("Guardar como copia solo en este platillo")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSharedEdit(null)}
+                    className="min-h-10 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-semibold"
+                  >
+                    {t("Cancelar")}
+                  </button>
+                </div>
+              </div>
+            );
+          })()
+        : null}
+
+      {!bare ? (
+        <button
+          type="button"
+          onClick={() => onChange([...groups, emptyChoiceGroupDraft()])}
+          className="mt-3 min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold"
+        >
+          {t("+ Agregar grupo")}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -18524,27 +19254,19 @@ function AdminItemEditor({
   // Grupos de elección del platillo (el editor de opciones): se
   // editan aquí y se guardan completos con «Guardar cambios».
   const [choiceGroups, setChoiceGroups] = useState<ChoiceGroupDraft[]>(
-    () =>
-      item.choices.map((choice) => ({
-        group: choice.group,
-        required: choice.required,
-        multi: choice.multi,
-        options: choice.options.map((name) => {
-          const cents = choice.optionCents[name] ?? 0;
-          return {
-            name,
-            cents: cents > 0 ? (cents / 100).toFixed(2) : "",
-          };
-        }),
-        min: choice.min != null ? String(choice.min) : "",
-        max: choice.max != null ? String(choice.max) : "",
-        repeat: choice.repeat,
-        maxPerOption:
-          choice.maxPerOption != null ? String(choice.maxPerOption) : "",
-        freeIncluded:
-          choice.freeIncluded > 0 ? String(choice.freeIncluded) : "",
-        defaults: choice.defaults ? [...choice.defaults] : null,
-      })),
+    () => item.choices.map((choice) => choiceToDraft(choice)),
+  );
+  // La biblioteca de grupos compartidos (Etapa 2): alimenta el
+  // «Vincular» del editor y el cálculo de ajustes por platillo.
+  const libraryQuery = useQuery({
+    queryKey: ["modifier-groups"],
+    queryFn: () => api.listModifierGroups({ staffToken }),
+    staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const libraryGroups = useMemo(
+    () => libraryQuery.data?.groups ?? [],
+    [libraryQuery.data],
   );
   // Sucursales donde el platillo está apagado solo ahí; se guarda al
   // momento con su propio interruptor, sin esperar a «Guardar cambios».
@@ -18878,7 +19600,11 @@ function AdminItemEditor({
       }
       variants.push({ label: variant.label, cents });
     }
-    const choicesProblem = choiceGroupsProblem(choiceGroups, t);
+    const choicesProblem = choiceGroupsProblem(
+      choiceGroups,
+      t,
+      libraryGroups,
+    );
     if (choicesProblem) {
       setError(choicesProblem);
       return;
@@ -18891,7 +19617,7 @@ function AdminItemEditor({
       category: category.trim(),
       available,
       variants,
-      choices: choiceGroupsToSave(choiceGroups),
+      choices: choiceGroupsToSave(choiceGroups, libraryGroups),
     });
   };
 
@@ -19102,6 +19828,7 @@ function AdminItemEditor({
           copySources={allItems.filter(
             (other) => other.id !== item.id && other.choices.length > 0,
           )}
+          libraryGroups={libraryGroups}
           idPrefix={"admin-choices-" + item.id}
         />
       </div>
@@ -19416,6 +20143,18 @@ function AdminNewItem({
   // opciones): puede nacer sin ninguno y agregárselos después en
   // Editar, o traerlos copiados de otro platillo desde aquí mismo.
   const [choiceGroups, setChoiceGroups] = useState<ChoiceGroupDraft[]>([]);
+  // La biblioteca de grupos compartidos (Etapa 2): un platillo
+  // nuevo también puede nacer con grupos vinculados.
+  const libraryQuery = useQuery({
+    queryKey: ["modifier-groups"],
+    queryFn: () => api.listModifierGroups({ staffToken }),
+    staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const libraryGroups = useMemo(
+    () => libraryQuery.data?.groups ?? [],
+    [libraryQuery.data],
+  );
   const [error, setError] = useState("");
 
   // Al abrirse el formulario, la vista se desplaza sola hasta él
@@ -19478,7 +20217,11 @@ function AdminNewItem({
       }
       variants.push({ label: row.label.trim(), cents });
     }
-    const choicesProblem = choiceGroupsProblem(choiceGroups, t);
+    const choicesProblem = choiceGroupsProblem(
+      choiceGroups,
+      t,
+      libraryGroups,
+    );
     if (choicesProblem) {
       setError(choicesProblem);
       return;
@@ -19489,7 +20232,7 @@ function AdminNewItem({
       category: category.trim(),
       description: description.trim(),
       variants,
-      choices: choiceGroupsToSave(choiceGroups),
+      choices: choiceGroupsToSave(choiceGroups, libraryGroups),
     });
   };
 
@@ -19611,6 +20354,7 @@ function AdminNewItem({
           groups={choiceGroups}
           onChange={setChoiceGroups}
           copySources={allItems.filter((item) => item.choices.length > 0)}
+          libraryGroups={libraryGroups}
           idPrefix="admin-new-choices"
         />
       </div>
@@ -20379,6 +21123,446 @@ function AdminMenuSections({
   );
 }
 
+// La biblioteca central de grupos de modificadores (Etapa 2 del
+// administrador profesional de menús): los grupos compartidos se
+// crean, editan y eliminan AQUÍ, en un solo lugar, y cada platillo
+// los vincula desde su editor. Editar un grupo con platillos
+// vinculados pide confirmación con la lista de afectados (aplicar
+// a todos); eliminarlo con vínculos lo bloquea el servidor y el
+// error nombra los platillos.
+function AdminModifierLibrary({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const libraryQuery = useQuery({
+    queryKey: ["modifier-groups"],
+    queryFn: () => api.listModifierGroups({ staffToken }),
+    staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const libraryGroups = useMemo(
+    () => libraryQuery.data?.groups ?? [],
+    [libraryQuery.data],
+  );
+  const [editing, setEditing] = useState<{
+    id: number | null;
+    internalName: string;
+    description: string;
+    draft: ChoiceGroupDraft;
+  } | null>(null);
+  const [confirmApply, setConfirmApply] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(
+    null,
+  );
+  const [deleteError, setDeleteError] = useState("");
+
+  const invalidateLibrary = () => {
+    void queryClient.invalidateQueries({ queryKey: ["modifier-groups"] });
+    void queryClient.invalidateQueries({ queryKey: ["menu"] });
+  };
+  const friendlyError = (err: unknown, fallback: string) =>
+    err instanceof Error &&
+    !/foreign key|sqlite|constraint failed/i.test(err.message)
+      ? terr(err.message)
+      : fallback;
+
+  const saveGroup = useMutation({
+    mutationFn: (args: {
+      id: number | null;
+      internalName: string;
+      description: string;
+      draft: ChoiceGroupDraft;
+    }) => {
+      const group = savedGroupDef(args.draft);
+      const title = args.draft.group.trim();
+      if (args.id === null) {
+        return api.createModifierGroup({
+          staffToken,
+          internalName: args.internalName,
+          title,
+          description: args.description,
+          group,
+        });
+      }
+      return api.updateModifierGroup({
+        staffToken,
+        id: args.id,
+        internalName: args.internalName,
+        title,
+        description: args.description,
+        group,
+      });
+    },
+    onSuccess: (data, variables) => {
+      invalidateLibrary();
+      setEditing(null);
+      setConfirmApply(false);
+      setFormError("");
+      if (variables.id === null) {
+        onNotice(
+          t("Grupo «{name}» creado en la biblioteca.", {
+            name: variables.internalName,
+          }),
+        );
+      } else if (
+        typeof (data as { affectedItems?: number }).affectedItems ===
+          "number" &&
+        (data as { affectedItems?: number }).affectedItems! > 0
+      ) {
+        onNotice(
+          t("Grupo «{name}» guardado y aplicado a {n} platillos.", {
+            name: variables.internalName,
+            n: (data as { affectedItems?: number }).affectedItems!,
+          }),
+        );
+      } else {
+        onNotice(
+          t("Grupo «{name}» guardado en la biblioteca.", {
+            name: variables.internalName,
+          }),
+        );
+      }
+    },
+    onError: (err) =>
+      setFormError(
+        friendlyError(err, t("No se pudo guardar el grupo.")),
+      ),
+  });
+
+  const deleteGroup = useMutation({
+    mutationFn: (id: number) =>
+      api.deleteModifierGroup({ staffToken, id }),
+    onSuccess: (_data, id) => {
+      invalidateLibrary();
+      setConfirmDeleteId(null);
+      setDeleteError("");
+      const lib = libraryGroups.find((entry) => entry.id === id);
+      onNotice(
+        t("Grupo «{name}» eliminado de la biblioteca.", {
+          name: lib?.internalName ?? "",
+        }),
+      );
+    },
+    onError: (err) =>
+      setDeleteError(
+        friendlyError(err, t("No se pudo eliminar el grupo.")),
+      ),
+  });
+
+  const editingLinked =
+    editing && editing.id !== null
+      ? libraryGroups.find((entry) => entry.id === editing.id)
+      : undefined;
+
+  const submitEditing = () => {
+    if (!editing) return;
+    if (!editing.internalName.trim()) {
+      setFormError(t("Escribe el nombre interno del grupo."));
+      return;
+    }
+    if (!editing.draft.group.trim()) {
+      setFormError(t("Escribe el título que verá el cliente."));
+      return;
+    }
+    const problem = choiceGroupsProblem([editing.draft], t);
+    if (problem) {
+      setFormError(problem);
+      return;
+    }
+    // Con platillos vinculados, guardar ES aplicar a todos: primero
+    // se muestra a cuántos y cuáles afecta y se confirma.
+    if (
+      editingLinked &&
+      editingLinked.linkedItems.length > 0 &&
+      !confirmApply
+    ) {
+      setConfirmApply(true);
+      return;
+    }
+    setFormError("");
+    saveGroup.mutate({
+      id: editing.id,
+      internalName: editing.internalName.trim(),
+      description: editing.description.trim(),
+      draft: editing.draft,
+    });
+  };
+
+  return (
+    <div className="mt-6 rounded-xl border border-[var(--border)] p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="font-bold">{t("Biblioteca de grupos")}</h3>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            {t("Los grupos de opciones que se repiten en varios platillos (las carnes, las salsas…) viven aquí una sola vez: se vinculan a cada platillo desde su editor y se editan en este único lugar. Cada platillo puede traer sus propios ajustes encima, sin tocar el original.")}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setFormError("");
+            setConfirmApply(false);
+            setEditing({
+              id: null,
+              internalName: "",
+              description: "",
+              draft: emptyChoiceGroupDraft(),
+            });
+          }}
+          className="min-h-11 shrink-0 rounded-full bg-black px-4 font-semibold text-white"
+        >
+          {t("+ Nuevo grupo")}
+        </button>
+      </div>
+
+      {libraryQuery.isPending ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">{t("Cargando…")}</p>
+      ) : libraryQuery.isError ? (
+        <div className="mt-3">
+          <p className="text-sm font-semibold text-[#b02a12]">
+            {t("No se pudo cargar la biblioteca.")}
+          </p>
+          <button
+            type="button"
+            onClick={() => void libraryQuery.refetch()}
+            className="mt-1.5 min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold"
+          >
+            {t("Reintentar")}
+          </button>
+        </div>
+      ) : libraryGroups.length === 0 && !editing ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("Todavía no hay grupos en la biblioteca. Crea el primero o guarda aquí un grupo desde el editor de un platillo.")}
+        </p>
+      ) : (
+        <div className="mt-3 space-y-2">
+          {libraryGroups.map((lib) => (
+            <div
+              key={lib.id}
+              className="rounded-lg bg-[var(--space-surface-alt)] p-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-semibold">
+                    {lib.internalName}
+                    <span className="ml-2 text-sm font-normal text-[var(--dim)]">
+                      {tx(lib.title)}
+                    </span>
+                  </p>
+                  <p className="mt-0.5 text-xs text-[var(--dim)]">
+                    {lib.group.required
+                      ? t("Obligatorio")
+                      : t("Opcional")}
+                    {" · "}
+                    {lib.group.multi
+                      ? t("Varias opciones")
+                      : t("Una opción")}
+                    {" · "}
+                    {lib.group.options
+                      .map((option) => tx(option.name))
+                      .join(", ")}
+                  </p>
+                  <p className="mt-0.5 text-xs">
+                    {lib.linkedItems.length === 0
+                      ? t("Sin platillos vinculados.")
+                      : lib.linkedItems.length === 1
+                        ? t("Lo usa 1 platillo: {names}.", {
+                            names: lib.linkedItems
+                              .map((entry) => entry.itemName)
+                              .join(", "),
+                          })
+                        : t("Lo usan {n} platillos: {names}.", {
+                            n: lib.linkedItems.length,
+                            names: lib.linkedItems
+                              .map((entry) => entry.itemName)
+                              .join(", "),
+                          })}
+                  </p>
+                </div>
+                <div className="flex shrink-0 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormError("");
+                      setConfirmApply(false);
+                      setEditing({
+                        id: lib.id,
+                        internalName: lib.internalName,
+                        description: lib.description,
+                        draft: {
+                          ...libraryGroupToDraft(lib),
+                          libraryGroupId: null,
+                          libraryInternalName: null,
+                          hiddenOptions: [],
+                        },
+                      });
+                    }}
+                    className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold"
+                  >
+                    {t("Editar")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteError("");
+                      setConfirmDeleteId(lib.id);
+                    }}
+                    className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#b02a12]"
+                  >
+                    {t("Eliminar")}
+                  </button>
+                </div>
+              </div>
+              {confirmDeleteId === lib.id ? (
+                <div className="mt-2 rounded-lg bg-white p-2.5">
+                  <p className="text-sm font-semibold">
+                    {lib.linkedItems.length > 0
+                      ? t("Este grupo tiene platillos vinculados: al intentar eliminarlo, el sistema te dirá cuáles son. Desvincúlalo primero de cada platillo.")
+                      : t("¿Eliminar «{name}» de la biblioteca?", {
+                          name: lib.internalName,
+                        })}
+                  </p>
+                  <div className="mt-1.5 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={deleteGroup.isPending}
+                      onClick={() => {
+                        setDeleteError("");
+                        deleteGroup.mutate(lib.id);
+                      }}
+                      className="min-h-9 flex-1 rounded-lg bg-[#b02a12] px-3 text-sm font-semibold text-white disabled:opacity-40"
+                    >
+                      {t("Sí, eliminar")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="min-h-9 rounded-lg bg-[var(--space-surface-alt)] px-3 text-sm font-semibold"
+                    >
+                      {t("Cancelar")}
+                    </button>
+                  </div>
+                  {deleteError ? (
+                    <p className="mt-1.5 text-sm font-semibold text-[#b02a12]">
+                      {deleteError}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {editing ? (
+        <div className="mt-3 rounded-xl border-2 border-black p-3">
+          <p className="text-sm font-bold">
+            {editing.id === null
+              ? t("Grupo nuevo en la biblioteca")
+              : t("Editar «{name}»", { name: editing.internalName })}
+          </p>
+          <label
+            htmlFor="library-internal-name"
+            className="mt-3 block text-sm font-semibold"
+          >
+            {t("Nombre interno")}
+          </label>
+          <input
+            id="library-internal-name"
+            value={editing.internalName}
+            onChange={(event) =>
+              setEditing({ ...editing, internalName: event.target.value })
+            }
+            placeholder={t("Ej. Carnes base")}
+            className="mt-1 min-h-10 w-full rounded-lg border border-[var(--border)] px-2 outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+          />
+          <p className="mt-0.5 text-xs text-[var(--dim)]">
+            {t("Es el nombre con el que TÚ lo buscas en tu biblioteca; el cliente no lo ve.")}
+          </p>
+          <label
+            htmlFor="library-description"
+            className="mt-3 block text-sm font-semibold"
+          >
+            {t("Descripción interna")}
+          </label>
+          <input
+            id="library-description"
+            value={editing.description}
+            onChange={(event) =>
+              setEditing({ ...editing, description: event.target.value })
+            }
+            className="mt-1 min-h-10 w-full rounded-lg border border-[var(--border)] px-2 outline-none focus:ring-2 focus:ring-black"
+          />
+          <p className="mt-3 text-sm font-semibold">
+            {t("Título que ve el cliente y sus opciones")}
+          </p>
+          <div className="mt-1">
+            <AdminChoiceGroupsEditor
+              bare
+              groups={[editing.draft]}
+              onChange={(next) =>
+                setEditing({
+                  ...editing,
+                  draft: next[0] ?? editing.draft,
+                })
+              }
+              copySources={[]}
+              idPrefix="library-group"
+            />
+          </div>
+          {confirmApply && editingLinked ? (
+            <p className="mt-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm">
+              {editingLinked.linkedItems.length === 1
+                ? t("Este grupo lo usa 1 platillo: {names}.", {
+                    names: editingLinked.linkedItems
+                      .map((entry) => entry.itemName)
+                      .join(", "),
+                  })
+                : t("Este grupo lo usan {n} platillos: {names}.", {
+                    n: editingLinked.linkedItems.length,
+                    names: editingLinked.linkedItems
+                      .map((entry) => entry.itemName)
+                      .join(", "),
+                  })}{" "}
+              {t("Al aplicar, el cambio llega a todos, conservando los ajustes propios de cada platillo.")}
+            </p>
+          ) : null}
+          {formError ? (
+            <p className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]" role="alert">
+              {formError}
+            </p>
+          ) : null}
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              disabled={saveGroup.isPending}
+              onClick={submitEditing}
+              className="min-h-10 flex-1 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+            >
+              {confirmApply ? t("Aplicar a todos") : t("Guardar")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(null);
+                setConfirmApply(false);
+              }}
+              className="min-h-10 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-semibold"
+            >
+              {t("Cancelar")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function AdminMenu({
   items,
   loading,
@@ -20497,6 +21681,8 @@ function AdminMenu({
         onRetry={() => void sectionsQuery.refetch()}
         onNotice={setNotice}
       />
+
+      <AdminModifierLibrary onNotice={setNotice} />
 
       {adding ? (
         <AdminNewItem
