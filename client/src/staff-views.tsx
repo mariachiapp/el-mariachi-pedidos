@@ -17568,32 +17568,71 @@ function parsePriceToCents(text: string): number | null {
 // ---------- Editor de grupos de opciones (Portal → Menú) ----------
 //
 // Los grupos de elección del platillo («Carne», «Salsa», «Verdura»…)
-// con sus opciones: el MISMO modelo de los platillos precargados
-// (choices_json: grupo → opciones). De cada grupo el cliente elige
-// UNA opción en la ficha (la primera queda marcada y puede
-// cambiarla); las opciones de grupo no llevan precio propio. Este
-// editor lo comparten el formulario de platillo nuevo y el de
-// editar: la lista se guarda completa con «Guardar cambios» /
-// «Agregar al menú» (acciones createMenuItem / updateMenuItem), y
-// el camino rápido es «Copiar las opciones de otro platillo»: trae
-// los grupos de un platillo que ya los tiene (unos tacos o un
-// huarache) sin teclearlos otra vez.
+// con sus opciones: parten del MISMO modelo de los platillos
+// precargados (choices_json: grupo → opciones; de cada grupo el
+// cliente elige UNA opción y ninguna lleva precio propio) y el
+// editor puede EXTENDER cada grupo (ampliación 2026-12-10): hacerlo
+// OPCIONAL (el cliente lo puede dejar vacío), de VARIAS opciones a
+// la vez (casillas) y con opciones de COSTO EXTRA que el servidor
+// suma al precio de la línea. Este editor lo comparten el
+// formulario de platillo nuevo y el de editar: la lista se guarda
+// completa con «Guardar cambios» / «Agregar al menú» (acciones
+// createMenuItem / updateMenuItem), y el camino rápido es «Copiar
+// las opciones de otro platillo»: trae los grupos de un platillo
+// que ya los tiene (unos tacos o un huarache) sin teclearlos otra
+// vez — con sus atributos incluidos.
+
+interface ChoiceOptionDraft {
+  name: string;
+  // El costo extra escrito por el dueño, en dólares ("2.00");
+  // vacío = la opción va incluida, como siempre.
+  cents: string;
+}
 
 interface ChoiceGroupDraft {
   group: string;
-  options: string[];
+  required: boolean;
+  multi: boolean;
+  options: ChoiceOptionDraft[];
+}
+
+// Un grupo tal como viaja al servidor al guardar.
+interface SavedChoiceGroup {
+  group: string;
+  required: boolean;
+  multi: boolean;
+  options: { name: string; cents: number }[];
+}
+
+// El costo extra de una opción, en centavos: vacío o "0" = incluida
+// (0); un monto válido de $0.01 a $100.00 da sus centavos; cualquier
+// otra cosa, null (el editor lo marca antes de guardar y el
+// servidor acota igual: 0 a 10000 centavos).
+function parseOptionCostToCents(text: string): number | null {
+  const normalized = text.trim().replace(",", ".");
+  if (normalized === "") return 0;
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) return null;
+  const cents = Math.round(Number(normalized) * 100);
+  return cents >= 0 && cents <= 10000 ? cents : null;
 }
 
 // La lista tal como la espera el servidor: nombres y opciones
-// recortados, sin opciones vacías.
+// recortados, sin opciones vacías, con el costo extra de cada
+// opción ya en centavos (null si alguno no es un monto válido: el
+// problema lo reporta choiceGroupsProblem antes de guardar).
 function choiceGroupsToSave(
   groups: ChoiceGroupDraft[],
-): ChoiceGroupDraft[] {
+): SavedChoiceGroup[] {
   return groups.map((group) => ({
     group: group.group.trim(),
+    required: group.required,
+    multi: group.multi,
     options: group.options
-      .map((option) => option.trim())
-      .filter((option) => option.length > 0),
+      .map((option) => ({
+        name: option.name.trim(),
+        cents: parseOptionCostToCents(option.cents) ?? 0,
+      }))
+      .filter((option) => option.name.length > 0),
   }));
 }
 
@@ -17616,10 +17655,23 @@ function choiceGroupsProblem(
         name: group.group,
       });
     }
-    if (new Set(group.options).size !== group.options.length) {
+    const optionNames = group.options.map((option) => option.name);
+    if (new Set(optionNames).size !== optionNames.length) {
       return t("El grupo «{name}» trae una opción repetida.", {
         name: group.group,
       });
+    }
+  }
+  for (const group of groups) {
+    for (const option of group.options) {
+      if (
+        option.name.trim() &&
+        parseOptionCostToCents(option.cents) === null
+      ) {
+        return t("El costo extra de «{name}» no es un monto válido.", {
+          name: option.name.trim(),
+        });
+      }
     }
   }
   if (new Set(names).size !== names.length) {
@@ -17659,10 +17711,20 @@ function AdminChoiceGroupsEditor({
   const applyCopy = () => {
     const source = copySources.find((item) => item.id === Number(copyId));
     if (!source) return;
+    // La copia trae TODO del grupo: si es obligatorio u opcional,
+    // si es de una o de varias, y el costo extra de cada opción.
     onChange(
       source.choices.map((choice) => ({
         group: choice.group,
-        options: [...choice.options],
+        required: choice.required,
+        multi: choice.multi,
+        options: choice.options.map((name) => {
+          const cents = choice.optionCents[name] ?? 0;
+          return {
+            name,
+            cents: cents > 0 ? (cents / 100).toFixed(2) : "",
+          };
+        }),
       })),
     );
     setConfirmCopy(false);
@@ -17678,7 +17740,10 @@ function AdminChoiceGroupsEditor({
     if (!text) return;
     const group = groups[index];
     if (!group) return;
-    setGroup(index, { ...group, options: [...group.options, text] });
+    setGroup(index, {
+      ...group,
+      options: [...group.options, { name: text, cents: "" }],
+    });
     setNewOption({ ...newOption, [index]: "" });
   };
 
@@ -17689,7 +17754,7 @@ function AdminChoiceGroupsEditor({
     <div>
       <p className="text-sm font-semibold">{t("Opciones del platillo")}</p>
       <p className="mt-0.5 text-xs text-[var(--dim)]">
-        {t("Los grupos que el cliente elige en la ficha: la carne, la salsa, la verdura… De cada grupo elige UNA opción (la primera queda marcada y puede cambiarla). Sin grupos, el platillo se agrega tal cual.")}
+        {t("Los grupos que el cliente elige en la ficha: la carne, la salsa, la verdura… De cada grupo elige una opción (la primera queda marcada y puede cambiarla). Un grupo puede ser OPCIONAL (el cliente lo puede dejar vacío), de VARIAS opciones a la vez, y cada opción puede llevar un costo extra que se suma al precio. Sin grupos, el platillo se agrega tal cual.")}
       </p>
 
       {copySources.length > 0 ? (
@@ -17818,6 +17883,79 @@ function AdminChoiceGroupsEditor({
                   </button>
                 </div>
 
+                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-[var(--dim)]">
+                      {t("¿Debe elegir?")}
+                    </span>
+                    <button
+                      type="button"
+                      aria-pressed={group.required}
+                      onClick={() =>
+                        setGroup(groupIndex, { ...group, required: true })
+                      }
+                      className={
+                        "min-h-8 rounded-full px-3 text-xs font-semibold " +
+                        (group.required
+                          ? "bg-black text-white"
+                          : "bg-[var(--space-surface-alt)]")
+                      }
+                    >
+                      {t("Obligatorio")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={!group.required}
+                      onClick={() =>
+                        setGroup(groupIndex, { ...group, required: false })
+                      }
+                      className={
+                        "min-h-8 rounded-full px-3 text-xs font-semibold " +
+                        (!group.required
+                          ? "bg-black text-white"
+                          : "bg-[var(--space-surface-alt)]")
+                      }
+                    >
+                      {t("Opcional")}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-[var(--dim)]">
+                      {t("¿Cuántas puede marcar?")}
+                    </span>
+                    <button
+                      type="button"
+                      aria-pressed={!group.multi}
+                      onClick={() =>
+                        setGroup(groupIndex, { ...group, multi: false })
+                      }
+                      className={
+                        "min-h-8 rounded-full px-3 text-xs font-semibold " +
+                        (!group.multi
+                          ? "bg-black text-white"
+                          : "bg-[var(--space-surface-alt)]")
+                      }
+                    >
+                      {t("Una opción")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={group.multi}
+                      onClick={() =>
+                        setGroup(groupIndex, { ...group, multi: true })
+                      }
+                      className={
+                        "min-h-8 rounded-full px-3 text-xs font-semibold " +
+                        (group.multi
+                          ? "bg-black text-white"
+                          : "bg-[var(--space-surface-alt)]")
+                      }
+                    >
+                      {t("Varias opciones")}
+                    </button>
+                  </div>
+                </div>
+
                 <div className="mt-2 space-y-2">
                   {group.options.map((option, optionIndex) => (
                     <div key={optionIndex} className="flex items-center gap-2">
@@ -17836,20 +17974,56 @@ function AdminChoiceGroupsEditor({
                         id={
                           idPrefix + "-option-" + groupIndex + "-" + optionIndex
                         }
-                        value={option}
+                        value={option.name}
                         onChange={(event) =>
                           setGroup(groupIndex, {
                             ...group,
                             options: group.options.map((current, i) =>
-                              i === optionIndex ? event.target.value : current,
+                              i === optionIndex
+                                ? { ...current, name: event.target.value }
+                                : current,
                             ),
                           })
                         }
                         className="min-h-10 min-w-0 flex-1 rounded-lg border border-[var(--border)] px-2 outline-none focus:ring-2 focus:ring-black"
                       />
+                      <label
+                        className="sr-only"
+                        htmlFor={
+                          idPrefix + "-cost-" + groupIndex + "-" + optionIndex
+                        }
+                      >
+                        {t("Costo extra de «{name}» en dólares", {
+                          name: option.name,
+                        })}
+                      </label>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span className="text-xs font-semibold text-[var(--dim)]">
+                          +$
+                        </span>
+                        <input
+                          id={
+                            idPrefix + "-cost-" + groupIndex + "-" + optionIndex
+                          }
+                          value={option.cents}
+                          inputMode="decimal"
+                          placeholder="0.00"
+                          onChange={(event) =>
+                            setGroup(groupIndex, {
+                              ...group,
+                              options: group.options.map((current, i) =>
+                                i === optionIndex
+                                  ? { ...current, cents: event.target.value }
+                                  : current,
+                              ),
+                            })
+                          }
+                          className="min-h-10 w-20 rounded-lg border border-[var(--border)] px-2 outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+                        />
+                      </div>
                       <button
                         type="button"
-                        aria-label={t("Subir la opción «{name}»", { name: option })}
+                        aria-label={t("Subir la opción «{name}»", { name: option.name })}
                         disabled={optionIndex === 0}
                         onClick={() =>
                           setGroup(groupIndex, {
@@ -17867,7 +18041,7 @@ function AdminChoiceGroupsEditor({
                       </button>
                       <button
                         type="button"
-                        aria-label={t("Bajar la opción «{name}»", { name: option })}
+                        aria-label={t("Bajar la opción «{name}»", { name: option.name })}
                         disabled={optionIndex === group.options.length - 1}
                         onClick={() =>
                           setGroup(groupIndex, {
@@ -17885,7 +18059,7 @@ function AdminChoiceGroupsEditor({
                       </button>
                       <button
                         type="button"
-                        aria-label={t("Quitar la opción «{name}»", { name: option })}
+                        aria-label={t("Quitar la opción «{name}»", { name: option.name })}
                         onClick={() =>
                           setGroup(groupIndex, {
                             ...group,
@@ -17944,7 +18118,12 @@ function AdminChoiceGroupsEditor({
 
       <button
         type="button"
-        onClick={() => onChange([...groups, { group: "", options: [] }])}
+        onClick={() =>
+          onChange([
+            ...groups,
+            { group: "", required: true, multi: false, options: [] },
+          ])
+        }
         className="mt-3 min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold"
       >
         {t("+ Agregar grupo")}
@@ -17988,7 +18167,15 @@ function AdminItemEditor({
     () =>
       item.choices.map((choice) => ({
         group: choice.group,
-        options: [...choice.options],
+        required: choice.required,
+        multi: choice.multi,
+        options: choice.options.map((name) => {
+          const cents = choice.optionCents[name] ?? 0;
+          return {
+            name,
+            cents: cents > 0 ? (cents / 100).toFixed(2) : "",
+          };
+        }),
       })),
   );
   // Sucursales donde el platillo está apagado solo ahí; se guarda al
@@ -18043,7 +18230,7 @@ function AdminItemEditor({
       category: string;
       available: boolean;
       variants: { label: string; cents: number }[];
-      choices: ChoiceGroupDraft[];
+      choices: SavedChoiceGroup[];
     }) => api.updateMenuItem({ ...args, staffToken }),
     onSuccess: () => {
       invalidateMenu();
@@ -18880,7 +19067,7 @@ function AdminNewItem({
       category: string;
       description: string;
       variants: { label: string; cents: number }[];
-      choices: ChoiceGroupDraft[];
+      choices: SavedChoiceGroup[];
     }) => api.createMenuItem({ ...args, staffToken }),
     onSuccess: (data) => {
       void queryClient.invalidateQueries({ queryKey: ["menu"] });
