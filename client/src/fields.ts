@@ -1361,6 +1361,9 @@ export const FIELDS = {
         "type": "number",
         "step": "any"
       }
+    },
+    "choices": {
+      "name": "choices"
     }
   },
   "createMenuItem": {
@@ -1389,6 +1392,9 @@ export const FIELDS = {
         "type": "number",
         "step": "any"
       }
+    },
+    "choices": {
+      "name": "choices"
     }
   },
   "deleteMenuItem": {
