@@ -1376,6 +1376,47 @@ export const FIELDS = {
     },
     "choices": {
       "name": "choices"
+    },
+    "translations": {
+      "name": "translations"
+    },
+    "branchPrices": {
+      "name": "branchPrices"
+    },
+    "fulfillmentPrices": {
+      "name": "fulfillmentPrices"
+    },
+    "promoPrice": {
+      "name": "promoPrice"
+    },
+    "costCents": {
+      "name": "costCents",
+      "type": "number",
+      "step": "any"
+    },
+    "internalCode": {
+      "name": "internalCode"
+    },
+    "orderLimit": {
+      "name": "orderLimit",
+      "type": "number",
+      "step": "any"
+    },
+    "prepMinutes": {
+      "name": "prepMinutes",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "getMenuItemAdminDetails": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
     }
   },
   "createMenuItem": {
@@ -1407,6 +1448,36 @@ export const FIELDS = {
     },
     "choices": {
       "name": "choices"
+    },
+    "translations": {
+      "name": "translations"
+    },
+    "branchPrices": {
+      "name": "branchPrices"
+    },
+    "fulfillmentPrices": {
+      "name": "fulfillmentPrices"
+    },
+    "promoPrice": {
+      "name": "promoPrice"
+    },
+    "costCents": {
+      "name": "costCents",
+      "type": "number",
+      "step": "any"
+    },
+    "internalCode": {
+      "name": "internalCode"
+    },
+    "orderLimit": {
+      "name": "orderLimit",
+      "type": "number",
+      "step": "any"
+    },
+    "prepMinutes": {
+      "name": "prepMinutes",
+      "type": "number",
+      "step": "any"
     }
   },
   "deleteMenuItem": {

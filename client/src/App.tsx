@@ -114,7 +114,9 @@ optionPriceDelta,
 orderTotals,
 pickupSlotsForHours,
 priceLine,
+priceModeForFulfillment,
 promoDiscountCents,
+resolveEntryPrices,
 selectionsForLine,
 tacoCount,
 ticketLine,
@@ -123,6 +125,7 @@ type Branch,
 type CustomSelection,
 type LineInput,
 type MenuEntry,
+type PriceMode,
 } from "../../server/src/catalog";
 import {
 LangContext,
@@ -954,7 +957,13 @@ function OrderSwapCards({
         const item = items.find(
           (candidate) => candidate.key === line.itemKey,
         );
-        const entry = item ? toMenuEntry(item, order.branch) : null;
+        const entry = item
+          ? toMenuEntry(
+              item,
+              order.branch,
+              priceModeForFulfillment(order.fulfillment),
+            )
+          : null;
         // «Ver otras opciones»: las demás del mismo grupo que siguen
         // disponibles en esta sucursal, de cualquier precio (el
         // servidor valida la elección final de todos modos).
@@ -2369,7 +2378,12 @@ export type KitchenEstimateData =
 // elegida: las opciones (carnes y demás) marcadas no disponibles solo
 // en esa sucursal viajan en la entrada, para que el constructor las
 // deshabilite y priceLine las rechace igual que el servidor.
-function toMenuEntry(item: MenuItemData, branch?: string): MenuEntry {
+function toMenuEntry(
+  item: MenuItemData,
+  branch?: string,
+  mode?: PriceMode,
+  opts?: { ignorePromo?: boolean },
+): MenuEntry {
   const variants: Record<string, number> = {};
   for (const variant of item.variants) variants[variant.label] = variant.cents;
   const base = FALLBACK_MENU.find((entry) => entry.key === item.key);
@@ -2423,7 +2437,107 @@ function toMenuEntry(item: MenuItemData, branch?: string): MenuEntry {
     }));
   }
   if (base?.meat) entry.meat = base.meat;
-  return entry;
+  // Capas de precio avanzadas (Etapa 3): el precio vigente se
+  // resuelve AQUÍ con la sucursal y la modalidad del contexto
+  // (promocional vigente > sucursal > modalidad > base), igual
+  // que en el servidor, para que la ficha, las tarjetas y el
+  // carrito muestren exactamente lo que se va a cobrar. El
+  // servidor vuelve a resolverlo todo al ordenar: nada de esto
+  // se confía desde el cliente.
+  const branchPrices = item.branchPrices ?? {};
+  if (Object.keys(branchPrices).length > 0) entry.branchPrices = branchPrices;
+  const fulfillmentPrices: MenuEntry["fulfillmentPrices"] = {};
+  if (item.fulfillmentPrices?.pickup &&
+    Object.keys(item.fulfillmentPrices.pickup).length > 0) {
+    fulfillmentPrices.pickup = item.fulfillmentPrices.pickup;
+  }
+  if (item.fulfillmentPrices?.delivery &&
+    Object.keys(item.fulfillmentPrices.delivery).length > 0) {
+    fulfillmentPrices.delivery = item.fulfillmentPrices.delivery;
+  }
+  if (fulfillmentPrices.pickup || fulfillmentPrices.delivery) {
+    entry.fulfillmentPrices = fulfillmentPrices;
+  }
+  if (item.promoPrice && !opts?.ignorePromo) {
+    const startsAt = Date.parse(item.promoPrice.startsAt);
+    const endsAt = Date.parse(item.promoPrice.endsAt);
+    if (Number.isFinite(startsAt) && Number.isFinite(endsAt)) {
+      entry.promoPrice = {
+        variants: item.promoPrice.variants,
+        startsAt,
+        endsAt,
+      };
+    }
+  }
+  if (item.orderLimit != null) entry.orderLimit = item.orderLimit;
+  return resolveEntryPrices(entry, { branch, mode });
+}
+
+// Traducción del NOMBRE guardada por el dueño para el idioma
+// activo (Etapa 3): si existe y difiere del nombre principal,
+// esa manda en la ficha y las tarjetas; si no, devuelve null y
+// manda el diccionario de siempre sobre el nombre principal
+// (así el catálogo original se sigue traduciendo solo y los
+// nombres del dueño quedan intactos).
+export function storedItemName(
+  item: MenuItemData,
+  lang: Lang,
+): string | null {
+  const stored = item.names?.[lang];
+  return stored && stored !== item.name ? stored : null;
+}
+
+// Igual que storedItemName, para la DESCRIPCIÓN del platillo.
+export function storedItemDescription(
+  item: MenuItemData,
+  lang: Lang,
+): string | null {
+  const stored = item.descriptions?.[lang];
+  return stored && stored !== item.description ? stored : null;
+}
+
+// Precio NORMAL (sin la promoción del artículo, pero con la
+// sucursal y la modalidad aplicadas) para tacharlo cuando la
+// promoción del artículo está vigente y baja el precio: de una
+// presentación concreta o el mínimo de todas. null si no hay
+// promoción activa o esta no baja el precio en este contexto.
+export function articlePromoRegularCents(
+  item: MenuItemData,
+  branch?: string,
+  fulfillment?: string | null,
+  variant?: string,
+): number | null {
+  if (!item.promoPrice) return null;
+  const startsAt = Date.parse(item.promoPrice.startsAt);
+  const endsAt = Date.parse(item.promoPrice.endsAt);
+  const now = Date.now();
+  if (
+    !Number.isFinite(startsAt) ||
+    !Number.isFinite(endsAt) ||
+    now < startsAt ||
+    now >= endsAt
+  ) {
+    return null;
+  }
+  const mode = priceModeForFulfillment(fulfillment);
+  const regular = toMenuEntry(item, branch, mode, { ignorePromo: true });
+  const resolved = toMenuEntry(item, branch, mode);
+  if (variant) {
+    const regularCents = regular.variants[variant];
+    const promoCents = resolved.variants[variant];
+    return regularCents != null && promoCents != null && promoCents < regularCents
+      ? regularCents
+      : null;
+  }
+  const labels = Object.keys(resolved.variants);
+  if (labels.length === 0) return null;
+  const promoMin = Math.min(
+    ...labels.map((label) => resolved.variants[label] ?? Number.POSITIVE_INFINITY),
+  );
+  const regularMin = Math.min(
+    ...labels.map((label) => regular.variants[label] ?? Number.POSITIVE_INFINITY),
+  );
+  return promoMin < regularMin ? regularMin : null;
 }
 
 // Grupos de opciones que el dueño puede apagar por sucursal en un
@@ -2936,6 +3050,8 @@ function BuilderDialog({
   setDraft,
   menu,
   items,
+  branch,
+  fulfillment,
   promo,
   promoApplied,
   onApplyPromo,
@@ -2950,6 +3066,11 @@ function BuilderDialog({
   setDraft: (draft: LineInput) => void;
   menu: MenuEntry[];
   items: MenuItemData[];
+  // Sucursal y modalidad elegidas: la ficha tacha el precio
+  // normal cuando la promoción del artículo (Etapa 3) está
+  // vigente en este contexto.
+  branch?: string;
+  fulfillment?: string;
   // Promoción de porcentaje vigente que cubre este platillo (la de
   // mayor descuento): el constructor muestra el precio ya rebajado
   // y deja aplicar el cupón sin salir al carrito.
@@ -2995,7 +3116,17 @@ function BuilderDialog({
       ? "Pozole"
       : entry.kind === "tacos"
         ? tx(draft.variant)
-        : tx(entry.name);
+        : // Nombre en el idioma del cliente (Etapa 3): la
+          // traducción que el dueño guardó manda; sin ella, el
+          // nombre principal con el diccionario de siempre.
+          ((itemData ? storedItemName(itemData, L.lang) : null) ??
+          tx(entry.name));
+  // Precio normal (sin la promoción del artículo) de la
+  // presentación elegida, para tacharlo en la cabecera cuando
+  // esa promoción está vigente en esta sucursal/modalidad.
+  const articleStrike = itemData
+    ? articlePromoRegularCents(itemData, branch, fulfillment, draft.variant)
+    : null;
   // Foto de la cabecera de la ficha: primero la foto de la opción
   // elegida que tenga foto propia (la salsa de las Enchiladas);
   // si ninguna la tiene, la de la presentación elegida (o la del
@@ -3077,13 +3208,30 @@ function BuilderDialog({
                 -{promo.percent}%
               </span>
             </p>
+          ) : articleStrike != null ? (
+            // Promoción del ARTÍCULO vigente (Etapa 3): el precio
+            // ya resuelto de la entrada es el promocional; se
+            // tacha el normal del mismo contexto, como con las
+            // promociones de porcentaje.
+            <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="text-lg font-extrabold">
+                {money(entry.variants[draft.variant] ?? 0)}
+              </span>
+              <span className="font-medium text-[var(--dim)] line-through">
+                {money(articleStrike)}
+              </span>
+              <span className="rounded-full bg-[#a31621] px-2 py-0.5 text-xs font-extrabold text-white">
+                {t("Promo")}
+              </span>
+            </p>
           ) : (
             <p className="mt-1 font-medium text-[var(--dim)]">
               {money(entry.variants[draft.variant] ?? 0)}
             </p>
           )}
           <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
-            {tx(itemData?.description || describeDish(entry, draft.variant))}
+            {(itemData ? storedItemDescription(itemData, L.lang) : null) ??
+              tx(itemData?.description || describeDish(entry, draft.variant))}
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <button
@@ -3588,7 +3736,7 @@ function BuilderDialog({
             <button
               type="button"
               aria-label={t("Agregar una unidad")}
-              disabled={draft.count >= 99}
+              disabled={draft.count >= (itemData?.orderLimit ?? 99)}
               onClick={() => setDraft({ ...draft, count: draft.count + 1 })}
               className="flex h-10 w-10 items-center justify-center rounded-full text-lg font-bold disabled:opacity-40"
             >
@@ -8461,6 +8609,8 @@ function ProfileView({
   prefs,
   onPrefsChange,
   branches,
+  branch,
+  fulfillment,
   onAdoptProfileKey,
   accountToken,
   onAccountTokenChange,
@@ -8491,6 +8641,10 @@ function ProfileView({
   prefs: DevicePrefs;
   onPrefsChange: (partial: Partial<DevicePrefs>) => void;
   branches: readonly string[];
+  // Sucursal y modalidad actuales: para tachar el precio normal
+  // cuando la promoción del artículo (Etapa 3) está vigente.
+  branch?: string;
+  fulfillment?: string;
 }) {
   const { t, tx, terr, lang, setLang } = useLang();
   const queryClient = useQueryClient();
@@ -9067,17 +9221,23 @@ function ProfileView({
             const prices = Object.values(entry.variants);
             const minPrice = Math.min(...prices);
             const percentPromo = percentPromoFor(item.key);
+            const articleStrike = percentPromo
+              ? null
+              : articlePromoRegularCents(item, branch, fulfillment);
             return (
               <MenuRow
                 key={item.key}
-                name={item.name}
-                meta={tx(
-                  item.description ||
-                    describeDish(
-                      entry,
-                      Object.keys(entry.variants)[0] ?? "",
-                    ),
-                )}
+                name={storedItemName(item, lang) ?? item.name}
+                meta={
+                  storedItemDescription(item, lang) ??
+                  tx(
+                    item.description ||
+                      describeDish(
+                        entry,
+                        Object.keys(entry.variants)[0] ?? "",
+                      ),
+                  )
+                }
                 price={
                   prices.length > 1
                     ? t("Desde {price}", {
@@ -9098,10 +9258,18 @@ function ProfileView({
                     ? prices.length > 1
                       ? t("Desde {price}", { price: money(minPrice) })
                       : money(minPrice)
-                    : undefined
+                    : articleStrike != null
+                      ? prices.length > 1
+                        ? t("Desde {price}", { price: money(articleStrike) })
+                        : money(articleStrike)
+                      : undefined
                 }
                 badge={
-                  percentPromo ? "-" + percentPromo.percent + "%" : undefined
+                  percentPromo
+                    ? "-" + percentPromo.percent + "%"
+                    : articleStrike != null
+                      ? t("Promo")
+                      : undefined
                 }
                 photo={productPhoto(item)}
                 photoAlt={t("Foto de {name}", { name: tx(item.name) })}
@@ -10518,6 +10686,16 @@ function CartPanel({
       onOpenDish(product);
       return;
     }
+    // Límite por pedido del platillo (Etapa 3): si el carrito ya
+    // trae el máximo de este platillo, la sugerencia no agrega.
+    if (entry.orderLimit != null) {
+      const inCart = cart.reduce(
+        (sum, candidate) =>
+          candidate.product === product ? sum + candidate.count : sum,
+        0,
+      );
+      if (inCart >= entry.orderLimit) return;
+    }
     const line: LineInput = {
       product,
       variant: onlyVariant,
@@ -10843,6 +11021,24 @@ function CartPanel({
                 {cart.map((line, index) => {
                   const pricedLine = priced[index];
                   if (!pricedLine) return null;
+                  // Límite de unidades de este platillo por pedido
+                  // (Etapa 3): el carrito suma TODAS las líneas
+                  // del mismo platillo y no deja pasar del límite,
+                  // con su nota amable; el servidor lo valida
+                  // igual al ordenar.
+                  const itemLimit = menu[line.product]?.orderLimit ?? null;
+                  const itemUnits =
+                    itemLimit != null
+                      ? cart.reduce(
+                          (sum, candidate) =>
+                            candidate.product === line.product
+                              ? sum + candidate.count
+                              : sum,
+                          0,
+                        )
+                      : 0;
+                  const atItemLimit =
+                    itemLimit != null && itemUnits >= itemLimit;
                   const { dish, details } = ticketLine(pricedLine);
                   const dishText = translateTicketPart(lang, "dish", dish);
                   const lineDiscount = lineDiscountAt(index);
@@ -10916,7 +11112,7 @@ function CartPanel({
                           <button
                             type="button"
                             aria-label={t("Agregar una unidad de {dish}", { dish: dishText })}
-                            disabled={busy || line.count >= 99}
+                            disabled={busy || line.count >= 99 || atItemLimit}
                             onClick={() => {
                               const next = [...cart];
                               next[index] = { ...line, count: line.count + 1 };
@@ -10936,6 +11132,14 @@ function CartPanel({
                           {t("Eliminar")}
                         </button>
                       </div>
+                      {atItemLimit && itemLimit != null ? (
+                        <p className="mt-2 text-xs font-semibold text-[#a31621]">
+                          {t(
+                            "De este platillo puedes pedir hasta {limit} por pedido.",
+                            { limit: itemLimit },
+                          )}
+                        </p>
+                      ) : null}
                         </div>
                       </div>
                     </section>
@@ -16642,8 +16846,11 @@ export function App() {
     );
   };
   const menu = useMemo(
-    () => availableItems.map((item) => toMenuEntry(item, branch)),
-    [availableItems, branch],
+    () =>
+      availableItems.map((item) =>
+        toMenuEntry(item, branch, priceModeForFulfillment(fulfillment)),
+      ),
+    [availableItems, branch, fulfillment],
   );
   // Las categorías se muestran en el orden que el dueño dejó en el
   // Portal (la tabla de secciones que manda getMenu): así reordenar
@@ -17086,7 +17293,9 @@ export function App() {
         (item) =>
           item.available && !item.unavailableBranches.includes(target),
       )
-      .map((item) => toMenuEntry(item, target));
+      .map((item) =>
+        toMenuEntry(item, target, priceModeForFulfillment(fulfillment)),
+      );
 
   // Aviso de «Lo de siempre» cuando parte del pedido de siempre ya
   // no se puede servir hoy: NOMBRA los platillos que quedaron
@@ -17716,23 +17925,47 @@ export function App() {
 
   const addDraftToCart = () => {
     if (!draft) return;
+    // Límite de unidades del platillo por pedido (Etapa 3): lo
+    // que el carrito ya trae de este platillo cuenta contra el
+    // mismo límite; si ya está lleno, se avisa y no se agrega.
+    const limit = menu[draft.product]?.orderLimit ?? null;
+    let draftToAdd = draft;
+    if (limit != null) {
+      const inCart = cart.reduce(
+        (sum, line) =>
+          line.product === draft.product ? sum + line.count : sum,
+        0,
+      );
+      const room = limit - inCart;
+      if (room <= 0) {
+        setCartMessage(
+          t("De «{name}» puedes pedir hasta {limit} por pedido.", {
+            name: tx(menu[draft.product]?.name ?? ""),
+            limit,
+          }),
+        );
+        setDraft(null);
+        return;
+      }
+      if (draft.count > room) draftToAdd = { ...draft, count: room };
+    }
     const match = cart.find(
       (line) =>
-        line.product === draft.product &&
-        line.variant === draft.variant &&
-        JSON.stringify(line.options) === JSON.stringify(draft.options) &&
-        JSON.stringify(line.custom) === JSON.stringify(draft.custom) &&
+        line.product === draftToAdd.product &&
+        line.variant === draftToAdd.variant &&
+        JSON.stringify(line.options) === JSON.stringify(draftToAdd.options) &&
+        JSON.stringify(line.custom) === JSON.stringify(draftToAdd.custom) &&
         JSON.stringify(line.picks ?? null) ===
-          JSON.stringify(draft.picks ?? null),
+          JSON.stringify(draftToAdd.picks ?? null),
     );
     if (match) {
       setCart(
         cart.map((line) =>
-          line === match ? { ...line, count: Math.min(99, line.count + draft.count) } : line,
+          line === match ? { ...line, count: Math.min(99, line.count + draftToAdd.count) } : line,
         ),
       );
     } else if (cart.length < 100) {
-      setCart([...cart, draft]);
+      setCart([...cart, draftToAdd]);
     }
     setCartMessage("");
     setDraft(null);
@@ -17766,7 +17999,9 @@ export function App() {
             (item) =>
               item.available && !item.unavailableBranches.includes(branch),
           )
-          .map((item) => toMenuEntry(item, branch));
+          .map((item) =>
+            toMenuEntry(item, branch, priceModeForFulfillment(fulfillment)),
+          );
         freshMenuRef.current = freshMenu;
         const problems = computeCartProblems(cart, freshMenu);
         setCartProblems(problems);
@@ -18816,11 +19051,14 @@ export function App() {
                     const minPrice = Math.min(...prices);
                     const promo = bogoPromoFor(item.key);
                     const percentPromo = percentPromoFor(item.key);
+                    const articleStrike = percentPromo
+                      ? null
+                      : articlePromoRegularCents(item, branch, fulfillment);
                     return (
                       <div key={item.key} className="w-[115px] shrink-0">
                       <MenuCard
                         compact
-                        name={item.name}
+                        name={storedItemName(item, lang) ?? item.name}
                         price={
                           prices.length > 1
                             ? t("Desde {price}", {
@@ -18847,14 +19085,22 @@ export function App() {
                             ? prices.length > 1
                               ? t("Desde {price}", { price: money(minPrice) })
                               : money(minPrice)
-                            : undefined
+                            : articleStrike != null
+                              ? prices.length > 1
+                                ? t("Desde {price}", {
+                                    price: money(articleStrike),
+                                  })
+                                : money(articleStrike)
+                              : undefined
                         }
                         badge={
                           percentPromo
                             ? "-" + percentPromo.percent + "%"
                             : promo
                               ? promo.buyQty + promo.getQty + "×" + promo.buyQty
-                              : undefined
+                              : articleStrike != null
+                                ? t("Promo")
+                                : undefined
                         }
                         photo={productPhoto(item)}
                         photoAlt={t("Foto de {name}", {
@@ -18889,10 +19135,13 @@ export function App() {
                     const prices = Object.values(entry.variants);
                     const minPrice = Math.min(...prices);
                     const percentPromo = percentPromoFor(item.key);
+                    const articleStrike = percentPromo
+                      ? null
+                      : articlePromoRegularCents(item, branch, fulfillment);
                     return (
                       <MenuCard
                         key={item.key}
-                        name={item.name}
+                        name={storedItemName(item, lang) ?? item.name}
                         price={
                           prices.length > 1
                             ? t("Desde {price}", {
@@ -18919,12 +19168,20 @@ export function App() {
                             ? prices.length > 1
                               ? t("Desde {price}", { price: money(minPrice) })
                               : money(minPrice)
-                            : undefined
+                            : articleStrike != null
+                              ? prices.length > 1
+                                ? t("Desde {price}", {
+                                    price: money(articleStrike),
+                                  })
+                                : money(articleStrike)
+                              : undefined
                         }
                         badge={
                           percentPromo
                             ? "-" + percentPromo.percent + "%"
-                            : undefined
+                            : articleStrike != null
+                              ? t("Promo")
+                              : undefined
                         }
                         photo={productPhoto(item)}
                         photoAlt={t("Foto de {name}", {
@@ -18954,7 +19211,17 @@ export function App() {
                   const itemData = availableItems[index];
                   const percentPromo = percentPromoFor(entry.key);
                   if (entry.kind === "tacos" && !searching) {
-                    return Object.entries(entry.variants).map(([variant, price]) => (
+                    return Object.entries(entry.variants).map(([variant, price]) => {
+                      const variantStrike =
+                        percentPromo || !itemData
+                          ? null
+                          : articlePromoRegularCents(
+                              itemData,
+                              branch,
+                              fulfillment,
+                              variant,
+                            );
+                      return (
                       <MenuCard
                         key={variant}
                         name={
@@ -18967,22 +19234,40 @@ export function App() {
                             ? money(discountedCents(price, percentPromo.percent))
                             : money(price)
                         }
-                        oldPrice={percentPromo ? money(price) : undefined}
+                        oldPrice={
+                          percentPromo
+                            ? money(price)
+                            : variantStrike != null
+                              ? money(variantStrike)
+                              : undefined
+                        }
                         badge={
-                          percentPromo ? "-" + percentPromo.percent + "%" : undefined
+                          percentPromo
+                            ? "-" + percentPromo.percent + "%"
+                            : variantStrike != null
+                              ? t("Promo")
+                              : undefined
                         }
                         photo={itemData ? variantPhoto(itemData, variant) : tacosImg}
                         photoAlt={t("Tacos con cilantro, cebolla y limón")}
                         onOpen={() => openDish(index, variant)}
                       />
-                    ));
+                      );
+                    });
                   }
                   const prices = Object.values(entry.variants);
                   const minPrice = Math.min(...prices);
+                  const articleStrike =
+                    percentPromo || !itemData
+                      ? null
+                      : articlePromoRegularCents(itemData, branch, fulfillment);
                   return [
                     <MenuCard
                       key={entry.key}
-                      name={entry.name}
+                      name={
+                        (itemData ? storedItemName(itemData, lang) : null) ??
+                        entry.name
+                      }
                       price={
                         prices.length > 1
                           ? t("Desde {price}", {
@@ -19003,10 +19288,20 @@ export function App() {
                           ? prices.length > 1
                             ? t("Desde {price}", { price: money(minPrice) })
                             : money(minPrice)
-                          : undefined
+                          : articleStrike != null
+                            ? prices.length > 1
+                              ? t("Desde {price}", {
+                                  price: money(articleStrike),
+                                })
+                              : money(articleStrike)
+                            : undefined
                       }
                       badge={
-                        percentPromo ? "-" + percentPromo.percent + "%" : undefined
+                        percentPromo
+                          ? "-" + percentPromo.percent + "%"
+                          : articleStrike != null
+                            ? t("Promo")
+                            : undefined
                       }
                       photo={itemData ? productPhoto(itemData) : tacosImg}
                       photoAlt={t("Foto de {name}", { name: tx(entry.name) })}
@@ -20181,6 +20476,8 @@ export function App() {
             onManageAddresses={() => setLocationOpen(true)}
             onSavedAddressesChange={changeSavedAddresses}
             onRemoveSavedAddress={removeSavedAddress}
+            branch={branch}
+            fulfillment={fulfillment}
             prefs={devicePrefs}
             onPrefsChange={saveDevicePrefs}
             branches={BRANCHES}
@@ -20623,6 +20920,8 @@ export function App() {
           setDraft={setDraft}
           menu={menu}
           items={availableItems}
+          branch={branch}
+          fulfillment={fulfillment}
           promo={percentPromoFor(menu[draft.product]?.key ?? "")}
           promoApplied={
             appliedPromo != null &&
