@@ -93,11 +93,15 @@ PROMO_KIND_PERCENT,
 TIP_PERCENTS,
 VARIANT_OPTION_GROUP,
 branchStatusAt,
+choiceGroupMax,
+choiceGroupMin,
 choiceGroups,
+choiceOptionMaxQty,
 deliveryTaxPassThroughCents,
 describeDish,
 discountedCents,
 flattenPicks,
+groupFreeUnitCounts,
 isCustomKind,
 isOrderDelivered,
 isOrderPickedUp,
@@ -1775,7 +1779,24 @@ function lineInputFromSavedLine(
           const prefix = def.group + ": ";
           const segment = segments[cursor];
           if (segment !== undefined && segment.startsWith(prefix)) {
-            picks[def.group] = segment.slice(prefix.length).split(", ");
+            // Una opción repetida viaja junta en la etiqueta
+            // («Queso extra ×2»): se expande a sus porciones. La
+            // verificación de la etiqueta completa decide si la
+            // reconstrucción quedó idéntica, como siempre.
+            const names = new Set(def.options.map((option) => option.name));
+            picks[def.group] = segment
+              .slice(prefix.length)
+              .split(", ")
+              .flatMap((token) => {
+                const repeated = /^(.+) ×(\d+)$/.exec(token);
+                if (repeated && names.has(repeated[1] ?? "")) {
+                  const qty = Number(repeated[2]);
+                  if (qty >= 2 && qty <= 99) {
+                    return Array.from({ length: qty }, () => repeated[1] as string);
+                  }
+                }
+                return [token];
+              });
             cursor += 1;
           } else {
             picks[def.group] = [];
@@ -2386,6 +2407,19 @@ function toMenuEntry(item: MenuItemData, branch?: string): MenuEntry {
         name,
         cents: choice.optionCents[name] ?? 0,
       })),
+      // Motor de modificadores (Etapa 1): los mismos atributos
+      // que el servidor usa para cotizar, para que la ficha
+      // arranque, cuente y avise igual que el cobro.
+      ...(choice.min != null ? { min: choice.min } : {}),
+      ...(choice.max != null ? { max: choice.max } : {}),
+      ...(choice.repeat ? { repeat: true } : {}),
+      ...(choice.maxPerOption != null
+        ? { maxPerOption: choice.maxPerOption }
+        : {}),
+      ...(choice.defaults != null ? { defaults: [...choice.defaults] } : {}),
+      ...(choice.freeIncluded > 0
+        ? { freeIncluded: choice.freeIncluded }
+        : {}),
     }));
   }
   if (base?.meat) entry.meat = base.meat;
@@ -2704,10 +2738,22 @@ function freshDraft(product: number, menu: MenuEntry[], variant?: string): LineI
     // arrancan con su primera opción disponible marcada (como
     // siempre); los OPCIONALES y los de VARIAS arrancan VACÍOS —
     // el cliente marca solo lo que quiere, y el servidor acepta el
-    // grupo vacío solo cuando es opcional.
+    // grupo vacío solo cuando es opcional. Si el dueño configuró
+    // SELECCIONES PREDETERMINADAS en un grupo (motor de
+    // modificadores, Etapa 1), ese grupo arranca con ellas — las
+    // que estén apagadas en esta sucursal se saltan — y una lista
+    // predeterminada VACÍA significa «ninguna marcada», sin caer
+    // al arranque de siempre.
     const picks: Record<string, string[]> = {};
     for (const def of entry.choiceDefs) {
-      if (def.required && !def.multi) {
+      if (def.defaults !== undefined) {
+        const available = def.defaults.filter(
+          (name) =>
+            def.options.some((option) => option.name === name) &&
+            !isOptionUnavailable(entry, def.group, name),
+        );
+        picks[def.group] = def.multi ? available : available.slice(0, 1);
+      } else if (def.required && !def.multi) {
         const first = def.options.find(
           (option) => !isOptionUnavailable(entry, def.group, option.name),
         );
@@ -2740,6 +2786,34 @@ function draftStatus(
   } catch {
     const size = entry.kind === "tacos" ? tacoCount(draft.variant) : 0;
     let hint = t("Completa tu selección");
+    // Platillo EXTENDIDO: el aviso nombra el grupo que falta, con
+    // su mínimo o su máximo, para que el cliente sepa qué tocar.
+    if (entry.choiceDefs && draft.picks && !isCustomKind(entry, draft.variant)) {
+      for (const def of entry.choiceDefs) {
+        const chosen = draft.picks[def.group] ?? [];
+        const min = choiceGroupMin(def);
+        if (chosen.length < min) {
+          hint =
+            min === 1
+              ? def.multi
+                ? t("Elige al menos una opción en «{group}»", { group: def.group })
+                : t("Elige una opción en «{group}»", { group: def.group })
+              : t("Elige al menos {n} opciones en «{group}»", {
+                  n: min,
+                  group: def.group,
+                });
+          break;
+        }
+        const max = choiceGroupMax(def);
+        if (chosen.length > max) {
+          hint = t("En «{group}» puedes elegir hasta {n}", {
+            group: def.group,
+            n: max,
+          });
+          break;
+        }
+      }
+    }
     if (size && draft.options.length < size) {
       hint = t("Elige {n} taco(s) más", { n: size - draft.options.length });
     } else if (draft.custom && !draft.custom.salsa.length) {
@@ -2818,11 +2892,15 @@ function Group({
   title,
   hint,
   required,
+  badge,
   children,
 }: {
   title: string;
   hint?: string;
   required?: boolean;
+  // Contador corto junto al título (p. ej. «2 de 3» en un grupo
+  // con máximo de selecciones).
+  badge?: string;
   children: ReactNode;
 }) {
   const { t } = useLang();
@@ -2830,9 +2908,18 @@ function Group({
     <section className="mt-7">
       <div className="flex items-baseline justify-between gap-3">
         <h3 className="text-lg font-bold">{title}</h3>
-        {required ? (
-          <span className="shrink-0 rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-semibold text-[var(--dim)]">
-            {t("Obligatorio")}
+        {badge || required ? (
+          <span className="flex shrink-0 items-center gap-1.5">
+            {badge ? (
+              <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-semibold text-[var(--dim)]">
+                {badge}
+              </span>
+            ) : null}
+            {required ? (
+              <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-semibold text-[var(--dim)]">
+                {t("Obligatorio")}
+              </span>
+            ) : null}
           </span>
         ) : null}
       </div>
@@ -3204,44 +3291,160 @@ function BuilderDialog({
                   options: flattenPicks(extendedDefs, picks),
                 });
               };
+              // Motor de modificadores (Etapa 1): mínimo/máximo,
+              // repetición con cantidad e incluidas gratis, con el
+              // mismo cálculo que el servidor hace al cobrar.
+              const min = choiceGroupMin(def);
+              const max = choiceGroupMax(def);
+              const freeCounts = groupFreeUnitCounts(def, chosen);
+              const qtyOf = (name: string) =>
+                chosen.filter((value) => value === name).length;
+              // El texto bajo el precio de una opción: su recargo,
+              // o «Incluida» cuando las unidades elegidas de esa
+              // opción van dentro de las incluidas gratis del
+              // grupo (y cuántas, cuando solo una parte va gratis).
+              const subFor = (option: (typeof def.options)[number]) => {
+                if (option.cents <= 0) return undefined;
+                const qty = qtyOf(option.name);
+                if (qty === 0) return "+" + money(option.cents);
+                const free = freeCounts[option.name] ?? 0;
+                if (free >= qty) return t("Incluida");
+                if (free > 0) {
+                  return t("Incluidas gratis: {free} de {qty}", {
+                    free,
+                    qty,
+                  });
+                }
+                return "+" + money(option.cents);
+              };
+              const hintParts: string[] = [];
+              if (def.multi) {
+                hintParts.push(t("Puedes elegir varias."));
+                if (min >= 2 && Number.isFinite(max)) {
+                  hintParts.push(
+                    t("Elige entre {min} y {max}.", { min, max }),
+                  );
+                } else if (min >= 2) {
+                  hintParts.push(t("Elige al menos {min}.", { min }));
+                }
+                const freeIncluded = def.freeIncluded ?? 0;
+                if (freeIncluded > 0) {
+                  hintParts.push(
+                    freeIncluded === 1
+                      ? t("1 incluida gratis.")
+                      : t("{n} incluidas gratis.", { n: freeIncluded }),
+                  );
+                }
+              } else if (!def.required) {
+                hintParts.push(t("Opcional: puedes no elegir ninguna."));
+              }
               return (
                 <Group
                   key={def.group}
                   title={tx(def.group)}
                   required={def.required}
-                  hint={
-                    def.multi
-                      ? t("Puedes elegir varias.")
-                      : def.required
-                        ? undefined
-                        : t("Opcional: puedes no elegir ninguna.")
+                  badge={
+                    def.multi && Number.isFinite(max)
+                      ? t("{n} de {max}", { n: chosen.length, max })
+                      : undefined
                   }
+                  hint={hintParts.length > 0 ? hintParts.join(" ") : undefined}
                 >
                   {def.options.map((option) => {
                     const isChosen = chosen.includes(option.name);
+                    const off = isOptionUnavailable(
+                      entry,
+                      def.group,
+                      option.name,
+                    );
+                    if (def.multi && def.repeat) {
+                      // Grupo que permite REPETIR: cada opción trae
+                      // su contador +/− (como las carnes de los
+                      // tacos), con el tope por opción y el máximo
+                      // del grupo ya aplicados a los botones.
+                      const qty = qtyOf(option.name);
+                      const perOptionCap = choiceOptionMaxQty(def);
+                      return (
+                        <div
+                          key={option.name}
+                          className={
+                            "flex items-center justify-between gap-3 py-3 " +
+                            (off ? "opacity-50" : "")
+                          }
+                        >
+                          <span>
+                            <span className="block text-base">
+                              {tx(option.name)}
+                            </span>
+                            {off ? (
+                              <span className="block text-sm font-semibold text-[#b02a12]">
+                                {t("No disponible en esta sucursal")}
+                              </span>
+                            ) : subFor(option) ? (
+                              <span className="block text-sm text-[var(--dim)]">
+                                {subFor(option)}
+                              </span>
+                            ) : null}
+                          </span>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              aria-label={t("Quitar uno de {name}", {
+                                name: tx(option.name),
+                              })}
+                              disabled={!qty || off}
+                              onClick={() => {
+                                const next = [...chosen];
+                                next.splice(next.lastIndexOf(option.name), 1);
+                                setPicks(next);
+                              }}
+                              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-lg font-bold disabled:opacity-40"
+                            >
+                              −
+                            </button>
+                            <b className="w-5 text-center">{qty}</b>
+                            <button
+                              type="button"
+                              aria-label={t("Agregar uno de {name}", {
+                                name: tx(option.name),
+                              })}
+                              disabled={
+                                qty >= perOptionCap ||
+                                chosen.length >= max ||
+                                off
+                              }
+                              onClick={() =>
+                                setPicks([...chosen, option.name])
+                              }
+                              className="flex h-9 w-9 items-center justify-center rounded-full bg-black text-lg font-bold text-white disabled:opacity-40"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
                     return (
                       <OptionRow
                         key={option.name}
                         label={tx(option.name)}
-                        sub={
-                          option.cents > 0
-                            ? "+" + money(option.cents)
-                            : undefined
-                        }
+                        sub={subFor(option)}
                         multi={def.multi}
                         checked={isChosen}
-                        disabled={isOptionUnavailable(
-                          entry,
-                          def.group,
-                          option.name,
-                        )}
+                        disabled={off}
                         onToggle={() => {
                           if (def.multi) {
-                            setPicks(
-                              isChosen
-                                ? chosen.filter((value) => value !== option.name)
-                                : [...chosen, option.name],
-                            );
+                            if (isChosen) {
+                              setPicks(
+                                chosen.filter((value) => value !== option.name),
+                              );
+                            } else if (chosen.length < max) {
+                              setPicks([...chosen, option.name]);
+                            }
+                            // En el máximo del grupo, tocar otra
+                            // opción no hace nada: el contador del
+                            // título («2 de 3») lo explica y el
+                            // servidor lo valida igual.
                           } else if (isChosen) {
                             // En un grupo opcional, tocar la opción ya
                             // marcada la DESMARCA: el grupo queda vacío.
