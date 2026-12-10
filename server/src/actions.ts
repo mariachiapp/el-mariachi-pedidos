@@ -31,6 +31,7 @@ import {
 } from "./push";
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, like, lt, lte, ne, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
+import { getSqlite } from "./db";
 import {
 MONTH_NAMES_I18N,
 dishNamesTextI18n,
@@ -14131,6 +14132,2170 @@ async function broadcastAudience(
 }
 
 
+// ---------- Borrador, publicación e historial del menú (Etapa 4) ----------
+//
+// Administrador profesional de menús, Etapa 4: el Portal deja de
+// aplicar cada cambio al momento y pasa a trabajar sobre UN SOLO
+// BORRADOR del menú completo (decisión 5 del plan). El borrador es
+// una foto completa del CONTENIDO del menú — platillos con todos
+// sus campos (incluidos los profesionales de la Etapa 3),
+// secciones, membresías, biblioteca de grupos y vínculos — que
+// vive en `menu_drafts.content_json` y sobre la que trabajan las
+// acciones de contenido cuando traen `draft: true`.
+//
+// Reglas de la capa:
+// - El menú PUBLICADO (las tablas de siempre) es la única verdad
+//   para el cliente, la cotización, la cocina y los pedidos hasta
+//   que el dueño publica: getMenu y el checkout NO leen el
+//   borrador jamás.
+// - La DISPONIBILIDAD queda FUERA del borrador (especificación
+//   §10): los agotados de cocina y los interruptores por sucursal
+//   del Portal escriben las tablas menu_item_availability y
+//   menu_item_option_availability y se aplican AL MOMENTO sobre el
+//   menú en vivo, haya o no un borrador abierto; publicar no toca
+//   esas tablas salvo renombrar el grupo de un vínculo cuyo nombre
+//   materializado cambió y podar lo que ya no existe, igual que al
+//   guardar en vivo — un platillo agotado por cocina NO resucita
+//   al publicar.
+// - Publicar valida el borrador COMPLETO antes de escribir una
+//   sola fila y aplica todo dentro de UNA transacción: todo o
+//   nada. Cada publicación queda en `menu_versions` con su foto,
+//   su resumen de cambios y el usuario responsable; la versión 1
+//   es el menú que ya estaba en vivo al activarse la capa.
+// - Solo el administrador crea, edita, programa, descarta y
+//   publica borradores (decisión 6): todas estas acciones pasan
+//   por requireAdminAccess, como el resto del menú.
+
+type MenuDraftRow = typeof schema.menuDrafts.$inferSelect;
+
+// Un platillo dentro del documento del borrador/versión: TODOS
+// los campos de contenido de menu_items (sin created_at). `id` es
+// el id en vivo de los platillos que ya existen; los creados en el
+// borrador llevan un id temporal NEGATIVO hasta que se publican.
+interface MenuDocItem {
+  id: number;
+  itemKey: string;
+  category: string;
+  name: string;
+  kind: string;
+  variantsJson: string;
+  variantPhotosJson: string;
+  choicePhotosJson: string;
+  choicesJson: string;
+  meat: string | null;
+  description: string;
+  nameI18nJson: string;
+  descriptionI18nJson: string;
+  branchPricesJson: string;
+  fulfillmentPricesJson: string;
+  promoPriceJson: string;
+  costCents: number | null;
+  internalCode: string | null;
+  orderLimit: number | null;
+  prepMinutes: number | null;
+  photoBlobKey: string | null;
+  available: number;
+  sortOrder: number;
+}
+
+interface MenuDocCategory {
+  name: string;
+  sortOrder: number;
+  visible: number;
+}
+
+// Un grupo de la biblioteca dentro del documento: `id` es el id
+// en vivo o un temporal negativo si nació en el borrador.
+interface MenuDocGroup {
+  id: number;
+  internalName: string;
+  title: string;
+  description: string;
+  defJson: string;
+  sortOrder: number;
+}
+
+interface MenuDocLink {
+  itemId: number;
+  groupId: number;
+  localName: string;
+  overridesJson: string;
+}
+
+// El documento completo del contenido del menú (la forma que
+// guardan menu_drafts.content_json y menu_versions.content_json).
+interface MenuDoc {
+  items: MenuDocItem[];
+  categories: MenuDocCategory[];
+  memberships: { itemId: number; category: string }[];
+  groups: MenuDocGroup[];
+  links: MenuDocLink[];
+}
+
+// La foto del contenido del menú EN VIVO, en la forma del
+// documento: es la base de cada borrador nuevo, de la versión 1 y
+// de cada versión publicada, y el «antes» de los resúmenes.
+async function snapshotMenuContent(ctx: Ctx): Promise<MenuDoc> {
+  const rows = await loadMenuRows(ctx);
+  const categoryRows = await loadMenuCategoryRows(ctx);
+  const membershipMap = await loadMembershipMap(ctx);
+  const groupRows = await loadModifierGroupRows(ctx);
+  const linksByItem = await loadModifierLinksByItem(ctx);
+  const memberships: MenuDoc["memberships"] = [];
+  for (const row of rows) {
+    for (const category of membershipMap.get(row.id) ?? [row.category]) {
+      memberships.push({ itemId: row.id, category });
+    }
+  }
+  const links: MenuDocLink[] = [];
+  for (const itemLinks of linksByItem.values()) {
+    for (const link of itemLinks) {
+      links.push({
+        itemId: link.itemId,
+        groupId: link.groupId,
+        localName: link.localName,
+        overridesJson: link.overridesJson,
+      });
+    }
+  }
+  return {
+    items: rows.map((row) => ({
+      id: row.id,
+      itemKey: row.itemKey,
+      category: row.category,
+      name: row.name,
+      kind: row.kind,
+      variantsJson: row.variantsJson,
+      variantPhotosJson: row.variantPhotosJson ?? "{}",
+      choicePhotosJson: row.choicePhotosJson ?? "{}",
+      choicesJson: row.choicesJson,
+      meat: row.meat ?? null,
+      description: row.description,
+      nameI18nJson: row.nameI18nJson ?? "{}",
+      descriptionI18nJson: row.descriptionI18nJson ?? "{}",
+      branchPricesJson: row.branchPricesJson ?? "{}",
+      fulfillmentPricesJson: row.fulfillmentPricesJson ?? "{}",
+      promoPriceJson: row.promoPriceJson ?? "{}",
+      costCents: row.costCents ?? null,
+      internalCode: row.internalCode ?? null,
+      orderLimit: row.orderLimit ?? null,
+      prepMinutes: row.prepMinutes ?? null,
+      photoBlobKey: row.photoBlobKey ?? null,
+      available: row.available,
+      sortOrder: row.sortOrder,
+    })),
+    categories: categoryRows.map((row) => ({
+      name: row.name,
+      sortOrder: row.sortOrder,
+      visible: row.visible,
+    })),
+    memberships,
+    groups: groupRows.map((row) => ({
+      id: row.id,
+      internalName: row.internalName,
+      title: row.title,
+      description: row.description,
+      defJson: row.defJson,
+      sortOrder: row.sortOrder,
+    })),
+    links,
+  };
+}
+
+// Lee un documento guardado; null si el JSON está dañado o no
+// tiene la forma esperada (publicar un documento dañado se
+// rechaza entero: jamás se interpreta como «menú vacío»).
+function parseMenuDoc(json: string): MenuDoc | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const raw = parsed as Partial<MenuDoc>;
+  if (
+    !Array.isArray(raw.items) ||
+    !Array.isArray(raw.categories) ||
+    !Array.isArray(raw.memberships) ||
+    !Array.isArray(raw.groups) ||
+    !Array.isArray(raw.links)
+  ) {
+    return null;
+  }
+  return {
+    items: raw.items as MenuDocItem[],
+    categories: raw.categories as MenuDocCategory[],
+    memberships: raw.memberships as MenuDoc["memberships"],
+    groups: raw.groups as MenuDocGroup[],
+    links: raw.links as MenuDocLink[],
+  };
+}
+
+// El resumen de cambios entre dos documentos (el «antes» en vivo
+// y el «después» del borrador o de una versión): nombres de
+// platillos y grupos agregados, quitados y modificados, y si las
+// secciones cambiaron (altas, bajas, orden o visibilidad). Es lo
+// que muestra el indicador de cambios pendientes y lo que guarda
+// cada versión del historial.
+interface MenuDiffSummary {
+  itemsAdded: string[];
+  itemsRemoved: string[];
+  itemsChanged: string[];
+  categoriesAdded: string[];
+  categoriesRemoved: string[];
+  categoriesChanged: boolean;
+  groupsAdded: string[];
+  groupsRemoved: string[];
+  groupsChanged: string[];
+  totalChanges: number;
+}
+
+function emptyMenuDiff(): MenuDiffSummary {
+  return {
+    itemsAdded: [],
+    itemsRemoved: [],
+    itemsChanged: [],
+    categoriesAdded: [],
+    categoriesRemoved: [],
+    categoriesChanged: false,
+    groupsAdded: [],
+    groupsRemoved: [],
+    groupsChanged: [],
+    totalChanges: 0,
+  };
+}
+
+// La huella canónica de un platillo del documento: todos sus
+// campos de contenido en orden fijo (el id no cuenta: un platillo
+// recién publicado cambia de id temporal a real sin «cambiar»).
+function canonicalDocItem(item: MenuDocItem): string {
+  const { id: _id, ...rest } = item;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(rest).sort()) {
+    sorted[key] = (rest as Record<string, unknown>)[key];
+  }
+  return JSON.stringify(sorted);
+}
+
+function canonicalDocGroup(group: MenuDocGroup): string {
+  const { id: _id, ...rest } = group;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(rest).sort()) {
+    sorted[key] = (rest as Record<string, unknown>)[key];
+  }
+  return JSON.stringify(sorted);
+}
+
+function diffMenuDocs(before: MenuDoc, after: MenuDoc): MenuDiffSummary {
+  const summary = emptyMenuDiff();
+  const beforeItems = new Map(before.items.map((item) => [item.itemKey, item]));
+  const afterItems = new Map(after.items.map((item) => [item.itemKey, item]));
+  for (const item of after.items) {
+    const old = beforeItems.get(item.itemKey);
+    if (!old) summary.itemsAdded.push(item.name);
+    else if (canonicalDocItem(old) !== canonicalDocItem(item)) {
+      summary.itemsChanged.push(item.name);
+    }
+  }
+  for (const item of before.items) {
+    if (!afterItems.has(item.itemKey)) summary.itemsRemoved.push(item.name);
+  }
+  // Las membresías también son contenido: un platillo que solo
+  // cambió de secciones cuenta como modificado.
+  const membershipKey = (doc: MenuDoc) =>
+    new Map(
+      doc.items.map((item) => [
+        item.itemKey,
+        doc.memberships
+          .filter((entry) => entry.itemId === item.id)
+          .map((entry) => entry.category)
+          .sort()
+          .join("\n"),
+      ]),
+    );
+  const beforeMemberships = membershipKey(before);
+  const afterMemberships = membershipKey(after);
+  for (const item of after.items) {
+    if (
+      beforeItems.has(item.itemKey) &&
+      !summary.itemsChanged.includes(item.name) &&
+      beforeMemberships.get(item.itemKey) !==
+        afterMemberships.get(item.itemKey)
+    ) {
+      summary.itemsChanged.push(item.name);
+    }
+  }
+  const beforeCategories = new Map(
+    before.categories.map((category) => [category.name, category]),
+  );
+  const afterCategories = new Map(
+    after.categories.map((category) => [category.name, category]),
+  );
+  for (const category of after.categories) {
+    if (!beforeCategories.has(category.name)) {
+      summary.categoriesAdded.push(category.name);
+    }
+  }
+  for (const category of before.categories) {
+    if (!afterCategories.has(category.name)) {
+      summary.categoriesRemoved.push(category.name);
+    }
+  }
+  const commonBefore = before.categories
+    .filter((category) => afterCategories.has(category.name))
+    .map((category) => category.name);
+  const commonAfter = after.categories
+    .filter((category) => beforeCategories.has(category.name))
+    .map((category) => category.name);
+  summary.categoriesChanged =
+    summary.categoriesAdded.length > 0 ||
+    summary.categoriesRemoved.length > 0 ||
+    commonBefore.join("\n") !== commonAfter.join("\n") ||
+    after.categories.some((category) => {
+      const old = beforeCategories.get(category.name);
+      return old !== undefined && old.visible !== category.visible;
+    });
+  // Los grupos se identifican por su id en vivo; los temporales
+  // del borrador (id negativo) son siempre altas.
+  const beforeGroups = new Map(
+    before.groups.map((group) => [group.id, group]),
+  );
+  for (const group of after.groups) {
+    const old = group.id > 0 ? beforeGroups.get(group.id) : undefined;
+    if (!old) summary.groupsAdded.push(group.internalName);
+    else if (canonicalDocGroup(old) !== canonicalDocGroup(group)) {
+      summary.groupsChanged.push(group.internalName);
+    }
+  }
+  const afterGroupIds = new Set(after.groups.map((group) => group.id));
+  for (const group of before.groups) {
+    if (!afterGroupIds.has(group.id)) {
+      summary.groupsRemoved.push(group.internalName);
+    }
+  }
+  // Un vínculo nuevo o cambiado también es un cambio (el resumen
+  // lo refleja en el conteo total aunque no nombre platillos).
+  const linkKey = (doc: MenuDoc) =>
+    doc.links
+      .map(
+        (link) =>
+          link.itemId + "|" + link.groupId + "|" + link.localName + "|" + link.overridesJson,
+      )
+      .sort()
+      .join("\n");
+  const linksChanged = linkKey(before) !== linkKey(after);
+  const namedChanges =
+    summary.itemsAdded.length +
+    summary.itemsRemoved.length +
+    summary.itemsChanged.length +
+    summary.groupsAdded.length +
+    summary.groupsRemoved.length +
+    summary.groupsChanged.length;
+  summary.totalChanges =
+    namedChanges +
+    (summary.categoriesChanged ? 1 : 0) +
+    (linksChanged && namedChanges === 0 && !summary.categoriesChanged
+      ? 1
+      : 0);
+  return summary;
+}
+
+const menuDiffSummarySchema = z.object({
+  itemsAdded: z.array(z.string()),
+  itemsRemoved: z.array(z.string()),
+  itemsChanged: z.array(z.string()),
+  categoriesAdded: z.array(z.string()),
+  categoriesRemoved: z.array(z.string()),
+  categoriesChanged: z.boolean(),
+  groupsAdded: z.array(z.string()),
+  groupsRemoved: z.array(z.string()),
+  groupsChanged: z.array(z.string()),
+  totalChanges: z.number(),
+});
+
+// El resumen tal como se guarda en el historial: el resumen de
+// cambios más las banderas de la publicación (la versión inicial
+// del sistema, una publicación que se aplicó sola por su horario,
+// o una que nació de restaurar una versión anterior — esta última
+// se anota en la siguiente publicación desde ese borrador).
+const menuVersionSummarySchema = menuDiffSummarySchema.extend({
+  initial: z.boolean(),
+  scheduled: z.boolean(),
+  restoredFrom: z.number().nullable(),
+});
+
+type MenuVersionSummary = z.infer<typeof menuVersionSummarySchema>;
+
+function normalizeVersionSummary(raw: unknown): MenuVersionSummary {
+  const parsed = menuVersionSummarySchema.safeParse({
+    ...emptyMenuDiff(),
+    initial: false,
+    scheduled: false,
+    restoredFrom: null,
+    ...(raw && typeof raw === "object" ? (raw as object) : {}),
+  });
+  if (parsed.success) return parsed.data;
+  return {
+    ...emptyMenuDiff(),
+    initial: false,
+    scheduled: false,
+    restoredFrom: null,
+  };
+}
+
+// ---------- El borrador guardado ----------
+
+async function loadDraftRow(ctx: Ctx): Promise<MenuDraftRow | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.menuDrafts).limit(1);
+  return rows[0] ?? null;
+}
+
+// El nombre del administrador responsable según su sesión; en el
+// modo de arranque (aún sin cuentas del personal) se registra
+// «Administrador».
+async function adminUsername(
+  ctx: Ctx,
+  token: string | undefined,
+): Promise<string> {
+  const user = token ? await findStaffBySession(ctx, token) : null;
+  return user?.username ?? "Administrador";
+}
+
+// La versión publicada más reciente (0 si el historial está
+// vacío: la capa aún no se ha activado en esta base).
+async function latestMenuVersionNumber(ctx: Ctx): Promise<number> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.menuVersions)
+    .orderBy(desc(schema.menuVersions.versionNumber))
+    .limit(1);
+  return rows[0]?.versionNumber ?? 0;
+}
+
+// La versión 1 del historial: el menú que ya estaba en vivo
+// cuando la capa de borradores se activa. Se crea una sola vez,
+// la primera vez que alguien abre el borrador o el historial.
+async function ensureVersionBaseline(ctx: Ctx): Promise<number> {
+  const latest = await latestMenuVersionNumber(ctx);
+  if (latest > 0) return latest;
+  const live = await snapshotMenuContent(ctx);
+  const db = ctx.db<typeof schema>();
+  await db.insert(schema.menuVersions).values({
+    versionNumber: 1,
+    publishedAt: new Date(),
+    publishedBy: "Sistema",
+    summaryJson: JSON.stringify({
+      ...emptyMenuDiff(),
+      initial: true,
+      scheduled: false,
+      restoredFrom: null,
+    } satisfies MenuVersionSummary),
+    contentJson: JSON.stringify(live),
+  });
+  return 1;
+}
+
+// El borrador abierto, listo para editar; errores amables si no
+// hay borrador o si su contenido está dañado.
+async function loadDraftForEdit(
+  ctx: Ctx,
+): Promise<{ row: MenuDraftRow; doc: MenuDoc }> {
+  const row = await loadDraftRow(ctx);
+  if (!row) {
+    throw new Error(
+      "No hay un borrador abierto: crea el borrador primero para preparar cambios sin publicarlos.",
+    );
+  }
+  const doc = parseMenuDoc(row.contentJson);
+  if (!doc) {
+    throw new Error(
+      "El borrador está dañado: descártalo y crea uno nuevo desde el menú en vivo.",
+    );
+  }
+  return { row, doc };
+}
+
+async function saveDraftDoc(
+  ctx: Ctx,
+  row: MenuDraftRow,
+  doc: MenuDoc,
+  username: string,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  await db
+    .update(schema.menuDrafts)
+    .set({
+      contentJson: JSON.stringify(doc),
+      updatedAt: new Date(),
+      updatedBy: username,
+    })
+    .where(eq(schema.menuDrafts.id, row.id));
+}
+
+// Un id temporal libre dentro del documento (negativo): los
+// platillos y grupos que nacen en el borrador lo llevan hasta que
+// la publicación les da su id real.
+function nextDocTempId(ids: number[]): number {
+  return Math.min(0, ...ids) - 1;
+}
+
+// ---------- Pintar el documento como menú ----------
+//
+// Las piezas para que rowToPublicItem pinte un platillo del
+// DOCUMENTO igual que pinta uno en vivo: la fila fabricada (con
+// todos sus campos), las membresías del documento, sus vínculos y
+// los grupos de su biblioteca.
+
+function docItemToRow(item: MenuDocItem): MenuItemRow {
+  return { ...item, createdAt: new Date(0) } as MenuItemRow;
+}
+
+function docGroupToRow(group: MenuDocGroup): ModifierGroupRow {
+  return { ...group, createdAt: new Date(0) } as ModifierGroupRow;
+}
+
+function docMembershipMap(doc: MenuDoc): Map<number, string[]> {
+  const map = new Map<number, string[]>();
+  for (const entry of doc.memberships) {
+    const list = map.get(entry.itemId) ?? [];
+    list.push(entry.category);
+    map.set(entry.itemId, list);
+  }
+  return map;
+}
+
+function docLinksMap(doc: MenuDoc): Map<number, ModifierLinkRow[]> {
+  const map = new Map<number, ModifierLinkRow[]>();
+  doc.links.forEach((link, index) => {
+    const list = map.get(link.itemId) ?? [];
+    list.push({
+      id: index + 1,
+      itemId: link.itemId,
+      groupId: link.groupId,
+      localName: link.localName,
+      overridesJson: link.overridesJson,
+    } as ModifierLinkRow);
+    map.set(link.itemId, list);
+  });
+  return map;
+}
+
+function docGroupsMap(doc: MenuDoc): Map<number, ModifierGroupRow> {
+  return new Map(doc.groups.map((group) => [group.id, docGroupToRow(group)]));
+}
+
+// Pinta un platillo del documento con el MISMO pintor del menú en
+// vivo. La disponibilidad que se le pasa es la EN VIVO (los
+// agotados viven fuera del borrador y mandan también en su vista
+// previa), salvo al pintar una versión del historial, que se
+// pinta con su contenido solo.
+async function renderDocItem(
+  ctx: Ctx,
+  doc: MenuDoc,
+  item: MenuDocItem,
+  options: { displayPhotos?: boolean; liveAvailability?: boolean } = {},
+): Promise<z.infer<typeof menuItemSchema>> {
+  const unavailable =
+    options.liveAvailability === false
+      ? new Map<string, string[]>()
+      : await loadUnavailableBranches(ctx);
+  const unavailableOptions =
+    options.liveAvailability === false
+      ? new Map<string, UnavailableOptionWithBranch[]>()
+      : await loadUnavailableOptions(ctx);
+  return await rowToPublicItem(
+    ctx,
+    docItemToRow(item),
+    unavailable,
+    unavailableOptions,
+    docMembershipMap(doc),
+    {
+      displayPhotos: options.displayPhotos,
+      modifierLinks: docLinksMap(doc),
+      modifierGroups: docGroupsMap(doc),
+    },
+  );
+}
+
+async function renderDocMenu(
+  ctx: Ctx,
+  doc: MenuDoc,
+  options: { liveAvailability?: boolean } = {},
+): Promise<{
+  items: z.infer<typeof menuItemSchema>[];
+  categories: { name: string; visible: boolean }[];
+}> {
+  const sorted = [...doc.items].sort(
+    (a, b) => a.sortOrder - b.sortOrder || a.id - b.id,
+  );
+  const items = await Promise.all(
+    sorted.map((item) =>
+      renderDocItem(ctx, doc, item, {
+        displayPhotos: true,
+        liveAvailability: options.liveAvailability,
+      }),
+    ),
+  );
+  const categories = [...doc.categories]
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+    .map((category) => ({
+      name: category.name,
+      visible: category.visible === 1,
+    }));
+  return { items, categories };
+}
+
+// ---------- Editar el documento (espejo del guardado en vivo) ----------
+
+// Prepara los grupos que manda el editor de un platillo DEL
+// BORRADOR: igual que prepareChoicesInput, pero los grupos
+// vinculados se resuelven desde la biblioteca DEL DOCUMENTO (un
+// grupo compartido editado en el borrador manda también dentro
+// del borrador, sin tocar el original en vivo).
+function docPrepareChoices(
+  doc: MenuDoc,
+  choices: z.infer<typeof choiceGroupInputSchema>[],
+): {
+  groups: z.infer<typeof choiceGroupInputSchema>[];
+  links: { groupId: number; localName: string; override: ModifierOverride }[];
+} {
+  const groups: z.infer<typeof choiceGroupInputSchema>[] = [];
+  const links: {
+    groupId: number;
+    localName: string;
+    override: ModifierOverride;
+  }[] = [];
+  const seenLibraryIds = new Set<number>();
+  for (const choice of choices) {
+    if (choice.libraryGroupId === undefined) {
+      groups.push(choice);
+      continue;
+    }
+    if (seenLibraryIds.has(choice.libraryGroupId)) {
+      throw new Error(
+        "Un platillo no puede vincular dos veces el mismo grupo de la biblioteca.",
+      );
+    }
+    seenLibraryIds.add(choice.libraryGroupId);
+    const library = doc.groups.find(
+      (group) => group.id === choice.libraryGroupId,
+    );
+    if (!library) {
+      throw new Error(
+        "Ese grupo de la biblioteca ya no está en el borrador: recarga el borrador e inténtalo de nuevo.",
+      );
+    }
+    const resolved = resolveLibraryGroupInput(
+      library.title,
+      libraryGroupDef(docGroupToRow(library)),
+      choice.override,
+    );
+    groups.push(resolved.input);
+    links.push({
+      groupId: library.id,
+      localName: resolved.input.group,
+      override: resolved.override,
+    });
+  }
+  return { groups, links };
+}
+
+// Las fotos de opción de un platillo del documento se podan igual
+// que en vivo (pruneOrphanChoiceData): lo que ya no existe en los
+// grupos nuevos se va. La mitad de DISPONIBILIDAD de esa limpieza
+// no corre en el borrador (esos apagados son del menú en vivo):
+// corre al publicar, contra las tablas reales.
+function docPruneItemPhotos(
+  item: MenuDocItem,
+  choices: Record<string, string[]>,
+): void {
+  const photos = parseRecord<Record<string, Record<string, string>>>(
+    item.choicePhotosJson ?? "{}",
+    {},
+  );
+  const kept: Record<string, Record<string, string>> = {};
+  let changed = false;
+  for (const [group, byOption] of Object.entries(photos)) {
+    for (const [option, blobKey] of Object.entries(byOption ?? {})) {
+      if ((choices[group] ?? []).includes(option)) {
+        (kept[group] ??= {})[option] = blobKey;
+      } else {
+        changed = true;
+      }
+    }
+  }
+  if (changed) item.choicePhotosJson = JSON.stringify(kept);
+}
+
+// Al renombrar el grupo materializado de un platillo del
+// documento, las fotos de sus opciones pasan al nombre nuevo (los
+// apagados por sucursal, que viven fuera, se renombran al
+// publicar si el vínculo cambió de nombre).
+function docRenameGroupPhotos(
+  item: MenuDocItem,
+  from: string,
+  to: string,
+): void {
+  if (from === to) return;
+  const photos = parseRecord<Record<string, Record<string, string>>>(
+    item.choicePhotosJson ?? "{}",
+    {},
+  );
+  if (photos[from]) {
+    photos[to] = { ...(photos[to] ?? {}), ...photos[from] };
+    delete photos[from];
+    item.choicePhotosJson = JSON.stringify(photos);
+  }
+}
+
+// Reescribe los vínculos de biblioteca de un platillo del
+// documento tras guardar sus grupos (la lista nueva manda).
+function docPersistLinks(
+  doc: MenuDoc,
+  itemId: number,
+  links: { groupId: number; localName: string; override: ModifierOverride }[],
+): void {
+  doc.links = doc.links.filter((link) => link.itemId !== itemId);
+  for (const link of links) {
+    doc.links.push({
+      itemId,
+      groupId: link.groupId,
+      localName: link.localName,
+      overridesJson: JSON.stringify(link.override),
+    });
+  }
+}
+
+// Re-materializa un grupo de la biblioteca DEL DOCUMENTO en todos
+// los platillos del documento que lo tienen vinculado (espejo de
+// rematerializeLibraryGroup, sin tocar la base): cada platillo
+// conserva su override encima de la definición nueva.
+function docRematerializeGroup(doc: MenuDoc, group: MenuDocGroup): number {
+  const libraryDef = libraryGroupDef(docGroupToRow(group));
+  let affected = 0;
+  for (const link of doc.links.filter(
+    (candidate) => candidate.groupId === group.id,
+  )) {
+    const item = doc.items.find((candidate) => candidate.id === link.itemId);
+    if (!item) continue;
+    const defs = parseStoredChoices(item.choicesJson).defs.map((def) => ({
+      ...def,
+    }));
+    const index = defs.findIndex((def) => def.group === link.localName);
+    if (index === -1) continue;
+    const resolved = resolveLibraryGroupInput(
+      group.title,
+      libraryDef,
+      parseStoredOverride(link.overridesJson),
+    );
+    const newDef = canonicalChoiceDef(resolved.input);
+    if (defs.some((def, i) => i !== index && def.group === newDef.group)) {
+      throw new Error(
+        "El platillo «" +
+          item.name +
+          "» ya tiene un grupo llamado «" +
+          newDef.group +
+          "»: cambia primero el título en ese platillo o en la biblioteca.",
+      );
+    }
+    defs[index] = newDef;
+    if (newDef.group !== link.localName) {
+      docRenameGroupPhotos(item, link.localName, newDef.group);
+      link.localName = newDef.group;
+    }
+    const { stored, map } = serializeChoiceDefs(defs);
+    item.choicesJson = JSON.stringify(stored);
+    docPruneItemPhotos(item, map);
+    affected += 1;
+  }
+  return affected;
+}
+
+// Re-materializa TODOS los vínculos del documento desde la
+// biblioteca del propio documento (al publicar y al validar): la
+// definición vigente de cada grupo vinculado sale de la
+// biblioteca + el override del vínculo, nunca de una copia vieja
+// guardada en el platillo.
+function docRematerializeAllLinks(doc: MenuDoc): void {
+  for (const group of doc.groups) docRematerializeGroup(doc, group);
+  // Los vínculos cuyo grupo ya no está en el documento son un
+  // daño: la validación los rechaza con su mensaje.
+}
+
+// La validación COMPLETA del documento antes de publicar: si algo
+// no cuadra, se lanza el motivo y NO se escribe ni una fila del
+// menú en vivo (publicar es todo o nada). Revisa lo mismo que el
+// guardado en vivo valida platillo a platillo, más la integridad
+// del documento entero (claves únicas, membresías, vínculos).
+function validateMenuDoc(doc: MenuDoc): void {
+  const itemKeys = new Set<string>();
+  for (const item of doc.items) {
+    if (!item.itemKey || itemKeys.has(item.itemKey)) {
+      throw new Error(
+        "El borrador trae dos platillos con la misma clave interna: descártalo y crea uno nuevo.",
+      );
+    }
+    itemKeys.add(item.itemKey);
+    if (!item.name.trim()) {
+      throw new Error("El borrador trae un platillo sin nombre.");
+    }
+    const variants = parseRecord<Record<string, number>>(
+      item.variantsJson,
+      {},
+    );
+    const labels = Object.keys(variants);
+    if (labels.length === 0) {
+      throw new Error(
+        "El platillo «" + item.name + "» no tiene ninguna presentación con precio.",
+      );
+    }
+    for (const cents of Object.values(variants)) {
+      if (!Number.isInteger(cents) || cents < 0) {
+        throw new Error(
+          "El platillo «" + item.name + "» trae un precio que no sirve: revisa sus presentaciones.",
+        );
+      }
+    }
+    const parsed = parseStoredChoices(item.choicesJson);
+    const groupNames = parsed.defs.map((def) => def.group);
+    if (new Set(groupNames).size !== groupNames.length) {
+      throw new Error(
+        "El platillo «" + item.name + "» trae dos grupos de opciones con el mismo nombre.",
+      );
+    }
+    for (const def of parsed.defs) {
+      if (def.options.length === 0) {
+        throw new Error(
+          "El grupo «" + def.group + "» del platillo «" + item.name + "» no tiene opciones.",
+        );
+      }
+    }
+    // Los campos profesionales se releen con los lectores de
+    // siempre: un JSON dañado aquí haría perder la capa al pintar,
+    // así que se exige que el promocional, si viene, sea válido.
+    if (item.promoPriceJson && item.promoPriceJson !== "{}") {
+      if (!parsePromoPrice(item.promoPriceJson)) {
+        throw new Error(
+          "El precio promocional de «" + item.name + "» no sirve: quítalo o vuelve a ponerlo en el borrador.",
+        );
+      }
+    }
+    const memberships = doc.memberships.filter(
+      (entry) => entry.itemId === item.id,
+    );
+    if (memberships.length === 0) {
+      throw new Error(
+        "El platillo «" + item.name + "» no está en ninguna sección: asígnalo a una en el borrador.",
+      );
+    }
+    if (!memberships.some((entry) => entry.category === item.category)) {
+      throw new Error(
+        "La sección principal de «" + item.name + "» no está entre sus secciones en el borrador.",
+      );
+    }
+  }
+  const categoryNames = new Set<string>();
+  for (const category of doc.categories) {
+    const lower = category.name.toLowerCase();
+    if (!category.name || categoryNames.has(lower)) {
+      throw new Error(
+        "El borrador trae dos secciones con el mismo nombre: descártalo y crea uno nuevo.",
+      );
+    }
+    categoryNames.add(lower);
+  }
+  const internalNames = new Set<string>();
+  for (const group of doc.groups) {
+    const lower = group.internalName.toLowerCase();
+    if (!group.internalName || internalNames.has(lower)) {
+      throw new Error(
+        "El borrador trae dos grupos de la biblioteca con el mismo nombre interno.",
+      );
+    }
+    internalNames.add(lower);
+    if (!group.title.trim()) {
+      throw new Error(
+        "El grupo «" + group.internalName + "» de la biblioteca no tiene título para el cliente.",
+      );
+    }
+    const def = parseStoredChoices(group.defJson).defs[0];
+    if (!def || def.options.length === 0) {
+      throw new Error(
+        "El grupo «" + group.internalName + "» de la biblioteca no tiene opciones.",
+      );
+    }
+  }
+  const itemIds = new Set(doc.items.map((item) => item.id));
+  const groupIds = new Set(doc.groups.map((group) => group.id));
+  for (const entry of doc.memberships) {
+    if (!itemIds.has(entry.itemId)) {
+      throw new Error(
+        "El borrador trae una sección asignada a un platillo que ya no está: descártalo y crea uno nuevo.",
+      );
+    }
+  }
+  const linkNamesByItem = new Map<number, Set<string>>();
+  for (const link of doc.links) {
+    if (!itemIds.has(link.itemId) || !groupIds.has(link.groupId)) {
+      throw new Error(
+        "El borrador trae un vínculo de biblioteca roto: descártalo y crea uno nuevo.",
+      );
+    }
+    const names = linkNamesByItem.get(link.itemId) ?? new Set<string>();
+    if (names.has(link.localName)) {
+      throw new Error(
+        "El borrador trae dos grupos con el mismo nombre en un platillo: revisa sus vínculos de biblioteca.",
+      );
+    }
+    names.add(link.localName);
+    linkNamesByItem.set(link.itemId, names);
+    const item = doc.items.find((candidate) => candidate.id === link.itemId);
+    const defs = item ? parseStoredChoices(item.choicesJson).defs : [];
+    if (!defs.some((def) => def.group === link.localName)) {
+      throw new Error(
+        "El borrador trae un vínculo de biblioteca que no coincide con las opciones del platillo: descártalo y crea uno nuevo.",
+      );
+    }
+  }
+}
+
+// Aplica el documento al menú EN VIVO dentro de UNA transacción
+// (todo o nada) y devuelve el documento YA APLICADO, con los ids
+// reales de lo que nació en el borrador. La disponibilidad NO se
+// toca, salvo: (1) el renombre del grupo materializado de un
+// vínculo cuyo nombre cambió (sus apagados siguen al nombre
+// nuevo, como al guardar en vivo) y (2) la poda de apagados y
+// fotos de lo que ya no existe, con el limpiador de siempre. Un
+// platillo agotado por cocina sigue agotado después de publicar.
+async function applyMenuDoc(
+  ctx: Ctx,
+  doc: MenuDoc,
+): Promise<MenuDoc> {
+  const db = ctx.db<typeof schema>();
+  const sqlite = getSqlite();
+  const applied: MenuDoc = JSON.parse(JSON.stringify(doc)) as MenuDoc;
+  const liveItems = await loadMenuRows(ctx);
+  const liveItemById = new Map(liveItems.map((row) => [row.id, row]));
+  const liveGroups = await loadModifierGroupRows(ctx);
+  const liveGroupById = new Map(liveGroups.map((row) => [row.id, row]));
+  const liveLinksByItem = await loadModifierLinksByItem(ctx);
+  const groupIdMap = new Map<number, number>();
+  const itemIdMap = new Map<number, number>();
+
+  sqlite.exec("BEGIN");
+  try {
+    // (1) Renombres de grupos materializados de los vínculos: los
+    // apagados por opción cuelgan del nombre, así que pasan al
+    // nombre nuevo ANTES de reescribir el contenido.
+    for (const itemLinks of liveLinksByItem.values()) {
+      for (const liveLink of itemLinks) {
+        const liveItem = liveItemById.get(liveLink.itemId);
+        if (!liveItem) continue;
+        const docLink = applied.links.find(
+          (link) =>
+            link.itemId === liveLink.itemId &&
+            link.groupId === liveLink.groupId,
+        );
+        if (docLink && docLink.localName !== liveLink.localName) {
+          await db
+            .update(schema.menuItemOptionAvailability)
+            .set({ groupName: docLink.localName })
+            .where(
+              and(
+                eq(
+                  schema.menuItemOptionAvailability.itemKey,
+                  liveItem.itemKey,
+                ),
+                eq(
+                  schema.menuItemOptionAvailability.groupName,
+                  liveLink.localName,
+                ),
+              ),
+            );
+        }
+      }
+    }
+    // (2) Biblioteca: actualizar los que siguen, crear los nuevos
+    // y borrar los que el borrador eliminó (sus vínculos en vivo
+    // se reescriben enteros más abajo).
+    for (const group of applied.groups) {
+      if (group.id > 0 && liveGroupById.has(group.id)) {
+        await db
+          .update(schema.modifierGroups)
+          .set({
+            internalName: group.internalName,
+            title: group.title,
+            description: group.description,
+            defJson: group.defJson,
+            sortOrder: group.sortOrder,
+          })
+          .where(eq(schema.modifierGroups.id, group.id));
+        groupIdMap.set(group.id, group.id);
+      } else {
+        // Nuevo en el documento (id temporal) o RESUCITADO por
+        // una restauración (id real que en vivo ya no existe):
+        // en el segundo caso se inserta con SU id, para que la
+        // versión restaurada conserve las identidades.
+        const inserted = await db
+          .insert(schema.modifierGroups)
+          .values({
+            ...(group.id > 0 ? { id: group.id } : {}),
+            internalName: group.internalName,
+            title: group.title,
+            description: group.description,
+            defJson: group.defJson,
+            sortOrder: group.sortOrder,
+          })
+          .returning();
+        const row = inserted[0];
+        if (!row) throw new Error("No se pudo publicar la biblioteca.");
+        groupIdMap.set(group.id, row.id);
+        group.id = row.id;
+      }
+    }
+    const keptGroupIds = new Set(groupIdMap.values());
+    for (const liveGroup of liveGroups) {
+      if (!keptGroupIds.has(liveGroup.id)) {
+        await db
+          .delete(schema.modifierGroups)
+          .where(eq(schema.modifierGroups.id, liveGroup.id));
+      }
+    }
+    // (3) Platillos: actualizar los que siguen, crear los nuevos
+    // y borrar los que el borrador eliminó, con la limpieza de
+    // hijos del borrado en vivo (membresías, vínculos y marcas de
+    // disponibilidad del platillo que se va).
+    for (const item of applied.items) {
+      const values = {
+        itemKey: item.itemKey,
+        category: item.category,
+        name: item.name,
+        kind: item.kind,
+        variantsJson: item.variantsJson,
+        variantPhotosJson: item.variantPhotosJson,
+        choicePhotosJson: item.choicePhotosJson,
+        choicesJson: item.choicesJson,
+        meat: item.meat,
+        description: item.description,
+        nameI18nJson: item.nameI18nJson,
+        descriptionI18nJson: item.descriptionI18nJson,
+        branchPricesJson: item.branchPricesJson,
+        fulfillmentPricesJson: item.fulfillmentPricesJson,
+        promoPriceJson: item.promoPriceJson,
+        costCents: item.costCents,
+        internalCode: item.internalCode,
+        orderLimit: item.orderLimit,
+        prepMinutes: item.prepMinutes,
+        photoBlobKey: item.photoBlobKey,
+        available: item.available,
+        sortOrder: item.sortOrder,
+      };
+      if (item.id > 0 && liveItemById.has(item.id)) {
+        await db
+          .update(schema.menuItems)
+          .set(values)
+          .where(eq(schema.menuItems.id, item.id));
+        itemIdMap.set(item.id, item.id);
+      } else {
+        // Nuevo en el documento (id temporal) o RESUCITADO por
+        // una restauración (id real que en vivo ya no existe):
+        // en el segundo caso se inserta con SU id, para que la
+        // versión restaurada conserve las identidades.
+        const inserted = await db
+          .insert(schema.menuItems)
+          .values(item.id > 0 ? { id: item.id, ...values } : values)
+          .returning();
+        const row = inserted[0];
+        if (!row) throw new Error("No se pudo publicar el menú.");
+        itemIdMap.set(item.id, row.id);
+        item.id = row.id;
+      }
+    }
+    const keptItemIds = new Set(itemIdMap.values());
+    for (const liveItem of liveItems) {
+      if (keptItemIds.has(liveItem.id)) continue;
+      await db
+        .delete(schema.menuItemCategories)
+        .where(eq(schema.menuItemCategories.itemId, liveItem.id));
+      await db
+        .delete(schema.menuItemModifierLinks)
+        .where(eq(schema.menuItemModifierLinks.itemId, liveItem.id));
+      await db
+        .delete(schema.menuItemAvailability)
+        .where(eq(schema.menuItemAvailability.itemKey, liveItem.itemKey));
+      await db
+        .delete(schema.menuItemOptionAvailability)
+        .where(
+          eq(schema.menuItemOptionAvailability.itemKey, liveItem.itemKey),
+        );
+      await db
+        .delete(schema.menuItems)
+        .where(eq(schema.menuItems.id, liveItem.id));
+    }
+    // Los vínculos y las membresías del documento ya traen los
+    // ids reales tras los mapas de arriba.
+    for (const link of applied.links) {
+      link.itemId = itemIdMap.get(link.itemId) ?? link.itemId;
+      link.groupId = groupIdMap.get(link.groupId) ?? link.groupId;
+    }
+    for (const entry of applied.memberships) {
+      entry.itemId = itemIdMap.get(entry.itemId) ?? entry.itemId;
+    }
+    // (4) Secciones: actualizar las que siguen (orden y
+    // visibilidad), crear las nuevas y borrar las que se fueron.
+    const liveCategories = await loadMenuCategoryRows(ctx);
+    const liveCategoryNames = new Set(
+      liveCategories.map((row) => row.name),
+    );
+    for (const category of applied.categories) {
+      if (liveCategoryNames.has(category.name)) {
+        await db
+          .update(schema.menuCategories)
+          .set({ sortOrder: category.sortOrder, visible: category.visible })
+          .where(eq(schema.menuCategories.name, category.name));
+      } else {
+        await db.insert(schema.menuCategories).values({
+          name: category.name,
+          sortOrder: category.sortOrder,
+          visible: category.visible,
+        });
+      }
+    }
+    const docCategoryNames = new Set(
+      applied.categories.map((category) => category.name),
+    );
+    for (const liveCategory of liveCategories) {
+      if (!docCategoryNames.has(liveCategory.name)) {
+        await db
+          .delete(schema.menuCategories)
+          .where(eq(schema.menuCategories.id, liveCategory.id));
+      }
+    }
+    // (5) Membresías y vínculos: se reescriben enteros desde el
+    // documento (son tablas de unión sin historia propia).
+    await db.delete(schema.menuItemCategories);
+    const seenMemberships = new Set<string>();
+    for (const entry of applied.memberships) {
+      const key = entry.itemId + "|" + entry.category;
+      if (seenMemberships.has(key)) continue;
+      seenMemberships.add(key);
+      await db
+        .insert(schema.menuItemCategories)
+        .values({ itemId: entry.itemId, category: entry.category })
+        .onConflictDoNothing();
+    }
+    await db.delete(schema.menuItemModifierLinks);
+    for (const link of applied.links) {
+      await db
+        .insert(schema.menuItemModifierLinks)
+        .values({
+          itemId: link.itemId,
+          groupId: link.groupId,
+          localName: link.localName,
+          overridesJson: link.overridesJson,
+        })
+        .onConflictDoNothing();
+    }
+    // (6) Poda de huérfanos en los platillos cuyo contenido de
+    // opciones cambió: los apagados y las fotos de grupos u
+    // opciones que ya no existen se van, como al guardar en vivo.
+    const beforeByKey = new Map(
+      liveItems.map((row) => [row.itemKey, row]),
+    );
+    for (const item of applied.items) {
+      const before = beforeByKey.get(item.itemKey);
+      if (!before || before.choicesJson === item.choicesJson) continue;
+      const fresh = await findMenuItem(ctx, item.id);
+      if (fresh) {
+        await pruneOrphanChoiceData(
+          ctx,
+          fresh,
+          parseStoredChoices(item.choicesJson).map,
+        );
+      }
+    }
+    sqlite.exec("COMMIT");
+  } catch (error) {
+    try {
+      sqlite.exec("ROLLBACK");
+    } catch {
+      // La transacción ya no estaba abierta: nada que deshacer.
+    }
+    throw error;
+  }
+  return applied;
+}
+
+// Publica el borrador abierto: valida TODO antes de escribir,
+// aplica atómicamente, registra la versión con su foto, su
+// resumen y el responsable, y deja el borrador limpio (la fila se
+// va: el siguiente borrador nace de lo recién publicado). La usan
+// la acción de publicar y el barrido de publicaciones programadas.
+async function publishDraftNow(
+  ctx: Ctx,
+  username: string,
+  options: { scheduled?: boolean } = {},
+): Promise<{ version: number; summary: MenuVersionSummary }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const liveBefore = await snapshotMenuContent(ctx);
+  const diff = diffMenuDocs(liveBefore, doc);
+  if (diff.totalChanges === 0) {
+    throw new Error(
+      "El borrador no tiene cambios frente al menú en vivo: no hay nada que publicar.",
+    );
+  }
+  await ensureVersionBaseline(ctx);
+  // La definición vigente de cada grupo vinculado sale de la
+  // biblioteca del borrador + su override, y el documento entero
+  // se valida ANTES de tocar el menú en vivo.
+  docRematerializeAllLinks(doc);
+  validateMenuDoc(doc);
+  const summary: MenuVersionSummary = {
+    ...diffMenuDocs(liveBefore, doc),
+    initial: false,
+    scheduled: options.scheduled === true,
+    restoredFrom: row.baseVersion > 0 && row.baseVersion < (await latestMenuVersionNumber(ctx))
+      ? row.baseVersion
+      : null,
+  };
+  const applied = await applyMenuDoc(ctx, doc);
+  const version = (await latestMenuVersionNumber(ctx)) + 1;
+  const db = ctx.db<typeof schema>();
+  await db.insert(schema.menuVersions).values({
+    versionNumber: version,
+    publishedAt: new Date(),
+    publishedBy: username,
+    summaryJson: JSON.stringify(summary),
+    contentJson: JSON.stringify(applied),
+  });
+  await db
+    .delete(schema.menuDrafts)
+    .where(eq(schema.menuDrafts.id, row.id));
+  ctx.invalidateQueries();
+  return { version, summary };
+}
+
+// Barrido de publicaciones programadas: si el borrador trae una
+// publicación programada cuya hora ya llegó (hora de Toronto al
+// capturarla; aquí se compara el instante), lo publica solo, con
+// el responsable que lo programó. Lo disparan el barrido por
+// horas del servidor y, de forma oportunista, las lecturas del
+// estado del borrador (así en cuanto el dueño abre el panel ve el
+// resultado). Nunca lanza: un borrador que no se puede publicar
+// pierde su programación y queda esperando arreglo manual, para
+// no reintentar en cada pase.
+export async function runMenuScheduledPublishSweep(
+  ctx: Ctx,
+): Promise<boolean> {
+  try {
+    const row = await loadDraftRow(ctx);
+    if (!row || !row.scheduledAt) return false;
+    if (row.scheduledAt.getTime() > Date.now()) return false;
+    await publishDraftNow(ctx, row.scheduledBy || row.updatedBy || "Administrador", {
+      scheduled: true,
+    });
+    return true;
+  } catch (error) {
+    console.error(
+      "[menu] La publicación programada del menú falló:",
+      error instanceof Error ? error.message : String(error),
+    );
+    try {
+      const db = ctx.db<typeof schema>();
+      const row = await loadDraftRow(ctx);
+      if (row && row.scheduledAt) {
+        await db
+          .update(schema.menuDrafts)
+          .set({ scheduledAt: null, scheduledBy: "" })
+          .where(eq(schema.menuDrafts.id, row.id));
+      }
+    } catch {
+      // Ni siquiera se pudo limpiar la programación: el siguiente
+      // pase lo vuelve a intentar y lo vuelve a anotar.
+    }
+    return false;
+  }
+}
+
+// El estado del borrador para el panel del Portal: si hay
+// borrador, si tiene cambios sin publicar, quién lo tocó por
+// última vez y cuándo, si trae publicación programada y el
+// resumen de lo que cambiaría al publicar.
+const menuDraftStateSchema = z.object({
+  hasDraft: z.boolean(),
+  hasChanges: z.boolean(),
+  updatedAt: z.string().nullable(),
+  updatedBy: z.string(),
+  scheduledAt: z.string().nullable(),
+  scheduledAtLocal: z.string(),
+  scheduledBy: z.string(),
+  baseVersion: z.number(),
+  latestVersion: z.number(),
+  summary: menuDiffSummarySchema.nullable(),
+});
+
+async function menuDraftState(
+  ctx: Ctx,
+): Promise<z.infer<typeof menuDraftStateSchema>> {
+  const latestVersion = await latestMenuVersionNumber(ctx);
+  const row = await loadDraftRow(ctx);
+  if (!row) {
+    return {
+      hasDraft: false,
+      hasChanges: false,
+      updatedAt: null,
+      updatedBy: "",
+      scheduledAt: null,
+      scheduledAtLocal: "",
+      scheduledBy: "",
+      baseVersion: latestVersion,
+      latestVersion,
+      summary: null,
+    };
+  }
+  const doc = parseMenuDoc(row.contentJson);
+  let summary: MenuDiffSummary | null = null;
+  let hasChanges = true;
+  if (doc) {
+    const live = await snapshotMenuContent(ctx);
+    summary = diffMenuDocs(live, doc);
+    hasChanges = summary.totalChanges > 0;
+  }
+  return {
+    hasDraft: true,
+    hasChanges,
+    updatedAt: row.updatedAt.toISOString(),
+    updatedBy: row.updatedBy,
+    scheduledAt: row.scheduledAt ? row.scheduledAt.toISOString() : null,
+    scheduledAtLocal: row.scheduledAt
+      ? msToTorontoLocalDateTime(row.scheduledAt.getTime())
+      : "",
+    scheduledBy: row.scheduledBy,
+    baseVersion: row.baseVersion,
+    latestVersion,
+    summary,
+  };
+}
+
+// Crea el borrador desde el menú en vivo si aún no hay uno (si ya
+// hay, lo deja tal cual): el contenido actual queda como versión
+// base y el borrador nace idéntico a lo publicado.
+async function ensureMenuDraft(
+  ctx: Ctx,
+  username: string,
+): Promise<z.infer<typeof menuDraftStateSchema>> {
+  const existing = await loadDraftRow(ctx);
+  if (existing) return await menuDraftState(ctx);
+  const baseVersion = await ensureVersionBaseline(ctx);
+  const live = await snapshotMenuContent(ctx);
+  const db = ctx.db<typeof schema>();
+  await db.insert(schema.menuDrafts).values({
+    contentJson: JSON.stringify(live),
+    baseVersion,
+    updatedAt: new Date(),
+    updatedBy: username,
+  });
+  return await menuDraftState(ctx);
+}
+
+// ---------- Las acciones de contenido sobre el BORRADOR ----------
+//
+// Cuando una acción de contenido del menú trae `draft: true`, su
+// trabajo corre sobre el DOCUMENTO en vez de sobre las tablas en
+// vivo, con las mismas validaciones y los mismos mensajes. Lo que
+// sigue es el espejo de cada guardado en vivo, pieza por pieza.
+
+type MenuItemSaveDraftArgs = {
+  staffToken?: string;
+  id: number;
+  name: string;
+  description: string;
+  category: string;
+  available: boolean;
+  variants: z.infer<typeof variantInputSchema>[];
+  choices?: z.infer<typeof choiceGroupInputSchema>[];
+} & ProfessionalFieldsArgs;
+
+type MenuItemCreateDraftArgs = Omit<
+  MenuItemSaveDraftArgs,
+  "id" | "available"
+>;
+
+function docFindItem(doc: MenuDoc, id: number): MenuDocItem {
+  const item = doc.items.find((candidate) => candidate.id === id);
+  if (!item) throw new Error("Ese platillo ya no está en el borrador.");
+  return item;
+}
+
+// Aplica las columnas profesionales (Etapa 3) que la petición
+// trae sobre el platillo del documento: las claves de
+// professionalFieldsColumns son los nombres de los campos.
+function docApplyProfessionalFields(
+  item: MenuDocItem,
+  args: ProfessionalFieldsArgs,
+  variantLabels: string[],
+): void {
+  const columns = professionalFieldsColumns(args, variantLabels);
+  const target = item as unknown as Record<string, unknown>;
+  for (const [key, value] of Object.entries(columns)) {
+    target[key] = value;
+  }
+}
+
+async function draftUpdateMenuItem(
+  ctx: Ctx,
+  args: MenuItemSaveDraftArgs,
+): Promise<{ item: z.infer<typeof menuItemSchema> }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const item = docFindItem(doc, args.id);
+  const variants = variantsRecord(args.variants);
+  const currentLabels = Object.keys(
+    parseRecord<Record<string, number>>(item.variantsJson, {}),
+  );
+  const newLabels = Object.keys(variants);
+  const sameLabels =
+    currentLabels.length === newLabels.length &&
+    currentLabels.every((label) => newLabels.includes(label));
+  if (!sameLabels) {
+    throw new Error(
+      "Las presentaciones de este platillo no se cambian desde el portal; solo sus precios.",
+    );
+  }
+  const prepared =
+    args.choices === undefined
+      ? null
+      : docPrepareChoices(doc, args.choices);
+  if (prepared) {
+    // Si un grupo vinculado cambia de nombre materializado, las
+    // fotos de sus opciones se renombran dentro del documento
+    // (los apagados se renombran al publicar).
+    for (const link of prepared.links) {
+      const old = doc.links.find(
+        (candidate) =>
+          candidate.itemId === args.id && candidate.groupId === link.groupId,
+      );
+      if (old && old.localName !== link.localName) {
+        docRenameGroupPhotos(item, old.localName, link.localName);
+      }
+    }
+    const choices = choicesRecord(prepared.groups);
+    item.choicesJson = JSON.stringify(choices.stored);
+    docPruneItemPhotos(item, choices.map);
+    docPersistLinks(doc, args.id, prepared.links);
+  }
+  item.name = args.name;
+  item.description = args.description;
+  item.category = args.category;
+  item.available = args.available ? 1 : 0;
+  item.variantsJson = JSON.stringify(variants);
+  docApplyProfessionalFields(item, args, newLabels);
+  // La categoría elegida queda como PRIMARIA y su membresía
+  // garantizada, sin quitar las demás secciones (0055).
+  if (
+    !doc.memberships.some(
+      (entry) => entry.itemId === args.id && entry.category === args.category,
+    )
+  ) {
+    doc.memberships.push({ itemId: args.id, category: args.category });
+  }
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { item: await renderDocItem(ctx, doc, item) };
+}
+
+async function draftCreateMenuItem(
+  ctx: Ctx,
+  args: MenuItemCreateDraftArgs,
+): Promise<{ item: z.infer<typeof menuItemSchema> }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const variants = variantsRecord(args.variants);
+  const prepared =
+    args.choices === undefined
+      ? null
+      : docPrepareChoices(doc, args.choices);
+  const choices = prepared ? choicesRecord(prepared.groups) : null;
+  const usedKeys = new Set(doc.items.map((item) => item.itemKey));
+  let key = menuKey(args.name) || "platillo";
+  if (usedKeys.has(key)) {
+    let suffix = 2;
+    while (usedKeys.has(key + "-" + suffix)) suffix += 1;
+    key = key + "-" + suffix;
+  }
+  const maxSort = doc.items.reduce(
+    (max, item) => Math.max(max, item.sortOrder),
+    -1,
+  );
+  const item: MenuDocItem = {
+    id: nextDocTempId(doc.items.map((entry) => entry.id)),
+    itemKey: key,
+    category: args.category,
+    name: args.name,
+    kind: "plain",
+    variantsJson: JSON.stringify(variants),
+    variantPhotosJson: "{}",
+    choicePhotosJson: "{}",
+    choicesJson: JSON.stringify(choices?.stored ?? {}),
+    meat: null,
+    description: args.description,
+    nameI18nJson: "{}",
+    descriptionI18nJson: "{}",
+    branchPricesJson: "{}",
+    fulfillmentPricesJson: "{}",
+    promoPriceJson: "{}",
+    costCents: null,
+    internalCode: null,
+    orderLimit: null,
+    prepMinutes: null,
+    photoBlobKey: null,
+    available: 1,
+    sortOrder: maxSort + 1,
+  };
+  docApplyProfessionalFields(item, args, Object.keys(variants));
+  doc.items.push(item);
+  doc.memberships.push({ itemId: item.id, category: args.category });
+  if (prepared) docPersistLinks(doc, item.id, prepared.links);
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { item: await renderDocItem(ctx, doc, item) };
+}
+
+async function draftDeleteMenuItem(
+  ctx: Ctx,
+  args: { staffToken?: string; id: number },
+): Promise<{ ok: true }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const item = docFindItem(doc, args.id);
+  if (MENU.some((entry) => entry.key === item.itemKey)) {
+    throw new Error(
+      "Este platillo es del menú original: ocúltalo con el interruptor de «Disponible» en vez de eliminarlo.",
+    );
+  }
+  doc.items = doc.items.filter((candidate) => candidate.id !== args.id);
+  doc.memberships = doc.memberships.filter(
+    (entry) => entry.itemId !== args.id,
+  );
+  doc.links = doc.links.filter((link) => link.itemId !== args.id);
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { ok: true as const };
+}
+
+async function draftGetMenuItemAdminDetails(
+  ctx: Ctx,
+  args: { staffToken?: string; id: number },
+) {
+  const { doc } = await loadDraftForEdit(ctx);
+  const item = docFindItem(doc, args.id);
+  const nameI18n = parseItemI18n(item.nameI18nJson);
+  const descriptionI18n = parseItemI18n(item.descriptionI18nJson);
+  const promoPrice = parsePromoPrice(item.promoPriceJson);
+  return {
+    id: item.id,
+    costCents: item.costCents ?? null,
+    internalCode: item.internalCode ?? "",
+    prepMinutes: item.prepMinutes ?? null,
+    nameEs: nameI18n.es ?? "",
+    nameEn: nameI18n.en ?? "",
+    descriptionEs: descriptionI18n.es ?? "",
+    descriptionEn: descriptionI18n.en ?? "",
+    promoStartsAtLocal: promoPrice
+      ? msToTorontoLocalDateTime(promoPrice.startsAt)
+      : "",
+    promoEndsAtLocal: promoPrice
+      ? msToTorontoLocalDateTime(promoPrice.endsAt)
+      : "",
+  };
+}
+
+// La foto que sube el Portal, decodificada y validada con los
+// mismos mensajes que el guardado en vivo. Subir el ARCHIVO sí es
+// real (un blob sin referencia no se ve en ninguna parte): lo que
+// el borrador guarda es solo la CLAVE en el documento, y el menú
+// en vivo sigue con su foto hasta publicar.
+function decodeMenuDraftImage(image: {
+  dataBase64: string;
+  mimeType: string;
+}): { bytes: Uint8Array; extension: string } {
+  const extensions: Record<string, string> = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+  };
+  const extension = extensions[image.mimeType];
+  if (!extension) {
+    throw new Error("Esa imagen no sirve: usa una foto JPG, PNG o WebP.");
+  }
+  const base64 = image.dataBase64.replace(/^data:[^;]+;base64,/, "");
+  let bytes: Uint8Array;
+  try {
+    const binary = atob(base64);
+    bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+  } catch {
+    throw new Error("No se pudo leer esa imagen. Elige otra foto.");
+  }
+  if (bytes.length === 0 || bytes.length > 4_500_000) {
+    throw new Error("La foto es demasiado grande: usa una de menos de 4 MB.");
+  }
+  return { bytes, extension };
+}
+
+type MenuItemPhotoDraftArgs = {
+  staffToken?: string;
+  id: number;
+  image: { dataBase64: string; mimeType: string };
+};
+
+async function draftSetMenuItemPhoto(
+  ctx: Ctx,
+  args: MenuItemPhotoDraftArgs,
+): Promise<{ item: z.infer<typeof menuItemSchema> }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const item = docFindItem(doc, args.id);
+  const { bytes, extension } = decodeMenuDraftImage(args.image);
+  const blobKey =
+    "menu-photos/" +
+    item.itemKey +
+    "-" +
+    Date.now().toString(36) +
+    "." +
+    extension;
+  await ctx.blobs.put(blobKey, bytes, { contentType: args.image.mimeType });
+  await warmDisplayVersion(ctx, blobKey);
+  item.photoBlobKey = blobKey;
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { item: await renderDocItem(ctx, doc, item) };
+}
+
+async function draftRemoveMenuItemPhoto(
+  ctx: Ctx,
+  args: { staffToken?: string; id: number },
+): Promise<{ item: z.infer<typeof menuItemSchema> }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const item = docFindItem(doc, args.id);
+  item.photoBlobKey = null;
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { item: await renderDocItem(ctx, doc, item) };
+}
+
+async function draftSetMenuItemVariantPhoto(
+  ctx: Ctx,
+  args: MenuItemPhotoDraftArgs & { variant: string },
+): Promise<{ item: z.infer<typeof menuItemSchema> }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const item = docFindItem(doc, args.id);
+  const { bytes, extension } = decodeMenuDraftImage(args.image);
+  const variants = parseRecord<Record<string, number>>(item.variantsJson, {});
+  if (!Object.hasOwn(variants, args.variant)) {
+    throw new Error("Esa presentación no es parte de este platillo.");
+  }
+  const variantSlug =
+    args.variant
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "presentacion";
+  const blobKey =
+    "menu-photos/" +
+    item.itemKey +
+    "-" +
+    variantSlug +
+    "-" +
+    Date.now().toString(36) +
+    "." +
+    extension;
+  await ctx.blobs.put(blobKey, bytes, { contentType: args.image.mimeType });
+  await warmDisplayVersion(ctx, blobKey);
+  const photos = parseRecord<Record<string, string>>(
+    item.variantPhotosJson ?? "{}",
+    {},
+  );
+  photos[args.variant] = blobKey;
+  item.variantPhotosJson = JSON.stringify(photos);
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { item: await renderDocItem(ctx, doc, item) };
+}
+
+async function draftRemoveMenuItemVariantPhoto(
+  ctx: Ctx,
+  args: { staffToken?: string; id: number; variant: string },
+): Promise<{ item: z.infer<typeof menuItemSchema> }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const item = docFindItem(doc, args.id);
+  const photos = parseRecord<Record<string, string>>(
+    item.variantPhotosJson ?? "{}",
+    {},
+  );
+  delete photos[args.variant];
+  item.variantPhotosJson = JSON.stringify(photos);
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { item: await renderDocItem(ctx, doc, item) };
+}
+
+async function draftSetMenuItemChoicePhoto(
+  ctx: Ctx,
+  args: MenuItemPhotoDraftArgs & { group: string; option: string },
+): Promise<{ item: z.infer<typeof menuItemSchema> }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const item = docFindItem(doc, args.id);
+  const { bytes, extension } = decodeMenuDraftImage(args.image);
+  const groups = optionGroupsFor(rowToEntry(docItemToRow(item)));
+  const validOptions = groups[args.group];
+  if (!validOptions || !validOptions.includes(args.option)) {
+    throw new Error("Esa opción no es parte de este platillo.");
+  }
+  const slug = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "opcion";
+  const blobKey =
+    "menu-photos/" +
+    item.itemKey +
+    "-" +
+    slug(args.group) +
+    "-" +
+    slug(args.option) +
+    "-" +
+    Date.now().toString(36) +
+    "." +
+    extension;
+  await ctx.blobs.put(blobKey, bytes, { contentType: args.image.mimeType });
+  await warmDisplayVersion(ctx, blobKey);
+  const photos = parseRecord<Record<string, Record<string, string>>>(
+    item.choicePhotosJson ?? "{}",
+    {},
+  );
+  (photos[args.group] ??= {})[args.option] = blobKey;
+  item.choicePhotosJson = JSON.stringify(photos);
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { item: await renderDocItem(ctx, doc, item) };
+}
+
+async function draftRemoveMenuItemChoicePhoto(
+  ctx: Ctx,
+  args: { staffToken?: string; id: number; group: string; option: string },
+): Promise<{ item: z.infer<typeof menuItemSchema> }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const item = docFindItem(doc, args.id);
+  const photos = parseRecord<Record<string, Record<string, string>>>(
+    item.choicePhotosJson ?? "{}",
+    {},
+  );
+  if (photos[args.group]) {
+    delete photos[args.group]![args.option];
+    if (Object.keys(photos[args.group]!).length === 0) {
+      delete photos[args.group];
+    }
+  }
+  item.choicePhotosJson = JSON.stringify(photos);
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { item: await renderDocItem(ctx, doc, item) };
+}
+
+// ---------- Secciones del menú sobre el documento ----------
+
+// La lista de secciones del documento con el conteo por
+// membresías, igual que menuCategoryList en vivo.
+function docCategoryList(doc: MenuDoc): {
+  categories: z.infer<typeof menuCategorySchema>[];
+} {
+  const counts = new Map<string, number>();
+  const membershipMap = docMembershipMap(doc);
+  for (const item of doc.items) {
+    for (const name of membershipMap.get(item.id) ?? [item.category]) {
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  }
+  const sorted = [...doc.categories].sort(
+    (a, b) => a.sortOrder - b.sortOrder,
+  );
+  return {
+    categories: sorted.map((category) => ({
+      name: category.name,
+      visible: category.visible === 1,
+      dishCount: counts.get(category.name) ?? 0,
+    })),
+  };
+}
+
+function docFindCategory(doc: MenuDoc, name: string): MenuDocCategory {
+  const category = doc.categories.find(
+    (candidate) => candidate.name === name,
+  );
+  if (!category) throw new Error("Esa sección ya no está en el borrador.");
+  return category;
+}
+
+async function draftListMenuCategories(
+  ctx: Ctx,
+): Promise<{ categories: z.infer<typeof menuCategorySchema>[] }> {
+  const { doc } = await loadDraftForEdit(ctx);
+  return docCategoryList(doc);
+}
+
+async function draftCreateMenuCategory(
+  ctx: Ctx,
+  args: { staffToken?: string; name: string },
+): Promise<{ categories: z.infer<typeof menuCategorySchema>[] }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const name = args.name.trim();
+  if (!name) throw new Error("Escribe el nombre de la sección.");
+  if (
+    doc.categories.some(
+      (category) => category.name.toLowerCase() === name.toLowerCase(),
+    )
+  ) {
+    throw new Error(`Ya hay una sección llamada «${name}».`);
+  }
+  const maxSort = doc.categories.reduce(
+    (max, category) => Math.max(max, category.sortOrder),
+    -1,
+  );
+  doc.categories.push({ name, sortOrder: maxSort + 1, visible: 1 });
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return docCategoryList(doc);
+}
+
+async function draftRenameMenuCategory(
+  ctx: Ctx,
+  args: { staffToken?: string; from: string; to: string },
+): Promise<{ categories: z.infer<typeof menuCategorySchema>[] }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const from = args.from.trim();
+  const to = args.to.trim();
+  if (!to) throw new Error("Escribe el nombre nuevo de la sección.");
+  const current = docFindCategory(doc, from);
+  if (from !== to) {
+    if (
+      doc.categories.some(
+        (category) =>
+          category !== current &&
+          category.name.toLowerCase() === to.toLowerCase(),
+      )
+    ) {
+      throw new Error(`Ya hay una sección llamada «${to}».`);
+    }
+    current.name = to;
+    // La cascada del renombre en vivo: la primaria y las
+    // membresías guardan la sección por nombre.
+    for (const item of doc.items) {
+      if (item.category === from) item.category = to;
+    }
+    const alreadyThere = new Set(
+      doc.memberships
+        .filter((entry) => entry.category === to)
+        .map((entry) => entry.itemId),
+    );
+    doc.memberships = doc.memberships.filter(
+      (entry) => !(entry.category === from && alreadyThere.has(entry.itemId)),
+    );
+    for (const entry of doc.memberships) {
+      if (entry.category === from) entry.category = to;
+    }
+    await saveDraftDoc(
+      ctx,
+      row,
+      doc,
+      await adminUsername(ctx, args.staffToken),
+    );
+  }
+  return docCategoryList(doc);
+}
+
+async function draftMoveMenuCategory(
+  ctx: Ctx,
+  args: { staffToken?: string; name: string; direction: "up" | "down" },
+): Promise<{ categories: z.infer<typeof menuCategorySchema>[] }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const sorted = [...doc.categories].sort(
+    (a, b) => a.sortOrder - b.sortOrder,
+  );
+  const index = sorted.findIndex(
+    (category) => category.name === args.name.trim(),
+  );
+  if (index === -1) {
+    throw new Error("Esa sección ya no está en el borrador.");
+  }
+  const neighborIndex = args.direction === "up" ? index - 1 : index + 1;
+  const current = sorted[index];
+  const neighbor = sorted[neighborIndex];
+  if (current && neighbor) {
+    const realCurrent = docFindCategory(doc, current.name);
+    const realNeighbor = docFindCategory(doc, neighbor.name);
+    const swap = realCurrent.sortOrder;
+    realCurrent.sortOrder = realNeighbor.sortOrder;
+    realNeighbor.sortOrder = swap;
+    await saveDraftDoc(
+      ctx,
+      row,
+      doc,
+      await adminUsername(ctx, args.staffToken),
+    );
+  }
+  return docCategoryList(doc);
+}
+
+async function draftSetMenuCategoryVisible(
+  ctx: Ctx,
+  args: { staffToken?: string; name: string; visible: boolean },
+): Promise<{ categories: z.infer<typeof menuCategorySchema>[] }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const current = docFindCategory(doc, args.name.trim());
+  current.visible = args.visible ? 1 : 0;
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return docCategoryList(doc);
+}
+
+async function draftDeleteMenuCategory(
+  ctx: Ctx,
+  args: { staffToken?: string; name: string },
+): Promise<{ categories: z.infer<typeof menuCategorySchema>[] }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const current = docFindCategory(doc, args.name.trim());
+  const membershipMap = docMembershipMap(doc);
+  const dishCount = doc.items.filter((item) =>
+    (membershipMap.get(item.id) ?? [item.category]).includes(current.name),
+  ).length;
+  if (dishCount > 0) {
+    throw new Error(
+      `La sección «${current.name}» todavía tiene ${dishCount} platillos: muévelos a otra sección o elimínalos antes de borrarla.`,
+    );
+  }
+  doc.categories = doc.categories.filter(
+    (category) => category !== current,
+  );
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return docCategoryList(doc);
+}
+
+async function draftAssignDishesToCategory(
+  ctx: Ctx,
+  args: { staffToken?: string; category: string; dishIds: number[] },
+): Promise<{
+  categories: z.infer<typeof menuCategorySchema>[];
+  added: number;
+}> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const target = docFindCategory(doc, args.category.trim());
+  const ids = [...new Set(args.dishIds)];
+  const known = new Set(doc.items.map((item) => item.id));
+  if (ids.some((id) => !known.has(id))) {
+    throw new Error("Uno de los platillos ya no está en el borrador.");
+  }
+  let added = 0;
+  for (const id of ids) {
+    if (
+      !doc.memberships.some(
+        (entry) => entry.itemId === id && entry.category === target.name,
+      )
+    ) {
+      doc.memberships.push({ itemId: id, category: target.name });
+      added += 1;
+    }
+  }
+  if (added > 0) {
+    await saveDraftDoc(
+      ctx,
+      row,
+      doc,
+      await adminUsername(ctx, args.staffToken),
+    );
+  }
+  const list = docCategoryList(doc);
+  return { categories: list.categories, added };
+}
+
+async function draftRemoveDishFromCategory(
+  ctx: Ctx,
+  args: { staffToken?: string; category: string; dishId: number },
+): Promise<{
+  categories: z.infer<typeof menuCategorySchema>[];
+  remaining: string[];
+}> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const target = docFindCategory(doc, args.category.trim());
+  const item = docFindItem(doc, args.dishId);
+  const membershipMap = docMembershipMap(doc);
+  const mine = membershipMap.get(item.id) ?? [item.category];
+  if (!mine.includes(target.name)) {
+    throw new Error("Ese platillo no está en esa sección.");
+  }
+  if (mine.length <= 1) {
+    throw new Error("Un platillo debe estar en al menos una categoría.");
+  }
+  doc.memberships = doc.memberships.filter(
+    (entry) => !(entry.itemId === item.id && entry.category === target.name),
+  );
+  const remaining = mine.filter((name) => name !== target.name);
+  // Si la sección quitada era la primaria, otra membresía la
+  // reemplaza (la primera en el orden del documento).
+  if (item.category === target.name) {
+    const sectionRows = doc.categories.map(
+      (category, index) =>
+        ({
+          id: index + 1,
+          name: category.name,
+          sortOrder: category.sortOrder,
+          visible: category.visible,
+          createdAt: new Date(0),
+        }) as MenuCategoryRow,
+    );
+    const promoted = orderMembershipNames(
+      remaining,
+      remaining[0] ?? "",
+      sectionRows,
+    )[0];
+    if (promoted) item.category = promoted;
+  }
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  const list = docCategoryList(doc);
+  return { categories: list.categories, remaining };
+}
+
+// ---------- Biblioteca de grupos sobre el documento ----------
+
+// La forma pública de un grupo de la biblioteca DEL DOCUMENTO,
+// con los platillos del documento que lo tienen vinculado.
+function docLibraryGroup(
+  doc: MenuDoc,
+  group: MenuDocGroup,
+): z.infer<typeof modifierGroupSchema> {
+  const linkedItems = doc.links
+    .filter((link) => link.groupId === group.id)
+    .map((link) => {
+      const item = doc.items.find((candidate) => candidate.id === link.itemId);
+      return item ? { itemId: item.id, itemName: item.name } : null;
+    })
+    .filter((entry) => entry !== null)
+    .sort((a, b) => a.itemName.localeCompare(b.itemName));
+  return {
+    id: group.id,
+    internalName: group.internalName,
+    title: group.title,
+    description: group.description,
+    group: libraryDefToPublic(libraryGroupDef(docGroupToRow(group))),
+    linkedItems,
+  };
+}
+
+async function draftListModifierGroups(
+  ctx: Ctx,
+): Promise<{ groups: z.infer<typeof modifierGroupSchema>[] }> {
+  const { doc } = await loadDraftForEdit(ctx);
+  const sorted = [...doc.groups].sort(
+    (a, b) => a.sortOrder - b.sortOrder || a.id - b.id,
+  );
+  return { groups: sorted.map((group) => docLibraryGroup(doc, group)) };
+}
+
+type ModifierGroupSaveDraftArgs = {
+  staffToken?: string;
+  internalName: string;
+  title: string;
+  description: string;
+  group: z.infer<typeof modifierGroupDefInputSchema>;
+};
+
+async function draftCreateModifierGroup(
+  ctx: Ctx,
+  args: ModifierGroupSaveDraftArgs,
+): Promise<{ group: z.infer<typeof modifierGroupSchema> }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  if (
+    doc.groups.some(
+      (group) =>
+        group.internalName.toLowerCase() === args.internalName.toLowerCase(),
+    )
+  ) {
+    throw new Error(
+      "Ya hay un grupo en la biblioteca con el nombre interno «" +
+        args.internalName +
+        "».",
+    );
+  }
+  const def = canonicalChoiceDef({ ...args.group, group: args.title });
+  const maxSort = doc.groups.reduce(
+    (max, group) => Math.max(max, group.sortOrder),
+    -1,
+  );
+  const group: MenuDocGroup = {
+    id: nextDocTempId(doc.groups.map((entry) => entry.id)),
+    internalName: args.internalName,
+    title: args.title,
+    description: args.description,
+    defJson: JSON.stringify(serializeChoiceDefs([def]).stored),
+    sortOrder: maxSort + 1,
+  };
+  doc.groups.push(group);
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { group: docLibraryGroup(doc, group) };
+}
+
+async function draftUpdateModifierGroup(
+  ctx: Ctx,
+  args: ModifierGroupSaveDraftArgs & { id: number },
+): Promise<{
+  group: z.infer<typeof modifierGroupSchema>;
+  affectedItems: number;
+}> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const group = doc.groups.find((candidate) => candidate.id === args.id);
+  if (!group) throw new Error("Ese grupo de la biblioteca ya no está.");
+  if (
+    doc.groups.some(
+      (other) =>
+        other.id !== args.id &&
+        other.internalName.toLowerCase() === args.internalName.toLowerCase(),
+    )
+  ) {
+    throw new Error(
+      "Ya hay un grupo en la biblioteca con el nombre interno «" +
+        args.internalName +
+        "».",
+    );
+  }
+  const def = canonicalChoiceDef({ ...args.group, group: args.title });
+  group.internalName = args.internalName;
+  group.title = args.title;
+  group.description = args.description;
+  group.defJson = JSON.stringify(serializeChoiceDefs([def]).stored);
+  const affectedItems = docRematerializeGroup(doc, group);
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { group: docLibraryGroup(doc, group), affectedItems };
+}
+
+async function draftDeleteModifierGroup(
+  ctx: Ctx,
+  args: { staffToken?: string; id: number },
+): Promise<{ ok: true }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const group = doc.groups.find((candidate) => candidate.id === args.id);
+  if (!group) throw new Error("Ese grupo de la biblioteca ya no está.");
+  const links = doc.links.filter((link) => link.groupId === args.id);
+  if (links.length > 0) {
+    const names: string[] = [];
+    for (const link of links) {
+      const item = doc.items.find((candidate) => candidate.id === link.itemId);
+      if (item) names.push(item.name);
+    }
+    names.sort((a, b) => a.localeCompare(b));
+    throw new Error(
+      "No se puede eliminar «" +
+        group.internalName +
+        "»: lo usan " +
+        links.length +
+        (links.length === 1 ? " platillo (" : " platillos (") +
+        names.join(", ") +
+        "). Desvincúlalo primero de cada platillo.",
+    );
+  }
+  doc.groups = doc.groups.filter((candidate) => candidate.id !== args.id);
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { ok: true as const };
+}
+
 export const Actions = {
   getMenu: defineAction({
     description:
@@ -18677,7 +20842,8 @@ export const Actions = {
       "Guarda los cambios de un platillo hechos en el portal del restaurante: nombre, descripción, categoría, si está disponible para pedir, el precio de cada presentación y — si el editor los manda — sus grupos de elección (choices: grupos como «Carne» o «Salsa», cada uno con sus opciones; el cliente elige una opción de cada grupo, y con el modelo extendido un grupo puede ser opcional, permitir varias opciones a la vez y tener opciones con costo extra que el servidor suma al precio de la línea). La categoría elegida queda como la PRIMARIA del platillo y su membresía en esa sección queda garantizada, sin quitarle las demás secciones que tenga (migración 0055). Las presentaciones (sus nombres) no cambian desde el portal, solo sus precios, para no romper la preparación guiada de cada platillo. Si los grupos cambian, los apagados por sucursal y las fotos de las opciones que ya no existen se limpian solos.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      id: z.number().int().positive(),
+      draft: z.boolean().optional(),
+      id: z.number().int().refine((value) => value !== 0),
       name: z.string().trim().min(1).max(80),
       description: z.string().trim().max(600).default(""),
       category: z.string().trim().min(1).max(40),
@@ -18709,6 +20875,7 @@ export const Actions = {
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftUpdateMenuItem(ctx, args);
       const row = await findMenuItem(ctx, args.id);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       const variants = variantsRecord(args.variants);
@@ -18795,7 +20962,8 @@ export const Actions = {
       "Lee los datos PRIVADOS y crudos de un platillo para el editor del Portal (Etapa 3): su costo de producción en centavos, su código interno, su tiempo de preparación informativo, sus traducciones de nombre y descripción TAL como están guardadas (cadena vacía = ese idioma no tiene traducción, para que el editor distinga «sin traducir» de «igual al principal») y la vigencia de su precio promocional en hora de Toronto (formato de los campos datetime-local). Es la ÚNICA salida del costo, el código y la preparación: la respuesta pública del menú jamás los incluye. Solo administrador: la cocina y los clientes reciben error.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      id: z.number().int().positive(),
+      draft: z.boolean().optional(),
+      id: z.number().int().refine((value) => value !== 0),
     }),
     response: z.object({
       id: z.number(),
@@ -18811,6 +20979,7 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftGetMenuItemAdminDetails(ctx, args);
       const row = await findMenuItem(ctx, args.id);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       const nameI18n = parseItemI18n(row.nameI18nJson);
@@ -18840,6 +21009,7 @@ export const Actions = {
       "Agrega un platillo nuevo al menú desde el portal del restaurante: nombre, categoría, descripción, una o más presentaciones con su precio en centavos y — si el formulario los trae — sus grupos de elección (choices: grupos como «Carne» o «Salsa», cada uno con sus opciones; el cliente elige una opción de cada grupo en la ficha, y con el modelo extendido un grupo puede ser opcional, permitir varias opciones a la vez y tener opciones con costo extra que el servidor suma al precio de la línea). Queda disponible para pedir de inmediato.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
       name: z.string().trim().min(1).max(80),
       category: z.string().trim().min(1).max(40),
       description: z.string().trim().max(600).default(""),
@@ -18870,6 +21040,7 @@ export const Actions = {
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftCreateMenuItem(ctx, args);
       const variants = variantsRecord(args.variants);
       // Los grupos vinculados a la biblioteca (Etapa 2) se
       // resuelven desde la biblioteca + su override antes de
@@ -18933,11 +21104,13 @@ export const Actions = {
       "Elimina del menú un platillo que el dueño agregó desde el portal del restaurante. Los platillos del menú original no se eliminan (para no romper pedidos anteriores): esos se ocultan dejándolos como no disponibles.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      id: z.number().int().positive(),
+      draft: z.boolean().optional(),
+      id: z.number().int().refine((value) => value !== 0),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftDeleteMenuItem(ctx, args);
       const row = await findMenuItem(ctx, args.id);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       if (MENU.some((entry) => entry.key === row.itemKey)) {
@@ -18994,10 +21167,12 @@ export const Actions = {
       "Lista la biblioteca central de grupos de modificadores (Etapa 2 del administrador profesional de menús): cada grupo compartido con su nombre interno, su título visible para el cliente, su descripción, su definición completa (obligatorio u opcional, una o varias opciones, mínimo/máximo, repetición, predeterminadas, incluidas gratis y el costo extra de cada opción) y los platillos que lo tienen vinculado. Solo el administrador.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
     }),
     response: z.object({ groups: z.array(modifierGroupSchema) }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftListModifierGroups(ctx);
       const rows = await loadModifierGroupRows(ctx);
       return {
         groups: await Promise.all(
@@ -19012,6 +21187,7 @@ export const Actions = {
       "Crea un grupo compartido en la biblioteca de modificadores (Etapa 2): nombre interno único (como lo busca el dueño en su biblioteca), título que verá el cliente en la ficha, descripción interna y la definición completa del grupo. Nace sin ningún platillo vinculado: se vincula después desde el editor de cada platillo, y desde entonces se edita en un solo lugar. Solo el administrador.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
       internalName: z.string().trim().min(1).max(60),
       title: z.string().trim().min(1).max(40),
       description: z.string().trim().max(300).default(""),
@@ -19020,6 +21196,7 @@ export const Actions = {
     response: z.object({ group: modifierGroupSchema }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftCreateModifierGroup(ctx, args);
       const db = ctx.db<typeof schema>();
       const existing = await loadModifierGroupRows(ctx);
       if (
@@ -19062,7 +21239,8 @@ export const Actions = {
       "Guarda un grupo compartido de la biblioteca (Etapa 2) y lo aplica a TODOS los platillos que lo tienen vinculado: la definición nueva se re-materializa en el choices_json de cada uno conservando el ajuste (override) propio de cada platillo, y si el título cambia, los apagados por sucursal y las fotos de las opciones se renombran con él. Devuelve el grupo ya actualizado con sus platillos vinculados y cuántos se actualizaron. Solo el administrador.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      id: z.number().int().positive(),
+      draft: z.boolean().optional(),
+      id: z.number().int().refine((value) => value !== 0),
       internalName: z.string().trim().min(1).max(60),
       title: z.string().trim().min(1).max(40),
       description: z.string().trim().max(300).default(""),
@@ -19074,6 +21252,7 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftUpdateModifierGroup(ctx, args);
       const row = await findModifierGroup(ctx, args.id);
       if (!row) throw new Error("Ese grupo de la biblioteca ya no está.");
       const db = ctx.db<typeof schema>();
@@ -19118,11 +21297,13 @@ export const Actions = {
       "Elimina un grupo de la biblioteca de modificadores (Etapa 2) SOLO si ningún platillo lo tiene vinculado: con vínculos, la operación se rechaza y el error nombra los platillos que lo usan, para que el dueño lo desvincule primero de cada uno (o lo deje en la biblioteca). Solo el administrador.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      id: z.number().int().positive(),
+      draft: z.boolean().optional(),
+      id: z.number().int().refine((value) => value !== 0),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftDeleteModifierGroup(ctx, args);
       const row = await findModifierGroup(ctx, args.id);
       if (!row) throw new Error("Ese grupo de la biblioteca ya no está.");
       const db = ctx.db<typeof schema>();
@@ -19155,16 +21336,324 @@ export const Actions = {
     },
   }),
 
+
+  // ---------- Borrador, publicación e historial (Etapa 4) ----------
+  //
+  // El panel «Borrador y publicación» del Portal: el estado del
+  // borrador, crearlo, leerlo (para editarlo y para su vista
+  // previa), publicarlo, programarlo, descartarlo y el historial
+  // de versiones con su vista y su restauración como borrador.
+  // Todo es solo del administrador (decisión 6 del plan).
+
+  getMenuDraftState: defineAction({
+    description:
+      "El estado del borrador del menú (Etapa 4 del administrador profesional de menús): si hay un borrador abierto, si tiene cambios sin publicar frente al menú en vivo, quién lo tocó por última vez y cuándo, si trae una publicación programada (y para cuándo, en hora de Toronto) y el resumen de lo que cambiaría al publicar (platillos y grupos agregados, modificados y eliminados, y si las secciones cambian). Si una publicación programada ya venció, este llamado la aplica primero (el barrido también corre solo en el servidor). Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: menuDraftStateSchema,
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await runMenuScheduledPublishSweep(ctx);
+      return await menuDraftState(ctx);
+    },
+  }),
+
+  startMenuDraft: defineAction({
+    description:
+      "Abre el borrador del menú (Etapa 4): si aún no hay uno, lo crea como una copia exacta del menú en vivo (que queda registrado como la versión base; la primera vez, el menú en vivo queda además como la versión 1 del historial). Si ya hay un borrador abierto, lo deja tal cual. Nada de lo que se haga en el borrador se ve en el menú de los clientes hasta publicar. Solo el administrador. Devuelve el estado del borrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: menuDraftStateSchema,
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await runMenuScheduledPublishSweep(ctx);
+      return await ensureMenuDraft(
+        ctx,
+        await adminUsername(ctx, args.staffToken),
+      );
+    },
+  }),
+
+  getMenuDraft: defineAction({
+    description:
+      "El menú tal como está en el BORRADOR (Etapa 4): los mismos platillos y secciones que devuelve getMenu, pero leídos de la copia de trabajo del administrador — es lo que el editor del Portal muestra en modo borrador y lo que pinta su vista previa. La disponibilidad que trae (agotados por sucursal y por opción) es la EN VIVO, porque los agotados viven fuera del borrador. Sin borrador abierto, hasDraft viene en false y las listas vacías. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      hasDraft: z.boolean(),
+      items: z.array(menuItemSchema),
+      categories: z.array(
+        z.object({ name: z.string(), visible: z.boolean() }),
+      ),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await runMenuScheduledPublishSweep(ctx);
+      const row = await loadDraftRow(ctx);
+      if (!row) return { hasDraft: false, items: [], categories: [] };
+      const doc = parseMenuDoc(row.contentJson);
+      if (!doc) {
+        throw new Error(
+          "El borrador está dañado: descártalo y crea uno nuevo desde el menú en vivo.",
+        );
+      }
+      const rendered = await renderDocMenu(ctx, doc);
+      return { hasDraft: true, ...rendered };
+    },
+  }),
+
+  publishMenuDraft: defineAction({
+    description:
+      "Publica el borrador del menú (Etapa 4): primero valida el borrador COMPLETO y, si algo no cuadra, lo rechaza entero con el motivo sin tocar el menú en vivo; si todo cuadra, lo aplica de una sola vez (todo o nada) y la publicación queda registrada en el historial con su hora (Toronto), el administrador responsable y el resumen de cambios. El borrador queda limpio: el siguiente nace de lo recién publicado. La disponibilidad (agotados de cocina y del portal) no se toca: un platillo agotado sigue agotado después de publicar. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      version: z.number(),
+      summary: menuVersionSummarySchema,
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      return await publishDraftNow(
+        ctx,
+        await adminUsername(ctx, args.staffToken),
+      );
+    },
+  }),
+
+  discardMenuDraft: defineAction({
+    description:
+      "Descarta el borrador del menú (Etapa 4): la copia de trabajo se borra entera, con cualquier publicación programada que trajera, y el menú en vivo queda exactamente como estaba. No hay forma de recuperarlo. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.menuDrafts);
+      ctx.invalidateQueries();
+      return { ok: true as const };
+    },
+  }),
+
+  scheduleMenuDraft: defineAction({
+    description:
+      "Programa la publicación del borrador del menú (Etapa 4) para una fecha y hora que el dueño captura en hora de Toronto (formato de los campos datetime-local): llegada esa hora, el servidor aplica el borrador solo y la publicación queda en el historial con el responsable que la programó. El borrador debe existir y tener cambios. Solo el administrador. Devuelve el estado del borrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      publishAtLocal: z.string().trim().min(1).max(40),
+    }),
+    response: menuDraftStateSchema,
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const { row, doc } = await loadDraftForEdit(ctx);
+      const live = await snapshotMenuContent(ctx);
+      if (diffMenuDocs(live, doc).totalChanges === 0) {
+        throw new Error(
+          "El borrador no tiene cambios frente al menú en vivo: no hay nada que programar.",
+        );
+      }
+      const ms = torontoLocalDateTimeToMs(args.publishAtLocal);
+      if (!Number.isFinite(ms) || ms <= Date.now()) {
+        throw new Error(
+          "Elige una fecha y hora futuras para la publicación programada.",
+        );
+      }
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.menuDrafts)
+        .set({
+          scheduledAt: new Date(ms),
+          scheduledBy: await adminUsername(ctx, args.staffToken),
+        })
+        .where(eq(schema.menuDrafts.id, row.id));
+      ctx.invalidateQueries();
+      return await menuDraftState(ctx);
+    },
+  }),
+
+  cancelMenuDraftSchedule: defineAction({
+    description:
+      "Cancela la publicación programada del borrador del menú (Etapa 4): el borrador se queda abierto con sus cambios, pero ya no se publicará solo. Solo el administrador. Devuelve el estado del borrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: menuDraftStateSchema,
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const { row } = await loadDraftForEdit(ctx);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.menuDrafts)
+        .set({ scheduledAt: null, scheduledBy: "" })
+        .where(eq(schema.menuDrafts.id, row.id));
+      ctx.invalidateQueries();
+      return await menuDraftState(ctx);
+    },
+  }),
+
+  listMenuVersions: defineAction({
+    description:
+      "El historial de versiones del menú (Etapa 4), de la más reciente a la más antigua: número de versión, cuándo se publicó, qué administrador la publicó (la versión 1 es el menú que ya estaba en vivo al activarse la capa, registrada por el Sistema) y el resumen de cambios de cada publicación (platillos y grupos agregados, modificados y eliminados, si las secciones cambiaron, y si la publicación fue programada o nació de restaurar una versión anterior). Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      versions: z.array(
+        z.object({
+          id: z.number(),
+          versionNumber: z.number(),
+          publishedAt: z.string(),
+          publishedBy: z.string(),
+          summary: menuVersionSummarySchema,
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await ensureVersionBaseline(ctx);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.menuVersions)
+        .orderBy(desc(schema.menuVersions.versionNumber));
+      return {
+        versions: rows.map((row) => ({
+          id: row.id,
+          versionNumber: row.versionNumber,
+          publishedAt: row.publishedAt.toISOString(),
+          publishedBy: row.publishedBy,
+          summary: normalizeVersionSummary(
+            parseRecord<Record<string, unknown>>(row.summaryJson, {}),
+          ),
+        })),
+      };
+    },
+  }),
+
+  getMenuVersion: defineAction({
+    description:
+      "El menú tal como quedó en UNA versión del historial (Etapa 4): los platillos y las secciones de su foto guardada, pintados como en el menú del cliente, para ver qué contenía esa versión antes de decidir restaurarla. Es solo lectura: no toca ni el menú en vivo ni el borrador. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      versionId: z.number().int().positive(),
+    }),
+    response: z.object({
+      version: z.object({
+        id: z.number(),
+        versionNumber: z.number(),
+        publishedAt: z.string(),
+        publishedBy: z.string(),
+      }),
+      items: z.array(menuItemSchema),
+      categories: z.array(
+        z.object({ name: z.string(), visible: z.boolean() }),
+      ),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.menuVersions)
+        .where(eq(schema.menuVersions.id, args.versionId))
+        .limit(1);
+      const versionRow = rows[0];
+      if (!versionRow) throw new Error("Esa versión ya no está.");
+      const doc = parseMenuDoc(versionRow.contentJson);
+      if (!doc) {
+        throw new Error("La foto de esa versión está dañada.");
+      }
+      const rendered = await renderDocMenu(ctx, doc, {
+        liveAvailability: false,
+      });
+      return {
+        version: {
+          id: versionRow.id,
+          versionNumber: versionRow.versionNumber,
+          publishedAt: versionRow.publishedAt.toISOString(),
+          publishedBy: versionRow.publishedBy,
+        },
+        ...rendered,
+      };
+    },
+  }),
+
+  restoreMenuVersion: defineAction({
+    description:
+      "Restaura una versión del historial COMO BORRADOR (Etapa 4): el borrador abierto pasa a ser una copia del menú de esa versión, para revisarla y ajustarla antes de publicar — NUNCA se aplica directo al menú en vivo. Si ya hay un borrador con cambios sin publicar, se rechaza salvo que el dueño confirme el reemplazo (force). Solo el administrador. Devuelve el estado del borrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      versionId: z.number().int().positive(),
+      force: z.boolean().optional(),
+    }),
+    response: menuDraftStateSchema,
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.menuVersions)
+        .where(eq(schema.menuVersions.id, args.versionId))
+        .limit(1);
+      const versionRow = rows[0];
+      if (!versionRow) throw new Error("Esa versión ya no está.");
+      const versionDoc = parseMenuDoc(versionRow.contentJson);
+      if (!versionDoc) {
+        throw new Error("La foto de esa versión está dañada.");
+      }
+      const username = await adminUsername(ctx, args.staffToken);
+      const existing = await loadDraftRow(ctx);
+      if (existing) {
+        const currentDoc = parseMenuDoc(existing.contentJson);
+        const live = await snapshotMenuContent(ctx);
+        const hasChanges =
+          !currentDoc || diffMenuDocs(live, currentDoc).totalChanges > 0;
+        if (hasChanges && !args.force) {
+          throw new Error(
+            "Ya tienes un borrador con cambios sin publicar: descártalo primero o confirma que quieres reemplazarlo por esta versión.",
+          );
+        }
+        await db
+          .update(schema.menuDrafts)
+          .set({
+            contentJson: versionRow.contentJson,
+            baseVersion: versionRow.versionNumber,
+            updatedAt: new Date(),
+            updatedBy: username,
+            scheduledAt: null,
+            scheduledBy: "",
+          })
+          .where(eq(schema.menuDrafts.id, existing.id));
+      } else {
+        await db.insert(schema.menuDrafts).values({
+          contentJson: versionRow.contentJson,
+          baseVersion: versionRow.versionNumber,
+          updatedAt: new Date(),
+          updatedBy: username,
+        });
+      }
+      ctx.invalidateQueries();
+      return await menuDraftState(ctx);
+    },
+  }),
+
   listMenuCategories: defineAction({
     description:
       "Lista las secciones del menú para el administrador de secciones de Portal → Menú: nombre, si se muestra en Inicio y cuántos platillos tiene cada una (conteo por membresías: un platillo repetido cuenta en cada sección suya), en el orden en que los clientes las ven. Solo el administrador.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
     }),
     response: z.object({ categories: z.array(menuCategorySchema) }),
     privileged: [privileged.authHashValue],
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftListMenuCategories(ctx);
       return await menuCategoryList(ctx);
     },
   }),
@@ -19174,12 +21663,14 @@ export const Actions = {
       "Crea una sección nueva del menú desde Portal → Menú → «Secciones del menú»: nace al final de la lista y visible en Inicio, todavía sin platillos (el dueño le agrega platillos después, sin quitárselos a las demás secciones). Un nombre que ya exista se rechaza. Solo el administrador. Devuelve la lista completa ya actualizada.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
       name: z.string().trim().min(1).max(40),
     }),
     response: z.object({ categories: z.array(menuCategorySchema) }),
     privileged: [privileged.authHashValue],
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftCreateMenuCategory(ctx, args);
       const name = args.name.trim();
       if (!name) throw new Error("Escribe el nombre de la sección.");
       const rows = await loadMenuCategoryRows(ctx);
@@ -19210,6 +21701,7 @@ export const Actions = {
       "Renombra una sección del menú desde el Portal y, en la misma operación, todos los platillos que estaban en ella pasan a la sección con el nombre nuevo (los platillos guardan su sección por nombre, en la categoría primaria y en las membresías). El nombre nuevo no puede ser el de otra sección. Solo el administrador. Devuelve la lista completa ya actualizada.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
       from: z.string().trim().min(1).max(40),
       to: z.string().trim().min(1).max(40),
     }),
@@ -19217,6 +21709,7 @@ export const Actions = {
     privileged: [privileged.authHashValue],
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftRenameMenuCategory(ctx, args);
       const from = args.from.trim();
       const to = args.to.trim();
       if (!to) throw new Error("Escribe el nombre nuevo de la sección.");
@@ -19299,6 +21792,7 @@ export const Actions = {
       "Sube o baja una sección del menú un lugar en el orden de Inicio, intercambiando su posición con la sección vecina. Si ya está en el extremo, queda igual. Solo el administrador. Devuelve la lista completa ya actualizada.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
       name: z.string().trim().min(1).max(40),
       direction: z.enum(["up", "down"]),
     }),
@@ -19306,6 +21800,7 @@ export const Actions = {
     privileged: [privileged.authHashValue],
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftMoveMenuCategory(ctx, args);
       const rows = await loadMenuCategoryRows(ctx);
       const index = rows.findIndex((row) => row.name === args.name.trim());
       if (index === -1) {
@@ -19336,6 +21831,7 @@ export const Actions = {
       "Muestra u oculta una sección completa del menú de los clientes desde el Portal: al ocultarla, la sección desaparece de Inicio y sus platillos solo se siguen viendo (y pudiendo pedir) si pertenecen a otra sección visible; al mostrarla, vuelve tal como estaba. Solo el administrador. Devuelve la lista completa ya actualizada.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
       name: z.string().trim().min(1).max(40),
       visible: z.boolean(),
     }),
@@ -19343,6 +21839,7 @@ export const Actions = {
     privileged: [privileged.authHashValue],
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftSetMenuCategoryVisible(ctx, args);
       const current = await findMenuCategory(ctx, args.name.trim());
       if (!current) throw new Error("Esa sección ya no está en el menú.");
       const db = ctx.db<typeof schema>();
@@ -19360,12 +21857,14 @@ export const Actions = {
       "Borra una sección del menú desde el Portal, solo si ya no tiene ningún platillo como miembro (conteo por membresías, migración 0055): mientras tenga platillos se rechaza con el conteo, para que el dueño primero los quite de la sección o los elimine (ninguna comida desaparece por accidente). Solo el administrador. Devuelve la lista completa ya actualizada.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
       name: z.string().trim().min(1).max(40),
     }),
     response: z.object({ categories: z.array(menuCategorySchema) }),
     privileged: [privileged.authHashValue],
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftDeleteMenuCategory(ctx, args);
       const current = await findMenuCategory(ctx, args.name.trim());
       if (!current) throw new Error("Esa sección ya no está en el menú.");
       const items = await loadMenuRows(ctx);
@@ -19392,8 +21891,9 @@ export const Actions = {
       "Agrega uno o varios platillos a una sección del menú en una sola operación, desde Portal → Menú → «Secciones del menú» → «Platillos» (la asignación rápida): desde la migración 0055 un platillo puede estar en VARIAS secciones a la vez, así que agregar NUNCA quita al platillo de las demás secciones que tenga, ni toca su categoría primaria, sus presentaciones, fotos por presentación, precios ni disponibilidad. La sección tiene que existir (coincidencia exacta de nombre) y todos los ids tienen que ser platillos reales; si algo no cuadra se rechaza todo. Solo el administrador. Devuelve la lista de secciones ya actualizada y cuántas membresías NUEVAS se crearon (un platillo que ya estaba en la sección no cuenta).",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
       category: z.string().trim().min(1).max(40),
-      dishIds: z.array(z.number().int().positive()).min(1).max(200),
+      dishIds: z.array(z.number().int().refine((value) => value !== 0)).min(1).max(200),
     }),
     response: z.object({
       categories: z.array(menuCategorySchema),
@@ -19402,6 +21902,7 @@ export const Actions = {
     privileged: [privileged.authHashValue],
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftAssignDishesToCategory(ctx, args);
       const target = await findMenuCategory(ctx, args.category.trim());
       if (!target) throw new Error("Esa sección ya no está en el menú.");
       const ids = [...new Set(args.dishIds)];
@@ -19436,8 +21937,9 @@ export const Actions = {
       "Quita UN platillo de UNA sección del menú, desde Portal → Menú → «Secciones del menú» → «Platillos»: el platillo sigue en las demás secciones que tenga (migración 0055). Si era su ÚNICA sección se rechaza («Un platillo debe estar en al menos una categoría»), y si la sección quitada era su categoría primaria, otra de sus membresías pasa a ser la primaria. Solo el administrador. Devuelve la lista de secciones ya actualizada y las secciones que le quedan al platillo.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
       category: z.string().trim().min(1).max(40),
-      dishId: z.number().int().positive(),
+      dishId: z.number().int().refine((value) => value !== 0),
     }),
     response: z.object({
       categories: z.array(menuCategorySchema),
@@ -19446,6 +21948,7 @@ export const Actions = {
     privileged: [privileged.authHashValue],
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftRemoveDishFromCategory(ctx, args);
       const target = await findMenuCategory(ctx, args.category.trim());
       if (!target) throw new Error("Esa sección ya no está en el menú.");
       const row = await findMenuItem(ctx, args.dishId);
@@ -19491,7 +21994,8 @@ export const Actions = {
       "Sube la foto propia de un platillo desde el portal del restaurante: recibe la imagen en base64 (JPEG, PNG o WebP, hasta unos 4 MB), la guarda como archivo del restaurante y la deja como la foto del platillo en el menú de los clientes, en lugar de la foto de referencia.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      id: z.number().int().positive(),
+      draft: z.boolean().optional(),
+      id: z.number().int().refine((value) => value !== 0),
       image: z.object({
         dataBase64: z.string().min(1),
         mimeType: z.string(),
@@ -19500,6 +22004,7 @@ export const Actions = {
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftSetMenuItemPhoto(ctx, args);
       const extensions: Record<string, string> = {
         "image/jpeg": "jpg",
         "image/png": "png",
@@ -19556,11 +22061,13 @@ export const Actions = {
       "Quita la foto propia de un platillo en el portal del restaurante: el platillo vuelve a mostrar la foto de referencia del catálogo.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      id: z.number().int().positive(),
+      draft: z.boolean().optional(),
+      id: z.number().int().refine((value) => value !== 0),
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftRemoveMenuItemPhoto(ctx, args);
       const row = await findMenuItem(ctx, args.id);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       const db = ctx.db<typeof schema>();
@@ -19580,7 +22087,8 @@ export const Actions = {
       "Sube la foto propia de UNA presentación de un platillo desde el portal del restaurante (migración 0040): recibe la imagen en base64 (JPEG, PNG o WebP, hasta unos 4 MB), la guarda como archivo del restaurante y la deja como la foto de esa presentación — las presentaciones de «Tacos» se ven como tarjetas separadas en el menú y cada una muestra la suya; las demás presentaciones y la foto del platillo no cambian.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      id: z.number().int().positive(),
+      draft: z.boolean().optional(),
+      id: z.number().int().refine((value) => value !== 0),
       variant: z.string().trim().min(1).max(60),
       image: z.object({
         dataBase64: z.string().min(1),
@@ -19590,6 +22098,7 @@ export const Actions = {
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftSetMenuItemVariantPhoto(ctx, args);
       const extensions: Record<string, string> = {
         "image/jpeg": "jpg",
         "image/png": "png",
@@ -19668,12 +22177,14 @@ export const Actions = {
       "Quita la foto propia de UNA presentación de un platillo en el portal del restaurante: esa presentación vuelve a mostrar la foto del platillo (o la de referencia); las demás presentaciones no cambian.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      id: z.number().int().positive(),
+      draft: z.boolean().optional(),
+      id: z.number().int().refine((value) => value !== 0),
       variant: z.string().trim().min(1).max(60),
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftRemoveMenuItemVariantPhoto(ctx, args);
       const row = await findMenuItem(ctx, args.id);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       const photos = parseRecord<Record<string, string>>(
@@ -19698,7 +22209,8 @@ export const Actions = {
       "Sube la foto propia de UNA opción de un grupo de elección de un platillo en el portal del restaurante (migración 0057): al elegir esa opción en la ficha, el cliente ve ESA foto en vez de la del platillo (p. ej. la salsa «Rojas» y la «Verdes» de las Enchiladas, cada una con su foto). Las demás opciones no cambian.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      id: z.number().int().positive(),
+      draft: z.boolean().optional(),
+      id: z.number().int().refine((value) => value !== 0),
       group: z.string().trim().min(1).max(60),
       option: z.string().trim().min(1).max(60),
       image: z.object({
@@ -19709,6 +22221,7 @@ export const Actions = {
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftSetMenuItemChoicePhoto(ctx, args);
       const extensions: Record<string, string> = {
         "image/jpeg": "jpg",
         "image/png": "png",
@@ -19786,13 +22299,15 @@ export const Actions = {
       "Quita la foto propia de UNA opción de un grupo de elección de un platillo en el portal del restaurante: esa opción vuelve a mostrar la foto del platillo; las demás opciones no cambian.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
-      id: z.number().int().positive(),
+      draft: z.boolean().optional(),
+      id: z.number().int().refine((value) => value !== 0),
       group: z.string().trim().min(1).max(60),
       option: z.string().trim().min(1).max(60),
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftRemoveMenuItemChoicePhoto(ctx, args);
       const row = await findMenuItem(ctx, args.id);
       if (!row) throw new Error("Ese platillo ya no está en el menú.");
       const photos = parseRecord<Record<string, Record<string, string>>>(

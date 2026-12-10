@@ -1340,6 +1340,10 @@ export const FIELDS = {
     "staffToken": {
       "name": "staffToken"
     },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -1412,6 +1416,10 @@ export const FIELDS = {
     "staffToken": {
       "name": "staffToken"
     },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -1422,6 +1430,10 @@ export const FIELDS = {
   "createMenuItem": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     },
     "name": {
       "name": "name",
@@ -1484,6 +1496,10 @@ export const FIELDS = {
     "staffToken": {
       "name": "staffToken"
     },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -1494,11 +1510,19 @@ export const FIELDS = {
   "listModifierGroups": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     }
   },
   "createModifierGroup": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     },
     "internalName": {
       "name": "internalName",
@@ -1555,6 +1579,10 @@ export const FIELDS = {
   "updateModifierGroup": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     },
     "id": {
       "name": "id",
@@ -1618,6 +1646,10 @@ export const FIELDS = {
     "staffToken": {
       "name": "staffToken"
     },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -1625,14 +1657,92 @@ export const FIELDS = {
       "step": "any"
     }
   },
+  "getMenuDraftState": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "startMenuDraft": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "getMenuDraft": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "publishMenuDraft": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "discardMenuDraft": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "scheduleMenuDraft": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "publishAtLocal": {
+      "name": "publishAtLocal",
+      "required": true
+    }
+  },
+  "cancelMenuDraftSchedule": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "listMenuVersions": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "getMenuVersion": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "versionId": {
+      "name": "versionId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "restoreMenuVersion": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "versionId": {
+      "name": "versionId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "force": {
+      "name": "force",
+      "type": "checkbox"
+    }
+  },
   "listMenuCategories": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     }
   },
   "createMenuCategory": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     },
     "name": {
       "name": "name",
@@ -1642,6 +1752,10 @@ export const FIELDS = {
   "renameMenuCategory": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     },
     "from": {
       "name": "from",
@@ -1656,6 +1770,10 @@ export const FIELDS = {
     "staffToken": {
       "name": "staffToken"
     },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
+    },
     "name": {
       "name": "name",
       "required": true
@@ -1668,6 +1786,10 @@ export const FIELDS = {
   "setMenuCategoryVisible": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     },
     "name": {
       "name": "name",
@@ -1683,6 +1805,10 @@ export const FIELDS = {
     "staffToken": {
       "name": "staffToken"
     },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
+    },
     "name": {
       "name": "name",
       "required": true
@@ -1691,6 +1817,10 @@ export const FIELDS = {
   "assignDishesToCategory": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     },
     "category": {
       "name": "category",
@@ -1706,6 +1836,10 @@ export const FIELDS = {
     "staffToken": {
       "name": "staffToken"
     },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
+    },
     "category": {
       "name": "category",
       "required": true
@@ -1720,6 +1854,10 @@ export const FIELDS = {
   "setMenuItemPhoto": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     },
     "id": {
       "name": "id",
@@ -1742,6 +1880,10 @@ export const FIELDS = {
     "staffToken": {
       "name": "staffToken"
     },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -1752,6 +1894,10 @@ export const FIELDS = {
   "setMenuItemVariantPhoto": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     },
     "id": {
       "name": "id",
@@ -1778,6 +1924,10 @@ export const FIELDS = {
     "staffToken": {
       "name": "staffToken"
     },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
+    },
     "id": {
       "name": "id",
       "required": true,
@@ -1792,6 +1942,10 @@ export const FIELDS = {
   "setMenuItemChoicePhoto": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     },
     "id": {
       "name": "id",
@@ -1821,6 +1975,10 @@ export const FIELDS = {
   "removeMenuItemChoicePhoto": {
     "staffToken": {
       "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
     },
     "id": {
       "name": "id",

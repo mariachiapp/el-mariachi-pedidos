@@ -18,6 +18,7 @@ import {
   Actions,
   backfillOrderCodes,
   runAutoAnnulSweep,
+  runMenuScheduledPublishSweep,
   claimUniquePromoCode,
   ensureExpressDelivery,
   notifyOrderSms,
@@ -656,6 +657,11 @@ const runStatementSweep = () => {
   // tablero de cocina lo barre además en cada sondeo; este pase
   // por horas cubre las horas en que nadie abre el tablero.
   void runAutoAnnulSweep(ctx).catch(() => undefined);
+  // Publicación programada del menú (Etapa 4): si el borrador
+  // trae una publicación programada cuya hora ya llegó, el mismo
+  // barrido la aplica solo. La función nunca lanza y sin
+  // programación pendiente no hace nada.
+  void runMenuScheduledPublishSweep(ctx).catch(() => undefined);
 };
 setTimeout(runStatementSweep, 5 * 60 * 1000);
 setInterval(runStatementSweep, 60 * 60 * 1000);
