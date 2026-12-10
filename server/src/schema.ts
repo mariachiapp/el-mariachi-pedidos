@@ -532,6 +532,67 @@ export const menuItemModifierLinks = sqliteTable(
   ],
 );
 
+// EL borrador del menú completo (migración 0061, Etapa 4 del
+// administrador profesional de menús): UNA sola fila con la foto
+// completa del CONTENIDO del menú (platillos, secciones,
+// membresías, biblioteca de grupos y vínculos) en `content_json`.
+// El administrador trabaja sobre esa copia y NADA de eso se ve en
+// el menú público ni afecta cotizaciones hasta que publica. La
+// DISPONIBILIDAD (agotados por sucursal y por opción) no vive
+// aquí: son las tablas menu_item_availability y
+// menu_item_option_availability, que se siguen aplicando al
+// momento sobre el menú en vivo, fuera del borrador.
+export const menuDrafts = sqliteTable("menu_drafts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // La foto del contenido del menú en borrador (JSON).
+  contentJson: text("content_json").notNull().default("{}"),
+  // Número de la versión publicada de la que salió el borrador.
+  baseVersion: integer("base_version").notNull().default(0),
+  // Última vez que el borrador cambió y quién lo cambió.
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedBy: text("updated_by").notNull().default(""),
+  // Publicación programada (instante UTC; el dueño la captura en
+  // hora de Toronto). NULL = sin programar.
+  scheduledAt: integer("scheduled_at", { mode: "timestamp_ms" }),
+  // Quién programó la publicación: es el responsable que queda
+  // registrado cuando el barrido la aplica solo.
+  scheduledBy: text("scheduled_by").notNull().default(""),
+});
+
+// Historial de versiones del menú (migración 0061, Etapa 4): cada
+// publicación guarda su foto completa del contenido publicado
+// (`content_json`, la misma forma que el borrador), cuándo se
+// publicó, quién la publicó y el resumen de qué cambió
+// (`summary_json`). Una versión anterior se puede ver y se puede
+// restaurar COMO BORRADOR, nunca directo al menú en vivo. La
+// versión 1 es el menú que ya estaba en vivo cuando la capa de
+// borradores se activó.
+export const menuVersions = sqliteTable(
+  "menu_versions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Número de versión correlativo (1, 2, 3…), único.
+    versionNumber: integer("version_number").notNull(),
+    publishedAt: integer("published_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    // Usuario del personal (administrador) que publicó.
+    publishedBy: text("published_by").notNull().default(""),
+    // Resumen de cambios de la publicación (JSON).
+    summaryJson: text("summary_json").notNull().default("{}"),
+    // La foto completa del contenido publicado (JSON).
+    contentJson: text("content_json").notNull().default("{}"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("menu_versions_number").on(table.versionNumber),
+  ],
+);
+
 // Opinión del cliente sobre un pedido ya recibido, estilo Uber Eats:
 // cuando el pedido se entregó (o quedó listo para recoger), el cliente
 // lo califica con estrellas (1–5) y puede marcar qué salió mal
