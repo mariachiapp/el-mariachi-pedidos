@@ -1068,6 +1068,51 @@ export function translateServerMessage(lang: Lang, message: string): string {
       return translate(lang, key, vars);
     }
   }
+  // Patrones de la biblioteca de grupos (Etapa 2 del administrador
+  // profesional): errores armados con el nombre interno del grupo,
+  // el título o los platillos afectados.
+  const libraryPatterns: [RegExp, string, string[]][] = [
+    [
+      /^Ya hay un grupo en la biblioteca con el nombre interno «(.+)»\.$/,
+      "Ya hay un grupo en la biblioteca con el nombre interno «{name}».",
+      ["name"],
+    ],
+    [
+      /^No puedes ocultar todas las opciones del grupo «(.+)» en un platillo: deja al menos una visible o desvincula el grupo\.$/,
+      "No puedes ocultar todas las opciones del grupo «{group}» en un platillo: deja al menos una visible o desvincula el grupo.",
+      ["group"],
+    ],
+    [
+      /^El platillo «(.+)» ya tiene un grupo llamado «(.+)»: cambia primero el título en ese platillo o en la biblioteca\.$/,
+      "El platillo «{item}» ya tiene un grupo llamado «{group}»: cambia primero el título en ese platillo o en la biblioteca.",
+      ["item", "group"],
+    ],
+    [
+      /^No se puede eliminar «(.+)»: lo usa 1 platillo \((.+)\)\. Desvincúlalo primero de cada platillo\.$/,
+      "No se puede eliminar «{name}»: lo usa 1 platillo ({items}). Desvincúlalo primero de cada platillo.",
+      ["name", "items"],
+    ],
+    [
+      /^No se puede eliminar «(.+)»: lo usan (\d+) platillos \((.+)\)\. Desvincúlalo primero de cada platillo\.$/,
+      "No se puede eliminar «{name}»: lo usan {count} platillos ({items}). Desvincúlalo primero de cada platillo.",
+      ["name", "count", "items"],
+    ],
+    [
+      /^El grupo «(.+)» necesita al menos una opción\.$/,
+      "El grupo «{name}» necesita al menos una opción.",
+      ["name"],
+    ],
+  ];
+  for (const [pattern, key, names] of libraryPatterns) {
+    const match = message.match(pattern);
+    if (match) {
+      const vars: Record<string, string> = {};
+      names.forEach((name, index) => {
+        vars[name] = match[index + 1] ?? "";
+      });
+      return translate(lang, key, vars);
+    }
+  }
   // Patrones del pulido final (2026-12-04): mensajes armados con
   // valores (sucursales, horarios, códigos, grupos, correos) que
   // antes llegaban siempre en español. El grupo de una opción se
@@ -10054,5 +10099,225 @@ Object.assign(STRINGS, {
   "El grupo «{group}» es de una sola opción: no puede llevar mínimo ni máximo.": {
     fr: "Le groupe «{group}» est à option unique : il ne peut pas avoir de minimum ni de maximum.",
     en: "The “{group}” group takes a single option: it cannot carry a minimum or maximum.",
+  },
+  // Biblioteca de grupos (Etapa 2 del administrador profesional,
+  // 2026-12-10): grupos compartidos reutilizables — textos de la
+  // sección de biblioteca del Portal, del editor de platillos
+  // (vincular, ajustes por platillo, editar el original,
+  // desvincular, guardar en la biblioteca) y de los errores del
+  // servidor de las acciones de la biblioteca.
+  "Biblioteca de grupos": {
+    fr: "Bibliothèque de groupes",
+    en: "Group library",
+  },
+  "Los grupos de opciones que se repiten en varios platillos (las carnes, las salsas…) viven aquí una sola vez: se vinculan a cada platillo desde su editor y se editan en este único lugar. Cada platillo puede traer sus propios ajustes encima, sin tocar el original.": {
+    fr: "Les groupes d'options qui se répètent dans plusieurs plats (les viandes, les sauces…) vivent ici une seule fois : on les lie à chaque plat depuis son éditeur et on les modifie à cet unique endroit. Chaque plat peut avoir ses propres ajustements par-dessus, sans toucher l'original.",
+    en: "The option groups that repeat across dishes (the meats, the sauces…) live here just once: you link them to each dish from its editor and edit them in this single place. Each dish can carry its own adjustments on top, without touching the original.",
+  },
+  "+ Nuevo grupo": { fr: "+ Nouveau groupe", en: "+ New group" },
+  "No se pudo cargar la biblioteca.": {
+    fr: "Impossible de charger la bibliothèque.",
+    en: "The library could not be loaded.",
+  },
+  "Todavía no hay grupos en la biblioteca. Crea el primero o guarda aquí un grupo desde el editor de un platillo.": {
+    fr: "Il n'y a pas encore de groupes dans la bibliothèque. Crée le premier ou enregistres-y un groupe depuis l'éditeur d'un plat.",
+    en: "There are no groups in the library yet. Create the first one, or save a group here from a dish's editor.",
+  },
+  "Sin platillos vinculados.": {
+    fr: "Aucun plat lié.",
+    en: "No linked dishes.",
+  },
+  "Lo usa 1 platillo: {names}.": {
+    fr: "Utilisé par 1 plat : {names}.",
+    en: "Used by 1 dish: {names}.",
+  },
+  "Lo usan {n} platillos: {names}.": {
+    fr: "Utilisé par {n} plats : {names}.",
+    en: "Used by {n} dishes: {names}.",
+  },
+  "Este grupo tiene platillos vinculados: al intentar eliminarlo, el sistema te dirá cuáles son. Desvincúlalo primero de cada platillo.": {
+    fr: "Ce groupe a des plats liés : en essayant de le supprimer, le système te dira lesquels. Délie-le d'abord de chaque plat.",
+    en: "This group has linked dishes: when you try to delete it, the system will tell you which ones. Unlink it from each dish first.",
+  },
+  "¿Eliminar «{name}» de la biblioteca?": {
+    fr: "Supprimer «{name}» de la bibliothèque ?",
+    en: "Delete “{name}” from the library?",
+  },
+  "Grupo «{name}» creado en la biblioteca.": {
+    fr: "Groupe «{name}» créé dans la bibliothèque.",
+    en: "Group “{name}” created in the library.",
+  },
+  "Grupo «{name}» guardado y aplicado a {n} platillos.": {
+    fr: "Groupe «{name}» enregistré et appliqué à {n} plats.",
+    en: "Group “{name}” saved and applied to {n} dishes.",
+  },
+  "Grupo «{name}» guardado en la biblioteca.": {
+    fr: "Groupe «{name}» enregistré dans la bibliothèque.",
+    en: "Group “{name}” saved in the library.",
+  },
+  "Grupo «{name}» eliminado de la biblioteca.": {
+    fr: "Groupe «{name}» supprimé de la bibliothèque.",
+    en: "Group “{name}” deleted from the library.",
+  },
+  "No se pudo guardar el grupo.": {
+    fr: "Impossible d'enregistrer le groupe.",
+    en: "The group could not be saved.",
+  },
+  "No se pudo eliminar el grupo.": {
+    fr: "Impossible de supprimer le groupe.",
+    en: "The group could not be deleted.",
+  },
+  "Escribe el nombre interno del grupo.": {
+    fr: "Écris le nom interne du groupe.",
+    en: "Type the group's internal name.",
+  },
+  "Escribe el título que verá el cliente.": {
+    fr: "Écris le titre que le client verra.",
+    en: "Type the title the customer will see.",
+  },
+  "Grupo nuevo en la biblioteca": {
+    fr: "Nouveau groupe dans la bibliothèque",
+    en: "New group in the library",
+  },
+  "Editar «{name}»": { fr: "Modifier «{name}»", en: "Edit “{name}”" },
+  "Nombre interno": { fr: "Nom interne", en: "Internal name" },
+  "Es el nombre con el que TÚ lo buscas en tu biblioteca; el cliente no lo ve.": {
+    fr: "C'est le nom avec lequel TU le cherches dans ta bibliothèque ; le client ne le voit pas.",
+    en: "It's the name YOU look it up by in your library; the customer doesn't see it.",
+  },
+  "Descripción interna": {
+    fr: "Description interne",
+    en: "Internal description",
+  },
+  "Título que ve el cliente y sus opciones": {
+    fr: "Titre que voit le client et ses options",
+    en: "Title the customer sees and its options",
+  },
+  "Al aplicar, el cambio llega a todos, conservando los ajustes propios de cada platillo.": {
+    fr: "En appliquant, le changement arrive à tous, en gardant les ajustements propres à chaque plat.",
+    en: "When applied, the change reaches all of them, keeping each dish's own adjustments.",
+  },
+  "Vincular un grupo de la biblioteca": {
+    fr: "Lier un groupe de la bibliothèque",
+    en: "Link a group from the library",
+  },
+  "Un grupo vinculado se edita en un solo lugar (la biblioteca) y el cambio llega a todos los platillos que lo usan. Aquí solo le pones los ajustes propios de este platillo.": {
+    fr: "Un groupe lié se modifie à un seul endroit (la bibliothèque) et le changement arrive à tous les plats qui l'utilisent. Ici, tu mets seulement les ajustements propres à ce plat.",
+    en: "A linked group is edited in one place (the library) and the change reaches every dish that uses it. Here you only set this dish's own adjustments.",
+  },
+  "Elige un grupo…": { fr: "Choisis un groupe…", en: "Pick a group…" },
+  Vincular: { fr: "Lier", en: "Link" },
+  "De la biblioteca · {name}": {
+    fr: "De la bibliothèque · {name}",
+    en: "From the library · {name}",
+  },
+  "Editar el original…": {
+    fr: "Modifier l'original…",
+    en: "Edit the original…",
+  },
+  Desvincular: { fr: "Délier", en: "Unlink" },
+  "Las opciones y su orden se editan en el original (la biblioteca). Aquí ajustas solo este platillo: el título, las reglas, el costo extra de cada opción y qué opciones se ocultan aquí.": {
+    fr: "Les options et leur ordre se modifient dans l'original (la bibliothèque). Ici, tu ajustes seulement ce plat : le titre, les règles, le coût supplémentaire de chaque option et quelles options sont masquées ici.",
+    en: "The options and their order are edited in the original (the library). Here you adjust only this dish: the title, the rules, each option's extra cost, and which options are hidden here.",
+  },
+  "Al desvincular, este platillo se queda con una copia propia del grupo tal como se ve aquí; las opciones ocultas no vuelven, y el original de la biblioteca no cambia.": {
+    fr: "En déliant, ce plat garde une copie propre du groupe tel qu'il apparaît ici ; les options masquées ne reviennent pas, et l'original de la bibliothèque ne change pas.",
+    en: "When you unlink, this dish keeps its own copy of the group as it looks here; hidden options don't come back, and the library original doesn't change.",
+  },
+  "Sí, desvincular": { fr: "Oui, délier", en: "Yes, unlink" },
+  "Ocultar la opción «{name}» en este platillo": {
+    fr: "Masquer l'option «{name}» dans ce plat",
+    en: "Hide the “{name}” option in this dish",
+  },
+  Ocultar: { fr: "Masquer", en: "Hide" },
+  "Ocultas en este platillo:": {
+    fr: "Masquées dans ce plat :",
+    en: "Hidden in this dish:",
+  },
+  "Mostrar la opción «{name}» en este platillo": {
+    fr: "Afficher l'option «{name}» dans ce plat",
+    en: "Show the “{name}” option in this dish",
+  },
+  Mostrar: { fr: "Afficher", en: "Show" },
+  "Nombre interno en la biblioteca": {
+    fr: "Nom interne dans la bibliothèque",
+    en: "Internal name in the library",
+  },
+  "Guardar en la biblioteca": {
+    fr: "Enregistrer dans la bibliothèque",
+    en: "Save to the library",
+  },
+  "Editar el grupo compartido «{name}»": {
+    fr: "Modifier le groupe partagé «{name}»",
+    en: "Edit the shared group “{name}”",
+  },
+  "Esto es el ORIGINAL de la biblioteca. Lo que cambies aquí no se aplica hasta que elijas una de las dos salidas de abajo.": {
+    fr: "Ceci est l'ORIGINAL de la bibliothèque. Ce que tu changes ici ne s'applique pas tant que tu n'as pas choisi l'une des deux sorties ci-dessous.",
+    en: "This is the library ORIGINAL. What you change here isn't applied until you pick one of the two ways out below.",
+  },
+  "Este grupo lo usa 1 platillo: {names}.": {
+    fr: "Ce groupe est utilisé par 1 plat : {names}.",
+    en: "This group is used by 1 dish: {names}.",
+  },
+  "Este grupo lo usan {n} platillos: {names}.": {
+    fr: "Ce groupe est utilisé par {n} plats : {names}.",
+    en: "This group is used by {n} dishes: {names}.",
+  },
+  "Con «Aplicar a todos» el cambio llega a cada uno, conservando los ajustes propios de cada platillo.": {
+    fr: "Avec « Appliquer à tous », le changement arrive à chacun, en gardant les ajustements propres à chaque plat.",
+    en: "With “Apply to all”, the change reaches each one, keeping each dish's own adjustments.",
+  },
+  "Aplicar a todos": { fr: "Appliquer à tous", en: "Apply to all" },
+  "Guardar como copia solo en este platillo": {
+    fr: "Enregistrer comme copie seulement dans ce plat",
+    en: "Save as a copy in this dish only",
+  },
+  "Un grupo vinculado ya no está en la biblioteca: recarga el menú e inténtalo de nuevo.": {
+    fr: "Un groupe lié n'est plus dans la bibliothèque : recharge le menu et réessaie.",
+    en: "A linked group is no longer in the library: reload the menu and try again.",
+  },
+  "No se pudo guardar el grupo compartido.": {
+    fr: "Impossible d'enregistrer le groupe partagé.",
+    en: "The shared group could not be saved.",
+  },
+  "No se pudo guardar el grupo en la biblioteca.": {
+    fr: "Impossible d'enregistrer le groupe dans la bibliothèque.",
+    en: "The group could not be saved to the library.",
+  },
+  "Un platillo no puede vincular dos veces el mismo grupo de la biblioteca.": {
+    fr: "Un plat ne peut pas lier deux fois le même groupe de la bibliothèque.",
+    en: "A dish cannot link the same library group twice.",
+  },
+  "Ese grupo de la biblioteca ya no existe: recarga el menú e inténtalo de nuevo.": {
+    fr: "Ce groupe de la bibliothèque n'existe plus : recharge le menu et réessaie.",
+    en: "That library group no longer exists: reload the menu and try again.",
+  },
+  "Ese grupo de la biblioteca ya no está.": {
+    fr: "Ce groupe de la bibliothèque n'est plus là.",
+    en: "That library group is no longer there.",
+  },
+  "No se pudo crear el grupo.": {
+    fr: "Impossible de créer le groupe.",
+    en: "The group could not be created.",
+  },
+  "Ya hay un grupo en la biblioteca con el nombre interno «{name}».": {
+    fr: "Il y a déjà un groupe dans la bibliothèque avec le nom interne «{name}».",
+    en: "There is already a group in the library with the internal name “{name}”.",
+  },
+  "No puedes ocultar todas las opciones del grupo «{group}» en un platillo: deja al menos una visible o desvincula el grupo.": {
+    fr: "Tu ne peux pas masquer toutes les options du groupe «{group}» dans un plat : laisse au moins une option visible ou délie le groupe.",
+    en: "You can't hide every option of the “{group}” group in a dish: leave at least one visible or unlink the group.",
+  },
+  "El platillo «{item}» ya tiene un grupo llamado «{group}»: cambia primero el título en ese platillo o en la biblioteca.": {
+    fr: "Le plat «{item}» a déjà un groupe appelé «{group}» : change d'abord le titre dans ce plat ou dans la bibliothèque.",
+    en: "The dish “{item}” already has a group called “{group}”: change the title in that dish or in the library first.",
+  },
+  "No se puede eliminar «{name}»: lo usa 1 platillo ({items}). Desvincúlalo primero de cada platillo.": {
+    fr: "Impossible de supprimer «{name}» : 1 plat l'utilise ({items}). Délie-le d'abord de chaque plat.",
+    en: "Can't delete “{name}”: 1 dish uses it ({items}). Unlink it from each dish first.",
+  },
+  "No se puede eliminar «{name}»: lo usan {count} platillos ({items}). Desvincúlalo primero de cada platillo.": {
+    fr: "Impossible de supprimer «{name}» : {count} plats l'utilisent ({items}). Délie-le d'abord de chaque plat.",
+    en: "Can't delete “{name}”: {count} dishes use it ({items}). Unlink it from each dish first.",
   },
 });

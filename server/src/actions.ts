@@ -8163,6 +8163,35 @@ async function validatePromotionInput(
 // usan esta tabla. Los platillos ocultos (available = 0) no se ofrecen
 // ni se pueden pedir.
 
+// La capa de ajustes de UN platillo sobre un grupo vinculado de la
+// biblioteca (Etapa 2 del administrador profesional, migración
+// 0059): todo es opcional y lo que no viene manda la biblioteca.
+// `title` cambia el título visible SOLO en ese platillo;
+// `optionCents` pone excepciones de precio por opción;
+// `hiddenOptions` oculta opciones solo ahí; las demás llaves
+// ajustan las reglas del grupo solo para ese platillo. El servidor
+// lo normaliza al guardar (fuera lo que no aplica o ya no existe).
+const modifierOverrideSchema = z.object({
+  title: z.string().trim().min(1).max(40).optional(),
+  required: z.boolean().optional(),
+  multi: z.boolean().optional(),
+  min: z.number().int().min(0).max(99).optional(),
+  max: z.number().int().min(1).max(99).optional(),
+  repeat: z.boolean().optional(),
+  maxPerOption: z.number().int().min(1).max(99).optional(),
+  defaults: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+  freeIncluded: z.number().int().min(0).max(99).optional(),
+  optionCents: z
+    .record(z.string(), z.number().int().min(0).max(10000))
+    .optional(),
+  hiddenOptions: z
+    .array(z.string().trim().min(1).max(60))
+    .max(30)
+    .optional(),
+});
+
+type ModifierOverride = z.infer<typeof modifierOverrideSchema>;
+
 const menuItemSchema = z.object({
   id: z.number(),
   key: z.string(),
@@ -8220,6 +8249,16 @@ const menuItemSchema = z.object({
       maxPerOption: z.number().nullable(),
       defaults: z.array(z.string()).nullable(),
       freeIncluded: z.number(),
+      // Biblioteca de grupos (Etapa 2, migración 0059): si el
+      // grupo viene VINCULADO a la biblioteca, el identificador del
+      // grupo compartido, su nombre interno y la capa de ajustes
+      // (override) que ESTE platillo trae encima ({} = sin ajustes;
+      // null en los grupos propios del platillo). La definición de
+      // arriba ya viene resuelta (biblioteca + override): el
+      // cliente y la cotización no necesitan saber de dónde salió.
+      libraryGroupId: z.number().nullable(),
+      libraryInternalName: z.string().nullable(),
+      override: modifierOverrideSchema.nullable(),
     }),
   ),
   // true cuando el platillo se guardó con el modelo extendido de
@@ -8554,7 +8593,13 @@ async function rowToPublicItem(
   unavailable?: Map<string, string[]>,
   unavailableOptions?: Map<string, UnavailableOptionWithBranch[]>,
   memberships?: Map<number, string[]>,
-  options: { displayPhotos?: boolean } = {},
+  options: {
+    displayPhotos?: boolean;
+    // Vínculos de la biblioteca de grupos (Etapa 2): si el llamador
+    // ya los cargó (getMenu), se reutilizan; si no, se cargan aquí.
+    modifierLinks?: Map<number, ModifierLinkRow[]>;
+    modifierGroups?: Map<number, ModifierGroupRow>;
+  } = {},
 ): Promise<z.infer<typeof menuItemSchema>> {
   // Con displayPhotos (el menú que lee el cliente) las fotos van
   // en su versión de exhibición liviana; el Portal sigue viendo
@@ -8583,6 +8628,17 @@ async function rowToPublicItem(
   // la tabla de membresías aún no la tuviera (red de seguridad).
   const membershipMap = memberships ?? (await loadMembershipMap(ctx));
   const sectionRows = await loadMenuCategoryRows(ctx);
+  // Los vínculos de biblioteca de ESTE platillo (Etapa 2): cada
+  // grupo materializado sabe de qué grupo compartido salió y qué
+  // ajustes trae encima, para que el editor lo pinte vinculado.
+  const linksByItem =
+    options.modifierLinks ?? (await loadModifierLinksByItem(ctx));
+  const groupsById =
+    options.modifierGroups ??
+    new Map(
+      (await loadModifierGroupRows(ctx)).map((group) => [group.id, group]),
+    );
+  const itemLinks = linksByItem.get(row.id) ?? [];
   const categories = orderMembershipNames(
     membershipMap.get(row.id) ?? [],
     row.category,
@@ -8607,6 +8663,9 @@ async function rowToPublicItem(
       );
       optionCents[option.name] = option.cents;
     }
+    const link = itemLinks.find(
+      (candidate) => candidate.localName === def.group,
+    );
     choiceList.push({
       group: def.group,
       options: def.options.map((option) => option.name),
@@ -8620,6 +8679,11 @@ async function rowToPublicItem(
       maxPerOption: def.maxPerOption ?? null,
       defaults: def.defaults ? [...def.defaults] : null,
       freeIncluded: def.freeIncluded ?? 0,
+      libraryGroupId: link ? link.groupId : null,
+      libraryInternalName: link
+        ? (groupsById.get(link.groupId)?.internalName ?? null)
+        : null,
+      override: link ? parseStoredOverride(link.overridesJson) : null,
     });
   }
   return {
@@ -9145,6 +9209,25 @@ const choiceGroupInputSchema = z.object({
   defaults: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
   freeIncluded: z.number().int().min(0).max(99).optional(),
   options: z.array(choiceOptionInputSchema).min(1).max(30),
+  // Biblioteca de grupos (Etapa 2 del administrador profesional,
+  // migración 0059): si el grupo viene VINCULADO a la biblioteca,
+  // el editor manda el identificador del grupo compartido y la capa
+  // de ajustes (override) de ESTE platillo; el servidor ignora la
+  // definición que viaje en el resto del grupo y la resuelve desde
+  // la biblioteca + el override, para que nadie pueda cotizar con
+  // una copia vieja del grupo compartido.
+  libraryGroupId: z.number().int().positive().optional(),
+  override: modifierOverrideSchema.optional(),
+});
+
+// La definición de UN grupo tal como la aceptan createModifierGroup
+// y updateModifierGroup: la misma forma del editor de opciones,
+// sin el nombre (el nombre visible del grupo de biblioteca es su
+// `title`, que viaja aparte).
+const modifierGroupDefInputSchema = choiceGroupInputSchema.omit({
+  group: true,
+  libraryGroupId: true,
+  override: true,
 });
 
 // Valida los grupos de elección del editor de opciones del portal y
@@ -9261,6 +9344,22 @@ function choicesRecord(
     defs.push(def);
     map[choice.group] = optionNames;
   }
+  return serializeChoiceDefs(defs);
+}
+
+// Serializa las definiciones canónicas de los grupos de un
+// platillo en las DOS vistas que el sistema consume: `map` (el
+// mapa {grupo: opciones} de siempre) y `stored` (lo que va a
+// choices_json: el MISMO mapa cuando todos los grupos son los de
+// siempre, o la forma v2/v3 con los atributos cuando algún grupo
+// se sale de eso). Lo usan choicesRecord al guardar desde el
+// editor y la biblioteca (Etapa 2) al re-materializar un grupo
+// compartido en los platillos que lo tienen vinculado.
+function serializeChoiceDefs(defs: ChoiceGroupDef[]): {
+  stored: Record<string, string[]> | StoredChoiceGroup[];
+  map: Record<string, string[]>;
+} {
+  const map = choiceMapFromDefs(defs);
   if (!choiceDefsExtended(defs)) return { stored: map, map };
   const stored: StoredChoiceGroup[] = defs.map((def) => {
     const group: StoredChoiceGroup = {
@@ -9287,6 +9386,149 @@ function choicesRecord(
     return group;
   });
   return { stored, map };
+}
+
+// La definición canónica de UN grupo a partir de su forma de
+// entrada del editor: pasa por la MISMA validación de choicesRecord
+// (con sus mensajes amables) y se lee de vuelta ya normalizada. La
+// usa la biblioteca para guardar grupos compartidos y para
+// re-materializarlos en cada platillo vinculado.
+function canonicalChoiceDef(
+  input: z.infer<typeof choiceGroupInputSchema>,
+): ChoiceGroupDef {
+  const { stored } = choicesRecord([input]);
+  const def = parseStoredChoices(JSON.stringify(stored)).defs[0];
+  if (!def) {
+    throw new Error("El grupo «" + input.group + "» necesita al menos una opción.");
+  }
+  return def;
+}
+
+// La definición vigente de un grupo VINCULADO para un platillo: la
+// de la biblioteca con la capa de ajustes (override) de ese
+// platillo encima, en forma de entrada del editor (lista para
+// pasar por choicesRecord con los demás grupos). Devuelve también
+// el override NORMALIZADO (sin lo que no aplica: opciones que ya no
+// existen, valores iguales a los de la biblioteca) para guardarlo
+// en el vínculo tal como quedó aplicado.
+function resolveLibraryGroupInput(
+  libraryTitle: string,
+  libraryDef: ChoiceGroupDef,
+  override: ModifierOverride | undefined,
+): {
+  input: z.infer<typeof choiceGroupInputSchema>;
+  override: ModifierOverride;
+} {
+  const o = override ?? {};
+  const libraryNames = libraryDef.options.map((option) => option.name);
+  const hidden = new Set(
+    (o.hiddenOptions ?? []).filter((name) => libraryNames.includes(name)),
+  );
+  const visible = libraryDef.options.filter(
+    (option) => !hidden.has(option.name),
+  );
+  if (visible.length === 0) {
+    throw new Error(
+      "No puedes ocultar todas las opciones del grupo «" +
+        libraryTitle +
+        "» en un platillo: deja al menos una visible o desvincula el grupo.",
+    );
+  }
+  const multi = o.multi ?? libraryDef.multi;
+  const cents = o.optionCents ?? {};
+  const visibleNames = new Set(visible.map((option) => option.name));
+  let defaults = (o.defaults ?? libraryDef.defaults)?.filter((name) =>
+    visibleNames.has(name),
+  );
+  if (defaults !== undefined && !multi) defaults = defaults.slice(0, 1);
+  const input: z.infer<typeof choiceGroupInputSchema> = {
+    group: o.title ?? libraryTitle,
+    required: o.required ?? libraryDef.required,
+    multi,
+    options: visible.map((option) => ({
+      name: option.name,
+      cents: cents[option.name] ?? option.cents,
+    })),
+  };
+  // Mínimo/máximo y repetición solo aplican a los grupos de varias;
+  // si el override convierte el grupo en uno de una sola, esos
+  // valores dejan de aplicar (igual que al leer choices_json).
+  if (multi) {
+    const min = o.min ?? libraryDef.min;
+    const max = o.max ?? libraryDef.max;
+    const repeat = o.repeat ?? libraryDef.repeat;
+    const maxPerOption = o.maxPerOption ?? libraryDef.maxPerOption;
+    if (min !== undefined) input.min = min;
+    if (max !== undefined) input.max = max;
+    if (repeat !== undefined) input.repeat = repeat;
+    if (maxPerOption !== undefined) input.maxPerOption = maxPerOption;
+  }
+  if (defaults !== undefined) input.defaults = defaults;
+  const freeIncluded = o.freeIncluded ?? libraryDef.freeIncluded;
+  if (freeIncluded !== undefined) input.freeIncluded = freeIncluded;
+
+  // El override normalizado: solo lo que de verdad se aparta de la
+  // biblioteca, para que el vínculo diga exactamente qué ajusta
+  // este platillo y nada más.
+  const normalized: ModifierOverride = {};
+  if (o.title !== undefined && o.title !== libraryTitle) {
+    normalized.title = o.title;
+  }
+  if (o.required !== undefined && o.required !== libraryDef.required) {
+    normalized.required = o.required;
+  }
+  if (o.multi !== undefined && o.multi !== libraryDef.multi) {
+    normalized.multi = o.multi;
+  }
+  if (multi) {
+    if (o.min !== undefined && o.min !== libraryDef.min) {
+      normalized.min = o.min;
+    }
+    if (o.max !== undefined && o.max !== libraryDef.max) {
+      normalized.max = o.max;
+    }
+    if (o.repeat !== undefined && o.repeat !== (libraryDef.repeat ?? false)) {
+      normalized.repeat = o.repeat;
+    }
+    if (
+      o.maxPerOption !== undefined &&
+      o.maxPerOption !== libraryDef.maxPerOption
+    ) {
+      normalized.maxPerOption = o.maxPerOption;
+    }
+  }
+  if (o.defaults !== undefined) {
+    const applied = defaults ?? [];
+    const libraryDefaults = libraryDef.defaults ?? [];
+    if (
+      applied.length !== libraryDefaults.length ||
+      applied.some((name, index) => name !== libraryDefaults[index])
+    ) {
+      normalized.defaults = applied;
+    }
+  }
+  if (
+    o.freeIncluded !== undefined &&
+    o.freeIncluded !== (libraryDef.freeIncluded ?? 0)
+  ) {
+    normalized.freeIncluded = o.freeIncluded;
+  }
+  const appliedCents: Record<string, number> = {};
+  for (const option of visible) {
+    const centsValue = cents[option.name];
+    if (centsValue !== undefined && centsValue !== option.cents) {
+      appliedCents[option.name] = centsValue;
+    }
+  }
+  if (Object.keys(appliedCents).length > 0) {
+    normalized.optionCents = appliedCents;
+  }
+  if (hidden.size > 0) {
+    normalized.hiddenOptions = libraryNames.filter((name) =>
+      hidden.has(name),
+    );
+  }
+  return { input, override: normalized };
 }
 
 // Al guardar unos grupos de elección DISTINTOS en un platillo, las
@@ -9319,7 +9561,9 @@ async function pruneOrphanChoiceData(
     }
   }
   const photos = parseRecord<Record<string, Record<string, string>>>(
-    row.choicePhotosJson ?? "{}",
+    (await findMenuItem(ctx, row.id))?.choicePhotosJson ??
+      row.choicePhotosJson ??
+      "{}",
     {},
   );
   const keptPhotos: Record<string, Record<string, string>> = {};
@@ -9339,6 +9583,340 @@ async function pruneOrphanChoiceData(
       .set({ choicePhotosJson: JSON.stringify(keptPhotos) })
       .where(eq(schema.menuItems.id, row.id));
   }
+}
+
+// ---------- Biblioteca de grupos de modificadores (Etapa 2) ----------
+//
+// Los grupos compartidos viven en `modifier_groups` y cada platillo
+// se vincula con `menu_item_modifier_links`. La definición VIGENTE
+// de un platillo se sigue materializando en su choices_json (la
+// biblioteca resuelta con el override del vínculo), así que la
+// cotización, la comanda, la disponibilidad por opción y las fotos
+// leen exactamente lo mismo que antes de que existiera la
+// biblioteca: lo único nuevo es de dónde sale la definición al
+// guardar.
+
+type ModifierGroupRow = typeof schema.modifierGroups.$inferSelect;
+type ModifierLinkRow = typeof schema.menuItemModifierLinks.$inferSelect;
+
+async function findModifierGroup(
+  ctx: Ctx,
+  id: number,
+): Promise<ModifierGroupRow | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.modifierGroups)
+    .where(eq(schema.modifierGroups.id, id))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+async function loadModifierGroupRows(ctx: Ctx): Promise<ModifierGroupRow[]> {
+  const db = ctx.db<typeof schema>();
+  return await db
+    .select()
+    .from(schema.modifierGroups)
+    .orderBy(
+      asc(schema.modifierGroups.sortOrder),
+      asc(schema.modifierGroups.id),
+    );
+}
+
+// La definición canónica de un grupo de la biblioteca: su def_json
+// guarda la forma v2/v3 de UN grupo y se lee con el mismo lector de
+// choices_json. Si el JSON estuviera dañado, se cae a un grupo
+// vacío con el título (la lectura nunca revienta el menú).
+function libraryGroupDef(row: ModifierGroupRow): ChoiceGroupDef {
+  const def = parseStoredChoices(row.defJson).defs[0];
+  if (def) return def;
+  return { group: row.title, required: true, multi: false, options: [] };
+}
+
+// El override guardado en un vínculo, ya validado al escribirse;
+// una lectura dañada se trata como «sin ajustes».
+function parseStoredOverride(json: string): ModifierOverride {
+  const parsed = modifierOverrideSchema.safeParse(
+    parseRecord<Record<string, unknown>>(json, {}),
+  );
+  return parsed.success ? parsed.data : {};
+}
+
+// Los vínculos de la biblioteca por platillo (para pintar el editor
+// y el menú): mapa itemId → sus vínculos.
+async function loadModifierLinksByItem(
+  ctx: Ctx,
+): Promise<Map<number, ModifierLinkRow[]>> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.menuItemModifierLinks);
+  const map = new Map<number, ModifierLinkRow[]>();
+  for (const row of rows) {
+    const list = map.get(row.itemId) ?? [];
+    list.push(row);
+    map.set(row.itemId, list);
+  }
+  return map;
+}
+
+// Prepara los grupos que manda el editor de un platillo para pasar
+// por choicesRecord: los grupos VINCULADOS se reemplazan por su
+// definición resuelta (biblioteca + override de este platillo; lo
+// que el editor haya mandado como definición de un grupo vinculado
+// se ignora, para que nadie cotice con una copia vieja del grupo
+// compartido) y se devuelve la lista de vínculos a persistir, con
+// el nombre con el que cada grupo queda materializado y su
+// override ya normalizado.
+async function prepareChoicesInput(
+  ctx: Ctx,
+  choices: z.infer<typeof choiceGroupInputSchema>[],
+): Promise<{
+  groups: z.infer<typeof choiceGroupInputSchema>[];
+  links: { groupId: number; localName: string; override: ModifierOverride }[];
+}> {
+  const groups: z.infer<typeof choiceGroupInputSchema>[] = [];
+  const links: {
+    groupId: number;
+    localName: string;
+    override: ModifierOverride;
+  }[] = [];
+  const seenLibraryIds = new Set<number>();
+  for (const choice of choices) {
+    if (choice.libraryGroupId === undefined) {
+      groups.push(choice);
+      continue;
+    }
+    if (seenLibraryIds.has(choice.libraryGroupId)) {
+      throw new Error(
+        "Un platillo no puede vincular dos veces el mismo grupo de la biblioteca.",
+      );
+    }
+    seenLibraryIds.add(choice.libraryGroupId);
+    const library = await findModifierGroup(ctx, choice.libraryGroupId);
+    if (!library) {
+      throw new Error(
+        "Ese grupo de la biblioteca ya no existe: recarga el menú e inténtalo de nuevo.",
+      );
+    }
+    const resolved = resolveLibraryGroupInput(
+      library.title,
+      libraryGroupDef(library),
+      choice.override,
+    );
+    groups.push(resolved.input);
+    links.push({
+      groupId: library.id,
+      localName: resolved.input.group,
+      override: resolved.override,
+    });
+  }
+  return { groups, links };
+}
+
+// Reescribe los vínculos de biblioteca de un platillo tras guardar
+// sus grupos: la lista que trae el guardado manda (un grupo que ya
+// no viene vinculado deja de estarlo, y su definición materializada
+// queda como grupo propio del platillo).
+async function persistItemModifierLinks(
+  ctx: Ctx,
+  itemId: number,
+  links: { groupId: number; localName: string; override: ModifierOverride }[],
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  await db
+    .delete(schema.menuItemModifierLinks)
+    .where(eq(schema.menuItemModifierLinks.itemId, itemId));
+  for (const link of links) {
+    await db.insert(schema.menuItemModifierLinks).values({
+      itemId,
+      groupId: link.groupId,
+      localName: link.localName,
+      overridesJson: JSON.stringify(link.override),
+    });
+  }
+}
+
+// Al renombrar el grupo materializado de un platillo (el título de
+// la biblioteca cambió, o el override de título cambió), las marcas
+// que cuelgan del nombre viejo — apagados por sucursal de sus
+// opciones y fotos propias de las opciones — pasan al nombre nuevo
+// para que nada se pierda: es el mismo cuidado que al renombrar
+// una sección del menú.
+async function renameMaterializedGroup(
+  ctx: Ctx,
+  row: MenuItemRow,
+  from: string,
+  to: string,
+): Promise<void> {
+  if (from === to) return;
+  const db = ctx.db<typeof schema>();
+  await db
+    .update(schema.menuItemOptionAvailability)
+    .set({ groupName: to })
+    .where(
+      and(
+        eq(schema.menuItemOptionAvailability.itemKey, row.itemKey),
+        eq(schema.menuItemOptionAvailability.groupName, from),
+      ),
+    );
+  const photos = parseRecord<Record<string, Record<string, string>>>(
+    (await findMenuItem(ctx, row.id))?.choicePhotosJson ??
+      row.choicePhotosJson ??
+      "{}",
+    {},
+  );
+  if (photos[from]) {
+    photos[to] = { ...(photos[to] ?? {}), ...photos[from] };
+    delete photos[from];
+    await db
+      .update(schema.menuItems)
+      .set({ choicePhotosJson: JSON.stringify(photos) })
+      .where(eq(schema.menuItems.id, row.id));
+  }
+}
+
+// Re-materializa un grupo de la biblioteca en TODOS los platillos
+// que lo tienen vinculado (al editar el grupo compartido): cada
+// platillo conserva SU override encima de la definición nueva. Si
+// el nombre materializado de algún platillo cambia, sus apagados y
+// fotos se renombran con él. Devuelve cuántos platillos se
+// actualizaron. Primero se calcula todo y se revisan las
+// colisiones de nombre; solo después se escribe.
+async function rematerializeLibraryGroup(
+  ctx: Ctx,
+  groupRow: ModifierGroupRow,
+): Promise<number> {
+  const db = ctx.db<typeof schema>();
+  const links = await db
+    .select()
+    .from(schema.menuItemModifierLinks)
+    .where(eq(schema.menuItemModifierLinks.groupId, groupRow.id));
+  const libraryDef = libraryGroupDef(groupRow);
+  const plans: {
+    row: MenuItemRow;
+    link: ModifierLinkRow;
+    defs: ChoiceGroupDef[];
+    newName: string;
+  }[] = [];
+  for (const link of links) {
+    const row = await findMenuItem(ctx, link.itemId);
+    if (!row) continue;
+    const defs = parseStoredChoices(row.choicesJson).defs.map((def) => ({
+      ...def,
+    }));
+    const index = defs.findIndex((def) => def.group === link.localName);
+    if (index === -1) continue;
+    const resolved = resolveLibraryGroupInput(
+      groupRow.title,
+      libraryDef,
+      parseStoredOverride(link.overridesJson),
+    );
+    const newDef = canonicalChoiceDef(resolved.input);
+    if (
+      defs.some((def, i) => i !== index && def.group === newDef.group)
+    ) {
+      throw new Error(
+        "El platillo «" +
+          row.name +
+          "» ya tiene un grupo llamado «" +
+          newDef.group +
+          "»: cambia primero el título en ese platillo o en la biblioteca.",
+      );
+    }
+    defs[index] = newDef;
+    plans.push({ row, link, defs, newName: newDef.group });
+  }
+  for (const plan of plans) {
+    const { stored, map } = serializeChoiceDefs(plan.defs);
+    if (plan.newName !== plan.link.localName) {
+      await renameMaterializedGroup(
+        ctx,
+        plan.row,
+        plan.link.localName,
+        plan.newName,
+      );
+      await db
+        .update(schema.menuItemModifierLinks)
+        .set({ localName: plan.newName })
+        .where(eq(schema.menuItemModifierLinks.id, plan.link.id));
+    }
+    await db
+      .update(schema.menuItems)
+      .set({ choicesJson: JSON.stringify(stored) })
+      .where(eq(schema.menuItems.id, plan.row.id));
+    const fresh = await findMenuItem(ctx, plan.row.id);
+    if (fresh) await pruneOrphanChoiceData(ctx, fresh, map);
+  }
+  return plans.length;
+}
+
+// La forma pública de un grupo de la biblioteca (la que consume el
+// Portal): su definición en el mismo vocabulario que los grupos de
+// un platillo y los platillos que lo tienen vinculado.
+const modifierGroupDefSchema = z.object({
+  required: z.boolean(),
+  multi: z.boolean(),
+  options: z.array(z.object({ name: z.string(), cents: z.number() })),
+  min: z.number().nullable(),
+  max: z.number().nullable(),
+  repeat: z.boolean(),
+  maxPerOption: z.number().nullable(),
+  defaults: z.array(z.string()).nullable(),
+  freeIncluded: z.number(),
+});
+
+const modifierGroupSchema = z.object({
+  id: z.number(),
+  internalName: z.string(),
+  title: z.string(),
+  description: z.string(),
+  group: modifierGroupDefSchema,
+  linkedItems: z.array(
+    z.object({ itemId: z.number(), itemName: z.string() }),
+  ),
+});
+
+function libraryDefToPublic(
+  def: ChoiceGroupDef,
+): z.infer<typeof modifierGroupDefSchema> {
+  return {
+    required: def.required,
+    multi: def.multi,
+    options: def.options.map((option) => ({
+      name: option.name,
+      cents: option.cents,
+    })),
+    min: def.min ?? null,
+    max: def.max ?? null,
+    repeat: def.repeat === true,
+    maxPerOption: def.maxPerOption ?? null,
+    defaults: def.defaults ? [...def.defaults] : null,
+    freeIncluded: def.freeIncluded ?? 0,
+  };
+}
+
+async function rowToLibraryGroup(
+  ctx: Ctx,
+  row: ModifierGroupRow,
+): Promise<z.infer<typeof modifierGroupSchema>> {
+  const db = ctx.db<typeof schema>();
+  const links = await db
+    .select()
+    .from(schema.menuItemModifierLinks)
+    .where(eq(schema.menuItemModifierLinks.groupId, row.id));
+  const linkedItems: { itemId: number; itemName: string }[] = [];
+  for (const link of links) {
+    const item = await findMenuItem(ctx, link.itemId);
+    if (item) linkedItems.push({ itemId: item.id, itemName: item.name });
+  }
+  linkedItems.sort((a, b) => a.itemName.localeCompare(b.itemName));
+  return {
+    id: row.id,
+    internalName: row.internalName,
+    title: row.title,
+    description: row.description,
+    group: libraryDefToPublic(libraryGroupDef(row)),
+    linkedItems,
+  };
 }
 
 // ---------- Sucursales: estado y horarios (portal del restaurante) ----------
@@ -13145,6 +13723,13 @@ export const Actions = {
       const unavailable = await loadUnavailableBranches(ctx);
       const unavailableOptions = await loadUnavailableOptions(ctx);
       const memberships = await loadMembershipMap(ctx);
+      const modifierLinks = await loadModifierLinksByItem(ctx);
+      const modifierGroups = new Map(
+        (await loadModifierGroupRows(ctx)).map((group) => [
+          group.id,
+          group,
+        ]),
+      );
       const items = await Promise.all(
         rows.map((row) =>
           rowToPublicItem(
@@ -13153,7 +13738,7 @@ export const Actions = {
             unavailable,
             unavailableOptions,
             memberships,
-            { displayPhotos: true },
+            { displayPhotos: true, modifierLinks, modifierGroups },
           ),
         ),
       );
@@ -17696,9 +18281,15 @@ export const Actions = {
       }
       // Sin `choices` (un cliente viejo del portal) los grupos del
       // platillo quedan como están; con `choices`, el editor manda
-      // la lista completa y esa manda.
-      const choices =
-        args.choices === undefined ? null : choicesRecord(args.choices);
+      // la lista completa y esa manda. Los grupos VINCULADOS a la
+      // biblioteca (Etapa 2) se resuelven primero desde la
+      // biblioteca + el override de este platillo: su definición
+      // materializada sale de ahí, no de lo que el editor mande.
+      const prepared =
+        args.choices === undefined
+          ? null
+          : await prepareChoicesInput(ctx, args.choices);
+      const choices = prepared ? choicesRecord(prepared.groups) : null;
       const db = ctx.db<typeof schema>();
       await db
         .update(schema.menuItems)
@@ -17711,7 +18302,32 @@ export const Actions = {
           ...(choices ? { choicesJson: JSON.stringify(choices.stored) } : {}),
         })
         .where(eq(schema.menuItems.id, args.id));
-      if (choices) await pruneOrphanChoiceData(ctx, row, choices.map);
+      if (prepared) {
+        // Si un grupo vinculado cambió de nombre materializado
+        // (título de la biblioteca o del override), sus apagados y
+        // fotos se renombran ANTES de persistir los vínculos y de
+        // limpiar huérfanos, para que nada se pierda en el cambio.
+        const oldLinks =
+          (await loadModifierLinksByItem(ctx)).get(args.id) ?? [];
+        for (const link of prepared.links) {
+          const old = oldLinks.find(
+            (candidate) => candidate.groupId === link.groupId,
+          );
+          if (old && old.localName !== link.localName) {
+            await renameMaterializedGroup(
+              ctx,
+              row,
+              old.localName,
+              link.localName,
+            );
+          }
+        }
+        await persistItemModifierLinks(ctx, args.id, prepared.links);
+      }
+      if (choices) {
+        const freshRow = (await findMenuItem(ctx, args.id)) ?? row;
+        await pruneOrphanChoiceData(ctx, freshRow, choices.map);
+      }
       // La categoría elegida en el editor queda como PRIMARIA y su
       // membresía queda garantizada (migración 0055); las demás
       // secciones del platillo no se tocan.
@@ -17741,8 +18357,14 @@ export const Actions = {
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
       const variants = variantsRecord(args.variants);
-      const choices =
-        args.choices === undefined ? null : choicesRecord(args.choices);
+      // Los grupos vinculados a la biblioteca (Etapa 2) se
+      // resuelven desde la biblioteca + su override antes de
+      // validar, igual que al editar un platillo.
+      const prepared =
+        args.choices === undefined
+          ? null
+          : await prepareChoicesInput(ctx, args.choices);
+      const choices = prepared ? choicesRecord(prepared.groups) : null;
       // Asegura la siembra del menú original antes de calcular la
       // clave y el lugar al final de la lista.
       const rows = await loadMenuRows(ctx);
@@ -17779,6 +18401,10 @@ export const Actions = {
         .insert(schema.menuItemCategories)
         .values({ itemId: row.id, category: args.category })
         .onConflictDoNothing();
+      // Sus vínculos de biblioteca, si el formulario los trajo.
+      if (prepared) {
+        await persistItemModifierLinks(ctx, row.id, prepared.links);
+      }
       ctx.invalidateQueries();
       return { item: await rowToPublicItem(ctx, row) };
     },
@@ -17825,6 +18451,11 @@ export const Actions = {
               eq(schema.menuItemOptionAvailability.itemKey, row.itemKey),
             )
             .run();
+          // Sus vínculos a la biblioteca de grupos (Etapa 2): el
+          // grupo compartido NO se borra; solo se va el vínculo.
+          tx.delete(schema.menuItemModifierLinks)
+            .where(eq(schema.menuItemModifierLinks.itemId, args.id))
+            .run();
           tx.delete(schema.menuItems)
             .where(eq(schema.menuItems.id, args.id))
             .run();
@@ -17835,6 +18466,172 @@ export const Actions = {
           "No se pudo eliminar el platillo. Inténtalo de nuevo.",
         );
       }
+      ctx.invalidateQueries();
+      return { ok: true as const };
+    },
+  }),
+
+  listModifierGroups: defineAction({
+    description:
+      "Lista la biblioteca central de grupos de modificadores (Etapa 2 del administrador profesional de menús): cada grupo compartido con su nombre interno, su título visible para el cliente, su descripción, su definición completa (obligatorio u opcional, una o varias opciones, mínimo/máximo, repetición, predeterminadas, incluidas gratis y el costo extra de cada opción) y los platillos que lo tienen vinculado. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ groups: z.array(modifierGroupSchema) }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const rows = await loadModifierGroupRows(ctx);
+      return {
+        groups: await Promise.all(
+          rows.map((row) => rowToLibraryGroup(ctx, row)),
+        ),
+      };
+    },
+  }),
+
+  createModifierGroup: defineAction({
+    description:
+      "Crea un grupo compartido en la biblioteca de modificadores (Etapa 2): nombre interno único (como lo busca el dueño en su biblioteca), título que verá el cliente en la ficha, descripción interna y la definición completa del grupo. Nace sin ningún platillo vinculado: se vincula después desde el editor de cada platillo, y desde entonces se edita en un solo lugar. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      internalName: z.string().trim().min(1).max(60),
+      title: z.string().trim().min(1).max(40),
+      description: z.string().trim().max(300).default(""),
+      group: modifierGroupDefInputSchema,
+    }),
+    response: z.object({ group: modifierGroupSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const existing = await loadModifierGroupRows(ctx);
+      if (
+        existing.some(
+          (row) =>
+            row.internalName.toLowerCase() ===
+            args.internalName.toLowerCase(),
+        )
+      ) {
+        throw new Error(
+          "Ya hay un grupo en la biblioteca con el nombre interno «" +
+            args.internalName +
+            "».",
+        );
+      }
+      const def = canonicalChoiceDef({ ...args.group, group: args.title });
+      const maxSort = existing.reduce(
+        (max, row) => Math.max(max, row.sortOrder),
+        -1,
+      );
+      const inserted = await db
+        .insert(schema.modifierGroups)
+        .values({
+          internalName: args.internalName,
+          title: args.title,
+          description: args.description,
+          defJson: JSON.stringify(serializeChoiceDefs([def]).stored),
+          sortOrder: maxSort + 1,
+        })
+        .returning();
+      const row = inserted[0];
+      if (!row) throw new Error("No se pudo crear el grupo.");
+      ctx.invalidateQueries();
+      return { group: await rowToLibraryGroup(ctx, row) };
+    },
+  }),
+
+  updateModifierGroup: defineAction({
+    description:
+      "Guarda un grupo compartido de la biblioteca (Etapa 2) y lo aplica a TODOS los platillos que lo tienen vinculado: la definición nueva se re-materializa en el choices_json de cada uno conservando el ajuste (override) propio de cada platillo, y si el título cambia, los apagados por sucursal y las fotos de las opciones se renombran con él. Devuelve el grupo ya actualizado con sus platillos vinculados y cuántos se actualizaron. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      internalName: z.string().trim().min(1).max(60),
+      title: z.string().trim().min(1).max(40),
+      description: z.string().trim().max(300).default(""),
+      group: modifierGroupDefInputSchema,
+    }),
+    response: z.object({
+      group: modifierGroupSchema,
+      affectedItems: z.number(),
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const row = await findModifierGroup(ctx, args.id);
+      if (!row) throw new Error("Ese grupo de la biblioteca ya no está.");
+      const db = ctx.db<typeof schema>();
+      const existing = await loadModifierGroupRows(ctx);
+      if (
+        existing.some(
+          (other) =>
+            other.id !== args.id &&
+            other.internalName.toLowerCase() ===
+              args.internalName.toLowerCase(),
+        )
+      ) {
+        throw new Error(
+          "Ya hay un grupo en la biblioteca con el nombre interno «" +
+            args.internalName +
+            "».",
+        );
+      }
+      const def = canonicalChoiceDef({ ...args.group, group: args.title });
+      await db
+        .update(schema.modifierGroups)
+        .set({
+          internalName: args.internalName,
+          title: args.title,
+          description: args.description,
+          defJson: JSON.stringify(serializeChoiceDefs([def]).stored),
+        })
+        .where(eq(schema.modifierGroups.id, args.id));
+      const updated = await findModifierGroup(ctx, args.id);
+      if (!updated) throw new Error("No se pudo guardar el grupo.");
+      const affectedItems = await rematerializeLibraryGroup(ctx, updated);
+      ctx.invalidateQueries();
+      return {
+        group: await rowToLibraryGroup(ctx, updated),
+        affectedItems,
+      };
+    },
+  }),
+
+  deleteModifierGroup: defineAction({
+    description:
+      "Elimina un grupo de la biblioteca de modificadores (Etapa 2) SOLO si ningún platillo lo tiene vinculado: con vínculos, la operación se rechaza y el error nombra los platillos que lo usan, para que el dueño lo desvincule primero de cada uno (o lo deje en la biblioteca). Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      await requireAdminAccess(ctx, args.staffToken);
+      const row = await findModifierGroup(ctx, args.id);
+      if (!row) throw new Error("Ese grupo de la biblioteca ya no está.");
+      const db = ctx.db<typeof schema>();
+      const links = await db
+        .select()
+        .from(schema.menuItemModifierLinks)
+        .where(eq(schema.menuItemModifierLinks.groupId, args.id));
+      if (links.length > 0) {
+        const names: string[] = [];
+        for (const link of links) {
+          const item = await findMenuItem(ctx, link.itemId);
+          if (item) names.push(item.name);
+        }
+        names.sort((a, b) => a.localeCompare(b));
+        throw new Error(
+          "No se puede eliminar «" +
+            row.internalName +
+            "»: lo usan " +
+            links.length +
+            (links.length === 1 ? " platillo (" : " platillos (") +
+            names.join(", ") +
+            "). Desvincúlalo primero de cada platillo.",
+        );
+      }
+      await db
+        .delete(schema.modifierGroups)
+        .where(eq(schema.modifierGroups.id, args.id));
       ctx.invalidateQueries();
       return { ok: true as const };
     },

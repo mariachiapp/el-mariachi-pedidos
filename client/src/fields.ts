@@ -1420,6 +1420,140 @@ export const FIELDS = {
       "step": "any"
     }
   },
+  "listModifierGroups": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "createModifierGroup": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "internalName": {
+      "name": "internalName",
+      "required": true
+    },
+    "title": {
+      "name": "title",
+      "required": true
+    },
+    "description": {
+      "name": "description"
+    },
+    "group": {
+      "required": {
+        "name": "required",
+        "type": "checkbox"
+      },
+      "multi": {
+        "name": "multi",
+        "type": "checkbox"
+      },
+      "min": {
+        "name": "min",
+        "type": "number",
+        "step": "any"
+      },
+      "max": {
+        "name": "max",
+        "type": "number",
+        "step": "any"
+      },
+      "repeat": {
+        "name": "repeat",
+        "type": "checkbox"
+      },
+      "maxPerOption": {
+        "name": "maxPerOption",
+        "type": "number",
+        "step": "any"
+      },
+      "defaults": {
+        "name": "defaults"
+      },
+      "freeIncluded": {
+        "name": "freeIncluded",
+        "type": "number",
+        "step": "any"
+      },
+      "options": {
+        "name": "options"
+      }
+    }
+  },
+  "updateModifierGroup": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "internalName": {
+      "name": "internalName",
+      "required": true
+    },
+    "title": {
+      "name": "title",
+      "required": true
+    },
+    "description": {
+      "name": "description"
+    },
+    "group": {
+      "required": {
+        "name": "required",
+        "type": "checkbox"
+      },
+      "multi": {
+        "name": "multi",
+        "type": "checkbox"
+      },
+      "min": {
+        "name": "min",
+        "type": "number",
+        "step": "any"
+      },
+      "max": {
+        "name": "max",
+        "type": "number",
+        "step": "any"
+      },
+      "repeat": {
+        "name": "repeat",
+        "type": "checkbox"
+      },
+      "maxPerOption": {
+        "name": "maxPerOption",
+        "type": "number",
+        "step": "any"
+      },
+      "defaults": {
+        "name": "defaults"
+      },
+      "freeIncluded": {
+        "name": "freeIncluded",
+        "type": "number",
+        "step": "any"
+      },
+      "options": {
+        "name": "options"
+      }
+    }
+  },
+  "deleteModifierGroup": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
   "listMenuCategories": {
     "staffToken": {
       "name": "staffToken"
