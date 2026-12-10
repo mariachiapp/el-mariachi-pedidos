@@ -21,6 +21,85 @@ export interface UnavailableOption {
   option: string;
 }
 
+// Una opción de un grupo de elección EXTENDIDO (modelo del editor
+// del portal desde la ampliación 2026-12-10): su nombre y el recargo
+// que suma al precio de la línea cuando el cliente la elige (0 = va
+// incluida, como siempre).
+export interface ChoiceOptionDef {
+  name: string;
+  cents: number;
+}
+
+// Un grupo de elección EXTENDIDO: además de sus opciones, si el
+// cliente DEBE elegir algo (required: sin esto, el grupo se puede
+// dejar vacío) y si puede marcar VARIAS opciones a la vez (multi:
+// casillas) o solo una (multi = false: círculos, como siempre).
+export interface ChoiceGroupDef {
+  group: string;
+  required: boolean;
+  multi: boolean;
+  options: ChoiceOptionDef[];
+}
+
+// La forma canónica de los grupos de un platillo a partir del mapa
+// de siempre ({grupo: [nombres]}): cada grupo obligatorio, de una
+// sola elección y sin recargos — el comportamiento histórico exacto.
+export function choiceDefsFromMap(
+  map: Record<string, string[]>,
+): ChoiceGroupDef[] {
+  return Object.entries(map).map(([group, options]) => ({
+    group,
+    required: true,
+    multi: false,
+    options: (Array.isArray(options) ? options : []).map((name) => ({
+      name: String(name),
+      cents: 0,
+    })),
+  }));
+}
+
+// El mapa {grupo: [nombres]} que consume el resto del sistema
+// (disponibilidad por opción, fotos, flujos guiados) a partir de la
+// forma canónica: solo los nombres, en el mismo orden.
+export function choiceMapFromDefs(
+  defs: ChoiceGroupDef[],
+): Record<string, string[]> {
+  const map: Record<string, string[]> = {};
+  for (const def of defs) map[def.group] = def.options.map((o) => o.name);
+  return map;
+}
+
+// ¿Algún grupo se sale del comportamiento de siempre (opcional,
+// varias a la vez o alguna opción con recargo)? Solo entonces el
+// platillo usa el modelo extendido al cotizar.
+export function choiceDefsExtended(defs: ChoiceGroupDef[]): boolean {
+  return defs.some(
+    (def) =>
+      !def.required ||
+      def.multi ||
+      def.options.some((option) => option.cents > 0),
+  );
+}
+
+// El recargo de UNA opción dentro de su grupo extendido (0 si la
+// opción no está o va incluida).
+export function choiceOptionCents(
+  def: ChoiceGroupDef,
+  option: string,
+): number {
+  return def.options.find((candidate) => candidate.name === option)?.cents ?? 0;
+}
+
+// Las opciones elegidas de un platillo extendido, aplanadas en el
+// orden de los grupos: la forma que viaja en `options` de la línea
+// (la estructura por grupo viaja en `picks`).
+export function flattenPicks(
+  defs: ChoiceGroupDef[],
+  picks: Record<string, string[]>,
+): string[] {
+  return defs.flatMap((def) => [...(picks[def.group] ?? [])]);
+}
+
 export interface MenuEntry {
   // Clave estable del platillo: lo identifica aunque el dueño le cambie
   // el nombre en el portal del restaurante.
@@ -35,6 +114,13 @@ export interface MenuEntry {
   kind: DishKind;
   variants: Record<string, number>;
   choices: Record<string, string[]>;
+  // Grupos de elección en su forma EXTENDIDA (con opcional/varias/
+  // recargo por opción), SOLO cuando el platillo se guardó con ese
+  // modelo en choices_json. Sin este campo, los grupos son los de
+  // siempre (obligatorios, de una elección, sin recargo) y choices
+  // manda. Los flujos guiados (tacos y similares) nunca lo miran:
+  // su preparación se valida contra sus listas fijas como siempre.
+  choiceDefs?: ChoiceGroupDef[];
   meat?: string;
   // Opciones marcadas NO disponibles en el contexto (sucursal) para el
   // que se cargó este menú: el servidor las adjunta al cargar el menú
@@ -124,6 +210,14 @@ export interface LineInput {
   options: string[];
   count: number;
   custom?: CustomSelection;
+  // Elecciones por grupo de un platillo con grupos EXTENDIDOS
+  // (choiceDefs): {grupo: [opciones elegidas]} — vacío o ausente el
+  // grupo opcional que el cliente dejó sin elegir. Es la fuente de
+  // verdad al cotizar esos platillos; `options` viaja aplanado en
+  // el orden de los grupos para las pantallas que leen la línea
+  // como siempre (y el servidor lo reconstruye desde picks al
+  // guardar el pedido, nunca al revés).
+  picks?: Record<string, string[]>;
 }
 
 export interface PricedLine {
@@ -245,6 +339,20 @@ export function selectionsForLine(
   const selections: LineSelection[] = [
     { index: -1, group: VARIANT_OPTION_GROUP, option: input.variant },
   ];
+  // Platillo con grupos EXTENDIDOS: cada opción elegida es una
+  // selección de SU grupo, con el índice que ocupa en la lista
+  // aplanada (`options`), en el orden de los grupos. Los flujos
+  // guiados nunca traen picks, así que su mapeo de abajo no cambia.
+  if (input.picks && entry.choiceDefs) {
+    let index = 0;
+    for (const def of entry.choiceDefs) {
+      for (const option of input.picks[def.group] ?? []) {
+        selections.push({ index, group: def.group, option });
+        index += 1;
+      }
+    }
+    return selections;
+  }
   if (isMeatVariantKind(entry.kind)) return selections;
   if (entry.kind === "tacos") {
     // Los rellenos de los tacos comparten el único grupo «Relleno».
@@ -286,6 +394,18 @@ export function optionPriceDelta(
   option: string,
 ): number {
   if (group === VARIANT_OPTION_GROUP) return entry.variants[option] ?? 0;
+  // En un platillo LIBRE con grupos EXTENDIDOS (plain, o tacos sin
+  // tamaño guiado: los que cotiza la rama extendida de priceLine),
+  // el recargo de cada opción es el que el dueño puso en el editor.
+  // Los flujos guiados conservan sus reglas de siempre (la
+  // presentación y el «Huevo» de las especialidades), para que la
+  // diferencia que esta función adelanta en pantalla sea la misma
+  // que priceLine cobra en esos platillos.
+  const def =
+    entry.kind === "plain" || entry.kind === "tacos"
+      ? entry.choiceDefs?.find((candidate) => candidate.group === group)
+      : undefined;
+  if (def) return choiceOptionCents(def, option);
   if (group === "Huevo") {
     const options = entry.choices["Huevo"] ?? [];
     return option === (options[1] ?? "") ? EXTRA_CENTS : 0;
@@ -470,6 +590,71 @@ export function choiceGroups(entry: MenuEntry, variant: string): Record<string, 
   return entry.choices;
 }
 
+// Cotiza la línea de un platillo con grupos EXTENDIDOS (los del
+// editor del portal: opcionales, de varias a la vez y con recargo
+// por opción). Las elecciones viajan en `picks` ({grupo: [opciones]})
+// y se validan SIEMPRE contra la definición vigente del platillo:
+// el recargo sale de la definición, nunca del cliente. La etiqueta
+// nombra cada grupo con lo elegido («Verdura: Cebolla, Cilantro»)
+// para que la cocina lo lea sin ambigüedad; el grupo opcional que
+// quedó vacío no aparece. El precio de la línea (presentación +
+// recargos) es el que entra al subtotal, a los impuestos, al
+// crédito y al prorrateo de reembolsos, como cualquier línea.
+function priceExtendedLine(
+  entry: MenuEntry,
+  input: LineInput,
+  defs: ChoiceGroupDef[],
+  variantPrice: number,
+): PricedLine {
+  const picks = input.picks;
+  if (!picks || typeof picks !== "object" || Array.isArray(picks)) {
+    throw new Error("Selección de preparación inválida");
+  }
+  for (const key of Object.keys(picks)) {
+    if (!defs.some((def) => def.group === key)) {
+      throw new Error("Opción inválida");
+    }
+  }
+  let cents = variantPrice;
+  const parts: string[] = [entry.name, input.variant];
+  for (const def of defs) {
+    const chosen = picks[def.group] ?? [];
+    if (
+      !Array.isArray(chosen) ||
+      chosen.some((option) => typeof option !== "string")
+    ) {
+      throw new Error("Opción inválida");
+    }
+    const names = def.options.map((option) => option.name);
+    if (
+      new Set(chosen).size !== chosen.length ||
+      chosen.some((option) => !names.includes(option))
+    ) {
+      throw new Error("Opción inválida");
+    }
+    if (!def.multi && chosen.length > 1) {
+      throw new Error("Opción inválida");
+    }
+    if (def.required && chosen.length === 0) {
+      throw new Error(
+        def.multi
+          ? "Elige al menos una opción del grupo «" + def.group + "»."
+          : "Elige una opción del grupo «" + def.group + "».",
+      );
+    }
+    for (const option of chosen) {
+      if (isOptionUnavailable(entry, def.group, option)) {
+        throw unavailableOptionError(option);
+      }
+      cents += choiceOptionCents(def, option);
+    }
+    if (chosen.length > 0) {
+      parts.push(def.group + ": " + chosen.join(", "));
+    }
+  }
+  return { label: parts.join(" · "), count: input.count, cents };
+}
+
 // Cotiza una línea contra un menú dado. Sin menú usa el catálogo
 // original; el servidor pasa el menú vigente de la base de datos (el
 // que el dueño dejó en el portal) y el cliente pasa el mismo menú que
@@ -609,6 +794,13 @@ export function priceLine(input: LineInput, menu: MenuEntry[] = MENU): PricedLin
       count: input.count,
       cents: variantPrice + EXTRA_CENTS * (custom.extras.length + (egg ? 1 : 0)),
     };
+  }
+  // Platillo con grupos EXTENDIDOS (choiceDefs): cotiza desde
+  // `picks` contra la definición. Los platillos de siempre no traen
+  // choiceDefs y siguen por la validación posicional de abajo, sin
+  // cambiar ni un centavo.
+  if (entry.choiceDefs) {
+    return priceExtendedLine(entry, input, entry.choiceDefs, variantPrice);
   }
   const groupsMap = choiceGroups(entry, input.variant);
   const groups = Object.values(groupsMap);
@@ -1328,14 +1520,24 @@ export function ticketLine(line: { label: string }): {
   const details: [string, string][] = [];
   const extras: string[] = [];
   for (const part of parts) {
-    if (part.startsWith("Extra: ") || / extra$/i.test(part)) {
-      extras.push(part.replace(/^Extra: /, "").replace(/ extra$/i, ""));
+    if (part.startsWith("Extra: ")) {
+      extras.push(part.replace(/^Extra: /, ""));
       continue;
     }
+    // Un segmento «Campo: valor» manda como campo SIEMPRE (las
+    // salsas, la carne, la lata y — desde la ampliación de opciones
+    // de 2026-12-10 — los grupos extendidos, cuyo valor puede
+    // terminar en «extra»: «Extras: Queso extra» es el grupo
+    // «Extras» con su elección, no un extra suelto). La regla de
+    // «termina en extra» solo recoge los extras SUELTOS de los
+    // flujos guiados, que nunca traen «: ».
     const separator = part.indexOf(": ");
     if (separator >= 0) {
       const field = part.slice(0, separator);
       details.push([field === "Lata" ? "Bebida" : field, part.slice(separator + 2)]);
+    } else if (/ extra$/i.test(part)) {
+      extras.push(part.replace(/ extra$/i, ""));
+      continue;
     } else {
       const field = /^(Con|Sin) queso/i.test(part)
         ? "Queso"

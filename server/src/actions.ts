@@ -74,6 +74,10 @@ deliveryTaxPassThroughCents,
 describeDish,
 hhmmToMinutes,
 isMeatVariantKind,
+choiceDefsFromMap,
+choiceDefsExtended,
+choiceMapFromDefs,
+flattenPicks,
 menuKey,
 maxUsefulCreditCents,
 optionGroupsFor,
@@ -84,6 +88,8 @@ selectionsForLine,
 tipCentsFor,
 torontoDayIndex,
 validatePickupTimeFor,
+type ChoiceGroupDef,
+type ChoiceOptionDef,
 type DayHours,
 type LineInput,
 type LineSwap,
@@ -107,9 +113,25 @@ const lineInputSchema = z.object({
   // fijo, porque el dueño puede agregar platillos desde el portal.
   product: z.number().int().min(0).max(500),
   variant: z.string().min(1).max(60),
-  options: z.array(z.string().min(1).max(60)).max(8).default([]),
+  // El tope de opciones subió con el modelo extendido (2026-12-10):
+  // un platillo con grupos de VARIAS elecciones viaja con todas sus
+  // marcas aplanadas aquí (y su estructura por grupo en `picks`);
+  // priceLine sigue exigiendo la forma exacta de cada platillo, así
+  // que el tope es solo un límite de cordura, no una validación.
+  options: z.array(z.string().min(1).max(60)).max(40).default([]),
   count: z.number().int().min(1).max(99),
   custom: customSchema.optional(),
+  // Elecciones por grupo de un platillo con grupos EXTENDIDOS
+  // (opcional / varias / costo extra): {grupo: [opciones]}. El
+  // servidor las valida contra la definición vigente del platillo
+  // y recalcula el precio desde ahí; en los platillos de siempre
+  // este campo no viaja y nada cambia.
+  picks: z
+    .record(
+      z.string().min(1).max(40),
+      z.array(z.string().min(1).max(60)).max(30),
+    )
+    .optional(),
 });
 
 // El cambio de artículo de una línea, tal como viaja al cliente y a
@@ -577,9 +599,30 @@ function applySwapChoiceToLine(
     ...line.input,
     options: [...line.input.options],
     product: 0,
+    ...(line.input.picks
+      ? {
+          picks: Object.fromEntries(
+            Object.entries(line.input.picks).map(([group, chosen]) => [
+              group,
+              [...chosen],
+            ]),
+          ),
+        }
+      : {}),
   };
   if (swap.index === -1) input.variant = chosenOption;
-  else input.options[swap.index] = chosenOption;
+  else if (input.picks) {
+    // Línea de un platillo EXTENDIDO: el cambio se aplica dentro de
+    // las elecciones de SU grupo y la lista aplanada se reconstruye
+    // desde picks, igual que al crear el pedido.
+    const groupPicks = [...(input.picks[swap.group] ?? [])];
+    const at = groupPicks.indexOf(swap.fromOption);
+    if (at >= 0) groupPicks[at] = chosenOption;
+    input.picks = { ...input.picks, [swap.group]: groupPicks };
+    if (entry.choiceDefs) {
+      input.options = flattenPicks(entry.choiceDefs, input.picks);
+    }
+  } else input.options[swap.index] = chosenOption;
   const priced = priceLine(input, [entry]);
   const restoredInput: LineInput = { ...input, product: line.input.product };
   return {
@@ -8155,8 +8198,21 @@ const menuItemSchema = z.object({
       group: z.string(),
       options: z.array(z.string()),
       optionPhotos: z.record(z.string(), z.string().nullable()),
+      // Atributos del modelo extendido (2026-12-10): si el cliente
+      // DEBE elegir del grupo (false = lo puede dejar vacío), si
+      // puede marcar varias opciones a la vez, y el recargo en
+      // centavos de cada opción (0 o ausente = incluida). En los
+      // platillos de siempre: required true, multi false y ningún
+      // recargo — el comportamiento histórico exacto.
+      required: z.boolean(),
+      multi: z.boolean(),
+      optionCents: z.record(z.string(), z.number()),
     }),
   ),
+  // true cuando el platillo se guardó con el modelo extendido de
+  // grupos (choices_json en su forma v2): su ficha cotiza desde las
+  // elecciones por grupo (`picks`) con estos atributos.
+  extendedChoices: z.boolean(),
   description: z.string(),
   available: z.boolean(),
   // Sucursales donde el platillo NO se vende aunque esté disponible
@@ -8194,15 +8250,95 @@ function parseRecord<T>(json: string, fallback: T): T {
   return fallback;
 }
 
+// Un grupo de elección tal como queda GUARDADO en choices_json
+// cuando el platillo usa el modelo extendido (la forma v2: una
+// lista de grupos con sus atributos). El modelo de siempre guarda
+// el mapa {grupo: [nombres]} y no cambia.
+interface StoredChoiceGroup {
+  group: string;
+  required: boolean;
+  multi: boolean;
+  options: ChoiceOptionDef[];
+}
+
+// Lee choices_json en CUALQUIERA de sus dos formas y devuelve las
+// tres vistas que el sistema consume: el mapa de nombres de siempre
+// (`map`), la forma canónica completa (`defs`) y si el platillo se
+// guardó con el modelo EXTENDIDO (`extended`: solo entonces la
+// cotización usa los atributos; un mapa legado produce defs con los
+// valores de siempre pero NO enciende el modelo extendido, para que
+// ningún platillo existente cambie de comportamiento).
+function parseStoredChoices(json: string): {
+  map: Record<string, string[]>;
+  defs: ChoiceGroupDef[];
+  extended: boolean;
+} {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    parsed = null;
+  }
+  if (Array.isArray(parsed)) {
+    const defs: ChoiceGroupDef[] = [];
+    for (const rawGroup of parsed) {
+      if (!rawGroup || typeof rawGroup !== "object") continue;
+      const group = rawGroup as {
+        group?: unknown;
+        required?: unknown;
+        multi?: unknown;
+        options?: unknown;
+      };
+      if (typeof group.group !== "string" || !Array.isArray(group.options)) {
+        continue;
+      }
+      const options: ChoiceOptionDef[] = [];
+      for (const rawOption of group.options) {
+        if (typeof rawOption === "string") {
+          options.push({ name: rawOption, cents: 0 });
+        } else if (
+          rawOption &&
+          typeof rawOption === "object" &&
+          typeof (rawOption as { name?: unknown }).name === "string"
+        ) {
+          const cents = (rawOption as { cents?: unknown }).cents;
+          options.push({
+            name: (rawOption as { name: string }).name,
+            cents:
+              typeof cents === "number" && Number.isFinite(cents)
+                ? Math.max(0, Math.round(cents))
+                : 0,
+          });
+        }
+      }
+      defs.push({
+        group: group.group,
+        required: group.required !== false,
+        multi: group.multi === true,
+        options,
+      });
+    }
+    return { map: choiceMapFromDefs(defs), defs, extended: true };
+  }
+  const rawMap = parseRecord<Record<string, unknown>>(json, {});
+  const map: Record<string, string[]> = {};
+  for (const [group, values] of Object.entries(rawMap)) {
+    map[group] = Array.isArray(values) ? values.map(String) : [];
+  }
+  return { map, defs: choiceDefsFromMap(map), extended: false };
+}
+
 function rowToEntry(row: MenuItemRow): MenuEntry {
+  const stored = parseStoredChoices(row.choicesJson);
   const entry: MenuEntry = {
     key: row.itemKey,
     category: row.category,
     name: row.name,
     kind: row.kind as MenuEntry["kind"],
     variants: parseRecord<Record<string, number>>(row.variantsJson, {}),
-    choices: parseRecord<Record<string, string[]>>(row.choicesJson, {}),
+    choices: stored.map,
   };
+  if (stored.extended) entry.choiceDefs = stored.defs;
   if (row.meat) entry.meat = row.meat;
   return entry;
 }
@@ -8364,10 +8500,7 @@ async function rowToPublicItem(
     row.variantPhotosJson ?? "{}",
     {},
   );
-  const choicesRecord = parseRecord<Record<string, string[]>>(
-    row.choicesJson,
-    {},
-  );
+  const storedChoices = parseStoredChoices(row.choicesJson);
   const choicePhotos = parseRecord<Record<string, Record<string, string>>>(
     row.choicePhotosJson ?? "{}",
     {},
@@ -8395,19 +8528,22 @@ async function rowToPublicItem(
     });
   }
   const choiceList: z.infer<typeof menuItemSchema>["choices"] = [];
-  for (const [group, groupOptions] of Object.entries(choicesRecord)) {
+  for (const def of storedChoices.defs) {
     const optionPhotos: Record<string, string | null> = {};
-    for (const option of Array.isArray(groupOptions) ? groupOptions : []) {
-      optionPhotos[String(option)] = await photoUrlFor(
-        choicePhotos[group]?.[String(option)],
+    const optionCents: Record<string, number> = {};
+    for (const option of def.options) {
+      optionPhotos[option.name] = await photoUrlFor(
+        choicePhotos[def.group]?.[option.name],
       );
+      optionCents[option.name] = option.cents;
     }
     choiceList.push({
-      group,
-      options: Array.isArray(groupOptions)
-        ? groupOptions.map(String)
-        : [],
+      group: def.group,
+      options: def.options.map((option) => option.name),
       optionPhotos,
+      required: def.required,
+      multi: def.multi,
+      optionCents,
     });
   }
   return {
@@ -8419,6 +8555,7 @@ async function rowToPublicItem(
     kind: row.kind,
     variants: variantList,
     choices: choiceList,
+    extendedChoices: storedChoices.extended,
     description: row.description,
     available: row.available === 1,
     unavailableBranches: map.get(row.itemKey) ?? [],
@@ -8898,22 +9035,43 @@ function variantsRecord(
   return record;
 }
 
+// Una opción del editor: el nombre solo (modelo de siempre, va
+// incluida) o el nombre con su recargo en centavos (modelo
+// extendido). El recargo lo acota el esquema (0 a $100.00): un
+// recargo negativo o absurdo ni siquiera llega al validador.
+const choiceOptionInputSchema = z.union([
+  z.string().trim().min(1).max(60),
+  z.object({
+    name: z.string().trim().min(1).max(60),
+    cents: z.number().int().min(0).max(10000),
+  }),
+]);
+
 const choiceGroupInputSchema = z.object({
   group: z.string().trim().min(1).max(40),
-  options: z.array(z.string().trim().min(1).max(60)).min(1).max(30),
+  // Modelo extendido (2026-12-10): sin `required` el grupo es
+  // obligatorio, como siempre; con required=false el cliente lo
+  // puede dejar vacío. Sin `multi` elige UNA opción; con multi=true
+  // puede marcar varias. Los clientes viejos del portal no mandan
+  // estos campos y todo se comporta como antes.
+  required: z.boolean().optional(),
+  multi: z.boolean().optional(),
+  options: z.array(choiceOptionInputSchema).min(1).max(30),
 });
 
 // Valida los grupos de elección del editor de opciones del portal y
-// los convierte al mapa {grupo: opciones} de choices_json: el MISMO
-// modelo de los platillos precargados — cada grupo es de elección
-// única y el cliente elige una opción de cada grupo (la primera
-// queda marcada en la ficha y puede cambiarla). Las opciones de
-// grupo no llevan precio propio en este modelo (solo las
-// presentaciones tienen precio), así que el editor no inventa
-// recargos: guarda exactamente grupo → opciones.
+// los deja listos para guardar, en DOS vistas: `map` (el mapa
+// {grupo: opciones} de siempre, para la limpieza de huérfanos y las
+// demás lecturas) y `stored` (lo que va a choices_json: el MISMO
+// mapa cuando todos los grupos son los de siempre — obligatorio,
+// una elección, sin recargo — o la forma v2 con los atributos
+// cuando algún grupo se sale de eso). Así un platillo que no usa el
+// modelo extendido guarda byte a byte lo mismo que antes, y ningún
+// platillo ya guardado cambia de forma al re-guardarlo sin tocar
+// sus atributos.
 function choicesRecord(
   choices: z.infer<typeof choiceGroupInputSchema>[],
-): Record<string, string[]> {
+): { stored: Record<string, string[]> | StoredChoiceGroup[]; map: Record<string, string[]> } {
   const names = choices.map((choice) => choice.group);
   if (names.includes(VARIANT_OPTION_GROUP)) {
     throw new Error("Ese nombre de grupo no se puede usar.");
@@ -8921,18 +9079,41 @@ function choicesRecord(
   if (new Set(names).size !== names.length) {
     throw new Error("Hay dos grupos de opciones con el mismo nombre.");
   }
-  const record: Record<string, string[]> = {};
+  const defs: ChoiceGroupDef[] = [];
+  const map: Record<string, string[]> = {};
   for (const choice of choices) {
-    if (new Set(choice.options).size !== choice.options.length) {
+    const options: ChoiceOptionDef[] = choice.options.map((option) =>
+      typeof option === "string"
+        ? { name: option, cents: 0 }
+        : { name: option.name, cents: option.cents },
+    );
+    const optionNames = options.map((option) => option.name);
+    if (new Set(optionNames).size !== optionNames.length) {
       throw new Error(
         "El grupo «" +
           choice.group +
           "» trae una opción repetida: cada opción va una sola vez.",
       );
     }
-    record[choice.group] = [...choice.options];
+    defs.push({
+      group: choice.group,
+      required: choice.required !== false,
+      multi: choice.multi === true,
+      options,
+    });
+    map[choice.group] = optionNames;
   }
-  return record;
+  if (!choiceDefsExtended(defs)) return { stored: map, map };
+  const stored: StoredChoiceGroup[] = defs.map((def) => ({
+    group: def.group,
+    required: def.required,
+    multi: def.multi,
+    options: def.options.map((option) => ({
+      name: option.name,
+      cents: option.cents,
+    })),
+  }));
+  return { stored, map };
 }
 
 // Al guardar unos grupos de elección DISTINTOS en un platillo, las
@@ -9688,17 +9869,36 @@ function priceOrderLines(args: OrderRequest, menu: MenuEntry[]): PricedLine[] {
       const priced = priceLine(input, menu);
       const entry = menu[input.product];
       if (!entry) return priced;
+      // En un platillo con grupos EXTENDIDOS, la foto guarda las
+      // elecciones por grupo (`picks`, ya validadas por priceLine)
+      // y la lista aplanada se RECONSTRUYE desde ellas: lo que el
+      // cliente haya mandado en `options` no manda sobre el orden
+      // ni el contenido de la foto.
+      const storedInput: LineInput = {
+        product: input.product,
+        variant: input.variant,
+        options:
+          entry.choiceDefs && input.picks
+            ? flattenPicks(entry.choiceDefs, input.picks)
+            : [...input.options],
+        count: input.count,
+        ...(input.custom ? { custom: input.custom } : {}),
+        ...(input.picks
+          ? {
+              picks: Object.fromEntries(
+                Object.entries(input.picks).map(([group, chosen]) => [
+                  group,
+                  [...chosen],
+                ]),
+              ),
+            }
+          : {}),
+      };
       return {
         ...priced,
         itemKey: entry.key,
-        input: {
-          product: input.product,
-          variant: input.variant,
-          options: [...input.options],
-          count: input.count,
-          ...(input.custom ? { custom: input.custom } : {}),
-        },
-        selections: selectionsForLine(entry, input),
+        input: storedInput,
+        selections: selectionsForLine(entry, storedInput),
       };
     });
   } catch (error) {
@@ -17292,7 +17492,7 @@ export const Actions = {
 
   updateMenuItem: defineAction({
     description:
-      "Guarda los cambios de un platillo hechos en el portal del restaurante: nombre, descripción, categoría, si está disponible para pedir, el precio de cada presentación y — si el editor los manda — sus grupos de elección (choices: grupos como «Carne» o «Salsa», cada uno con sus opciones; es el mismo modelo de los platillos precargados: el cliente elige una opción de cada grupo). La categoría elegida queda como la PRIMARIA del platillo y su membresía en esa sección queda garantizada, sin quitarle las demás secciones que tenga (migración 0055). Las presentaciones (sus nombres) no cambian desde el portal, solo sus precios, para no romper la preparación guiada de cada platillo. Si los grupos cambian, los apagados por sucursal y las fotos de las opciones que ya no existen se limpian solos.",
+      "Guarda los cambios de un platillo hechos en el portal del restaurante: nombre, descripción, categoría, si está disponible para pedir, el precio de cada presentación y — si el editor los manda — sus grupos de elección (choices: grupos como «Carne» o «Salsa», cada uno con sus opciones; el cliente elige una opción de cada grupo, y con el modelo extendido un grupo puede ser opcional, permitir varias opciones a la vez y tener opciones con costo extra que el servidor suma al precio de la línea). La categoría elegida queda como la PRIMARIA del platillo y su membresía en esa sección queda garantizada, sin quitarle las demás secciones que tenga (migración 0055). Las presentaciones (sus nombres) no cambian desde el portal, solo sus precios, para no romper la preparación guiada de cada platillo. Si los grupos cambian, los apagados por sucursal y las fotos de las opciones que ya no existen se limpian solos.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
@@ -17335,10 +17535,10 @@ export const Actions = {
           category: args.category,
           available: args.available ? 1 : 0,
           variantsJson: JSON.stringify(variants),
-          ...(choices ? { choicesJson: JSON.stringify(choices) } : {}),
+          ...(choices ? { choicesJson: JSON.stringify(choices.stored) } : {}),
         })
         .where(eq(schema.menuItems.id, args.id));
-      if (choices) await pruneOrphanChoiceData(ctx, row, choices);
+      if (choices) await pruneOrphanChoiceData(ctx, row, choices.map);
       // La categoría elegida en el editor queda como PRIMARIA y su
       // membresía queda garantizada (migración 0055); las demás
       // secciones del platillo no se tocan.
@@ -17355,7 +17555,7 @@ export const Actions = {
 
   createMenuItem: defineAction({
     description:
-      "Agrega un platillo nuevo al menú desde el portal del restaurante: nombre, categoría, descripción, una o más presentaciones con su precio en centavos y — si el formulario los trae — sus grupos de elección (choices: grupos como «Carne» o «Salsa», cada uno con sus opciones; el mismo modelo de los platillos precargados: el cliente elige una opción de cada grupo en la ficha). Queda disponible para pedir de inmediato.",
+      "Agrega un platillo nuevo al menú desde el portal del restaurante: nombre, categoría, descripción, una o más presentaciones con su precio en centavos y — si el formulario los trae — sus grupos de elección (choices: grupos como «Carne» o «Salsa», cada uno con sus opciones; el cliente elige una opción de cada grupo en la ficha, y con el modelo extendido un grupo puede ser opcional, permitir varias opciones a la vez y tener opciones con costo extra que el servidor suma al precio de la línea). Queda disponible para pedir de inmediato.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       name: z.string().trim().min(1).max(80),
@@ -17369,7 +17569,7 @@ export const Actions = {
       await requireAdminAccess(ctx, args.staffToken);
       const variants = variantsRecord(args.variants);
       const choices =
-        args.choices === undefined ? {} : choicesRecord(args.choices);
+        args.choices === undefined ? null : choicesRecord(args.choices);
       // Asegura la siembra del menú original antes de calcular la
       // clave y el lugar al final de la lista.
       const rows = await loadMenuRows(ctx);
@@ -17393,7 +17593,7 @@ export const Actions = {
           name: args.name,
           kind: "plain",
           variantsJson: JSON.stringify(variants),
-          choicesJson: JSON.stringify(choices),
+          choicesJson: JSON.stringify(choices?.stored ?? {}),
           meat: null,
           description: args.description,
           sortOrder: maxSort + 1,
@@ -18052,10 +18252,7 @@ export const Actions = {
       // El grupo y la opción deben existir en el platillo: el
       // portal no puede colgar fotos de opciones que el menú no
       // ofrece (mismo candado que las fotos por presentación).
-      const choices = parseRecord<Record<string, string[]>>(
-        row.choicesJson,
-        {},
-      );
+      const choices = parseStoredChoices(row.choicesJson).map;
       if (!(choices[args.group] ?? []).includes(args.option)) {
         throw new Error("Esa opción no es parte de este platillo.");
       }

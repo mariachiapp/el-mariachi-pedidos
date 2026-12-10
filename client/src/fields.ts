@@ -566,6 +566,9 @@ export const FIELDS = {
       },
       "custom": {
         "name": "custom"
+      },
+      "picks": {
+        "name": "picks"
       }
     },
     "pickupTime": {
@@ -830,6 +833,9 @@ export const FIELDS = {
       },
       "custom": {
         "name": "custom"
+      },
+      "picks": {
+        "name": "picks"
       }
     },
     "pickupTime": {
@@ -927,6 +933,9 @@ export const FIELDS = {
       },
       "custom": {
         "name": "custom"
+      },
+      "picks": {
+        "name": "picks"
       }
     },
     "pickupTime": {
@@ -1096,6 +1105,9 @@ export const FIELDS = {
       },
       "custom": {
         "name": "custom"
+      },
+      "picks": {
+        "name": "picks"
       }
     },
     "pickupTime": {

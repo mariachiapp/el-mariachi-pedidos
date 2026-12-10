@@ -97,6 +97,7 @@ choiceGroups,
 deliveryTaxPassThroughCents,
 describeDish,
 discountedCents,
+flattenPicks,
 isCustomKind,
 isOrderDelivered,
 isOrderPickedUp,
@@ -1619,6 +1620,10 @@ interface ReorderItem {
   options: string[];
   count: number;
   custom?: CustomSelection;
+  // Elecciones por grupo de un platillo EXTENDIDO, tal como se
+  // pidieron: sin esto, repetir el pedido no podría reconstruir
+  // los grupos opcionales que quedaron vacíos.
+  picks?: Record<string, string[]>;
 }
 
 interface ReorderSnapshot {
@@ -1759,6 +1764,34 @@ function lineInputFromSavedLine(
       if (!entry || entry.name !== segments[0]) continue;
       const variant = segments[1] ?? "";
       if (!Object.hasOwn(entry.variants, variant)) continue;
+      // Platillo EXTENDIDO: sus segmentos son «Grupo: elegida, …»
+      // en el orden de los grupos (el grupo opcional vacío no deja
+      // segmento). Se reconstruyen las elecciones por grupo y la
+      // verificación de la etiqueta decide, como siempre.
+      if (entry.choiceDefs && !isCustomKind(entry, variant)) {
+        const picks: Record<string, string[]> = {};
+        let cursor = 2;
+        for (const def of entry.choiceDefs) {
+          const prefix = def.group + ": ";
+          const segment = segments[cursor];
+          if (segment !== undefined && segment.startsWith(prefix)) {
+            picks[def.group] = segment.slice(prefix.length).split(", ");
+            cursor += 1;
+          } else {
+            picks[def.group] = [];
+          }
+        }
+        if (cursor === segments.length) {
+          const found = verify({
+            product,
+            variant,
+            options: flattenPicks(entry.choiceDefs, picks),
+            count,
+            picks,
+          });
+          if (found) return found;
+        }
+      }
       const found = verify({
         product,
         variant,
@@ -2259,6 +2292,7 @@ function buildLinesFromSnapshot(
       options: saved.options,
       count: saved.count,
       custom: saved.custom,
+      ...(saved.picks ? { picks: saved.picks } : {}),
     };
     try {
       if (priceLine(candidate, targetMenu).label !== saved.label) {
@@ -2339,6 +2373,21 @@ function toMenuEntry(item: MenuItemData, branch?: string): MenuEntry {
       )
       .map(({ group, option }) => ({ group, option })),
   };
+  // Platillo guardado con el modelo EXTENDIDO de grupos (opcional /
+  // varias / costo extra): la ficha cotiza y recoge las elecciones
+  // por grupo (`picks`) desde estas definiciones, las mismas que el
+  // servidor usa para cobrar — nunca precios del cliente.
+  if (item.extendedChoices && item.choices && item.choices.length > 0) {
+    entry.choiceDefs = item.choices.map((choice) => ({
+      group: choice.group,
+      required: choice.required,
+      multi: choice.multi,
+      options: choice.options.map((name) => ({
+        name,
+        cents: choice.optionCents[name] ?? 0,
+      })),
+    }));
+  }
   if (base?.meat) entry.meat = base.meat;
   return entry;
 }
@@ -2423,6 +2472,21 @@ export function choicePhoto(
   entry: MenuEntry,
   draft: LineInput,
 ): string | null {
+  // Platillo EXTENDIDO: las elecciones viajan por grupo (picks) y
+  // la foto manda de la ÚLTIMA opción elegida que tenga foto propia,
+  // igual que en el mapeo posicional de abajo.
+  if (draft.picks && entry.choiceDefs) {
+    let foundPicks: string | null = null;
+    for (const def of entry.choiceDefs) {
+      for (const selected of draft.picks[def.group] ?? []) {
+        const photo = item.choices.find(
+          (choice) => choice.group === def.group,
+        )?.optionPhotos?.[selected];
+        if (photo) foundPicks = photo;
+      }
+    }
+    return foundPicks;
+  }
   const groups =
     entry.kind === "antojito" || entry.kind === "specialty"
       ? entry.choices
@@ -2635,6 +2699,25 @@ function freshDraft(product: number, menu: MenuEntry[], variant?: string): LineI
     if (entry.kind === "antojito" || entry.kind === "specialty") {
       draft.options = firstAvailable(entry.choices);
     }
+  } else if (entry.choiceDefs) {
+    // Platillo EXTENDIDO: los grupos obligatorios de UNA elección
+    // arrancan con su primera opción disponible marcada (como
+    // siempre); los OPCIONALES y los de VARIAS arrancan VACÍOS —
+    // el cliente marca solo lo que quiere, y el servidor acepta el
+    // grupo vacío solo cuando es opcional.
+    const picks: Record<string, string[]> = {};
+    for (const def of entry.choiceDefs) {
+      if (def.required && !def.multi) {
+        const first = def.options.find(
+          (option) => !isOptionUnavailable(entry, def.group, option.name),
+        );
+        picks[def.group] = first ? [first.name] : [];
+      } else {
+        picks[def.group] = [];
+      }
+    }
+    draft.picks = picks;
+    draft.options = flattenPicks(entry.choiceDefs, picks);
   } else {
     draft.options = firstAvailable(choiceGroups(entry, v));
   }
@@ -2808,6 +2891,17 @@ function BuilderDialog({
   const modifiers = modifiersFor(entry);
   const custom = draft.custom;
   const size = entry.kind === "tacos" ? tacoCount(draft.variant) : 0;
+  // Grupos EXTENDIDOS de la ficha (opcional / varias / costo
+  // extra): solo en los flujos libres — los guiados (tacos con
+  // tamaño, antojitos, especialidades…) pintan sus grupos como
+  // siempre, aunque el platillo se haya guardado en la forma v2.
+  const extendedDefs =
+    entry.choiceDefs &&
+    entry.kind !== "antojito" &&
+    entry.kind !== "specialty" &&
+    !isCustomKind(entry, draft.variant)
+      ? entry.choiceDefs
+      : null;
   const variantKeys = Object.keys(entry.variants);
   const title =
     entry.kind === "pozole"
@@ -3099,6 +3193,69 @@ function BuilderDialog({
                 })}
               </div>
             </section>
+          ) : extendedDefs ? (
+            extendedDefs.map((def) => {
+              const chosen = draft.picks?.[def.group] ?? [];
+              const setPicks = (next: string[]) => {
+                const picks = { ...(draft.picks ?? {}), [def.group]: next };
+                setDraft({
+                  ...draft,
+                  picks,
+                  options: flattenPicks(extendedDefs, picks),
+                });
+              };
+              return (
+                <Group
+                  key={def.group}
+                  title={tx(def.group)}
+                  required={def.required}
+                  hint={
+                    def.multi
+                      ? t("Puedes elegir varias.")
+                      : def.required
+                        ? undefined
+                        : t("Opcional: puedes no elegir ninguna.")
+                  }
+                >
+                  {def.options.map((option) => {
+                    const isChosen = chosen.includes(option.name);
+                    return (
+                      <OptionRow
+                        key={option.name}
+                        label={tx(option.name)}
+                        sub={
+                          option.cents > 0
+                            ? "+" + money(option.cents)
+                            : undefined
+                        }
+                        multi={def.multi}
+                        checked={isChosen}
+                        disabled={isOptionUnavailable(
+                          entry,
+                          def.group,
+                          option.name,
+                        )}
+                        onToggle={() => {
+                          if (def.multi) {
+                            setPicks(
+                              isChosen
+                                ? chosen.filter((value) => value !== option.name)
+                                : [...chosen, option.name],
+                            );
+                          } else if (isChosen) {
+                            // En un grupo opcional, tocar la opción ya
+                            // marcada la DESMARCA: el grupo queda vacío.
+                            if (!def.required) setPicks([]);
+                          } else {
+                            setPicks([option.name]);
+                          }
+                        }}
+                      />
+                    );
+                  })}
+                </Group>
+              );
+            })
           ) : (
             Object.entries(
               entry.kind === "antojito" || entry.kind === "specialty"
@@ -15054,7 +15211,14 @@ export function App() {
           alternatives: groupOptions.filter(
             (option) =>
               option !== selection.option &&
-              !isOptionUnavailable(freshEntry, selection.group, option),
+              !isOptionUnavailable(freshEntry, selection.group, option) &&
+              // En un grupo de VARIAS, una alternativa que el cliente
+              // ya trae marcada en ese grupo no sirve de reemplazo
+              // (quedaría repetida y el servidor la rechaza).
+              !(
+                line.picks &&
+                (line.picks[selection.group] ?? []).includes(option)
+              ),
           ),
         });
         break;
@@ -15075,6 +15239,24 @@ export function App() {
         if (index !== problem.lineIndex) return line;
         if (problem.selectionIndex === -1) {
           return { ...line, variant: alternative };
+        }
+        // Línea EXTENDIDA: el reemplazo va dentro de las elecciones
+        // de SU grupo y la lista aplanada se reconstruye desde ahí.
+        if (line.picks && problem.group) {
+          const picks = {
+            ...line.picks,
+            [problem.group]: (line.picks[problem.group] ?? []).map(
+              (option) => (option === problem.option ? alternative : option),
+            ),
+          };
+          const entry = menu[line.product];
+          return {
+            ...line,
+            picks,
+            options: entry?.choiceDefs
+              ? flattenPicks(entry.choiceDefs, picks)
+              : line.options,
+          };
         }
         const options = [...line.options];
         if (problem.selectionIndex != null) {
@@ -16644,6 +16826,7 @@ export function App() {
           options: item.options,
           count: item.count,
           custom: item.custom,
+          ...(item.picks ? { picks: item.picks } : {}),
         });
       } catch {
         // Una línea que ya no cotiza no entra a la foto del carrito.
@@ -17335,7 +17518,9 @@ export function App() {
         line.product === draft.product &&
         line.variant === draft.variant &&
         JSON.stringify(line.options) === JSON.stringify(draft.options) &&
-        JSON.stringify(line.custom) === JSON.stringify(draft.custom),
+        JSON.stringify(line.custom) === JSON.stringify(draft.custom) &&
+        JSON.stringify(line.picks ?? null) ===
+          JSON.stringify(draft.picks ?? null),
     );
     if (match) {
       setCart(
