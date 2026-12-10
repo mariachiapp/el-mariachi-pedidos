@@ -18073,9 +18073,14 @@ function AdminChoiceGroupsEditor({
   idPrefix,
   libraryGroups = [],
   bare = false,
+  draft = false,
 }: {
   groups: ChoiceGroupDraft[];
   onChange: (groups: ChoiceGroupDraft[]) => void;
+  // Modo borrador (Etapa 4): las salidas que tocan la biblioteca
+  // («Aplicar a todos» y «Guardar en la biblioteca») escriben en
+  // el BORRADOR, no en el menú en vivo.
+  draft?: boolean;
   // Platillos con grupos de los que se pueden copiar (los que ya
   // tienen): al copiar, sus grupos REEMPLAZAN los de este editor.
   copySources: MenuItemData[];
@@ -18188,6 +18193,7 @@ function AdminChoiceGroupsEditor({
     }) =>
       api.updateModifierGroup({
         staffToken,
+        draft: draft || undefined,
         id: args.lib.id,
         internalName: args.lib.internalName,
         title: args.draft.group.trim(),
@@ -18197,6 +18203,12 @@ function AdminChoiceGroupsEditor({
     onSuccess: (data, variables) => {
       void queryClient.invalidateQueries({ queryKey: ["modifier-groups"] });
       void queryClient.invalidateQueries({ queryKey: ["menu"] });
+      if (draft) {
+        void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+        void queryClient.invalidateQueries({
+          queryKey: ["menu-draft-state"],
+        });
+      }
       // El grupo de este platillo se reconstruye con la definición
       // nueva y los ajustes que ESTE platillo ya traía encima.
       const current = groups[variables.index];
@@ -18224,18 +18236,25 @@ function AdminChoiceGroupsEditor({
 
   const saveGroupToLibrary = useMutation({
     mutationFn: (args: { index: number; internalName: string }) => {
-      const draft = groups[args.index];
-      if (!draft) throw new Error("El grupo ya no está.");
+      const groupDraft = groups[args.index];
+      if (!groupDraft) throw new Error("El grupo ya no está.");
       return api.createModifierGroup({
         staffToken,
+        draft: draft || undefined,
         internalName: args.internalName,
-        title: draft.group.trim(),
+        title: groupDraft.group.trim(),
         description: "",
-        group: savedGroupDef(draft),
+        group: savedGroupDef(groupDraft),
       });
     },
     onSuccess: (data, variables) => {
       void queryClient.invalidateQueries({ queryKey: ["modifier-groups"] });
+      if (draft) {
+        void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+        void queryClient.invalidateQueries({
+          queryKey: ["menu-draft-state"],
+        });
+      }
       const current = groups[variables.index];
       if (current) {
         setGroup(variables.index, {
@@ -19434,8 +19453,14 @@ function AdminItemEditor({
   allItems,
   onClose,
   onNotice,
+  draft = false,
 }: {
   item: MenuItemData;
+  // Modo borrador (Etapa 4): guardar, fotos y eliminar escriben
+  // en el BORRADOR. La disponibilidad por sucursal NO: se sigue
+  // aplicando al momento sobre el menú en vivo, y en un platillo
+  // que aún no se publica queda deshabilitada.
+  draft?: boolean;
   categories: string[];
   // Todos los platillos del menú: las fuentes de «Copiar las
   // opciones de otro platillo» (los que ya tienen grupos).
@@ -19465,8 +19490,9 @@ function AdminItemEditor({
   // La biblioteca de grupos compartidos (Etapa 2): alimenta el
   // «Vincular» del editor y el cálculo de ajustes por platillo.
   const libraryQuery = useQuery({
-    queryKey: ["modifier-groups"],
-    queryFn: () => api.listModifierGroups({ staffToken }),
+    queryKey: ["modifier-groups", draft ? "draft" : "live"],
+    queryFn: () =>
+      api.listModifierGroups({ staffToken, draft: draft || undefined }),
     staleTime: 30000,
     gcTime: STAFF_GC_TIME,
   });
@@ -19477,6 +19503,9 @@ function AdminItemEditor({
   // Sucursales donde el platillo está apagado solo ahí; se guarda al
   // momento con su propio interruptor, sin esperar a «Guardar cambios».
   const [branchOff, setBranchOff] = useState<string[]>(item.unavailableBranches);
+  // Un platillo que nació en el borrador aún no existe en el menú
+  // en vivo: su disponibilidad por sucursal se ajusta al publicar.
+  const unpublishedDraftItem = draft && item.id < 0;
   // Opciones (carnes y demás) apagadas solo en una sucursal; igual que
   // la disponibilidad por sucursal, cada interruptor se guarda al
   // momento sin esperar a «Guardar cambios».
@@ -19537,8 +19566,13 @@ function AdminItemEditor({
   const [prepMinutesText, setPrepMinutesText] = useState("");
   const [detailsLoaded, setDetailsLoaded] = useState(false);
   const detailsQuery = useQuery({
-    queryKey: ["menu-item-admin-details", item.id],
-    queryFn: () => api.getMenuItemAdminDetails({ staffToken, id: item.id }),
+    queryKey: ["menu-item-admin-details", item.id, draft ? "draft" : "live"],
+    queryFn: () =>
+      api.getMenuItemAdminDetails({
+        staffToken,
+        id: item.id,
+        draft: draft || undefined,
+      }),
     staleTime: 30000,
     gcTime: STAFF_GC_TIME,
   });
@@ -19568,8 +19602,15 @@ function AdminItemEditor({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const invalidateMenu = () =>
+  const invalidateMenu = () => {
     void queryClient.invalidateQueries({ queryKey: ["menu"] });
+    if (draft) {
+      void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["menu-draft-state"],
+      });
+    }
+  };
   const showError = (err: unknown, fallback: string) =>
     // Nunca el error crudo de la base frente al dueño (un
     // «FOREIGN KEY constraint failed» llegó a verse en vivo): si
@@ -19623,7 +19664,7 @@ function AdminItemEditor({
       internalCode: string | null;
       orderLimit: number | null;
       prepMinutes: number | null;
-    }) => api.updateMenuItem({ ...args, staffToken }),
+    }) => api.updateMenuItem({ ...args, staffToken, draft: draft || undefined }),
     onSuccess: () => {
       invalidateMenu();
       // Los datos privados recién guardados (Etapa 3) se
@@ -19633,9 +19674,13 @@ function AdminItemEditor({
         queryKey: ["menu-item-admin-details", item.id],
       });
       onNotice(
-        t("«{name}» quedó guardado: el menú de los clientes ya muestra el cambio.", {
-          name: name.trim(),
-        }),
+        draft
+          ? t("«{name}» quedó guardado en el BORRADOR: los clientes lo verán cuando publiques.", {
+              name: name.trim(),
+            })
+          : t("«{name}» quedó guardado: el menú de los clientes ya muestra el cambio.", {
+              name: name.trim(),
+            }),
       );
       onClose();
     },
@@ -19712,6 +19757,7 @@ function AdminItemEditor({
       const { dataBase64, mimeType } = await fileToBase64(file);
       return api.setMenuItemPhoto({
         staffToken,
+        draft: draft || undefined,
         id: item.id,
         image: { dataBase64, mimeType },
       });
@@ -19719,13 +19765,22 @@ function AdminItemEditor({
     onSuccess: () => {
       invalidateMenu();
       setError("");
-      onNotice(t("Foto actualizada: ya es la que ven los clientes en «{name}».", { name: item.name }));
+      onNotice(
+        draft
+          ? t("Foto guardada en el borrador para «{name}»: los clientes la verán cuando publiques.", { name: item.name })
+          : t("Foto actualizada: ya es la que ven los clientes en «{name}».", { name: item.name }),
+      );
     },
     onError: (err) => showError(err, t("No se pudo subir la foto. Inténtalo de nuevo.")),
   });
 
   const removePhoto = useMutation({
-    mutationFn: () => api.removeMenuItemPhoto({ staffToken, id: item.id }),
+    mutationFn: () =>
+      api.removeMenuItemPhoto({
+        staffToken,
+        draft: draft || undefined,
+        id: item.id,
+      }),
     onSuccess: () => {
       invalidateMenu();
       onNotice(t("Foto quitada: «{name}» vuelve a la foto de referencia.", { name: item.name }));
@@ -19752,6 +19807,7 @@ function AdminItemEditor({
       const { dataBase64, mimeType } = await fileToBase64(args.file);
       return api.setMenuItemVariantPhoto({
         staffToken,
+        draft: draft || undefined,
         id: item.id,
         variant: args.variant,
         image: { dataBase64, mimeType },
@@ -19778,7 +19834,12 @@ function AdminItemEditor({
 
   const removeVariantPhoto = useMutation({
     mutationFn: (variant: string) =>
-      api.removeMenuItemVariantPhoto({ staffToken, id: item.id, variant }),
+      api.removeMenuItemVariantPhoto({
+        staffToken,
+        draft: draft || undefined,
+        id: item.id,
+        variant,
+      }),
     onSuccess: (_data, variant) => {
       setVariantPhotos((current) => ({ ...current, [variant]: null }));
       invalidateMenu();
@@ -19826,6 +19887,7 @@ function AdminItemEditor({
       const { dataBase64, mimeType } = await fileToBase64(args.file);
       return api.setMenuItemChoicePhoto({
         staffToken,
+        draft: draft || undefined,
         id: item.id,
         group: args.group,
         option: args.option,
@@ -19856,6 +19918,7 @@ function AdminItemEditor({
     mutationFn: (args: { group: string; option: string }) =>
       api.removeMenuItemChoicePhoto({
         staffToken,
+        draft: draft || undefined,
         id: item.id,
         group: args.group,
         option: args.option,
@@ -19877,10 +19940,19 @@ function AdminItemEditor({
   });
 
   const removeItem = useMutation({
-    mutationFn: () => api.deleteMenuItem({ staffToken, id: item.id }),
+    mutationFn: () =>
+      api.deleteMenuItem({
+        staffToken,
+        draft: draft || undefined,
+        id: item.id,
+      }),
     onSuccess: () => {
       invalidateMenu();
-      onNotice(t("«{name}» se eliminó del menú.", { name: item.name }));
+      onNotice(
+        draft
+          ? t("«{name}» se eliminó del BORRADOR: en el menú en vivo sigue hasta que publiques.", { name: item.name })
+          : t("«{name}» se eliminó del menú.", { name: item.name }),
+      );
       onClose();
     },
     onError: (err) => showError(err, t("No se pudo eliminar el platillo.")),
@@ -20622,6 +20694,7 @@ function AdminItemEditor({
           )}
           libraryGroups={libraryGroups}
           idPrefix={"admin-choices-" + item.id}
+          draft={draft}
         />
       </div>
 
@@ -20724,6 +20797,14 @@ function AdminItemEditor({
         />
       </div>
 
+      {draft ? (
+        <p className="mt-4 rounded-lg bg-[#fff7e6] px-3 py-2 text-xs font-semibold text-[#7a5200]">
+          {unpublishedDraftItem
+            ? t("Este platillo nace en el borrador: su disponibilidad por sucursal se podrá ajustar cuando ya esté publicado en el menú en vivo.")
+            : t("Ojo: la disponibilidad por sucursal NO forma parte del borrador. Estos interruptores se aplican AL MOMENTO sobre el menú en vivo, aunque estés editando el borrador.")}
+        </p>
+      ) : null}
+
       <div className="mt-4">
         <p className="text-sm font-semibold">{t("Disponibilidad por sucursal")}</p>
         <p className="mt-0.5 text-xs text-[var(--dim)]">
@@ -20744,7 +20825,11 @@ function AdminItemEditor({
                       : t("Se vende en esta sucursal.")
                 }
                 checked={available && !offHere}
-                disabled={!available || setBranchAvailability.isPending}
+                disabled={
+                  !available ||
+                  unpublishedDraftItem ||
+                  setBranchAvailability.isPending
+                }
                 onToggle={() =>
                   setBranchAvailability.mutate({
                     branch: branchName,
@@ -20786,6 +20871,7 @@ function AdminItemEditor({
                         const optionDisabled =
                           !available ||
                           dishOffHere ||
+                          unpublishedDraftItem ||
                           setOptionAvailability.isPending;
                         return (
                           <AdminSwitchRow
@@ -20914,7 +21000,11 @@ function AdminNewItem({
   allItems,
   onClose,
   onNotice,
+  draft = false,
 }: {
+  // Modo borrador (Etapa 4): el platillo nace en el BORRADOR y
+  // los clientes lo ven recién cuando se publique.
+  draft?: boolean;
   categories: string[];
   // Categoría con la que nace el formulario («Combos» desde el botón
   // «+ Combo» del portal); sin ella, la primera categoría de la lista.
@@ -20949,8 +21039,9 @@ function AdminNewItem({
   // La biblioteca de grupos compartidos (Etapa 2): un platillo
   // nuevo también puede nacer con grupos vinculados.
   const libraryQuery = useQuery({
-    queryKey: ["modifier-groups"],
-    queryFn: () => api.listModifierGroups({ staffToken }),
+    queryKey: ["modifier-groups", draft ? "draft" : "live"],
+    queryFn: () =>
+      api.listModifierGroups({ staffToken, draft: draft || undefined }),
     staleTime: 30000,
     gcTime: STAFF_GC_TIME,
   });
@@ -20978,13 +21069,23 @@ function AdminNewItem({
       description: string;
       variants: { label: string; cents: number }[];
       choices: SavedChoiceGroup[];
-    }) => api.createMenuItem({ ...args, staffToken }),
+    }) => api.createMenuItem({ ...args, staffToken, draft: draft || undefined }),
     onSuccess: (data) => {
       void queryClient.invalidateQueries({ queryKey: ["menu"] });
+      if (draft) {
+        void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+        void queryClient.invalidateQueries({
+          queryKey: ["menu-draft-state"],
+        });
+      }
       onNotice(
-        t("«{name}» ya está en el menú y los clientes lo pueden pedir. Si tienes su foto, súbela desde Editar.", {
-          name: data.item.name,
-        }),
+        draft
+          ? t("«{name}» nació en el BORRADOR: los clientes lo verán cuando publiques. Si tienes su foto, súbela desde Editar.", {
+              name: data.item.name,
+            })
+          : t("«{name}» ya está en el menú y los clientes lo pueden pedir. Si tienes su foto, súbela desde Editar.", {
+              name: data.item.name,
+            }),
       );
       onClose();
     },
@@ -21159,6 +21260,7 @@ function AdminNewItem({
           copySources={allItems.filter((item) => item.choices.length > 0)}
           libraryGroups={libraryGroups}
           idPrefix="admin-new-choices"
+          draft={draft}
         />
       </div>
 
@@ -21218,6 +21320,7 @@ function AdminSectionDishesPanel({
   itemsLoading,
   onClose,
   onNotice,
+  draft = false,
 }: {
   sectionName: string;
   sectionNames: string[];
@@ -21225,6 +21328,9 @@ function AdminSectionDishesPanel({
   itemsLoading: boolean;
   onClose: () => void;
   onNotice: (message: string) => void;
+  // Modo borrador (Etapa 4): las membresías se mueven en el
+  // BORRADOR, no en el menú en vivo.
+  draft?: boolean;
 }) {
   const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, tx, terr } = useLang();
@@ -21236,6 +21342,12 @@ function AdminSectionDishesPanel({
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ["menu-categories"] });
     void queryClient.invalidateQueries({ queryKey: ["menu"] });
+    if (draft) {
+      void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["menu-draft-state"],
+      });
+    }
   };
   const showError = (err: unknown) =>
     setFailure(
@@ -21248,6 +21360,7 @@ function AdminSectionDishesPanel({
     mutationFn: (dishIds: number[]) =>
       api.assignDishesToCategory({
         staffToken,
+        draft: draft || undefined,
         category: sectionName,
         dishIds,
       }),
@@ -21274,6 +21387,7 @@ function AdminSectionDishesPanel({
     mutationFn: (dish: MenuItemData) =>
       api.removeDishFromCategory({
         staffToken,
+        draft: draft || undefined,
         category: sectionName,
         dishId: dish.id,
       }),
@@ -21531,6 +21645,7 @@ function AdminMenuSections({
   error,
   onRetry,
   onNotice,
+  draft = false,
 }: {
   sections: MenuSectionData[];
   items: MenuItemData[];
@@ -21539,6 +21654,9 @@ function AdminMenuSections({
   error: boolean;
   onRetry: () => void;
   onNotice: (message: string) => void;
+  // Modo borrador (Etapa 4): las secciones se editan en el
+  // BORRADOR, no en el menú en vivo.
+  draft?: boolean;
 }) {
   const staffToken = loadStaffToken("admin") ?? undefined;
   const { t, tx, terr } = useLang();
@@ -21553,6 +21671,12 @@ function AdminMenuSections({
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ["menu-categories"] });
     void queryClient.invalidateQueries({ queryKey: ["menu"] });
+    if (draft) {
+      void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["menu-draft-state"],
+      });
+    }
   };
   const showError = (err: unknown) =>
     setFailure(
@@ -21563,7 +21687,7 @@ function AdminMenuSections({
 
   const create = useMutation({
     mutationFn: (name: string) =>
-      api.createMenuCategory({ staffToken, name }),
+      api.createMenuCategory({ staffToken, draft: draft || undefined, name }),
     onSuccess: (_data, name) => {
       setFailure("");
       setNewName("");
@@ -21579,7 +21703,7 @@ function AdminMenuSections({
 
   const rename = useMutation({
     mutationFn: (args: { from: string; to: string }) =>
-      api.renameMenuCategory({ staffToken, ...args }),
+      api.renameMenuCategory({ staffToken, draft: draft || undefined, ...args }),
     onSuccess: (_data, args) => {
       setFailure("");
       setRenaming(null);
@@ -21595,7 +21719,7 @@ function AdminMenuSections({
 
   const move = useMutation({
     mutationFn: (args: { name: string; direction: "up" | "down" }) =>
-      api.moveMenuCategory({ staffToken, ...args }),
+      api.moveMenuCategory({ staffToken, draft: draft || undefined, ...args }),
     onSuccess: () => {
       setFailure("");
       invalidate();
@@ -21606,7 +21730,7 @@ function AdminMenuSections({
 
   const setVisible = useMutation({
     mutationFn: (args: { name: string; visible: boolean }) =>
-      api.setMenuCategoryVisible({ staffToken, ...args }),
+      api.setMenuCategoryVisible({ staffToken, draft: draft || undefined, ...args }),
     onSuccess: (_data, args) => {
       setFailure("");
       invalidate();
@@ -21625,7 +21749,7 @@ function AdminMenuSections({
 
   const remove = useMutation({
     mutationFn: (name: string) =>
-      api.deleteMenuCategory({ staffToken, name }),
+      api.deleteMenuCategory({ staffToken, draft: draft || undefined, name }),
     onSuccess: (_data, name) => {
       setFailure("");
       setConfirmDelete(null);
@@ -21920,6 +22044,7 @@ function AdminMenuSections({
           itemsLoading={itemsLoading}
           onClose={() => setAssigning(null)}
           onNotice={onNotice}
+          draft={draft}
         />
       ) : null}
     </section>
@@ -21935,15 +22060,20 @@ function AdminMenuSections({
 // error nombra los platillos.
 function AdminModifierLibrary({
   onNotice,
+  draft = false,
 }: {
   onNotice: (message: string) => void;
+  // Modo borrador (Etapa 4): la biblioteca que se edita es la
+  // del BORRADOR; la de los clientes no cambia hasta publicar.
+  draft?: boolean;
 }) {
   const { t, tx, terr } = useLang();
   const queryClient = useQueryClient();
   const staffToken = loadStaffToken("admin") ?? undefined;
   const libraryQuery = useQuery({
-    queryKey: ["modifier-groups"],
-    queryFn: () => api.listModifierGroups({ staffToken }),
+    queryKey: ["modifier-groups", draft ? "draft" : "live"],
+    queryFn: () =>
+      api.listModifierGroups({ staffToken, draft: draft || undefined }),
     staleTime: 30000,
     gcTime: STAFF_GC_TIME,
   });
@@ -21967,6 +22097,12 @@ function AdminModifierLibrary({
   const invalidateLibrary = () => {
     void queryClient.invalidateQueries({ queryKey: ["modifier-groups"] });
     void queryClient.invalidateQueries({ queryKey: ["menu"] });
+    if (draft) {
+      void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["menu-draft-state"],
+      });
+    }
   };
   const friendlyError = (err: unknown, fallback: string) =>
     err instanceof Error &&
@@ -21986,6 +22122,7 @@ function AdminModifierLibrary({
       if (args.id === null) {
         return api.createModifierGroup({
           staffToken,
+          draft: draft || undefined,
           internalName: args.internalName,
           title,
           description: args.description,
@@ -21994,6 +22131,7 @@ function AdminModifierLibrary({
       }
       return api.updateModifierGroup({
         staffToken,
+        draft: draft || undefined,
         id: args.id,
         internalName: args.internalName,
         title,
@@ -22039,7 +22177,7 @@ function AdminModifierLibrary({
 
   const deleteGroup = useMutation({
     mutationFn: (id: number) =>
-      api.deleteModifierGroup({ staffToken, id }),
+      api.deleteModifierGroup({ staffToken, draft: draft || undefined, id }),
     onSuccess: (_data, id) => {
       invalidateLibrary();
       setConfirmDeleteId(null);
@@ -22316,6 +22454,7 @@ function AdminModifierLibrary({
               }
               copySources={[]}
               idPrefix="library-group"
+              draft={draft}
             />
           </div>
           {confirmApply && editingLinked ? (
@@ -22366,6 +22505,753 @@ function AdminModifierLibrary({
   );
 }
 
+// Borrador, publicación e historial del menú (Etapa 4 del
+// Administrador Profesional de Menús). El administrador prepara
+// cambios sobre una COPIA del menú (platillos, precios,
+// secciones, grupos y biblioteca) sin que el cliente vea nada;
+// publicar aplica todo de un golpe y queda registrado en el
+// historial con fecha y responsable. La disponibilidad de cocina
+// NO pasa por aquí: se sigue aplicando al momento, fuera del
+// borrador, como manda la especificación.
+type MenuDraftStateData = ApiResponse<typeof api, "getMenuDraftState">;
+type MenuChangeSummaryData = NonNullable<MenuDraftStateData["summary"]>;
+
+function menuChangeSummaryText(
+  summary: MenuChangeSummaryData,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string {
+  const parts: string[] = [];
+  if (summary.itemsAdded.length > 0)
+    parts.push(
+      t("{n} platillos nuevos", { n: summary.itemsAdded.length }),
+    );
+  if (summary.itemsChanged.length > 0)
+    parts.push(
+      t("{n} platillos modificados", { n: summary.itemsChanged.length }),
+    );
+  if (summary.itemsRemoved.length > 0)
+    parts.push(
+      t("{n} platillos eliminados", { n: summary.itemsRemoved.length }),
+    );
+  if (summary.categoriesChanged)
+    parts.push(t("secciones cambiadas"));
+  if (summary.groupsAdded.length > 0)
+    parts.push(
+      t("{n} grupos nuevos en la biblioteca", {
+        n: summary.groupsAdded.length,
+      }),
+    );
+  if (summary.groupsChanged.length > 0)
+    parts.push(
+      t("{n} grupos de la biblioteca modificados", {
+        n: summary.groupsChanged.length,
+      }),
+    );
+  if (summary.groupsRemoved.length > 0)
+    parts.push(
+      t("{n} grupos de la biblioteca eliminados", {
+        n: summary.groupsRemoved.length,
+      }),
+    );
+  return parts.join(" · ");
+}
+
+function formatDraftDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(undefined, {
+    timeZone: "America/Toronto",
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
+// Vista previa de un documento de menú (el borrador o una
+// versión del historial) con la presentación del cliente:
+// secciones en orden, foto, nombre y precio de cada platillo.
+// Solo lectura: no se puede pedir ni editar desde aquí.
+function MenuDocPreview({
+  title,
+  items,
+  categories,
+  onClose,
+}: {
+  title: string;
+  items: MenuItemData[];
+  categories: { name: string; visible: boolean }[];
+  onClose: () => void;
+}) {
+  const { t, tx } = useLang();
+  const membershipsOf = (item: MenuItemData) =>
+    item.categories && item.categories.length > 0
+      ? item.categories
+      : [item.category];
+  const groups = categories
+    .map((section) => ({
+      section,
+      dishes: items.filter((item) =>
+        membershipsOf(item).includes(section.name),
+      ),
+    }))
+    .filter((group) => group.dishes.length > 0);
+  const orphans = items.filter(
+    (item) =>
+      !membershipsOf(item).some((name) =>
+        categories.some((section) => section.name === name),
+      ),
+  );
+  const priceText = (item: MenuItemData) => {
+    const prices = item.variants.map((variant) => variant.cents);
+    if (prices.length === 0) return "";
+    const min = Math.min(...prices);
+    const max = Math.max(...prices);
+    const amount = "$" + (min / 100).toFixed(2);
+    return min === max
+      ? amount
+      : t("Desde {amount}", { amount });
+  };
+  const promoCents = (item: MenuItemData): number | null => {
+    if (!item.promoPrice) return null;
+    const startsAt = Date.parse(item.promoPrice.startsAt);
+    const endsAt = Date.parse(item.promoPrice.endsAt);
+    const now = Date.now();
+    if (
+      !Number.isFinite(startsAt) ||
+      !Number.isFinite(endsAt) ||
+      now < startsAt ||
+      now >= endsAt
+    ) {
+      return null;
+    }
+    const values = Object.values(item.promoPrice.variants);
+    return values.length > 0 ? Math.min(...values) : null;
+  };
+  const renderDish = (item: MenuItemData) => (
+    <div
+      key={item.id}
+      className="flex items-center gap-3 rounded-xl bg-[var(--space-surface-alt)] px-3 py-2"
+    >
+      <img
+        src={productPhoto(item)}
+        alt={t("Foto de {name}", { name: tx(item.name) })}
+        className="h-11 w-11 shrink-0 rounded-lg object-cover"
+      />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-semibold">{tx(item.name)}</p>
+        <p className="text-xs text-[var(--dim)]">{priceText(item)}</p>
+      </div>
+      {promoCents(item) !== null ? (
+        <span className="shrink-0 rounded-full bg-[var(--brand)] px-2 py-0.5 text-xs font-bold text-white">
+          {t("Promo {amount}", {
+            amount: "$" + (promoCents(item)! / 100).toFixed(2),
+          })}
+        </span>
+      ) : null}
+      {!item.available ? (
+        <span className="shrink-0 rounded-full bg-black px-2 py-0.5 text-xs font-bold text-white">
+          {t("Oculto")}
+        </span>
+      ) : null}
+    </div>
+  );
+  return (
+    <div className="mt-3 rounded-xl border border-[var(--border)] p-3">
+      <div className="flex items-center gap-2">
+        <p className="min-w-0 flex-1 text-sm font-bold">{title}</p>
+        <button
+          type="button"
+          onClick={onClose}
+          className="min-h-9 shrink-0 rounded-full border border-[var(--border)] px-3 text-sm font-semibold"
+        >
+          {t("Cerrar")}
+        </button>
+      </div>
+      {groups.map((group) => (
+        <div key={group.section.name} className="mt-3">
+          <p className="text-sm font-bold">
+            {tx(group.section.name)}
+            {!group.section.visible ? (
+              <span className="ml-2 text-xs font-semibold text-[var(--dim)]">
+                {t("(oculta para los clientes)")}
+              </span>
+            ) : null}
+          </p>
+          <div className="mt-1.5 space-y-1.5">
+            {group.dishes.map(renderDish)}
+          </div>
+        </div>
+      ))}
+      {orphans.length > 0 ? (
+        <div className="mt-3">
+          <p className="text-sm font-bold">{t("Sin sección")}</p>
+          <div className="mt-1.5 space-y-1.5">{orphans.map(renderDish)}</div>
+        </div>
+      ) : null}
+      {items.length === 0 ? (
+        <p className="mt-2 text-sm text-[var(--dim)]">
+          {t("Este menú no tiene platillos.")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function AdminMenuPublishing({
+  state,
+  stateLoading,
+  draftMode,
+  onEnterDraft,
+  onExitDraft,
+  onNotice,
+  previewItems,
+  previewCategories,
+}: {
+  state: MenuDraftStateData | undefined;
+  stateLoading: boolean;
+  draftMode: boolean;
+  onEnterDraft: () => void;
+  onExitDraft: () => void;
+  onNotice: (message: string) => void;
+  previewItems: MenuItemData[] | undefined;
+  previewCategories: { name: string; visible: boolean }[] | undefined;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [confirmPublish, setConfirmPublish] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [scheduleLocal, setScheduleLocal] = useState("");
+  const [showPreview, setShowPreview] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [viewingVersionId, setViewingVersionId] = useState<number | null>(
+    null,
+  );
+  const [restoreArmedId, setRestoreArmedId] = useState<number | null>(null);
+  const [failure, setFailure] = useState("");
+
+  const versionsQuery = useQuery({
+    queryKey: ["menu-versions"],
+    queryFn: () => api.listMenuVersions({ staffToken }),
+    staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const versionQuery = useQuery({
+    queryKey: ["menu-version", viewingVersionId],
+    queryFn: () =>
+      api.getMenuVersion({ staffToken, versionId: viewingVersionId! }),
+    enabled: viewingVersionId !== null,
+    staleTime: 60000,
+    gcTime: STAFF_GC_TIME,
+  });
+
+  const invalidateAll = () => {
+    void queryClient.invalidateQueries({ queryKey: ["menu"] });
+    void queryClient.invalidateQueries({ queryKey: ["menu-categories"] });
+    void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+    void queryClient.invalidateQueries({ queryKey: ["menu-draft-state"] });
+    void queryClient.invalidateQueries({ queryKey: ["menu-versions"] });
+    void queryClient.invalidateQueries({ queryKey: ["modifier-groups"] });
+  };
+  const invalidateDraft = () => {
+    void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+    void queryClient.invalidateQueries({ queryKey: ["menu-draft-state"] });
+  };
+  const fail = (err: unknown, fallback: string) => {
+    setFailure(
+      err instanceof Error &&
+        !/foreign key|sqlite|constraint failed/i.test(err.message)
+        ? terr(err.message)
+        : fallback,
+    );
+  };
+
+  const startDraft = useMutation({
+    mutationFn: () => api.startMenuDraft({ staffToken }),
+    onSuccess: () => {
+      setFailure("");
+      invalidateDraft();
+      onEnterDraft();
+      onNotice(
+        t("Borrador creado: todo lo que edites ahora queda en el borrador. Los clientes siguen viendo el menú de siempre hasta que publiques."),
+      );
+    },
+    onError: (err) => fail(err, t("No se pudo crear el borrador.")),
+  });
+  const publishDraft = useMutation({
+    mutationFn: () => api.publishMenuDraft({ staffToken }),
+    onSuccess: (data) => {
+      setFailure("");
+      setConfirmPublish(false);
+      setShowPreview(false);
+      invalidateAll();
+      onExitDraft();
+      onNotice(
+        t("Menú publicado: quedó como la versión {n}. Los clientes ya ven los cambios.", {
+          n: data.version,
+        }),
+      );
+    },
+    onError: (err) =>
+      fail(err, t("No se pudo publicar el borrador.")),
+  });
+  const discardDraft = useMutation({
+    mutationFn: () => api.discardMenuDraft({ staffToken }),
+    onSuccess: () => {
+      setFailure("");
+      setConfirmDiscard(false);
+      setShowPreview(false);
+      invalidateDraft();
+      onExitDraft();
+      onNotice(
+        t("Borrador descartado: el menú sigue como estaba publicado."),
+      );
+    },
+    onError: (err) => fail(err, t("No se pudo descartar el borrador.")),
+  });
+  const scheduleDraft = useMutation({
+    mutationFn: (publishAtLocal: string) =>
+      api.scheduleMenuDraft({ staffToken, publishAtLocal }),
+    onSuccess: (data) => {
+      setFailure("");
+      invalidateDraft();
+      onNotice(
+        t("Publicación programada para el {date}: a esa hora el borrador se aplica solo.", {
+          date: data.scheduledAt
+            ? formatDraftDateTime(data.scheduledAt)
+            : "",
+        }),
+      );
+    },
+    onError: (err) =>
+      fail(err, t("No se pudo programar la publicación.")),
+  });
+  const cancelSchedule = useMutation({
+    mutationFn: () => api.cancelMenuDraftSchedule({ staffToken }),
+    onSuccess: () => {
+      setFailure("");
+      invalidateDraft();
+      onNotice(t("Programación cancelada: el borrador sigue guardado."));
+    },
+    onError: (err) =>
+      fail(err, t("No se pudo cancelar la programación.")),
+  });
+  const restoreVersion = useMutation({
+    mutationFn: (args: { versionId: number; force: boolean }) =>
+      api.restoreMenuVersion({
+        staffToken,
+        versionId: args.versionId,
+        force: args.force || undefined,
+      }),
+    onSuccess: (_data, variables) => {
+      setFailure("");
+      setRestoreArmedId(null);
+      invalidateDraft();
+      onEnterDraft();
+      onNotice(
+        t("La versión {n} ahora es tu borrador: revísala y publícala cuando quieras. El menú en vivo no cambió.", {
+          n: variables.versionId,
+        }),
+      );
+    },
+    onError: (err) =>
+      fail(err, t("No se pudo traer esa versión como borrador.")),
+  });
+
+  const busy =
+    startDraft.isPending ||
+    publishDraft.isPending ||
+    discardDraft.isPending ||
+    scheduleDraft.isPending ||
+    cancelSchedule.isPending ||
+    restoreVersion.isPending;
+  const hasDraft = state?.hasDraft === true;
+  const hasChanges = state?.hasChanges === true;
+
+  return (
+    <section className="mt-4 rounded-2xl border-2 border-black bg-white p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="min-w-0 flex-1 text-base font-bold">
+          {t("Borrador y publicación")}
+        </h3>
+        {stateLoading ? (
+          <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--dim)]">
+            {t("Revisando…")}
+          </span>
+        ) : !hasDraft ? (
+          <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--dim)]">
+            {t("Sin borrador")}
+          </span>
+        ) : hasChanges ? (
+          <span className="rounded-full bg-[var(--brand)] px-2.5 py-1 text-xs font-bold text-white">
+            {t("Cambios sin publicar")}
+          </span>
+        ) : (
+          <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--dim)]">
+            {t("Borrador sin cambios")}
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t("Prepara cambios del menú en un borrador: platillos, precios, secciones y grupos. Nada de eso lo ven los clientes hasta que publiques. Los agotados de cocina se siguen aplicando al momento, como siempre.")}
+      </p>
+
+      {hasDraft && state ? (
+        <div className="mt-2 space-y-1 text-sm">
+          {state.updatedAt ? (
+            <p className="text-[var(--dim)]">
+              {t("Último cambio del borrador: {date} por {who}.", {
+                date: formatDraftDateTime(state.updatedAt),
+                who: state.updatedBy ?? "",
+              })}
+            </p>
+          ) : null}
+          {hasChanges && state.summary ? (
+            <p className="font-semibold">
+              {menuChangeSummaryText(state.summary, t)}
+            </p>
+          ) : (
+            <p className="text-[var(--dim)]">
+              {t("El borrador está igual que el menú publicado.")}
+            </p>
+          )}
+          {state.scheduledAt ? (
+            <p className="font-semibold text-[#7a5200]">
+              {t("Publicación programada: {date} (por {who}).", {
+                date: formatDraftDateTime(state.scheduledAt),
+                who: state.scheduledBy ?? "",
+              })}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {failure ? (
+        <p
+          className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+          role="alert"
+        >
+          {failure}
+        </p>
+      ) : null}
+
+      <div className="mt-3 flex flex-wrap gap-2">
+        {!hasDraft ? (
+          <button
+            type="button"
+            disabled={busy || stateLoading}
+            onClick={() => startDraft.mutate()}
+            className="min-h-11 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+          >
+            {t("Crear borrador")}
+          </button>
+        ) : (
+          <>
+            {draftMode ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onExitDraft}
+                className="min-h-11 rounded-full border border-[var(--border)] px-4 text-sm font-semibold disabled:opacity-40"
+              >
+                {t("Ver el menú en vivo")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onEnterDraft}
+                className="min-h-11 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+              >
+                {t("Editar el borrador")}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy || !previewItems}
+              onClick={() => setShowPreview(!showPreview)}
+              className="min-h-11 rounded-full border border-[var(--border)] px-4 text-sm font-semibold disabled:opacity-40"
+            >
+              {showPreview
+                ? t("Ocultar la vista previa")
+                : t("Vista previa del borrador")}
+            </button>
+            {confirmPublish ? (
+              <>
+                <button
+                  type="button"
+                  disabled={busy || !hasChanges}
+                  onClick={() => publishDraft.mutate()}
+                  className="min-h-11 rounded-full bg-[var(--brand)] px-4 text-sm font-bold text-white disabled:opacity-40"
+                >
+                  {t("Sí, publicar ahora")}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmPublish(false)}
+                  className="min-h-11 rounded-full border border-[var(--border)] px-4 text-sm font-semibold disabled:opacity-40"
+                >
+                  {t("Cancelar")}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={busy || !hasChanges}
+                onClick={() => {
+                  setFailure("");
+                  setConfirmPublish(true);
+                }}
+                className="min-h-11 rounded-full bg-[var(--brand)] px-4 text-sm font-bold text-white disabled:opacity-40"
+              >
+                {t("Publicar ahora")}
+              </button>
+            )}
+            {confirmDiscard ? (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => discardDraft.mutate()}
+                  className="min-h-11 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+                >
+                  {t("Sí, descartar")}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmDiscard(false)}
+                  className="min-h-11 rounded-full border border-[var(--border)] px-4 text-sm font-semibold disabled:opacity-40"
+                >
+                  {t("Cancelar")}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setFailure("");
+                  setConfirmDiscard(true);
+                }}
+                className="min-h-11 rounded-full border border-[var(--border)] px-4 text-sm font-semibold text-[#b02a12] disabled:opacity-40"
+              >
+                {t("Descartar borrador")}
+              </button>
+            )}
+          </>
+        )}
+      </div>
+
+      {hasDraft ? (
+        confirmPublish ? (
+          <p className="mt-2 text-sm font-semibold text-[#b02a12]">
+            {t("Publicar aplica TODO el borrador al menú de los clientes de una vez. ¿Seguro?")}
+          </p>
+        ) : confirmDiscard ? (
+          <p className="mt-2 text-sm font-semibold text-[#b02a12]">
+            {t("Descartar borra el borrador completo y cualquier publicación programada. El menú publicado no se toca. ¿Seguro?")}
+          </p>
+        ) : null
+      ) : null}
+
+      {hasDraft && state ? (
+        state.scheduledAt ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <p className="min-w-0 flex-1 text-sm">
+              {t("A la hora programada el servidor aplica el borrador solo, aunque nadie tenga el Portal abierto.")}
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => cancelSchedule.mutate()}
+              className="min-h-10 shrink-0 rounded-full border border-[var(--border)] px-3.5 text-sm font-semibold disabled:opacity-40"
+            >
+              {t("Cancelar la programación")}
+            </button>
+          </div>
+        ) : (
+          <div className="mt-3">
+            <label
+              htmlFor="draft-schedule-at"
+              className="block text-sm font-semibold"
+            >
+              {t("¿Publicarlo solo a una hora?")}
+            </label>
+            <div className="mt-1.5 flex flex-wrap gap-2">
+              <input
+                id="draft-schedule-at"
+                type="datetime-local"
+                value={scheduleLocal}
+                onChange={(event) => setScheduleLocal(event.target.value)}
+                className="min-h-11 rounded-lg border border-[var(--border)] px-3 outline-none focus:ring-2 focus:ring-black"
+              />
+              <button
+                type="button"
+                disabled={busy || !hasChanges || scheduleLocal === ""}
+                onClick={() => scheduleDraft.mutate(scheduleLocal)}
+                className="min-h-11 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+              >
+                {t("Programar publicación")}
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-[var(--dim)]">
+              {t("Hora de Montreal. Sin programar, el borrador se queda guardado hasta que lo publiques a mano.")}
+            </p>
+          </div>
+        )
+      ) : null}
+
+      {showPreview && previewItems && previewCategories ? (
+        <MenuDocPreview
+          title={t("Así se vería el menú de los clientes con el borrador")}
+          items={previewItems}
+          categories={previewCategories}
+          onClose={() => setShowPreview(false)}
+        />
+      ) : null}
+
+      <div className="mt-4 border-t border-[var(--border)] pt-3">
+        <button
+          type="button"
+          onClick={() => setShowHistory(!showHistory)}
+          className="min-h-10 rounded-full border border-[var(--border)] px-4 text-sm font-semibold"
+        >
+          {showHistory
+            ? t("Ocultar el historial")
+            : t("Historial de versiones")}
+        </button>
+        {showHistory ? (
+          <div className="mt-3 space-y-2">
+            {versionsQuery.isPending ? (
+              <p className="text-sm text-[var(--dim)]">{t("Cargando…")}</p>
+            ) : (versionsQuery.data?.versions ?? []).length === 0 ? (
+              <p className="text-sm text-[var(--dim)]">
+                {t("Todavía no hay versiones registradas.")}
+              </p>
+            ) : (
+              (versionsQuery.data?.versions ?? []).map((version) => (
+                <div
+                  key={version.id}
+                  className="rounded-xl bg-[var(--space-surface-alt)] px-3 py-2.5"
+                >
+                  <p className="text-sm font-bold">
+                    {t("Versión {n}", { n: version.versionNumber })}
+                    {version.summary.initial
+                      ? t(" · Menú con el que arrancó el historial")
+                      : ""}
+                    {version.summary.scheduled
+                      ? t(" · Publicación programada")
+                      : ""}
+                    {version.summary.restoredFrom
+                      ? t(" · Traída de la versión {n}", {
+                          n: version.summary.restoredFrom,
+                        })
+                      : ""}
+                  </p>
+                  <p className="text-xs text-[var(--dim)]">
+                    {t("{date} · por {who}", {
+                      date: formatDraftDateTime(version.publishedAt),
+                      who: version.publishedBy,
+                    })}
+                  </p>
+                  <p className="mt-0.5 text-sm">
+                    {menuChangeSummaryText(version.summary, t) ||
+                      t("Sin cambios de contenido.")}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        setViewingVersionId(
+                          viewingVersionId === version.id
+                            ? null
+                            : version.id,
+                        )
+                      }
+                      className="min-h-9 rounded-full border border-[var(--border)] bg-white px-3 text-sm font-semibold disabled:opacity-40"
+                    >
+                      {viewingVersionId === version.id
+                        ? t("Cerrar")
+                        : t("Ver qué contenía")}
+                    </button>
+                    {restoreArmedId === version.id ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            restoreVersion.mutate({
+                              versionId: version.id,
+                              force: true,
+                            })
+                          }
+                          className="min-h-9 rounded-full bg-[var(--brand)] px-3 text-sm font-bold text-white disabled:opacity-40"
+                        >
+                          {t("Sí, reemplazar mi borrador")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setRestoreArmedId(null)}
+                          className="min-h-9 rounded-full border border-[var(--border)] bg-white px-3 text-sm font-semibold disabled:opacity-40"
+                        >
+                          {t("Cancelar")}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setFailure("");
+                          if (hasChanges) {
+                            setRestoreArmedId(version.id);
+                          } else {
+                            restoreVersion.mutate({
+                              versionId: version.id,
+                              force: false,
+                            });
+                          }
+                        }}
+                        className="min-h-9 rounded-full bg-black px-3 text-sm font-semibold text-white disabled:opacity-40"
+                      >
+                        {t("Usar como borrador")}
+                      </button>
+                    )}
+                  </div>
+                  {restoreArmedId === version.id ? (
+                    <p className="mt-2 text-sm font-semibold text-[#b02a12]">
+                      {t("Tu borrador actual tiene cambios sin publicar: traer esta versión lo REEMPLAZA por completo. El menú en vivo no se toca. ¿Seguro?")}
+                    </p>
+                  ) : null}
+                  {viewingVersionId === version.id ? (
+                    versionQuery.isPending ? (
+                      <p className="mt-2 text-sm text-[var(--dim)]">
+                        {t("Cargando…")}
+                      </p>
+                    ) : versionQuery.data ? (
+                      <MenuDocPreview
+                        title={t("Menú de la versión {n}", {
+                          n: version.versionNumber,
+                        })}
+                        items={versionQuery.data.items}
+                        categories={versionQuery.data.categories}
+                        onClose={() => setViewingVersionId(null)}
+                      />
+                    ) : null
+                  ) : null}
+                </div>
+              ))
+            )}
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
 function AdminMenu({
   items,
   loading,
@@ -22388,14 +23274,45 @@ function AdminMenu({
     undefined,
   );
   const [notice, setNotice] = useState("");
+  // Modo borrador (Etapa 4): cuando está activo, TODA la pantalla
+  // (lista, secciones, biblioteca y editores) lee y escribe en el
+  // BORRADOR; el menú en vivo sigue intacto para los clientes
+  // hasta que se publique desde el panel «Borrador y publicación».
+  const [draftMode, setDraftMode] = useState(false);
+  const draftStateQuery = useQuery({
+    queryKey: ["menu-draft-state"],
+    queryFn: () => api.getMenuDraftState({ staffToken }),
+    staleTime: 10000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const draftQuery = useQuery({
+    queryKey: ["menu-draft"],
+    queryFn: () => api.getMenuDraft({ staffToken }),
+    enabled: draftStateQuery.data?.hasDraft === true,
+    staleTime: 10000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const shownItems =
+    draftMode && draftQuery.data?.hasDraft ? draftQuery.data.items : items;
+  const listLoading = draftMode
+    ? draftStateQuery.isPending || draftQuery.isPending
+    : loading;
+  const listError = draftMode ? draftQuery.isError : error;
+  const retryList = draftMode
+    ? () => {
+        void draftStateQuery.refetch();
+        void draftQuery.refetch();
+      }
+    : onRetry;
   // Las secciones oficiales del menú: las manda la tabla que el
   // dueño administra aquí mismo («Secciones del menú»). La lista de
   // categorías para agrupar y para los selectores de categoría sale
   // de ahí, en su orden; una categoría con platillos que no esté en
   // la tabla va al final, para que ningún platillo se pierda.
   const sectionsQuery = useQuery({
-    queryKey: ["menu-categories"],
-    queryFn: () => api.listMenuCategories({ staffToken }),
+    queryKey: ["menu-categories", draftMode ? "draft" : "live"],
+    queryFn: () =>
+      api.listMenuCategories({ staffToken, draft: draftMode || undefined }),
     staleTime: 30000,
     gcTime: STAFF_GC_TIME,
   });
@@ -22405,17 +23322,19 @@ function AdminMenu({
   );
   const categories = useMemo(() => {
     const fromSections = sections.map((section) => section.name);
-    const extras = [...new Set(items.map((item) => item.category))].filter(
+    const extras = [...new Set(shownItems.map((item) => item.category))].filter(
       (name) => !fromSections.includes(name),
     );
     if (fromSections.length > 0) return [...fromSections, ...extras];
     // Sin la tabla (aún cargando o respuesta anterior): las del
     // catálogo más las que ya tengan platillos, como antes.
-    return [...new Set([...CATEGORIES, ...items.map((item) => item.category)])];
-  }, [sections, items]);
+    return [
+      ...new Set([...CATEGORIES, ...shownItems.map((item) => item.category)]),
+    ];
+  }, [sections, shownItems]);
   const groups = useMemo(() => {
     const map = new Map<string, MenuItemData[]>();
-    for (const item of items) {
+    for (const item of shownItems) {
       const list = map.get(item.category) ?? [];
       list.push(item);
       map.set(item.category, list);
@@ -22430,15 +23349,21 @@ function AdminMenu({
       );
     });
     return entries;
-  }, [items, categories]);
+  }, [shownItems, categories]);
 
   return (
     <div className="mt-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-sm text-[var(--dim)]">
-            {t("Los precios, las descripciones y las fotos son los mismos para las tres sucursales, pero la disponibilidad no tiene que serlo: en cada platillo puedes apagarlo solo en la sucursal donde no haya, o apagar solo una carne u opción donde se haya acabado, y también desde la página de cada sucursal en «Restaurantes». Todo se aplica al momento en el menú que ven los clientes.")}
-          </p>
+          {draftMode ? (
+            <p className="rounded-lg bg-[#fff7e6] px-3 py-2 text-sm font-semibold text-[#7a5200]">
+              {t("Estás editando el BORRADOR: nada de lo que cambies aquí lo ven los clientes hasta que publiques desde el panel de abajo. La disponibilidad por sucursal y los agotados se siguen aplicando al momento, fuera del borrador.")}
+            </p>
+          ) : (
+            <p className="text-sm text-[var(--dim)]">
+              {t("Los precios, las descripciones y las fotos son los mismos para las tres sucursales, pero la disponibilidad no tiene que serlo: en cada platillo puedes apagarlo solo en la sucursal donde no haya, o apagar solo una carne u opción donde se haya acabado, y también desde la página de cada sucursal en «Restaurantes». Todo se aplica al momento en el menú que ven los clientes.")}
+            </p>
+          )}
         </div>
         <div className="flex shrink-0 flex-col gap-2">
           <button
@@ -22475,34 +23400,47 @@ function AdminMenu({
         </p>
       ) : null}
 
+      <AdminMenuPublishing
+        state={draftStateQuery.data}
+        stateLoading={draftStateQuery.isPending}
+        draftMode={draftMode}
+        onEnterDraft={() => setDraftMode(true)}
+        onExitDraft={() => setDraftMode(false)}
+        onNotice={setNotice}
+        previewItems={draftQuery.data?.items}
+        previewCategories={draftQuery.data?.categories}
+      />
+
       <AdminMenuSections
         sections={sections}
-        items={items}
-        itemsLoading={loading}
+        items={shownItems}
+        itemsLoading={listLoading}
         loading={sectionsQuery.isPending}
         error={sectionsQuery.isError}
         onRetry={() => void sectionsQuery.refetch()}
         onNotice={setNotice}
+        draft={draftMode}
       />
 
-      <AdminModifierLibrary onNotice={setNotice} />
+      <AdminModifierLibrary onNotice={setNotice} draft={draftMode} />
 
       {adding ? (
         <AdminNewItem
           categories={categories}
           initialCategory={addingCategory}
-          allItems={items}
+          allItems={shownItems}
           onClose={() => setAdding(false)}
           onNotice={setNotice}
+          draft={draftMode}
         />
       ) : null}
 
-      {loading ? (
+      {listLoading ? (
         <SkeletonRows className="mt-4" count={5} />
-      ) : error ? (
+      ) : listError ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("No se pudo cargar el menú.")}{" "}
-          <button type="button" className="font-bold underline" onClick={onRetry}>
+          <button type="button" className="font-bold underline" onClick={retryList}>
             {t("Reintentar")}
           </button>
         </p>
@@ -22575,9 +23513,10 @@ function AdminMenu({
                       <AdminItemEditor
                         item={item}
                         categories={categories}
-                        allItems={items}
+                        allItems={shownItems}
                         onClose={() => setEditingId(null)}
                         onNotice={setNotice}
+                        draft={draftMode}
                       />
                     ) : null}
                   </div>
