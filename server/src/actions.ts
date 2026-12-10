@@ -8898,6 +8898,95 @@ function variantsRecord(
   return record;
 }
 
+const choiceGroupInputSchema = z.object({
+  group: z.string().trim().min(1).max(40),
+  options: z.array(z.string().trim().min(1).max(60)).min(1).max(30),
+});
+
+// Valida los grupos de elección del editor de opciones del portal y
+// los convierte al mapa {grupo: opciones} de choices_json: el MISMO
+// modelo de los platillos precargados — cada grupo es de elección
+// única y el cliente elige una opción de cada grupo (la primera
+// queda marcada en la ficha y puede cambiarla). Las opciones de
+// grupo no llevan precio propio en este modelo (solo las
+// presentaciones tienen precio), así que el editor no inventa
+// recargos: guarda exactamente grupo → opciones.
+function choicesRecord(
+  choices: z.infer<typeof choiceGroupInputSchema>[],
+): Record<string, string[]> {
+  const names = choices.map((choice) => choice.group);
+  if (names.includes(VARIANT_OPTION_GROUP)) {
+    throw new Error("Ese nombre de grupo no se puede usar.");
+  }
+  if (new Set(names).size !== names.length) {
+    throw new Error("Hay dos grupos de opciones con el mismo nombre.");
+  }
+  const record: Record<string, string[]> = {};
+  for (const choice of choices) {
+    if (new Set(choice.options).size !== choice.options.length) {
+      throw new Error(
+        "El grupo «" +
+          choice.group +
+          "» trae una opción repetida: cada opción va una sola vez.",
+      );
+    }
+    record[choice.group] = [...choice.options];
+  }
+  return record;
+}
+
+// Al guardar unos grupos de elección DISTINTOS en un platillo, las
+// marcas que cuelgan de grupos u opciones que ya no existen quedan
+// huérfanas: los apagados por sucursal de esa opción
+// (menu_item_option_availability) y sus fotos propias
+// (choice_photos_json). Se borran aquí para que una opción que un
+// día se vuelva a agregar no nazca apagada en una sucursal ni con
+// una foto vieja. El grupo de presentaciones («__variant__») no es
+// un grupo de elección y nunca se toca.
+async function pruneOrphanChoiceData(
+  ctx: Ctx,
+  row: MenuItemRow,
+  choices: Record<string, string[]>,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const availability = await db
+    .select()
+    .from(schema.menuItemOptionAvailability)
+    .where(eq(schema.menuItemOptionAvailability.itemKey, row.itemKey));
+  for (const orphan of availability) {
+    if (orphan.groupName === VARIANT_OPTION_GROUP) continue;
+    const stillThere = (choices[orphan.groupName] ?? []).includes(
+      orphan.optionValue,
+    );
+    if (!stillThere) {
+      await db
+        .delete(schema.menuItemOptionAvailability)
+        .where(eq(schema.menuItemOptionAvailability.id, orphan.id));
+    }
+  }
+  const photos = parseRecord<Record<string, Record<string, string>>>(
+    row.choicePhotosJson ?? "{}",
+    {},
+  );
+  const keptPhotos: Record<string, Record<string, string>> = {};
+  let photosChanged = false;
+  for (const [group, byOption] of Object.entries(photos)) {
+    for (const [option, blobKey] of Object.entries(byOption ?? {})) {
+      if ((choices[group] ?? []).includes(option)) {
+        (keptPhotos[group] ??= {})[option] = blobKey;
+      } else {
+        photosChanged = true;
+      }
+    }
+  }
+  if (photosChanged) {
+    await db
+      .update(schema.menuItems)
+      .set({ choicePhotosJson: JSON.stringify(keptPhotos) })
+      .where(eq(schema.menuItems.id, row.id));
+  }
+}
+
 // ---------- Sucursales: estado y horarios (portal del restaurante) ----------
 //
 // El estado de cada sucursal vive en la tabla `branch_settings`: si
@@ -17203,7 +17292,7 @@ export const Actions = {
 
   updateMenuItem: defineAction({
     description:
-      "Guarda los cambios de un platillo hechos en el portal del restaurante: nombre, descripción, categoría, si está disponible para pedir y el precio de cada presentación. La categoría elegida queda como la PRIMARIA del platillo y su membresía en esa sección queda garantizada, sin quitarle las demás secciones que tenga (migración 0055). Las presentaciones (sus nombres) no cambian desde el portal, solo sus precios, para no romper la preparación guiada de cada platillo.",
+      "Guarda los cambios de un platillo hechos en el portal del restaurante: nombre, descripción, categoría, si está disponible para pedir, el precio de cada presentación y — si el editor los manda — sus grupos de elección (choices: grupos como «Carne» o «Salsa», cada uno con sus opciones; es el mismo modelo de los platillos precargados: el cliente elige una opción de cada grupo). La categoría elegida queda como la PRIMARIA del platillo y su membresía en esa sección queda garantizada, sin quitarle las demás secciones que tenga (migración 0055). Las presentaciones (sus nombres) no cambian desde el portal, solo sus precios, para no romper la preparación guiada de cada platillo. Si los grupos cambian, los apagados por sucursal y las fotos de las opciones que ya no existen se limpian solos.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
@@ -17212,6 +17301,7 @@ export const Actions = {
       category: z.string().trim().min(1).max(40),
       available: z.boolean(),
       variants: z.array(variantInputSchema).min(1).max(12),
+      choices: z.array(choiceGroupInputSchema).max(10).optional(),
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
@@ -17231,6 +17321,11 @@ export const Actions = {
           "Las presentaciones de este platillo no se cambian desde el portal; solo sus precios.",
         );
       }
+      // Sin `choices` (un cliente viejo del portal) los grupos del
+      // platillo quedan como están; con `choices`, el editor manda
+      // la lista completa y esa manda.
+      const choices =
+        args.choices === undefined ? null : choicesRecord(args.choices);
       const db = ctx.db<typeof schema>();
       await db
         .update(schema.menuItems)
@@ -17240,8 +17335,10 @@ export const Actions = {
           category: args.category,
           available: args.available ? 1 : 0,
           variantsJson: JSON.stringify(variants),
+          ...(choices ? { choicesJson: JSON.stringify(choices) } : {}),
         })
         .where(eq(schema.menuItems.id, args.id));
+      if (choices) await pruneOrphanChoiceData(ctx, row, choices);
       // La categoría elegida en el editor queda como PRIMARIA y su
       // membresía queda garantizada (migración 0055); las demás
       // secciones del platillo no se tocan.
@@ -17258,18 +17355,21 @@ export const Actions = {
 
   createMenuItem: defineAction({
     description:
-      "Agrega un platillo nuevo y sencillo al menú desde el portal del restaurante: nombre, categoría, descripción y una o más presentaciones con su precio en centavos. Queda disponible para pedir de inmediato; es un platillo simple, sin preparación guiada (el cliente lo agrega tal cual).",
+      "Agrega un platillo nuevo al menú desde el portal del restaurante: nombre, categoría, descripción, una o más presentaciones con su precio en centavos y — si el formulario los trae — sus grupos de elección (choices: grupos como «Carne» o «Salsa», cada uno con sus opciones; el mismo modelo de los platillos precargados: el cliente elige una opción de cada grupo en la ficha). Queda disponible para pedir de inmediato.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       name: z.string().trim().min(1).max(80),
       category: z.string().trim().min(1).max(40),
       description: z.string().trim().max(600).default(""),
       variants: z.array(variantInputSchema).min(1).max(12),
+      choices: z.array(choiceGroupInputSchema).max(10).optional(),
     }),
     response: z.object({ item: menuItemSchema }),
     async handler(ctx, args) {
       await requireAdminAccess(ctx, args.staffToken);
       const variants = variantsRecord(args.variants);
+      const choices =
+        args.choices === undefined ? {} : choicesRecord(args.choices);
       // Asegura la siembra del menú original antes de calcular la
       // clave y el lugar al final de la lista.
       const rows = await loadMenuRows(ctx);
@@ -17293,7 +17393,7 @@ export const Actions = {
           name: args.name,
           kind: "plain",
           variantsJson: JSON.stringify(variants),
-          choicesJson: "{}",
+          choicesJson: JSON.stringify(choices),
           meat: null,
           description: args.description,
           sortOrder: maxSort + 1,

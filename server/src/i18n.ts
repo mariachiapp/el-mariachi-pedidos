@@ -1140,6 +1140,12 @@ export function translateServerMessage(lang: Lang, message: string): string {
       ["buyer"],
       false,
     ],
+    [
+      /^El grupo «(.+)» trae una opción repetida: cada opción va una sola vez\.$/,
+      "El grupo «{group}» trae una opción repetida: cada opción va una sola vez.",
+      ["group"],
+      true,
+    ],
   ];
   for (const [pattern, key, names, groupIsMenu] of polishPatterns) {
     const match = message.match(pattern);
@@ -9761,5 +9767,88 @@ Object.assign(STRINGS, {
   "¿No tienes cuenta? Crea la tuya en un minuto": {
     fr: "Pas de compte ? Crée le tien en une minute",
     en: "No account? Create yours in a minute",
+  },
+});
+
+Object.assign(STRINGS, {
+  // Editor de grupos de opciones del Portal (2026-12-10): la
+  // sección «Opciones del platillo» de crear/editar platillo, su
+  // «Copiar las opciones de otro platillo» y sus validaciones.
+  "Opciones del platillo": { fr: "Options du plat", en: "Dish options" },
+  "Los grupos que el cliente elige en la ficha: la carne, la salsa, la verdura… De cada grupo elige UNA opción (la primera queda marcada y puede cambiarla). Sin grupos, el platillo se agrega tal cual.": {
+    fr: "Les groupes que le client choisit sur la fiche : la viande, la sauce, les légumes… Dans chaque groupe, il choisit UNE option (la première est déjà cochée et il peut la changer). Sans groupes, le plat s'ajoute tel quel.",
+    en: "The groups the customer picks on the dish sheet: the meat, the sauce, the vegetables… From each group they pick ONE option (the first one is pre-selected and they can change it). With no groups, the dish is added as-is.",
+  },
+  "Copiar las opciones de otro platillo": {
+    fr: "Copier les options d'un autre plat",
+    en: "Copy the options from another dish",
+  },
+  "Elige un platillo…": { fr: "Choisis un plat…", en: "Choose a dish…" },
+  Copiar: { fr: "Copier", en: "Copy" },
+  "Esto reemplaza los grupos que ya tienes en este platillo.": {
+    fr: "Cela remplace les groupes déjà présents sur ce plat.",
+    en: "This replaces the groups already on this dish.",
+  },
+  "Este platillo no tiene grupos de opciones: el cliente lo agrega tal cual.": {
+    fr: "Ce plat n'a aucun groupe d'options : le client l'ajoute tel quel.",
+    en: "This dish has no option groups: the customer adds it as-is.",
+  },
+  "Nombre del grupo {n}": { fr: "Nom du groupe {n}", en: "Name of group {n}" },
+  "Ej. Carne": { fr: "Ex. Viande", en: "E.g. Meat" },
+  "Subir el grupo «{name}»": {
+    fr: "Monter le groupe «{name}»",
+    en: "Move the group “{name}” up",
+  },
+  "Bajar el grupo «{name}»": {
+    fr: "Descendre le groupe «{name}»",
+    en: "Move the group “{name}” down",
+  },
+  "Quitar grupo": { fr: "Retirer le groupe", en: "Remove group" },
+  "Opción {n} del grupo «{name}»": {
+    fr: "Option {n} du groupe «{name}»",
+    en: "Option {n} of the group “{name}”",
+  },
+  "Subir la opción «{name}»": {
+    fr: "Monter l'option «{name}»",
+    en: "Move the option “{name}” up",
+  },
+  "Bajar la opción «{name}»": {
+    fr: "Descendre l'option «{name}»",
+    en: "Move the option “{name}” down",
+  },
+  "Quitar la opción «{name}»": {
+    fr: "Retirer l'option «{name}»",
+    en: "Remove the option “{name}”",
+  },
+  "Nueva opción del grupo «{name}»": {
+    fr: "Nouvelle option du groupe «{name}»",
+    en: "New option for the group “{name}”",
+  },
+  "Ej. Al pastor": { fr: "Ex. Al pastor", en: "E.g. Al pastor" },
+  "+ Agregar opción": { fr: "+ Ajouter une option", en: "+ Add option" },
+  "+ Agregar grupo": { fr: "+ Ajouter un groupe", en: "+ Add group" },
+  "Cada grupo de opciones necesita un nombre, como «Carne» o «Salsa».": {
+    fr: "Chaque groupe d'options a besoin d'un nom, comme «Viande» ou «Sauce».",
+    en: "Each option group needs a name, like “Meat” or “Sauce”.",
+  },
+  "El grupo «{name}» necesita al menos una opción.": {
+    fr: "Le groupe «{name}» a besoin d'au moins une option.",
+    en: "The group “{name}” needs at least one option.",
+  },
+  "El grupo «{name}» trae una opción repetida.": {
+    fr: "Le groupe «{name}» contient une option en double.",
+    en: "The group “{name}” has a repeated option.",
+  },
+  "Hay dos grupos de opciones con el mismo nombre.": {
+    fr: "Deux groupes d'options portent le même nom.",
+    en: "Two option groups share the same name.",
+  },
+  "Ese nombre de grupo no se puede usar.": {
+    fr: "Ce nom de groupe ne peut pas être utilisé.",
+    en: "That group name can't be used.",
+  },
+  "El grupo «{group}» trae una opción repetida: cada opción va una sola vez.": {
+    fr: "Le groupe «{group}» contient une option en double : chaque option ne va qu'une seule fois.",
+    en: "The group “{group}” has a repeated option: each option appears only once.",
   },
 });

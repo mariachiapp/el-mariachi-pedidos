@@ -17565,14 +17565,406 @@ function parsePriceToCents(text: string): number | null {
   return cents >= 1 && cents <= 100000 ? cents : null;
 }
 
+// ---------- Editor de grupos de opciones (Portal → Menú) ----------
+//
+// Los grupos de elección del platillo («Carne», «Salsa», «Verdura»…)
+// con sus opciones: el MISMO modelo de los platillos precargados
+// (choices_json: grupo → opciones). De cada grupo el cliente elige
+// UNA opción en la ficha (la primera queda marcada y puede
+// cambiarla); las opciones de grupo no llevan precio propio. Este
+// editor lo comparten el formulario de platillo nuevo y el de
+// editar: la lista se guarda completa con «Guardar cambios» /
+// «Agregar al menú» (acciones createMenuItem / updateMenuItem), y
+// el camino rápido es «Copiar las opciones de otro platillo»: trae
+// los grupos de un platillo que ya los tiene (unos tacos o un
+// huarache) sin teclearlos otra vez.
+
+interface ChoiceGroupDraft {
+  group: string;
+  options: string[];
+}
+
+// La lista tal como la espera el servidor: nombres y opciones
+// recortados, sin opciones vacías.
+function choiceGroupsToSave(
+  groups: ChoiceGroupDraft[],
+): ChoiceGroupDraft[] {
+  return groups.map((group) => ({
+    group: group.group.trim(),
+    options: group.options
+      .map((option) => option.trim())
+      .filter((option) => option.length > 0),
+  }));
+}
+
+// Error amable del editor de opciones, o null si la lista se puede
+// guardar. El servidor valida lo mismo; esto solo evita el viaje.
+function choiceGroupsProblem(
+  groups: ChoiceGroupDraft[],
+  t: (spanish: string, vars?: Record<string, string | number>) => string,
+): string | null {
+  const saved = choiceGroupsToSave(groups);
+  const names = saved.map((group) => group.group);
+  for (const group of saved) {
+    if (!group.group) {
+      return t(
+        "Cada grupo de opciones necesita un nombre, como «Carne» o «Salsa».",
+      );
+    }
+    if (group.options.length === 0) {
+      return t("El grupo «{name}» necesita al menos una opción.", {
+        name: group.group,
+      });
+    }
+    if (new Set(group.options).size !== group.options.length) {
+      return t("El grupo «{name}» trae una opción repetida.", {
+        name: group.group,
+      });
+    }
+  }
+  if (new Set(names).size !== names.length) {
+    return t("Hay dos grupos de opciones con el mismo nombre.");
+  }
+  return null;
+}
+
+function moveInList<T>(list: T[], from: number, to: number): T[] {
+  if (from === to || to < 0 || to >= list.length) return list;
+  const next = [...list];
+  const [moved] = next.splice(from, 1);
+  if (moved === undefined) return list;
+  next.splice(to, 0, moved);
+  return next;
+}
+
+function AdminChoiceGroupsEditor({
+  groups,
+  onChange,
+  copySources,
+  idPrefix,
+}: {
+  groups: ChoiceGroupDraft[];
+  onChange: (groups: ChoiceGroupDraft[]) => void;
+  // Platillos con grupos de los que se pueden copiar (los que ya
+  // tienen): al copiar, sus grupos REEMPLAZAN los de este editor.
+  copySources: MenuItemData[];
+  idPrefix: string;
+}) {
+  const { t, tx } = useLang();
+  const [copyId, setCopyId] = useState("");
+  const [confirmCopy, setConfirmCopy] = useState(false);
+  // Texto de la opción nueva de cada grupo (por índice de grupo).
+  const [newOption, setNewOption] = useState<Record<number, string>>({});
+
+  const applyCopy = () => {
+    const source = copySources.find((item) => item.id === Number(copyId));
+    if (!source) return;
+    onChange(
+      source.choices.map((choice) => ({
+        group: choice.group,
+        options: [...choice.options],
+      })),
+    );
+    setConfirmCopy(false);
+    setCopyId("");
+    setNewOption({});
+  };
+
+  const setGroup = (index: number, next: ChoiceGroupDraft) =>
+    onChange(groups.map((group, i) => (i === index ? next : group)));
+
+  const addOption = (index: number) => {
+    const text = (newOption[index] ?? "").trim();
+    if (!text) return;
+    const group = groups[index];
+    if (!group) return;
+    setGroup(index, { ...group, options: [...group.options, text] });
+    setNewOption({ ...newOption, [index]: "" });
+  };
+
+  const smallButton =
+    "flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--space-surface-alt)] font-bold disabled:opacity-40";
+
+  return (
+    <div>
+      <p className="text-sm font-semibold">{t("Opciones del platillo")}</p>
+      <p className="mt-0.5 text-xs text-[var(--dim)]">
+        {t("Los grupos que el cliente elige en la ficha: la carne, la salsa, la verdura… De cada grupo elige UNA opción (la primera queda marcada y puede cambiarla). Sin grupos, el platillo se agrega tal cual.")}
+      </p>
+
+      {copySources.length > 0 ? (
+        <div className="mt-3 rounded-lg bg-[var(--space-surface-alt)] p-3">
+          <label htmlFor={idPrefix + "-copy"} className="block text-sm font-semibold">
+            {t("Copiar las opciones de otro platillo")}
+          </label>
+          <div className="mt-1.5 flex gap-2">
+            <select
+              id={idPrefix + "-copy"}
+              value={copyId}
+              onChange={(event) => {
+                setCopyId(event.target.value);
+                setConfirmCopy(false);
+              }}
+              className="min-h-10 min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-white px-2 outline-none focus:ring-2 focus:ring-black"
+            >
+              <option value="">{t("Elige un platillo…")}</option>
+              {copySources.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {tx(item.name)} (
+                  {item.choices.map((choice) => tx(choice.group)).join(", ")})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!copyId}
+              onClick={() => {
+                if (groups.length > 0) setConfirmCopy(true);
+                else applyCopy();
+              }}
+              className="min-h-10 shrink-0 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+            >
+              {t("Copiar")}
+            </button>
+          </div>
+          {confirmCopy ? (
+            <div className="mt-2">
+              <p className="text-sm font-semibold">
+                {t("Esto reemplaza los grupos que ya tienes en este platillo.")}
+              </p>
+              <div className="mt-1.5 flex gap-2">
+                <button
+                  type="button"
+                  onClick={applyCopy}
+                  className="min-h-9 flex-1 rounded-lg bg-[#b02a12] px-3 text-sm font-semibold text-white"
+                >
+                  {t("Sí, reemplazar")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmCopy(false)}
+                  className="min-h-9 rounded-lg bg-white px-3 text-sm font-semibold"
+                >
+                  {t("Cancelar")}
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {groups.length === 0 ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("Este platillo no tiene grupos de opciones: el cliente lo agrega tal cual.")}
+        </p>
+      ) : (
+        <div className="mt-3 space-y-3">
+          {groups.map((group, groupIndex) => {
+            const groupName = group.group.trim() || String(groupIndex + 1);
+            return (
+              <div
+                key={groupIndex}
+                className="rounded-lg border border-[var(--border)] p-3"
+              >
+                <div className="flex items-center gap-2">
+                  <label
+                    className="sr-only"
+                    htmlFor={idPrefix + "-group-" + groupIndex}
+                  >
+                    {t("Nombre del grupo {n}", { n: groupIndex + 1 })}
+                  </label>
+                  <input
+                    id={idPrefix + "-group-" + groupIndex}
+                    value={group.group}
+                    onChange={(event) =>
+                      setGroup(groupIndex, {
+                        ...group,
+                        group: event.target.value,
+                      })
+                    }
+                    placeholder={t("Ej. Carne")}
+                    className="min-h-10 min-w-0 flex-1 rounded-lg border border-[var(--border)] px-2 font-semibold outline-none placeholder:font-normal placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+                  />
+                  <button
+                    type="button"
+                    aria-label={t("Subir el grupo «{name}»", { name: groupName })}
+                    disabled={groupIndex === 0}
+                    onClick={() =>
+                      onChange(moveInList(groups, groupIndex, groupIndex - 1))
+                    }
+                    className={smallButton}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("Bajar el grupo «{name}»", { name: groupName })}
+                    disabled={groupIndex === groups.length - 1}
+                    onClick={() =>
+                      onChange(moveInList(groups, groupIndex, groupIndex + 1))
+                    }
+                    className={smallButton}
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChange(groups.filter((_, i) => i !== groupIndex))
+                    }
+                    className="min-h-9 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#b02a12]"
+                  >
+                    {t("Quitar grupo")}
+                  </button>
+                </div>
+
+                <div className="mt-2 space-y-2">
+                  {group.options.map((option, optionIndex) => (
+                    <div key={optionIndex} className="flex items-center gap-2">
+                      <label
+                        className="sr-only"
+                        htmlFor={
+                          idPrefix + "-option-" + groupIndex + "-" + optionIndex
+                        }
+                      >
+                        {t("Opción {n} del grupo «{name}»", {
+                          n: optionIndex + 1,
+                          name: groupName,
+                        })}
+                      </label>
+                      <input
+                        id={
+                          idPrefix + "-option-" + groupIndex + "-" + optionIndex
+                        }
+                        value={option}
+                        onChange={(event) =>
+                          setGroup(groupIndex, {
+                            ...group,
+                            options: group.options.map((current, i) =>
+                              i === optionIndex ? event.target.value : current,
+                            ),
+                          })
+                        }
+                        className="min-h-10 min-w-0 flex-1 rounded-lg border border-[var(--border)] px-2 outline-none focus:ring-2 focus:ring-black"
+                      />
+                      <button
+                        type="button"
+                        aria-label={t("Subir la opción «{name}»", { name: option })}
+                        disabled={optionIndex === 0}
+                        onClick={() =>
+                          setGroup(groupIndex, {
+                            ...group,
+                            options: moveInList(
+                              group.options,
+                              optionIndex,
+                              optionIndex - 1,
+                            ),
+                          })
+                        }
+                        className={smallButton}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t("Bajar la opción «{name}»", { name: option })}
+                        disabled={optionIndex === group.options.length - 1}
+                        onClick={() =>
+                          setGroup(groupIndex, {
+                            ...group,
+                            options: moveInList(
+                              group.options,
+                              optionIndex,
+                              optionIndex + 1,
+                            ),
+                          })
+                        }
+                        className={smallButton}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t("Quitar la opción «{name}»", { name: option })}
+                        onClick={() =>
+                          setGroup(groupIndex, {
+                            ...group,
+                            options: group.options.filter(
+                              (_, i) => i !== optionIndex,
+                            ),
+                          })
+                        }
+                        className={smallButton}
+                      >
+                        −
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-2 flex items-center gap-2">
+                  <label
+                    className="sr-only"
+                    htmlFor={idPrefix + "-new-option-" + groupIndex}
+                  >
+                    {t("Nueva opción del grupo «{name}»", { name: groupName })}
+                  </label>
+                  <input
+                    id={idPrefix + "-new-option-" + groupIndex}
+                    value={newOption[groupIndex] ?? ""}
+                    onChange={(event) =>
+                      setNewOption({
+                        ...newOption,
+                        [groupIndex]: event.target.value,
+                      })
+                    }
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        addOption(groupIndex);
+                      }
+                    }}
+                    placeholder={t("Ej. Al pastor")}
+                    className="min-h-10 min-w-0 flex-1 rounded-lg border border-[var(--border)] px-2 outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+                  />
+                  <button
+                    type="button"
+                    disabled={!(newOption[groupIndex] ?? "").trim()}
+                    onClick={() => addOption(groupIndex)}
+                    className="min-h-9 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold disabled:opacity-40"
+                  >
+                    {t("+ Agregar opción")}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={() => onChange([...groups, { group: "", options: [] }])}
+        className="mt-3 min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold"
+      >
+        {t("+ Agregar grupo")}
+      </button>
+    </div>
+  );
+}
+
 function AdminItemEditor({
   item,
   categories,
+  allItems,
   onClose,
   onNotice,
 }: {
   item: MenuItemData;
   categories: string[];
+  // Todos los platillos del menú: las fuentes de «Copiar las
+  // opciones de otro platillo» (los que ya tienen grupos).
+  allItems: MenuItemData[];
   onClose: () => void;
   onNotice: (message: string) => void;
 }) {
@@ -17590,6 +17982,15 @@ function AdminItemEditor({
     : [item.category, ...categories];
   const [description, setDescription] = useState(item.description);
   const [available, setAvailable] = useState(item.available);
+  // Grupos de elección del platillo (el editor de opciones): se
+  // editan aquí y se guardan completos con «Guardar cambios».
+  const [choiceGroups, setChoiceGroups] = useState<ChoiceGroupDraft[]>(
+    () =>
+      item.choices.map((choice) => ({
+        group: choice.group,
+        options: [...choice.options],
+      })),
+  );
   // Sucursales donde el platillo está apagado solo ahí; se guarda al
   // momento con su propio interruptor, sin esperar a «Guardar cambios».
   const [branchOff, setBranchOff] = useState<string[]>(item.unavailableBranches);
@@ -17642,6 +18043,7 @@ function AdminItemEditor({
       category: string;
       available: boolean;
       variants: { label: string; cents: number }[];
+      choices: ChoiceGroupDraft[];
     }) => api.updateMenuItem({ ...args, staffToken }),
     onSuccess: () => {
       invalidateMenu();
@@ -17921,6 +18323,11 @@ function AdminItemEditor({
       }
       variants.push({ label: variant.label, cents });
     }
+    const choicesProblem = choiceGroupsProblem(choiceGroups, t);
+    if (choicesProblem) {
+      setError(choicesProblem);
+      return;
+    }
     setError("");
     save.mutate({
       id: item.id,
@@ -17929,6 +18336,7 @@ function AdminItemEditor({
       category: category.trim(),
       available,
       variants,
+      choices: choiceGroupsToSave(choiceGroups),
     });
   };
 
@@ -18130,6 +18538,17 @@ function AdminItemEditor({
         <p className="mt-1 text-xs text-[var(--dim)]">
           {t("Las presentaciones no cambian desde aquí, solo sus precios.")}
         </p>
+      </div>
+
+      <div className="mt-4">
+        <AdminChoiceGroupsEditor
+          groups={choiceGroups}
+          onChange={setChoiceGroups}
+          copySources={allItems.filter(
+            (other) => other.id !== item.id && other.choices.length > 0,
+          )}
+          idPrefix={"admin-choices-" + item.id}
+        />
       </div>
 
       {item.choices.length > 0 ? (
@@ -18407,6 +18826,7 @@ function AdminItemEditor({
 function AdminNewItem({
   categories,
   initialCategory,
+  allItems,
   onClose,
   onNotice,
 }: {
@@ -18414,6 +18834,9 @@ function AdminNewItem({
   // Categoría con la que nace el formulario («Combos» desde el botón
   // «+ Combo» del portal); sin ella, la primera categoría de la lista.
   initialCategory?: string;
+  // Todos los platillos del menú: las fuentes de «Copiar las
+  // opciones de otro platillo» (los que ya tienen grupos).
+  allItems: MenuItemData[];
   onClose: () => void;
   onNotice: (message: string) => void;
 }) {
@@ -18434,6 +18857,10 @@ function AdminNewItem({
   const [rows, setRows] = useState<{ label: string; price: string }[]>([
     { label: isCombo ? "Combo" : "Porción", price: "" },
   ]);
+  // Grupos de elección con los que nace el platillo (el editor de
+  // opciones): puede nacer sin ninguno y agregárselos después en
+  // Editar, o traerlos copiados de otro platillo desde aquí mismo.
+  const [choiceGroups, setChoiceGroups] = useState<ChoiceGroupDraft[]>([]);
   const [error, setError] = useState("");
 
   // Al abrirse el formulario, la vista se desplaza sola hasta él
@@ -18453,6 +18880,7 @@ function AdminNewItem({
       category: string;
       description: string;
       variants: { label: string; cents: number }[];
+      choices: ChoiceGroupDraft[];
     }) => api.createMenuItem({ ...args, staffToken }),
     onSuccess: (data) => {
       void queryClient.invalidateQueries({ queryKey: ["menu"] });
@@ -18495,12 +18923,18 @@ function AdminNewItem({
       }
       variants.push({ label: row.label.trim(), cents });
     }
+    const choicesProblem = choiceGroupsProblem(choiceGroups, t);
+    if (choicesProblem) {
+      setError(choicesProblem);
+      return;
+    }
     setError("");
     create.mutate({
       name: name.trim(),
       category: category.trim(),
       description: description.trim(),
       variants,
+      choices: choiceGroupsToSave(choiceGroups),
     });
   };
 
@@ -18615,6 +19049,15 @@ function AdminNewItem({
             {t("+ Otra presentación")}
           </button>
         ) : null}
+      </div>
+
+      <div className="mt-4">
+        <AdminChoiceGroupsEditor
+          groups={choiceGroups}
+          onChange={setChoiceGroups}
+          copySources={allItems.filter((item) => item.choices.length > 0)}
+          idPrefix="admin-new-choices"
+        />
       </div>
 
       {error ? (
@@ -19504,6 +19947,7 @@ function AdminMenu({
         <AdminNewItem
           categories={categories}
           initialCategory={addingCategory}
+          allItems={items}
           onClose={() => setAdding(false)}
           onNotice={setNotice}
         />
@@ -19587,6 +20031,7 @@ function AdminMenu({
                       <AdminItemEditor
                         item={item}
                         categories={categories}
+                        allItems={items}
                         onClose={() => setEditingId(null)}
                         onNotice={setNotice}
                       />
