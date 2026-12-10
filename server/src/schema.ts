@@ -427,6 +427,79 @@ export const menuItemOptionAvailability = sqliteTable(
   ],
 );
 
+// Biblioteca central de grupos de modificadores (migración 0059,
+// Etapa 2 del administrador profesional de menús): los grupos de
+// elección reutilizables como entidades propias, para editarlos en
+// UN solo lugar y vincularlos a muchos platillos sin duplicar la
+// información. `internalName` es el nombre con el que el dueño lo
+// busca en su biblioteca (único); `title` es el título que ve el
+// cliente en la ficha; `defJson` guarda la definición completa del
+// grupo en la MISMA forma v2/v3 de choices_json (una lista con un
+// solo StoredChoiceGroup: required, multi, opciones con su recargo
+// y los atributos del motor de modificadores). La definición
+// vigente de cada platillo se sigue materializando en su
+// choices_json al guardar (biblioteca + overrides del vínculo), así
+// la cotización y la disponibilidad por opción no cambian de camino.
+export const modifierGroups = sqliteTable(
+  "modifier_groups",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Nombre interno del grupo en la biblioteca («Salsas de la
+    // casa»): único, es como el dueño lo identifica; el cliente
+    // nunca lo ve.
+    internalName: text("internal_name").notNull(),
+    // Título visible para el cliente en la ficha («Elige tu salsa»).
+    title: text("title").notNull(),
+    // Descripción interna del grupo (qué es, cuándo se usa); el
+    // cliente no la ve.
+    description: text("description").notNull().default(""),
+    // La definición del grupo (forma v2/v3 de UN grupo, en JSON).
+    defJson: text("def_json").notNull().default("[]"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("modifier_groups_internal_name").on(table.internalName),
+  ],
+);
+
+// Vínculo platillo ↔ grupo de la biblioteca (migración 0059): un
+// platillo puede vincular N grupos y un grupo puede estar vinculado
+// a N platillos (un vínculo por pareja). `localName` es el nombre
+// con el que el grupo quedó materializado en el choices_json de ESE
+// platillo (el título de la biblioteca o el título del override):
+// es la identidad que usan la disponibilidad por opción y las fotos
+// de ese platillo, y la llave para re-materializar cuando el grupo
+// compartido cambia. `overridesJson` guarda la capa de ajustes SOLO
+// de este platillo (título visible, excepciones de precio por
+// opción, opciones ocultas y reglas del grupo ajustadas) sin tocar
+// el original para los demás.
+export const menuItemModifierLinks = sqliteTable(
+  "menu_item_modifier_links",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    itemId: integer("item_id")
+      .notNull()
+      .references(() => menuItems.id),
+    groupId: integer("group_id")
+      .notNull()
+      .references(() => modifierGroups.id),
+    // Nombre del grupo tal como está en el choices_json del platillo.
+    localName: text("local_name").notNull(),
+    // Ajustes propios del platillo sobre el grupo vinculado, en JSON.
+    overridesJson: text("overrides_json").notNull().default("{}"),
+  },
+  (table) => [
+    uniqueIndex("menu_item_modifier_links_item_group").on(
+      table.itemId,
+      table.groupId,
+    ),
+    index("menu_item_modifier_links_group").on(table.groupId),
+  ],
+);
+
 // Opinión del cliente sobre un pedido ya recibido, estilo Uber Eats:
 // cuando el pedido se entregó (o quedó listo para recoger), el cliente
 // lo califica con estrellas (1–5) y puede marcar qué salió mal
