@@ -17594,6 +17594,19 @@ interface ChoiceGroupDraft {
   required: boolean;
   multi: boolean;
   options: ChoiceOptionDraft[];
+  // Motor de modificadores (Etapa 1 del administrador
+  // profesional): mínimo y máximo de selecciones y el máximo por
+  // opción, escritos como texto ("" = sin configurar, como el
+  // costo); si el grupo permite repetir una opción; cuántas
+  // unidades van incluidas gratis ("" = ninguna); y las
+  // selecciones predeterminadas de la ficha (null = el arranque
+  // de siempre; [] = ninguna marcada; [...] = esas).
+  min: string;
+  max: string;
+  repeat: boolean;
+  maxPerOption: string;
+  freeIncluded: string;
+  defaults: string[] | null;
 }
 
 // Un grupo tal como viaja al servidor al guardar.
@@ -17602,6 +17615,28 @@ interface SavedChoiceGroup {
   required: boolean;
   multi: boolean;
   options: { name: string; cents: number }[];
+  min?: number;
+  max?: number;
+  repeat?: boolean;
+  maxPerOption?: number;
+  defaults?: string[];
+  freeIncluded?: number;
+}
+
+// Un conteo escrito por el dueño en los campos del motor (mínimo,
+// máximo, incluidas gratis…): vacío = sin configurar (null); un
+// entero dentro del rango da su número; otra cosa, "malo" — el
+// editor lo marca antes de guardar y el servidor acota igual.
+function parseGroupCount(
+  text: string,
+  lo: number,
+  hi: number,
+): number | null | "malo" {
+  const normalized = text.trim();
+  if (normalized === "") return null;
+  if (!/^\d+$/.test(normalized)) return "malo";
+  const value = Number(normalized);
+  return value >= lo && value <= hi ? value : "malo";
 }
 
 // El costo extra de una opción, en centavos: vacío o "0" = incluida
@@ -17619,21 +17654,47 @@ function parseOptionCostToCents(text: string): number | null {
 // La lista tal como la espera el servidor: nombres y opciones
 // recortados, sin opciones vacías, con el costo extra de cada
 // opción ya en centavos (null si alguno no es un monto válido: el
-// problema lo reporta choiceGroupsProblem antes de guardar).
+// problema lo reporta choiceGroupsProblem antes de guardar). Los
+// atributos del motor solo viajan cuando el dueño los configuró,
+// para que un grupo de siempre se re-guarde exactamente igual.
 function choiceGroupsToSave(
   groups: ChoiceGroupDraft[],
 ): SavedChoiceGroup[] {
-  return groups.map((group) => ({
-    group: group.group.trim(),
-    required: group.required,
-    multi: group.multi,
-    options: group.options
-      .map((option) => ({
-        name: option.name.trim(),
-        cents: parseOptionCostToCents(option.cents) ?? 0,
-      }))
-      .filter((option) => option.name.length > 0),
-  }));
+  return groups.map((group) => {
+    const saved: SavedChoiceGroup = {
+      group: group.group.trim(),
+      required: group.required,
+      multi: group.multi,
+      options: group.options
+        .map((option) => ({
+          name: option.name.trim(),
+          cents: parseOptionCostToCents(option.cents) ?? 0,
+        }))
+        .filter((option) => option.name.length > 0),
+    };
+    if (group.multi) {
+      const min = parseGroupCount(group.min, 0, 99);
+      if (typeof min === "number") saved.min = min;
+      const max = parseGroupCount(group.max, 1, 99);
+      if (typeof max === "number") saved.max = max;
+      if (group.repeat) {
+        saved.repeat = true;
+        const maxPerOption = parseGroupCount(group.maxPerOption, 1, 99);
+        if (typeof maxPerOption === "number") {
+          saved.maxPerOption = maxPerOption;
+        }
+      }
+    }
+    const freeIncluded = parseGroupCount(group.freeIncluded, 0, 99);
+    if (typeof freeIncluded === "number" && freeIncluded > 0) {
+      saved.freeIncluded = freeIncluded;
+    }
+    if (group.defaults !== null) {
+      const names = new Set(saved.options.map((option) => option.name));
+      saved.defaults = group.defaults.filter((name) => names.has(name));
+    }
+    return saved;
+  });
 }
 
 // Error amable del editor de opciones, o null si la lista se puede
@@ -17674,6 +17735,50 @@ function choiceGroupsProblem(
       }
     }
   }
+  // Motor de modificadores: los conteos escritos y su coherencia,
+  // con el mismo criterio que el servidor aplica al guardar.
+  for (const group of groups) {
+    const name = group.group.trim();
+    if (group.multi) {
+      const min = parseGroupCount(group.min, 0, 99);
+      if (min === "malo") {
+        return t("El mínimo del grupo «{name}» no es un número válido.", {
+          name,
+        });
+      }
+      const max = parseGroupCount(group.max, 1, 99);
+      if (max === "malo") {
+        return t("El máximo del grupo «{name}» no es un número válido.", {
+          name,
+        });
+      }
+      if (
+        typeof min === "number" &&
+        typeof max === "number" &&
+        min > max
+      ) {
+        return t(
+          "En el grupo «{name}» el mínimo no puede ser mayor que el máximo.",
+          { name },
+        );
+      }
+      if (
+        group.repeat &&
+        parseGroupCount(group.maxPerOption, 1, 99) === "malo"
+      ) {
+        return t(
+          "El máximo por opción del grupo «{name}» no es un número válido.",
+          { name },
+        );
+      }
+    }
+    if (parseGroupCount(group.freeIncluded, 0, 99) === "malo") {
+      return t(
+        "Las incluidas gratis del grupo «{name}» no son un número válido.",
+        { name },
+      );
+    }
+  }
   if (new Set(names).size !== names.length) {
     return t("Hay dos grupos de opciones con el mismo nombre.");
   }
@@ -17712,7 +17817,9 @@ function AdminChoiceGroupsEditor({
     const source = copySources.find((item) => item.id === Number(copyId));
     if (!source) return;
     // La copia trae TODO del grupo: si es obligatorio u opcional,
-    // si es de una o de varias, y el costo extra de cada opción.
+    // si es de una o de varias, el costo extra de cada opción y los
+    // atributos del motor (mínimo/máximo, repetición y su tope,
+    // predeterminadas e incluidas gratis).
     onChange(
       source.choices.map((choice) => ({
         group: choice.group,
@@ -17725,6 +17832,14 @@ function AdminChoiceGroupsEditor({
             cents: cents > 0 ? (cents / 100).toFixed(2) : "",
           };
         }),
+        min: choice.min != null ? String(choice.min) : "",
+        max: choice.max != null ? String(choice.max) : "",
+        repeat: choice.repeat,
+        maxPerOption:
+          choice.maxPerOption != null ? String(choice.maxPerOption) : "",
+        freeIncluded:
+          choice.freeIncluded > 0 ? String(choice.freeIncluded) : "",
+        defaults: choice.defaults ? [...choice.defaults] : null,
       })),
     );
     setConfirmCopy(false);
@@ -17754,7 +17869,7 @@ function AdminChoiceGroupsEditor({
     <div>
       <p className="text-sm font-semibold">{t("Opciones del platillo")}</p>
       <p className="mt-0.5 text-xs text-[var(--dim)]">
-        {t("Los grupos que el cliente elige en la ficha: la carne, la salsa, la verdura… De cada grupo elige una opción (la primera queda marcada y puede cambiarla). Un grupo puede ser OPCIONAL (el cliente lo puede dejar vacío), de VARIAS opciones a la vez, y cada opción puede llevar un costo extra que se suma al precio. Sin grupos, el platillo se agrega tal cual.")}
+        {t("Los grupos que el cliente elige en la ficha: la carne, la salsa, la verdura… De cada grupo elige una opción (la primera queda marcada y puede cambiarla). Un grupo puede ser OPCIONAL (el cliente lo puede dejar vacío), de VARIAS opciones a la vez, y cada opción puede llevar un costo extra que se suma al precio. Los grupos de varias pueden pedir un MÍNIMO y un MÁXIMO de selecciones, permitir REPETIR una opción con cantidad, traer selecciones ya marcadas e incluir las primeras selecciones GRATIS. Sin grupos, el platillo se agrega tal cual.")}
       </p>
 
       {copySources.length > 0 ? (
@@ -17956,6 +18071,240 @@ function AdminChoiceGroupsEditor({
                   </div>
                 </div>
 
+                {group.multi ? (
+                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-[var(--dim)]">
+                        {t("¿Cuántas debe elegir?")}
+                      </span>
+                      <label
+                        className="sr-only"
+                        htmlFor={idPrefix + "-min-" + groupIndex}
+                      >
+                        {t("Mínimo del grupo «{name}»", { name: groupName })}
+                      </label>
+                      <input
+                        id={idPrefix + "-min-" + groupIndex}
+                        value={group.min}
+                        inputMode="numeric"
+                        placeholder={t("Mín.")}
+                        onChange={(event) =>
+                          setGroup(groupIndex, {
+                            ...group,
+                            min: event.target.value,
+                          })
+                        }
+                        className="min-h-8 w-14 rounded-lg border border-[var(--border)] px-2 text-sm outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+                      />
+                      <label
+                        className="sr-only"
+                        htmlFor={idPrefix + "-max-" + groupIndex}
+                      >
+                        {t("Máximo del grupo «{name}»", { name: groupName })}
+                      </label>
+                      <input
+                        id={idPrefix + "-max-" + groupIndex}
+                        value={group.max}
+                        inputMode="numeric"
+                        placeholder={t("Máx.")}
+                        onChange={(event) =>
+                          setGroup(groupIndex, {
+                            ...group,
+                            max: event.target.value,
+                          })
+                        }
+                        className="min-h-8 w-14 rounded-lg border border-[var(--border)] px-2 text-sm outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-[var(--dim)]">
+                        {t("¿Puede repetir una opción?")}
+                      </span>
+                      <button
+                        type="button"
+                        aria-pressed={!group.repeat}
+                        onClick={() =>
+                          setGroup(groupIndex, { ...group, repeat: false })
+                        }
+                        className={
+                          "min-h-8 rounded-full px-3 text-xs font-semibold " +
+                          (!group.repeat
+                            ? "bg-black text-white"
+                            : "bg-[var(--space-surface-alt)]")
+                        }
+                      >
+                        {t("No")}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={group.repeat}
+                        onClick={() =>
+                          setGroup(groupIndex, {
+                            ...group,
+                            repeat: true,
+                            maxPerOption: group.maxPerOption || "5",
+                          })
+                        }
+                        className={
+                          "min-h-8 rounded-full px-3 text-xs font-semibold " +
+                          (group.repeat
+                            ? "bg-black text-white"
+                            : "bg-[var(--space-surface-alt)]")
+                        }
+                      >
+                        {t("Sí")}
+                      </button>
+                      {group.repeat ? (
+                        <>
+                          <span className="text-xs font-semibold text-[var(--dim)]">
+                            {t("Máximo por opción")}
+                          </span>
+                          <label
+                            className="sr-only"
+                            htmlFor={idPrefix + "-maxper-" + groupIndex}
+                          >
+                            {t("Máximo por opción del grupo «{name}»", {
+                              name: groupName,
+                            })}
+                          </label>
+                          <input
+                            id={idPrefix + "-maxper-" + groupIndex}
+                            value={group.maxPerOption}
+                            inputMode="numeric"
+                            placeholder="5"
+                            onChange={(event) =>
+                              setGroup(groupIndex, {
+                                ...group,
+                                maxPerOption: event.target.value,
+                              })
+                            }
+                            className="min-h-8 w-14 rounded-lg border border-[var(--border)] px-2 text-sm outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+                          />
+                        </>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-[var(--dim)]">
+                        {t("¿Cuántas van incluidas gratis?")}
+                      </span>
+                      <label
+                        className="sr-only"
+                        htmlFor={idPrefix + "-free-" + groupIndex}
+                      >
+                        {t("Incluidas gratis del grupo «{name}»", {
+                          name: groupName,
+                        })}
+                      </label>
+                      <input
+                        id={idPrefix + "-free-" + groupIndex}
+                        value={group.freeIncluded}
+                        inputMode="numeric"
+                        placeholder="0"
+                        onChange={(event) =>
+                          setGroup(groupIndex, {
+                            ...group,
+                            freeIncluded: event.target.value,
+                          })
+                        }
+                        className="min-h-8 w-14 rounded-lg border border-[var(--border)] px-2 text-sm outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+                      />
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-semibold text-[var(--dim)]">
+                    {t("¿Qué arranca marcado?")}
+                  </span>
+                  {group.multi ? (
+                    group.options
+                      .filter((option) => option.name.trim())
+                      .map((option) => {
+                        const marked = (group.defaults ?? []).includes(
+                          option.name.trim(),
+                        );
+                        return (
+                          <button
+                            key={option.name}
+                            type="button"
+                            aria-pressed={marked}
+                            aria-label={t(
+                              "Selección predeterminada de «{name}»",
+                              { name: option.name.trim() },
+                            )}
+                            onClick={() => {
+                              const current = group.defaults ?? [];
+                              const name = option.name.trim();
+                              setGroup(groupIndex, {
+                                ...group,
+                                defaults: marked
+                                  ? current.filter((value) => value !== name)
+                                  : [...current, name],
+                              });
+                            }}
+                            className={
+                              "min-h-8 rounded-full px-3 text-xs font-semibold " +
+                              (marked
+                                ? "bg-black text-white"
+                                : "bg-[var(--space-surface-alt)]")
+                            }
+                          >
+                            {option.name.trim()}
+                          </button>
+                        );
+                      })
+                  ) : (
+                    <>
+                      <label
+                        className="sr-only"
+                        htmlFor={idPrefix + "-default-" + groupIndex}
+                      >
+                        {t("Selección predeterminada del grupo «{name}»", {
+                          name: groupName,
+                        })}
+                      </label>
+                      <select
+                        id={idPrefix + "-default-" + groupIndex}
+                        value={
+                          group.defaults === null
+                            ? "__auto"
+                            : group.defaults.length === 0
+                              ? "__none"
+                              : (group.defaults[0] ?? "__none")
+                        }
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setGroup(groupIndex, {
+                            ...group,
+                            defaults:
+                              value === "__auto"
+                                ? null
+                                : value === "__none"
+                                  ? []
+                                  : [value],
+                          });
+                        }}
+                        className="min-h-8 max-w-full rounded-lg border border-[var(--border)] bg-white px-2 text-xs font-semibold outline-none focus:ring-2 focus:ring-black"
+                      >
+                        <option value="__auto">
+                          {t("Automático: la primera opción")}
+                        </option>
+                        <option value="__none">{t("Ninguna")}</option>
+                        {group.options
+                          .filter((option) => option.name.trim())
+                          .map((option) => (
+                            <option
+                              key={option.name}
+                              value={option.name.trim()}
+                            >
+                              {option.name.trim()}
+                            </option>
+                          ))}
+                      </select>
+                    </>
+                  )}
+                </div>
+
                 <div className="mt-2 space-y-2">
                   {group.options.map((option, optionIndex) => (
                     <div key={optionIndex} className="flex items-center gap-2">
@@ -18121,7 +18470,18 @@ function AdminChoiceGroupsEditor({
         onClick={() =>
           onChange([
             ...groups,
-            { group: "", required: true, multi: false, options: [] },
+            {
+              group: "",
+              required: true,
+              multi: false,
+              options: [],
+              min: "",
+              max: "",
+              repeat: false,
+              maxPerOption: "",
+              freeIncluded: "",
+              defaults: null,
+            },
           ])
         }
         className="mt-3 min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold"
@@ -18176,6 +18536,14 @@ function AdminItemEditor({
             cents: cents > 0 ? (cents / 100).toFixed(2) : "",
           };
         }),
+        min: choice.min != null ? String(choice.min) : "",
+        max: choice.max != null ? String(choice.max) : "",
+        repeat: choice.repeat,
+        maxPerOption:
+          choice.maxPerOption != null ? String(choice.maxPerOption) : "",
+        freeIncluded:
+          choice.freeIncluded > 0 ? String(choice.freeIncluded) : "",
+        defaults: choice.defaults ? [...choice.defaults] : null,
       })),
   );
   // Sucursales donde el platillo está apagado solo ahí; se guarda al
