@@ -54,6 +54,7 @@ BRANCH_COORDS,
 COMPLAINT_ISSUE_CODES,
 COMPLAINT_WISH_CODES,
 COURIER_STATUS,
+DAY_NAMES,
 DELIVERY_FINAL_STAGE,
 FEEDBACK_ISSUE_CODES,
 FULFILLMENT_DELIVERY,
@@ -87,6 +88,7 @@ priceLine,
 priceModeForFulfillment,
 promoDiscountCents,
 resolveEntryPrices,
+scheduledMenuActiveAt,
 selectionsForLine,
 tipCentsFor,
 torontoDayIndex,
@@ -97,8 +99,11 @@ type DayHours,
 type LineInput,
 type LineSwap,
 type MenuEntry,
+type MenuSchedule,
+type MenuTimeBand,
 type PricedLine,
 type PromoPriceDef,
+type ScheduledMenuDef,
 type UnavailableOption,
 type WeekHours,
 } from "./catalog";
@@ -8336,10 +8341,67 @@ const menuItemSchema = z.object({
   // true si el platillo lo agregó el dueño en el portal (se puede
   // eliminar); los del menú original solo se pueden ocultar.
   custom: z.boolean(),
+  // Menús programados (Etapa 5, migración 0062) a los que
+  // pertenece el platillo: solo los ACTIVOS (interruptor
+  // encendido), vengan de un vínculo directo o de una sección
+  // completa del menú. El cliente cruza estos ids con la lista
+  // `scheduledMenus` de la respuesta (sucursales y horario de cada
+  // uno) para saber cuáles están en ventana en su sucursal y
+  // etiquetar el platillo con el nombre del menú especial.
+  menus: z.array(z.object({ id: z.number(), name: z.string() })),
+  // true = el platillo está marcado «solo en este menú» en algún
+  // menú programado: NO pertenece al menú principal, así que solo
+  // se puede pedir mientras alguno de sus menús esté en ventana
+  // en la sucursal (el cliente lo filtra de la oferta y el
+  // servidor lo rechaza al cotizar fuera de ventana).
+  menuExclusive: z.boolean(),
   photoUrl: z.string().nullable(),
 });
 
 type MenuItemRow = typeof schema.menuItems.$inferSelect;
+
+// El horario de un menú programado (Etapa 5) tal como viaja en
+// las acciones: bandas "HH:MM" por día de la semana (índice 0 =
+// domingo) y excepciones por fecha. La validación fina (horas
+// reales, apertura distinta del cierre, fechas de calendario de
+// verdad) la hace validateMenuScheduleInput al guardar; aquí
+// solo se acota la forma y el tamaño.
+const menuTimeBandSchema = z.object({
+  start: z.string().regex(/^\d{2}:\d{2}$/),
+  end: z.string().regex(/^\d{2}:\d{2}$/),
+});
+
+const menuScheduleSchema = z.object({
+  days: z.array(z.array(menuTimeBandSchema).max(6)).length(7),
+  exceptions: z
+    .array(
+      z.object({
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        off: z.boolean(),
+        bands: z.array(menuTimeBandSchema).max(6),
+      }),
+    )
+    .max(60),
+});
+
+// Un menú programado completo para el Portal (Etapa 5): su
+// definición y sus platillos directos con nombre y marca de
+// «solo en este menú».
+const scheduledMenuSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  active: z.boolean(),
+  branches: z.array(z.string()),
+  categories: z.array(z.string()),
+  schedule: menuScheduleSchema,
+  items: z.array(
+    z.object({
+      itemKey: z.string(),
+      name: z.string(),
+      exclusive: z.boolean(),
+    }),
+  ),
+});
 
 function parseRecord<T>(json: string, fallback: T): T {
   try {
@@ -8778,6 +8840,358 @@ async function loadUnavailableOptions(
   return map;
 }
 
+// ---------- Menús programados con horario (Etapa 5) ----------
+//
+// Administrador profesional de menús, Etapa 5 (migración 0062):
+// además del MENÚ PRINCIPAL (el menú de siempre, activo siempre),
+// el dueño puede crear MENÚS PROGRAMADOS que coexisten con él
+// (decisión 1 del plan): durante la ventana de su horario, sus
+// platillos se SUMAN a la oferta de sus sucursales.
+//
+// Reglas de la capa:
+// - Las definiciones de los menús (composición y horarios) son
+//   configuración OPERATIVA: se editan y aplican EN VIVO desde el
+//   Portal, como los horarios de sucursal — NO viven en el
+//   borrador de la Etapa 4 (el documento del borrador no las
+//   contiene) y publicar un borrador no las altera. Los vínculos
+//   van por `item_key`, así que renombrar un platillo o publicar
+//   un borrador no los rompe; un platillo eliminado deja vínculos
+//   huérfanos que las lecturas ignoran.
+// - Un platillo pertenece a un menú programado por vínculo
+//   directo o porque el menú incluye una de sus secciones. El
+//   vínculo directo puede marcarlo «solo en este menú»
+//   (exclusive): sale del menú principal y solo se puede pedir
+//   mientras alguno de sus menús esté en ventana en la sucursal.
+//   Sin marca, sigue en el principal y el menú solo lo etiqueta.
+// - La disponibilidad de cocina es ORTOGONAL: un platillo agotado
+//   o apagado en una sucursal sigue fuera aunque un menú esté en
+//   ventana, y un menú en ventana jamás revive un agotado (los
+//   filtros se suman, nunca se sustituyen).
+// - Sin ningún menú programado (o todos inactivos), la oferta y
+//   los precios son exactamente los de siempre: ningún platillo
+//   es exclusivo y ningún filtro nuevo quita nada.
+// - Solo el administrador gestiona menús (requireAdminAccess).
+
+type ScheduledMenuRow = typeof schema.menus.$inferSelect;
+type ScheduledItemLinkRow =
+  typeof schema.menuScheduledItems.$inferSelect;
+
+// Un menú programado ya leído y saneado: la definición que
+// resuelve ventanas (catalog.ts) más sus secciones completas.
+interface LoadedScheduledMenu extends ScheduledMenuDef {
+  categories: string[];
+}
+
+interface ScheduledMenuContext {
+  menus: LoadedScheduledMenu[];
+  linksByKey: Map<
+    string,
+    { menuId: number; exclusive: boolean }[]
+  >;
+}
+
+// Sanea una lista de textos guardada en JSON (sucursales o
+// secciones de un menú): solo textos no vacíos, sin duplicados.
+function parseMenuStringList(json: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const out: string[] = [];
+  for (const value of parsed) {
+    if (typeof value === "string" && value.trim() && !out.includes(value)) {
+      out.push(value);
+    }
+  }
+  return out;
+}
+
+// Sanea el horario guardado de un menú a la forma MenuSchedule:
+// días que no cuadren caen a «sin bandas» y las bandas con horas
+// inválidas o vacías (apertura = cierre) se descartan — un JSON
+// dañado jamás abre una ventana por accidente.
+function parseMenuSchedule(json: string): MenuSchedule {
+  const empty = (): MenuSchedule => ({
+    days: DAY_NAMES.map(() => []),
+    exceptions: [],
+  });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return empty();
+  }
+  if (!parsed || typeof parsed !== "object") return empty();
+  const raw = parsed as {
+    days?: unknown;
+    exceptions?: unknown;
+  };
+  const saneBand = (value: unknown): MenuTimeBand | null => {
+    if (!value || typeof value !== "object") return null;
+    const band = value as { start?: unknown; end?: unknown };
+    if (
+      typeof band.start !== "string" ||
+      typeof band.end !== "string" ||
+      !Number.isFinite(hhmmToMinutes(band.start)) ||
+      !Number.isFinite(hhmmToMinutes(band.end)) ||
+      band.start === band.end
+    ) {
+      return null;
+    }
+    return { start: band.start, end: band.end };
+  };
+  const saneBands = (value: unknown): MenuTimeBand[] => {
+    if (!Array.isArray(value)) return [];
+    return value
+      .map(saneBand)
+      .filter((band): band is MenuTimeBand => band !== null)
+      .slice(0, 6);
+  };
+  const days = DAY_NAMES.map((_, index) =>
+    saneBands(Array.isArray(raw.days) ? raw.days[index] : undefined),
+  );
+  const exceptions: MenuSchedule["exceptions"] = [];
+  if (Array.isArray(raw.exceptions)) {
+    for (const value of raw.exceptions) {
+      if (!value || typeof value !== "object") continue;
+      const exception = value as {
+        date?: unknown;
+        off?: unknown;
+        bands?: unknown;
+      };
+      if (
+        typeof exception.date !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(exception.date)
+      ) {
+        continue;
+      }
+      exceptions.push({
+        date: exception.date,
+        off: exception.off === true,
+        bands: saneBands(exception.bands),
+      });
+    }
+  }
+  return { days, exceptions: exceptions.slice(0, 60) };
+}
+
+async function loadScheduledMenuRows(
+  ctx: Ctx,
+): Promise<ScheduledMenuRow[]> {
+  const db = ctx.db<typeof schema>();
+  return await db
+    .select()
+    .from(schema.menus)
+    .orderBy(asc(schema.menus.sortOrder), asc(schema.menus.id));
+}
+
+async function loadScheduledMenus(
+  ctx: Ctx,
+): Promise<LoadedScheduledMenu[]> {
+  const rows = await loadScheduledMenuRows(ctx);
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    active: row.active === 1,
+    branches: parseMenuStringList(row.branchesJson).filter((branch) =>
+      (BRANCHES as readonly string[]).includes(branch),
+    ),
+    categories: parseMenuStringList(row.categoriesJson),
+    schedule: parseMenuSchedule(row.scheduleJson),
+  }));
+}
+
+async function loadScheduledItemLinks(
+  ctx: Ctx,
+): Promise<ScheduledMenuContext["linksByKey"]> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.menuScheduledItems);
+  const map = new Map<
+    string,
+    { menuId: number; exclusive: boolean }[]
+  >();
+  for (const row of rows) {
+    const list = map.get(row.itemKey) ?? [];
+    list.push({ menuId: row.menuId, exclusive: row.exclusive === 1 });
+    map.set(row.itemKey, list);
+  }
+  return map;
+}
+
+async function loadScheduledMenuContext(
+  ctx: Ctx,
+): Promise<ScheduledMenuContext> {
+  return {
+    menus: await loadScheduledMenus(ctx),
+    linksByKey: await loadScheduledItemLinks(ctx),
+  };
+}
+
+// ¿A qué menús programados pertenece un platillo? Por vínculo
+// directo o porque el menú incluye alguna de sus secciones.
+// Devuelve los menús (en el orden del Portal) y si el platillo
+// está marcado «solo en este menú» en alguno de sus vínculos
+// directos — la marca manda aunque ese menú esté apagado: el
+// platillo salió del principal y solo vuelve a la oferta cuando
+// un menú suyo esté en ventana (o el dueño quite la marca).
+function itemScheduledInfo(
+  itemKey: string,
+  itemCategories: string[],
+  context: ScheduledMenuContext,
+): { menus: LoadedScheduledMenu[]; exclusive: boolean } {
+  const links = context.linksByKey.get(itemKey) ?? [];
+  const directIds = new Set(links.map((link) => link.menuId));
+  const menus = context.menus.filter(
+    (menu) =>
+      directIds.has(menu.id) ||
+      menu.categories.some((category) => itemCategories.includes(category)),
+  );
+  return {
+    menus,
+    exclusive: links.some((link) => link.exclusive),
+  };
+}
+
+// ¿El platillo se puede pedir por la capa de menús en una
+// sucursal en un instante? El del principal (sin marca de «solo
+// en este menú») siempre; el exclusivo, solo si alguno de sus
+// menús está en ventana en esa sucursal AHORA. La disponibilidad
+// de cocina y los demás filtros se aplican aparte y se SUMAN.
+function itemOrderableViaMenus(
+  itemKey: string,
+  itemCategories: string[],
+  context: ScheduledMenuContext,
+  branch: string,
+  now: Date,
+): boolean {
+  const info = itemScheduledInfo(itemKey, itemCategories, context);
+  if (!info.exclusive) return true;
+  return info.menus.some((menu) =>
+    scheduledMenuActiveAt(menu, branch, now),
+  );
+}
+
+// Valida el horario que manda el editor de menús y lo deja en su
+// forma canónica: 7 días, bandas con horas reales y apertura
+// distinta del cierre (una banda puede cruzar la medianoche:
+// cierre menor que apertura), excepciones con fechas reales de
+// calendario. Cualquier problema se rechaza entero con el motivo.
+function validateMenuScheduleInput(
+  schedule: MenuSchedule,
+): MenuSchedule {
+  const bandProblem = (band: MenuTimeBand): string | null => {
+    if (
+      !/^\d{2}:\d{2}$/.test(band.start) ||
+      !/^\d{2}:\d{2}$/.test(band.end) ||
+      !Number.isFinite(hhmmToMinutes(band.start)) ||
+      !Number.isFinite(hhmmToMinutes(band.end))
+    ) {
+      return "Hay una hora inválida en el horario del menú.";
+    }
+    if (band.start === band.end) {
+      return "Una banda del horario abre y cierra a la misma hora: ajústala o quítala.";
+    }
+    return null;
+  };
+  if (!Array.isArray(schedule.days) || schedule.days.length !== 7) {
+    throw new Error("El horario del menú debe traer los 7 días de la semana.");
+  }
+  const days = schedule.days.map((bands) => {
+    if (!Array.isArray(bands) || bands.length > 6) {
+      throw new Error("Un día del horario trae demasiadas bandas.");
+    }
+    for (const band of bands) {
+      const problem = bandProblem(band);
+      if (problem) throw new Error(problem);
+    }
+    return bands.map((band) => ({ start: band.start, end: band.end }));
+  });
+  if (
+    !Array.isArray(schedule.exceptions) ||
+    schedule.exceptions.length > 60
+  ) {
+    throw new Error("El menú trae demasiadas excepciones por fecha.");
+  }
+  const seenDates = new Set<string>();
+  const exceptions = schedule.exceptions.map((exception) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(exception.date);
+    const real =
+      match &&
+      (() => {
+        const probe = new Date(
+          Date.UTC(
+            Number(match[1]),
+            Number(match[2]) - 1,
+            Number(match[3]),
+          ),
+        );
+        return (
+          probe.getUTCFullYear() === Number(match[1]) &&
+          probe.getUTCMonth() === Number(match[2]) - 1 &&
+          probe.getUTCDate() === Number(match[3])
+        );
+      })();
+    if (!real) {
+      throw new Error(
+        "La excepción «" + exception.date + "» no es una fecha real.",
+      );
+    }
+    if (seenDates.has(exception.date)) {
+      throw new Error(
+        "La fecha " + exception.date + " tiene dos excepciones: deja una sola.",
+      );
+    }
+    seenDates.add(exception.date);
+    if (!Array.isArray(exception.bands) || exception.bands.length > 6) {
+      throw new Error("Una excepción trae demasiadas bandas.");
+    }
+    for (const band of exception.bands) {
+      const problem = bandProblem(band);
+      if (problem) throw new Error(problem);
+    }
+    return {
+      date: exception.date,
+      off: exception.off === true,
+      bands: exception.off
+        ? []
+        : exception.bands.map((band) => ({
+            start: band.start,
+            end: band.end,
+          })),
+    };
+  });
+  return { days, exceptions };
+}
+
+// La forma pública de un menú programado para el Portal: su
+// definición completa y sus platillos directos con nombre y
+// marca, en el orden del catálogo.
+function scheduledMenuToPublic(
+  menu: LoadedScheduledMenu,
+  links: ScheduledItemLinkRow[],
+  nameByKey: Map<string, string>,
+) {
+  return {
+    id: menu.id,
+    name: menu.name,
+    active: menu.active,
+    branches: menu.branches,
+    categories: menu.categories,
+    schedule: menu.schedule,
+    items: links
+      .filter((link) => link.menuId === menu.id)
+      .map((link) => ({
+        itemKey: link.itemKey,
+        name: nameByKey.get(link.itemKey) ?? link.itemKey,
+        exclusive: link.exclusive === 1,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  };
+}
+
 async function rowToPublicItem(
   ctx: Ctx,
   row: MenuItemRow,
@@ -8790,6 +9204,10 @@ async function rowToPublicItem(
     // ya los cargó (getMenu), se reutilizan; si no, se cargan aquí.
     modifierLinks?: Map<number, ModifierLinkRow[]>;
     modifierGroups?: Map<number, ModifierGroupRow>;
+    // Menús programados (Etapa 5): si el llamador ya cargó el
+    // contexto (getMenu, la cotización), se reutiliza; si no, se
+    // carga aquí.
+    scheduledContext?: ScheduledMenuContext;
   } = {},
 ): Promise<z.infer<typeof menuItemSchema>> {
   // Con displayPhotos (el menú que lee el cliente) las fotos van
@@ -8834,6 +9252,16 @@ async function rowToPublicItem(
     membershipMap.get(row.id) ?? [],
     row.category,
     sectionRows,
+  );
+  // Menús programados del platillo (Etapa 5): solo los ACTIVOS
+  // viajan en la respuesta (un menú apagado nunca ofrece ni
+  // etiqueta); la marca de «solo en este menú» va aparte.
+  const scheduledContext =
+    options.scheduledContext ?? (await loadScheduledMenuContext(ctx));
+  const scheduledInfo = itemScheduledInfo(
+    row.itemKey,
+    categories,
+    scheduledContext,
   );
   const variantList: z.infer<typeof menuItemSchema>["variants"] = [];
   for (const [label, cents] of Object.entries(variants)) {
@@ -8921,6 +9349,10 @@ async function rowToPublicItem(
     unavailableBranches: map.get(row.itemKey) ?? [],
     unavailableOptions: optionsMap.get(row.itemKey) ?? [],
     custom: !MENU.some((entry) => entry.key === row.itemKey),
+    menus: scheduledInfo.menus
+      .filter((menu) => menu.active)
+      .map((menu) => ({ id: menu.id, name: menu.name })),
+    menuExclusive: scheduledInfo.exclusive,
     photoUrl: await photoUrlFor(row.photoBlobKey),
   };
 }
@@ -8999,10 +9431,12 @@ async function loadMenuRows(ctx: Ctx): Promise<MenuItemRow[]> {
 }
 
 // Menú que se puede pedir ahora DESDE una sucursal: sin los ocultos
-// en general y sin los marcados no disponibles solo en esa sucursal,
-// en el orden del portal. Los índices de este arreglo son los
-// `product` de las líneas, así que el cliente filtra su menú con la
-// misma regla para la sucursal que eligió.
+// en general, sin los marcados no disponibles solo en esa sucursal
+// y sin los platillos de «solo en este menú» cuyos menús
+// programados no estén en ventana en esa sucursal ahora (Etapa
+// 5), en el orden del portal. Los índices de este arreglo son los
+// `product` de las líneas, así que el cliente filtra su menú con
+// la misma regla para la sucursal que eligió.
 async function loadMenuEntries(
   ctx: Ctx,
   branch: string,
@@ -9016,6 +9450,13 @@ async function loadMenuEntries(
   // repite en una sección visible, se sigue vendiendo.
   const hiddenCategories = await loadHiddenCategoryNames(ctx);
   const memberships = await loadMembershipMap(ctx);
+  // Menús programados (Etapa 5): la capa se SUMA a los filtros de
+  // siempre — un platillo agotado o apagado en la sucursal sigue
+  // fuera aunque su menú esté en ventana, y la ventana jamás
+  // revive un agotado. Sin menús creados, ningún platillo es
+  // exclusivo y este filtro no quita nada.
+  const scheduledContext = await loadScheduledMenuContext(ctx);
+  const now = new Date();
   return rows
     .filter(
       (row) =>
@@ -9023,7 +9464,14 @@ async function loadMenuEntries(
         (memberships.get(row.id) ?? [row.category]).some(
           (name) => !hiddenCategories.has(name),
         ) &&
-        !(unavailable.get(row.itemKey) ?? []).includes(branch),
+        !(unavailable.get(row.itemKey) ?? []).includes(branch) &&
+        itemOrderableViaMenus(
+          row.itemKey,
+          memberships.get(row.id) ?? [row.category],
+          scheduledContext,
+          branch,
+          now,
+        ),
     )
     .map((row) => {
       const entry = rowToEntry(row);
@@ -16299,12 +16747,25 @@ async function draftDeleteModifierGroup(
 export const Actions = {
   getMenu: defineAction({
     description:
-      "Devuelve el menú vigente del restaurante tal como lo dejó el dueño en el portal del restaurante: cada platillo con su categoría primaria, TODAS sus secciones (categories: un platillo puede repetirse en varias y se pinta en cada una), nombre, descripción, presentaciones con precio en centavos, sus grupos de elección (choices), si está disponible para pedir, en qué sucursales está marcado no disponible solo ahí (unavailableBranches), qué opciones (carnes y demás) están marcadas no disponibles solo en una sucursal (unavailableOptions, con sucursal, grupo y opción) y la dirección de su foto propia si subió una. También devuelve las secciones del menú (categories de la respuesta) en el orden del Portal, con su visibilidad: Inicio pinta sus filas y sus secciones en ese orden y no muestra las secciones ocultas; un platillo cuya categoría no esté en la lista se muestra igual, al final. La primera vez siembra el menú desde el catálogo original del restaurante.",
+      "Devuelve el menú vigente del restaurante tal como lo dejó el dueño en el portal del restaurante: cada platillo con su categoría primaria, TODAS sus secciones (categories: un platillo puede repetirse en varias y se pinta en cada una), nombre, descripción, presentaciones con precio en centavos, sus grupos de elección (choices), si está disponible para pedir, en qué sucursales está marcado no disponible solo ahí (unavailableBranches), qué opciones (carnes y demás) están marcadas no disponibles solo en una sucursal (unavailableOptions, con sucursal, grupo y opción) y la dirección de su foto propia si subió una. También devuelve las secciones del menú (categories de la respuesta) en el orden del Portal, con su visibilidad: Inicio pinta sus filas y sus secciones en ese orden y no muestra las secciones ocultas; un platillo cuya categoría no esté en la lista se muestra igual, al final. Cada platillo trae además sus menús programados ACTIVOS (menus, Etapa 5) y si está marcado «solo en este menú» (menuExclusive: fuera del menú principal, solo se puede pedir en la ventana de sus menús), y la respuesta trae la definición de esos menús (scheduledMenus: sucursales y horario de cada uno) para resolver las ventanas; sin menús programados, todo platillo es del menú principal de siempre. La primera vez siembra el menú desde el catálogo original del restaurante.",
     request: z.object({}),
     response: z.object({
       items: z.array(menuItemSchema),
       categories: z.array(
         z.object({ name: z.string(), visible: z.boolean() }),
+      ),
+      // Menús programados ACTIVOS (Etapa 5): el cliente cruza los
+      // `menus` de cada platillo con esta lista (sucursales y
+      // horario de cada menú) para resolver qué está en ventana
+      // en su sucursal y etiquetar los platillos del menú
+      // especial. Vacía cuando el dueño no ha creado ninguno.
+      scheduledMenus: z.array(
+        z.object({
+          id: z.number(),
+          name: z.string(),
+          branches: z.array(z.string()),
+          schedule: menuScheduleSchema,
+        }),
       ),
     }),
     async handler(ctx) {
@@ -16319,6 +16780,7 @@ export const Actions = {
           group,
         ]),
       );
+      const scheduledContext = await loadScheduledMenuContext(ctx);
       const items = await Promise.all(
         rows.map((row) =>
           rowToPublicItem(
@@ -16327,7 +16789,12 @@ export const Actions = {
             unavailable,
             unavailableOptions,
             memberships,
-            { displayPhotos: true, modifierLinks, modifierGroups },
+            {
+              displayPhotos: true,
+              modifierLinks,
+              modifierGroups,
+              scheduledContext,
+            },
           ),
         ),
       );
@@ -16338,6 +16805,14 @@ export const Actions = {
           name: row.name,
           visible: row.visible === 1,
         })),
+        scheduledMenus: scheduledContext.menus
+          .filter((menu) => menu.active)
+          .map((menu) => ({
+            id: menu.id,
+            name: menu.name,
+            branches: menu.branches,
+            schedule: menu.schedule,
+          })),
       };
     },
   }),
@@ -21639,6 +22114,199 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return await menuDraftState(ctx);
+    },
+  }),
+
+  listScheduledMenus: defineAction({
+    description:
+      "Los menús programados del restaurante (Etapa 5 del administrador profesional de menús): cada menú con su nombre, su interruptor, las sucursales donde aplica (vacío = las tres), las secciones completas que incluye, su horario (bandas por día de la semana y excepciones por fecha, en hora de Toronto) y sus platillos elegidos a mano con su marca de «solo en este menú». El MENÚ PRINCIPAL no va en esta lista: es el menú de siempre, activo siempre. Las definiciones de menús son configuración operativa: se editan y aplican EN VIVO, fuera del borrador. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ menus: z.array(scheduledMenuSchema) }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const menus = await loadScheduledMenus(ctx);
+      const db = ctx.db<typeof schema>();
+      const links = await db.select().from(schema.menuScheduledItems);
+      const rows = await loadMenuRows(ctx);
+      const nameByKey = new Map(
+        rows.map((row) => [row.itemKey, row.name]),
+      );
+      return {
+        menus: menus.map((menu) =>
+          scheduledMenuToPublic(menu, links, nameByKey),
+        ),
+      };
+    },
+  }),
+
+  createScheduledMenu: defineAction({
+    description:
+      "Crea un menú programado nuevo (Etapa 5): nace encendido, para las tres sucursales, sin platillos y sin horario (sin bandas nunca está en ventana, así que no ofrece nada hasta que el dueño lo llene con «Guardar el menú»). Un nombre que ya tenga otro menú se rechaza. Se aplica EN VIVO, fuera del borrador. Solo el administrador. Devuelve el menú creado.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      name: z.string().trim().min(1).max(60),
+    }),
+    response: z.object({ menu: scheduledMenuSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const name = args.name.trim();
+      if (!name) throw new Error("Escribe el nombre del menú.");
+      const existing = await loadScheduledMenuRows(ctx);
+      if (
+        existing.some(
+          (row) => row.name.toLowerCase() === name.toLowerCase(),
+        )
+      ) {
+        throw new Error(`Ya hay un menú programado llamado «${name}».`);
+      }
+      const maxSort = existing.reduce(
+        (max, row) => Math.max(max, row.sortOrder),
+        -1,
+      );
+      const db = ctx.db<typeof schema>();
+      const inserted = await db
+        .insert(schema.menus)
+        .values({ name, sortOrder: maxSort + 1 })
+        .returning();
+      const row = inserted[0];
+      if (!row) throw new Error("No se pudo crear el menú.");
+      ctx.invalidateQueries();
+      return {
+        menu: scheduledMenuToPublic(
+          {
+            id: row.id,
+            name: row.name,
+            active: row.active === 1,
+            branches: [],
+            categories: [],
+            schedule: parseMenuSchedule(row.scheduleJson),
+          },
+          [],
+          new Map(),
+        ),
+      };
+    },
+  }),
+
+  updateScheduledMenu: defineAction({
+    description:
+      "Guarda un menú programado completo (Etapa 5): nombre, interruptor, sucursales (vacío = las tres), secciones completas incluidas, horario (bandas por día — varias por día y con cruce de medianoche — y excepciones por fecha, en hora de Toronto) y los platillos elegidos a mano con su marca de «solo en este menú». Todo se valida antes de escribir (nombre único, sucursales y secciones reales, platillos que existan, horas reales y fechas de calendario de verdad) y se aplica EN VIVO al momento, fuera del borrador: desde ese instante la oferta de los clientes y la cotización siguen el menú nuevo. Solo el administrador. Devuelve el menú ya guardado.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      name: z.string().trim().min(1).max(60),
+      active: z.boolean(),
+      branches: z.array(z.enum(BRANCHES)).max(3),
+      categories: z.array(z.string().trim().min(1).max(40)).max(40),
+      schedule: menuScheduleSchema,
+      items: z
+        .array(
+          z.object({
+            itemKey: z.string().min(1).max(120),
+            exclusive: z.boolean(),
+          }),
+        )
+        .max(500),
+    }),
+    response: z.object({ menu: scheduledMenuSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await loadScheduledMenuRows(ctx);
+      const target = rows.find((row) => row.id === args.id);
+      if (!target) throw new Error("Ese menú programado ya no está.");
+      const name = args.name.trim();
+      if (!name) throw new Error("Escribe el nombre del menú.");
+      if (
+        rows.some(
+          (row) =>
+            row.id !== args.id &&
+            row.name.toLowerCase() === name.toLowerCase(),
+        )
+      ) {
+        throw new Error(`Ya hay un menú programado llamado «${name}».`);
+      }
+      const branches = [...new Set(args.branches)];
+      const categoryRows = await loadMenuCategoryRows(ctx);
+      const knownCategories = new Set(
+        categoryRows.map((row) => row.name),
+      );
+      const categories = [...new Set(args.categories)];
+      for (const category of categories) {
+        if (!knownCategories.has(category)) {
+          throw new Error(
+            `La sección «${category}» ya no está en el menú: quítala del menú programado y guarda de nuevo.`,
+          );
+        }
+      }
+      const itemRows = await loadMenuRows(ctx);
+      const knownKeys = new Set(itemRows.map((row) => row.itemKey));
+      const itemByKey = new Map<string, boolean>();
+      for (const item of args.items) {
+        if (!knownKeys.has(item.itemKey)) {
+          throw new Error(
+            "Uno de los platillos del menú ya no está en el catálogo: recarga la página y guarda de nuevo.",
+          );
+        }
+        itemByKey.set(item.itemKey, item.exclusive);
+      }
+      const schedule = validateMenuScheduleInput(args.schedule);
+      await db
+        .update(schema.menus)
+        .set({
+          name,
+          active: args.active ? 1 : 0,
+          branchesJson: JSON.stringify(branches),
+          categoriesJson: JSON.stringify(categories),
+          scheduleJson: JSON.stringify(schedule),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.menus.id, args.id));
+      await db
+        .delete(schema.menuScheduledItems)
+        .where(eq(schema.menuScheduledItems.menuId, args.id));
+      for (const [itemKey, exclusive] of itemByKey) {
+        await db.insert(schema.menuScheduledItems).values({
+          menuId: args.id,
+          itemKey,
+          exclusive: exclusive ? 1 : 0,
+        });
+      }
+      ctx.invalidateQueries();
+      const menus = await loadScheduledMenus(ctx);
+      const saved = menus.find((menu) => menu.id === args.id);
+      if (!saved) throw new Error("No se pudo guardar el menú.");
+      const links = await db.select().from(schema.menuScheduledItems);
+      const nameByKey = new Map(
+        itemRows.map((row) => [row.itemKey, row.name]),
+      );
+      return { menu: scheduledMenuToPublic(saved, links, nameByKey) };
+    },
+  }),
+
+  deleteScheduledMenu: defineAction({
+    description:
+      "Elimina un menú programado (Etapa 5) con sus vínculos: sus platillos marcados «solo en este menú» vuelven al menú principal en ese instante (ningún platillo se borra ni se pierde). Se aplica EN VIVO, fuera del borrador. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await loadScheduledMenuRows(ctx);
+      if (!rows.some((row) => row.id === args.id)) {
+        throw new Error("Ese menú programado ya no está.");
+      }
+      await db
+        .delete(schema.menuScheduledItems)
+        .where(eq(schema.menuScheduledItems.menuId, args.id));
+      await db.delete(schema.menus).where(eq(schema.menus.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true as const };
     },
   }),
 

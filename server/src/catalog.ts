@@ -1574,6 +1574,199 @@ export function branchStatusAt(
   return { state: "abierta", today };
 }
 
+// ---------- Menús programados con horario (Etapa 5) ----------
+//
+// Administrador profesional de menús, Etapa 5: además del MENÚ
+// PRINCIPAL (el menú de siempre, activo siempre, sin horario), el
+// dueño puede crear MENÚS PROGRAMADOS que COEXISTEN con él
+// (decisión 1 del plan): cada menú programado tiene sus sucursales
+// y su horario propio, y durante su ventana sus platillos se
+// SUMAN a la oferta. Un platillo marcado «solo en este menú» en un
+// menú programado deja de pertenecer al principal: fuera de la
+// ventana de todos sus menús no se puede pedir.
+//
+// Las definiciones de los menús (composición y horarios) son
+// configuración OPERATIVA: se editan en el Portal y se aplican EN
+// VIVO, como los horarios de sucursal — NO pasan por el borrador
+// de la Etapa 4, y publicar un borrador no las toca. Los platillos
+// mismos (nombre, precio, grupos) siguen su flujo normal.
+//
+// El horario de un menú: bandas por día de la semana (varias por
+// día), bandas que CRUZAN la medianoche (el cierre es menor que
+// la apertura: la banda sigue viva pasada las 00:00) y excepciones
+// por fecha concreta (ese día el menú no corre, o corre con otras
+// bandas). Todo se resuelve en hora de Montréal (America/Toronto)
+// con los mismos ayudantes `toronto*` de los horarios de sucursal:
+// el DST lo absorbe Intl al pasar del instante a la hora local,
+// así que una banda se lee siempre en hora de pared de Montréal.
+// Cliente y servidor comparten ESTA resolución: el cliente pinta
+// la oferta y el servidor rechaza al cotizar lo que no esté en
+// ventana — la palabra final es siempre la del servidor.
+
+export interface MenuTimeBand {
+  // "HH:MM" en hora de Montréal.
+  start: string;
+  end: string;
+}
+
+export interface MenuScheduleException {
+  // Fecha de Montréal "YYYY-MM-DD" a la que aplica la excepción.
+  date: string;
+  // true = el menú NO corre en esa fecha (ni siquiera lo que
+  // cruzaría desde la víspera). false = ese día corre con las
+  // bandas de la excepción en vez de las del día de la semana.
+  off: boolean;
+  bands: MenuTimeBand[];
+}
+
+export interface MenuSchedule {
+  // Bandas por día de la semana en hora de Montréal: el índice es
+  // el mismo de WeekHours (0 = domingo … 6 = sábado).
+  days: MenuTimeBand[][];
+  exceptions: MenuScheduleException[];
+}
+
+export function emptyMenuSchedule(): MenuSchedule {
+  return { days: DAY_NAMES.map(() => []), exceptions: [] };
+}
+
+// Las piezas de un instante en hora de Montréal que necesita la
+// resolución: su fecha "YYYY-MM-DD", su día de la semana (0 =
+// domingo) y sus minutos del día. Una sola pasada de Intl.
+export function torontoParts(date: Date): {
+  dateStr: string;
+  dayIndex: number;
+  minutes: number;
+} {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: PICKUP_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (type: string) =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  const dateStr =
+    get("year") + "-" + get("month") + "-" + get("day");
+  return {
+    dateStr,
+    dayIndex: torontoDayIndex(date),
+    minutes:
+      (Number(get("hour")) % 24) * 60 + Number(get("minute")),
+  };
+}
+
+// La fecha "YYYY-MM-DD" anterior a otra, con aritmética de
+// calendario (no restando 24 h al instante: los días de cambio de
+// hora de Montréal duran 23 o 25 horas y la resta fallaría justo
+// en los bordes del DST).
+export function previousDateString(dateStr: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!match) return dateStr;
+  const prev = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) - 1),
+  );
+  return prev.toISOString().slice(0, 10);
+}
+
+// Las bandas con las que un menú corre en una fecha de Montréal:
+// las de su excepción si la fecha tiene una (con `off`, ninguna),
+// o las del día de la semana si no.
+export function menuBandsForDate(
+  schedule: MenuSchedule,
+  dateStr: string,
+  dayIndex: number,
+): MenuTimeBand[] {
+  const exception = schedule.exceptions.find(
+    (candidate) => candidate.date === dateStr,
+  );
+  if (exception) return exception.off ? [] : exception.bands;
+  return schedule.days[dayIndex] ?? [];
+}
+
+// ¿Una banda cubre el minuto del día saliendo de SU fecha? La
+// parte de la MISMA fecha: en una banda normal (cierre mayor que
+// apertura), de la apertura al cierre; en una que cruza la
+// medianoche (cierre menor o igual que la apertura), de la
+// apertura hasta el fin del día — el resto cae en la fecha
+// siguiente y lo detecta menuScheduleActiveAt como derrame.
+function menuBandCoversOwnDate(band: MenuTimeBand, minutes: number): boolean {
+  const start = hhmmToMinutes(band.start);
+  const end = hhmmToMinutes(band.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start === end) {
+    return false;
+  }
+  if (end > start) return minutes >= start && minutes < end;
+  return minutes >= start;
+}
+
+// ¿El horario de un menú está EN VENTANA en un instante? Suma dos
+// caminos: una banda de HOY que cubra el minuto (incluida la
+// primera mitad de una que cruza la medianoche) y el DERRAME de
+// una banda de AYER que cruza la medianoche y aún no cierra hoy.
+// Una excepción de HOY en «no corre» apaga todo el día, derrame
+// incluido: es la forma de cancelar una noche concreta.
+export function menuScheduleActiveAt(
+  schedule: MenuSchedule,
+  date: Date,
+): boolean {
+  const { dateStr, dayIndex, minutes } = torontoParts(date);
+  const todayException = schedule.exceptions.find(
+    (candidate) => candidate.date === dateStr,
+  );
+  if (todayException?.off) return false;
+  const todayBands = menuBandsForDate(schedule, dateStr, dayIndex);
+  if (todayBands.some((band) => menuBandCoversOwnDate(band, minutes))) {
+    return true;
+  }
+  const yesterdayStr = previousDateString(dateStr);
+  const yesterdayIndex = (dayIndex + 6) % 7;
+  const yesterdayBands = menuBandsForDate(
+    schedule,
+    yesterdayStr,
+    yesterdayIndex,
+  );
+  return yesterdayBands.some((band) => {
+    const start = hhmmToMinutes(band.start);
+    const end = hhmmToMinutes(band.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start === end) {
+      return false;
+    }
+    // Solo derrama una banda que cruza la medianoche, y solo
+    // hasta su cierre de hoy.
+    return end < start && minutes < end;
+  });
+}
+
+// Un menú programado tal como viaja entre servidor y cliente para
+// resolver ventanas: su interruptor, sus sucursales (vacío = las
+// tres) y su horario.
+export interface ScheduledMenuDef {
+  id: number;
+  name: string;
+  active: boolean;
+  branches: string[];
+  schedule: MenuSchedule;
+}
+
+// ¿Un menú programado está ofreciendo en una sucursal en un
+// instante? Exige el interruptor encendido, que la sucursal sea
+// de las suyas y que su horario esté en ventana.
+export function scheduledMenuActiveAt(
+  menu: ScheduledMenuDef,
+  branch: string,
+  date: Date,
+): boolean {
+  if (!menu.active) return false;
+  if (menu.branches.length > 0 && !menu.branches.includes(branch)) {
+    return false;
+  }
+  return menuScheduleActiveAt(menu.schedule, date);
+}
+
 // Entrega a domicilio. El cliente elige recoger en tienda o entrega; en
 // entrega escribe su dirección y el costo de envío es $1.49 CAD por
 // kilómetro de carretera desde la sucursal elegida. La distancia la
