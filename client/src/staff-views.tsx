@@ -97,7 +97,6 @@ import {
   WhatsAppGlyph,
   clockTime,
   elapsedLabel,
-  isOptionOffAt,
   kitchenAudioReady,
   kitchenWhatsAppNotice,
   loadSavedCourierId,
@@ -2584,6 +2583,18 @@ function KitchenAvailability({
   // la hora escrita (una sola a la vez en toda la pestaña).
   const [hourPickKey, setHourPickKey] = useState<string | null>(null);
   const [hourValue, setHourValue] = useState("");
+  // Agotado de INGREDIENTE COMPARTIDO (Etapa 6): antes de aplicar
+  // un apagado que se propaga a todos los platillos vinculados, la
+  // fila pide confirmación con el alcance («se agotará en N
+  // platillos») y los platillos que quedarían sin poder pedirse.
+  const [sharedConfirm, setSharedConfirm] = useState<{
+    rowKey: string;
+    mode: "today" | "hour" | "close" | "until";
+    untilTime?: string;
+    optionLabel: string;
+    count: number;
+    wouldDisable: string[];
+  } | null>(null);
   // Con sucursal fija, la sucursal de la cuenta manda siempre: el
   // estado local se sincroniza y el selector no se pinta.
   useEffect(() => {
@@ -2622,9 +2633,35 @@ function KitchenAvailability({
         mode: input.mode,
         untilTime: input.untilTime,
       }),
-    onSuccess: (_data, input) => {
+    onSuccess: (data, input) => {
       setError("");
       setHourPickKey(null);
+      setSharedConfirm(null);
+      // Apagado/reactivación de INGREDIENTE COMPARTIDO (Etapa 6):
+      // el aviso nombra el alcance real que devolvió el servidor.
+      if (input.target === "option" && data.shared) {
+        const n = data.affectedItems ?? 1;
+        onNotice(
+          input.mode === "on"
+            ? n > 1
+              ? t("{name} está disponible otra vez en los {n} platillos que lo comparten en esta sucursal.", {
+                  name: input.label,
+                  n,
+                })
+              : t("{name} está disponible otra vez en esta sucursal.", {
+                  name: input.label,
+                })
+            : n > 1
+              ? t("{name}: agotado como ingrediente compartido en {n} platillos de esta sucursal.", {
+                  name: input.label,
+                  n,
+                })
+              : t("{name}: agotado como ingrediente compartido en esta sucursal.", {
+                  name: input.label,
+                }),
+        );
+        return;
+      }
       onNotice(
         input.mode === "on"
           ? t("{name} está disponible otra vez en esta sucursal.", {
@@ -2708,8 +2745,90 @@ function KitchenAvailability({
     label: string,
     group?: string,
     option?: string,
+    // Ingrediente compartido (Etapa 6): si la opción cuelga de un
+    // grupo de la biblioteca, los botones de modo NO disparan el
+    // apagado directo: primero piden confirmación con el alcance.
+    sharedInfo?: {
+      count: number;
+      wouldDisable: string[];
+    } | null,
   ) => {
     const rowKey = target + "|" + itemKey + "|" + (group ?? "") + "|" + (option ?? "");
+    const askOrFire = (
+      mode: "today" | "hour" | "close" | "until",
+      untilTime?: string,
+    ) => {
+      if (sharedInfo) {
+        setSharedConfirm({
+          rowKey,
+          mode,
+          untilTime,
+          optionLabel: label,
+          count: sharedInfo.count,
+          wouldDisable: sharedInfo.wouldDisable,
+        });
+        return;
+      }
+      setSoldOut.mutate({
+        target,
+        itemKey,
+        group,
+        option,
+        mode,
+        untilTime,
+        label,
+      });
+    };
+    if (sharedConfirm && sharedConfirm.rowKey === rowKey) {
+      return (
+        <span
+          data-testid="cocina-soldout-shared-confirm"
+          className="flex w-full flex-wrap items-center gap-2 rounded-xl bg-[#fff7e6] px-3 py-2"
+        >
+          <span className="w-full text-sm font-bold text-[#7a5200]">
+            {sharedConfirm.count > 1
+              ? t("Se agotará «{option}» en {n} platillos de esta sucursal.", {
+                  option: sharedConfirm.optionLabel,
+                  n: sharedConfirm.count,
+                })
+              : t("«{option}» es un ingrediente compartido, pero hoy solo este platillo lo trae en esta sucursal.", {
+                  option: sharedConfirm.optionLabel,
+                })}
+            {sharedConfirm.wouldDisable.length > 0
+              ? " " +
+                t("Y estos platillos quedarán sin poder pedirse aquí: {names}.", {
+                  names: sharedConfirm.wouldDisable.join(", "),
+                })
+              : ""}
+          </span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              setSoldOut.mutate({
+                target,
+                itemKey,
+                group,
+                option,
+                mode: sharedConfirm.mode,
+                untilTime: sharedConfirm.untilTime,
+                label,
+              })
+            }
+            className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+          >
+            {t("Sí, agotar en todos")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSharedConfirm(null)}
+            className="min-h-11 rounded-full px-3 font-bold underline underline-offset-2"
+          >
+            {t("Cancelar")}
+          </button>
+        </span>
+      );
+    }
     if (hourPickKey === rowKey) {
       return (
         <span className="flex flex-wrap items-center gap-2">
@@ -2727,17 +2846,7 @@ function KitchenAvailability({
           <button
             type="button"
             disabled={busy || !/^\d{2}:\d{2}$/.test(hourValue)}
-            onClick={() =>
-              setSoldOut.mutate({
-                target,
-                itemKey,
-                group,
-                option,
-                mode: "hour",
-                untilTime: hourValue,
-                label,
-              })
-            }
+            onClick={() => askOrFire("hour", hourValue)}
             className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
           >
             {t("Marcar agotado")}
@@ -2757,9 +2866,7 @@ function KitchenAvailability({
       <button
         type="button"
         disabled={busy}
-        onClick={() =>
-          setSoldOut.mutate({ target, itemKey, group, option, mode: "today", label })
-        }
+        onClick={() => askOrFire("today")}
         className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
       >
         {t("Agotado por hoy")}
@@ -2769,6 +2876,7 @@ function KitchenAvailability({
         disabled={busy}
         onClick={() => {
           setHourValue("");
+          setSharedConfirm(null);
           setHourPickKey(rowKey);
         }}
         className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
@@ -2778,9 +2886,7 @@ function KitchenAvailability({
       <button
         type="button"
         disabled={busy}
-        onClick={() =>
-          setSoldOut.mutate({ target, itemKey, group, option, mode: "close", label })
-        }
+        onClick={() => askOrFire("close")}
         className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
       >
         {t("Agotado hasta el cierre")}
@@ -2788,9 +2894,7 @@ function KitchenAvailability({
       <button
         type="button"
         disabled={busy}
-        onClick={() =>
-          setSoldOut.mutate({ target, itemKey, group, option, mode: "until", label })
-        }
+        onClick={() => askOrFire("until")}
         className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
       >
         {t("Agotado hasta reactivarlo")}
@@ -2872,6 +2976,7 @@ function KitchenAvailability({
         key={item.key}
         data-testid={"cocina-dispo-card-" + item.key}
         data-soldout={off ? "true" : "false"}
+        data-autooff={item.autoOff ? "true" : "false"}
         className={
           "flex flex-col overflow-hidden rounded-2xl border bg-[var(--surface)] " +
           (off ? "border-[#b02a12]" : "border-[var(--border)]")
@@ -2910,6 +3015,16 @@ function KitchenAvailability({
           {off ? (
             <p className="mt-1 text-sm font-bold text-[#b02a12]">
               {soldOutChipText(t, off, lang)}
+            </p>
+          ) : null}
+          {!off && item.autoOff ? (
+            <p
+              data-testid={"cocina-dispo-autooff-" + item.key}
+              className="mt-1 text-sm font-bold text-[#b02a12]"
+            >
+              {t("No se puede pedir en esta sucursal: se acabaron las opciones de «{grupo}». Vuelve solo cuando regrese una opción.", {
+                grupo: tx(optionGroupLabel(item.autoOff.group, item.kind)),
+              })}
             </p>
           ) : null}
           <div className="mt-auto pt-3">
@@ -2989,6 +3104,30 @@ function KitchenAvailability({
                             {soldOutChipText(t, option.off, lang)}
                           </span>
                         ) : null}
+                        {option.sharedOff ? (
+                          <span className="ml-2 rounded-full bg-[#fff7e6] px-2 py-0.5 text-xs font-bold text-[#7a5200]">
+                            {t("Ingrediente compartido")}
+                          </span>
+                        ) : null}
+                        {option.ownOff && option.sharedOff ? (
+                          <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#b02a12]">
+                            {t("y en este platillo")}
+                          </span>
+                        ) : null}
+                        {option.ownOff && !option.sharedOff && option.libraryGroupId ? (
+                          <span className="ml-2 rounded-full bg-[var(--space-surface-alt)] px-2 py-0.5 text-xs font-bold text-[var(--dim)]">
+                            {t("Solo este platillo")}
+                          </span>
+                        ) : null}
+                        {!option.off && option.libraryGroupId ? (
+                          <span className="mt-0.5 block text-xs font-semibold text-[#7a5200]">
+                            {option.sharedWith.length > 0
+                              ? t("Ingrediente compartido: al agotarlo se agota en {n} platillos de esta sucursal.", {
+                                  n: option.sharedWith.length + 1,
+                                })
+                              : t("Ingrediente compartido (hoy solo este platillo lo trae).")}
+                          </span>
+                        ) : null}
                       </span>
                       {option.off
                         ? reactivateButton(
@@ -3004,6 +3143,12 @@ function KitchenAvailability({
                             tx(option.option),
                             option.group,
                             option.option,
+                            option.libraryGroupId
+                              ? {
+                                  count: option.sharedWith.length + 1,
+                                  wouldDisable: option.wouldDisable,
+                                }
+                              : null,
                           )}
                     </li>
                   ))}
@@ -3064,7 +3209,7 @@ function KitchenAvailability({
         className="mt-3 min-h-12 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-base outline-none focus:ring-2 focus:ring-black"
       />
       <p className="mt-2 text-sm text-[var(--dim)]">
-        {t("Lo que marques agotado aquí deja de venderse en ESTA sucursal al momento. «Por hoy» se reactiva solo mañana; también puedes agotarlo hasta una hora de hoy o hasta el cierre.")}
+        {t("Lo que marques agotado aquí deja de venderse en ESTA sucursal al momento. «Por hoy» se reactiva solo mañana; también puedes agotarlo hasta una hora de hoy o hasta el cierre. Si una opción es un ingrediente compartido (el mismo grupo en varios platillos), agotarla la agota en todos a la vez, y la tarjeta te avisa antes de aplicarlo.")}
       </p>
       {error ? (
         <p
@@ -8394,19 +8539,25 @@ function AdminBranchAvailability({
                             </p>
                             <div className="mt-1 space-y-1.5">
                               {groupDef.options.map((option) => {
-                                const optionOff = isOptionOffAt(
-                                  item,
-                                  branch,
-                                  groupDef.group,
-                                  option,
+                                const offEntry = (
+                                  item.unavailableOptions ?? []
+                                ).find(
+                                  (unavailableOption) =>
+                                    unavailableOption.branch === branch &&
+                                    unavailableOption.group ===
+                                      groupDef.group &&
+                                    unavailableOption.option === option,
                                 );
+                                const optionOff = !!offEntry;
                                 return (
                                   <AdminSwitchRow
                                     key={groupDef.group + ":" + option}
                                     label={tx(option)}
                                     sub={
                                       optionOff
-                                        ? t("No disponible en esta sucursal")
+                                        ? offEntry?.shared
+                                          ? t("No disponible en esta sucursal (ingrediente compartido)")
+                                          : t("No disponible en esta sucursal")
                                         : t("Se puede elegir en esta sucursal")
                                     }
                                     checked={!optionOff}
@@ -20853,6 +21004,11 @@ function AdminItemEditor({
           <p className="mt-0.5 text-xs text-[var(--dim)]">
             {t("Si en una sucursal se acaba una carne, apágala solo ahí: el platillo se sigue vendiendo en esa sucursal con las demás opciones, y en las demás sucursales no cambia nada. Cada interruptor se guarda al momento.")}
           </p>
+          {item.choices.some((choice) => choice.libraryGroupId != null) ? (
+            <p className="mt-1 text-xs font-semibold text-[#7a5200]">
+              {t("Este platillo trae grupos compartidos de la biblioteca: estos interruptores apagan la opción SOLO en este platillo. El agotado del ingrediente para TODOS los platillos se marca desde Cocina → Disponibilidad, y aquí se ve marcado como «ingrediente compartido».")}
+            </p>
+          ) : null}
           {BRANCHES.map((branchName) => {
             const dishOffHere = branchOff.includes(branchName);
             return (
@@ -20865,12 +21021,13 @@ function AdminItemEditor({
                     </p>
                     <div className="mt-1 space-y-2">
                       {groupDef.options.map((option) => {
-                        const optionOffHere = optionOff.some(
+                        const optionOffEntry = optionOff.find(
                           (unavailableOption) =>
                             unavailableOption.branch === branchName &&
                             unavailableOption.group === groupDef.group &&
                             unavailableOption.option === option,
                         );
+                        const optionOffHere = !!optionOffEntry;
                         const optionDisabled =
                           !available ||
                           dishOffHere ||
@@ -20886,7 +21043,9 @@ function AdminItemEditor({
                                 : dishOffHere
                                   ? t("El platillo no se vende en esta sucursal.")
                                   : optionOffHere
-                                    ? t("No disponible en esta sucursal.")
+                                    ? optionOffEntry?.shared
+                                      ? t("No disponible en esta sucursal (ingrediente compartido: se reactiva desde Cocina).")
+                                      : t("No disponible en esta sucursal.")
                                     : t("Se puede elegir en esta sucursal.")
                             }
                             checked={

@@ -74,6 +74,7 @@ defaultWeekHours,
 deliveryFeeCents,
 deliveryTaxPassThroughCents,
 describeDish,
+entryAutoDisabledGroup,
 hhmmToMinutes,
 isMeatVariantKind,
 choiceDefsFromMap,
@@ -8331,13 +8332,27 @@ const menuItemSchema = z.object({
   // sucursal: el platillo se sigue vendiendo ahí, pero esa opción no
   // se puede elegir. `group` es el grupo de elección o «__variant__»
   // cuando la opción es la presentación-carne del platillo.
+  // `shared` (Etapa 6) dice si la opción está apagada por el
+  // INGREDIENTE COMPARTIDO (el grupo de la biblioteca al que el
+  // platillo está vinculado se agotó en esa sucursal): la opción
+  // está apagada si la marca compartida O la de este platillo
+  // están activas, y shared solo informa de dónde viene.
   unavailableOptions: z.array(
     z.object({
       branch: z.string(),
       group: z.string(),
       option: z.string(),
+      shared: z.boolean(),
     }),
   ),
+  // Sucursales donde el platillo NO se puede pedir porque una
+  // selección obligatoria se quedó sin opciones elegibles (Etapa
+  // 6: auto-inhabilitación) — contando los apagados por platillo y
+  // los de ingrediente compartido. No es un interruptor que nadie
+  // haya tocado: en cuanto vuelve una opción del grupo, la
+  // sucursal sale sola de esta lista. Vacío = se puede pedir en
+  // todas (salvo unavailableBranches, que es otra cosa).
+  autoDisabledBranches: z.array(z.string()),
   // true si el platillo lo agregó el dueño en el portal (se puede
   // eliminar); los del menú original solo se pueden ocultar.
   custom: z.boolean(),
@@ -8813,8 +8828,34 @@ async function loadUnavailableBranches(
 // Disponibilidad por OPCIÓN y sucursal: mapa clave del platillo →
 // opciones marcadas no disponibles (filas de
 // menu_item_option_availability con available = 0), cada una con su
-// sucursal, su grupo y su valor.
-type UnavailableOptionWithBranch = UnavailableOption & { branch: string };
+// sucursal, su grupo y su valor. Desde la Etapa 6, la marca puede
+// venir TAMBIÉN del ingrediente compartido (una fila de
+// modifier_group_option_availability activa para el grupo de la
+// biblioteca al que el platillo está vinculado): `shared` dice si
+// esa marca compartida está activa para la opción (la opción está
+// apagada si CUALQUIERA de las dos marcas está activa; si están
+// las dos, la entrada es una sola y shared queda en true).
+type UnavailableOptionWithBranch = UnavailableOption & {
+  branch: string;
+  shared: boolean;
+};
+
+type SharedOptionOffRow =
+  typeof schema.modifierGroupOptionAvailability.$inferSelect;
+
+// Las marcas COMPARTIDAS de agotado (Etapa 6): filas de
+// modifier_group_option_availability con available = 0, sin
+// filtrar por vencimiento (cada llamador aplica soldOutStillActive
+// con su instante, como con las marcas por platillo).
+async function loadSharedOptionOffRows(
+  ctx: Ctx,
+): Promise<SharedOptionOffRow[]> {
+  const db = ctx.db<typeof schema>();
+  return await db
+    .select()
+    .from(schema.modifierGroupOptionAvailability)
+    .where(eq(schema.modifierGroupOptionAvailability.available, 0));
+}
 
 async function loadUnavailableOptions(
   ctx: Ctx,
@@ -8834,10 +8875,199 @@ async function loadUnavailableOptions(
       branch: row.branch,
       group: row.groupName,
       option: row.optionValue,
+      shared: false,
     });
     map.set(row.itemKey, list);
   }
+  // La propagación del ingrediente compartido (Etapa 6): cada
+  // marca activa de un grupo de la biblioteca se refleja en TODOS
+  // los platillos vinculados a ese grupo, bajo el nombre con el
+  // que el grupo está materializado en cada platillo (localName).
+  // Es el ÚNICO punto de fusión: el menú del cliente, la
+  // cotización, las guardas de apagado y la vista de cocina leen
+  // este mismo mapa, así que la opción compartida se comporta en
+  // todas partes como una opción apagada más — y al reactivarse
+  // la marca, vuelve en todas partes a la vez.
+  const sharedRows = await loadSharedOptionOffRows(ctx);
+  const activeShared = sharedRows.filter(
+    (row) =>
+      (BRANCHES as readonly string[]).includes(row.branch) &&
+      soldOutStillActive(row, nowMs),
+  );
+  if (activeShared.length > 0) {
+    const linksByItem = await loadModifierLinksByItem(ctx);
+    const itemRows = await db
+      .select({ id: schema.menuItems.id, itemKey: schema.menuItems.itemKey })
+      .from(schema.menuItems);
+    const keyById = new Map(itemRows.map((row) => [row.id, row.itemKey]));
+    for (const [itemId, links] of linksByItem) {
+      const itemKey = keyById.get(itemId);
+      if (!itemKey) continue;
+      for (const link of links) {
+        for (const shared of activeShared) {
+          if (shared.groupId !== link.groupId) continue;
+          const list = map.get(itemKey) ?? [];
+          const existing = list.find(
+            (entry) =>
+              entry.branch === shared.branch &&
+              entry.group === link.localName &&
+              entry.option === shared.optionValue,
+          );
+          if (existing) {
+            existing.shared = true;
+          } else {
+            list.push({
+              branch: shared.branch,
+              group: link.localName,
+              option: shared.optionValue,
+              shared: true,
+            });
+          }
+          map.set(itemKey, list);
+        }
+      }
+    }
+  }
   return map;
+}
+
+// El vínculo de biblioteca de UN grupo materializado de un
+// platillo (por su nombre local), si lo tiene: la identidad que
+// convierte un apagado de cocina en marca de ingrediente
+// compartido (Etapa 6). El grupo de presentaciones («__variant__»)
+// nunca está vinculado: la presentación es del platillo, no un
+// grupo de la biblioteca.
+async function findItemGroupLink(
+  ctx: Ctx,
+  itemId: number,
+  localName: string,
+): Promise<ModifierLinkRow | null> {
+  if (localName === VARIANT_OPTION_GROUP) return null;
+  const links = (await loadModifierLinksByItem(ctx)).get(itemId) ?? [];
+  return links.find((link) => link.localName === localName) ?? null;
+}
+
+// Escribe el estado de agotado de UNA opción en UNA sucursal por
+// el camino que le toca (Etapa 6): si el grupo de la opción está
+// VINCULADO a la biblioteca en ese platillo, la marca es la del
+// INGREDIENTE COMPARTIDO (modifier_group_option_availability) y
+// manda en todos los platillos vinculados; si no, la marca por
+// platillo de siempre (menu_item_option_availability). Al
+// REACTIVAR (off = false) desde la cocina se limpian las dos
+// marcas de ese platillo: la compartida (el ingrediente volvió) y
+// la suya propia si la tuviera (la cocina siempre pudo reactivar
+// lo que el portal apagó en su pantalla, y esa expectativa se
+// conserva). Devuelve "shared" si la opción cuelga de un grupo
+// vinculado y "item" si es un grupo propio del platillo.
+async function writeOptionOffState(
+  ctx: Ctx,
+  args: {
+    item: MenuItemRow;
+    branch: string;
+    group: string;
+    option: string;
+    off: boolean;
+    mode: KitchenSoldOutMode | null;
+    expiresAt: Date | null;
+  },
+): Promise<"shared" | "item"> {
+  const db = ctx.db<typeof schema>();
+  const link = await findItemGroupLink(ctx, args.item.id, args.group);
+  if (link) {
+    const existingShared = await db
+      .select()
+      .from(schema.modifierGroupOptionAvailability)
+      .where(
+        and(
+          eq(schema.modifierGroupOptionAvailability.groupId, link.groupId),
+          eq(schema.modifierGroupOptionAvailability.branch, args.branch),
+          eq(
+            schema.modifierGroupOptionAvailability.optionValue,
+            args.option,
+          ),
+        ),
+      )
+      .limit(1);
+    if (existingShared[0]) {
+      await db
+        .update(schema.modifierGroupOptionAvailability)
+        .set({
+          available: args.off ? 0 : 1,
+          mode: args.off ? args.mode : null,
+          expiresAt: args.off ? args.expiresAt : null,
+        })
+        .where(
+          eq(schema.modifierGroupOptionAvailability.id, existingShared[0].id),
+        );
+    } else if (args.off) {
+      await db.insert(schema.modifierGroupOptionAvailability).values({
+        groupId: link.groupId,
+        branch: args.branch,
+        optionValue: args.option,
+        available: 0,
+        mode: args.mode,
+        expiresAt: args.expiresAt,
+      });
+    }
+    if (!args.off) {
+      // La reactivación de cocina también levanta la marca propia
+      // de ESTE platillo (si la hubiera): «Reactivar» en su
+      // pantalla siempre significó «esta opción se puede elegir
+      // otra vez aquí».
+      const own = await db
+        .select()
+        .from(schema.menuItemOptionAvailability)
+        .where(
+          and(
+            eq(schema.menuItemOptionAvailability.itemKey, args.item.itemKey),
+            eq(schema.menuItemOptionAvailability.branch, args.branch),
+            eq(schema.menuItemOptionAvailability.groupName, args.group),
+            eq(schema.menuItemOptionAvailability.optionValue, args.option),
+          ),
+        )
+        .limit(1);
+      if (own[0] && own[0].available === 0) {
+        await db
+          .update(schema.menuItemOptionAvailability)
+          .set({ available: 1, mode: null, expiresAt: null })
+          .where(eq(schema.menuItemOptionAvailability.id, own[0].id));
+      }
+    }
+    return "shared";
+  }
+  const existing = await db
+    .select()
+    .from(schema.menuItemOptionAvailability)
+    .where(
+      and(
+        eq(schema.menuItemOptionAvailability.itemKey, args.item.itemKey),
+        eq(schema.menuItemOptionAvailability.branch, args.branch),
+        eq(schema.menuItemOptionAvailability.groupName, args.group),
+        eq(schema.menuItemOptionAvailability.optionValue, args.option),
+      ),
+    )
+    .limit(1);
+  if (existing[0]) {
+    await db
+      .update(schema.menuItemOptionAvailability)
+      .set({
+        available: args.off ? 0 : 1,
+        mode: args.off ? args.mode : null,
+        expiresAt: args.off ? args.expiresAt : null,
+      })
+      .where(eq(schema.menuItemOptionAvailability.id, existing[0].id));
+  } else if (args.off) {
+    await db.insert(schema.menuItemOptionAvailability).values({
+      itemKey: args.item.itemKey,
+      branch: args.branch,
+      groupName: args.group,
+      optionValue: args.option,
+      available: 0,
+      mode: args.mode,
+      expiresAt: args.expiresAt,
+    });
+  }
+  return "item";
 }
 
 // ---------- Menús programados con horario (Etapa 5) ----------
@@ -9348,6 +9578,20 @@ async function rowToPublicItem(
     available: row.available === 1,
     unavailableBranches: map.get(row.itemKey) ?? [],
     unavailableOptions: optionsMap.get(row.itemKey) ?? [],
+    // Auto-inhabilitación (Etapa 6): las sucursales donde una
+    // selección obligatoria se quedó sin opciones elegibles,
+    // contando los apagados por platillo y los del ingrediente
+    // compartido que el mapa de opciones ya trae fusionados. Se
+    // calcula con el MISMO predicado que filtra el menú
+    // cotizable (loadMenuEntries), para que lo que el cliente ve
+    // y lo que el servidor acepta nunca se contradigan.
+    autoDisabledBranches: BRANCHES.filter((branch) => {
+      const entry = rowToEntry(row);
+      entry.unavailableOptions = (optionsMap.get(row.itemKey) ?? [])
+        .filter((option) => option.branch === branch)
+        .map(({ group, option }) => ({ group, option }));
+      return entryAutoDisabledGroup(entry) !== null;
+    }),
     custom: !MENU.some((entry) => entry.key === row.itemKey),
     menus: scheduledInfo.menus
       .filter((menu) => menu.active)
@@ -9476,12 +9720,23 @@ async function loadMenuEntries(
     .map((row) => {
       const entry = rowToEntry(row);
       // Las opciones apagadas SOLO en esta sucursal viajan en la
-      // entrada: priceLine las rechaza al cotizar el pedido.
+      // entrada: priceLine las rechaza al cotizar el pedido. Desde
+      // la Etapa 6 el mapa ya trae fusionado el agotado por
+      // ingrediente compartido, así que la opción compartida se
+      // rechaza igual que la apagada en el platillo.
       entry.unavailableOptions = (unavailableOptions.get(row.itemKey) ?? [])
         .filter((unavailableOption) => unavailableOption.branch === branch)
         .map(({ group, option }) => ({ group, option }));
       return entry;
-    });
+    })
+    // Auto-inhabilitación (Etapa 6): si una selección obligatoria
+    // del platillo se quedó sin opciones elegibles en esta
+    // sucursal (por apagados propios o del ingrediente
+    // compartido), el platillo sale del menú cotizable de la
+    // sucursal — cualquier línea suya sería inválida — y vuelve
+    // solo cuando regrese una opción. Es un filtro más, sumado a
+    // los de siempre: sin apagados que lo vacíen, no quita nada.
+    .filter((entry) => entryAutoDisabledGroup(entry) === null);
 }
 
 async function findMenuItem(
@@ -10573,6 +10828,65 @@ async function persistItemModifierLinks(
   }
 }
 
+// Al DESVINCULAR un grupo de la biblioteca de un platillo (Etapa
+// 6): el platillo conserva VISUALMENTE su estado de agotado. Las
+// opciones que estaban apagadas por la marca del ingrediente
+// compartido pasan a marcas PROPIAS de este platillo (mismo modo
+// y mismo vencimiento), porque al irse el vínculo la marca
+// compartida deja de aplicarle — sin esta conversión, desvincular
+// «encendería» opciones que la cocina agotó, y eso sí sería una
+// sorpresa. Solo se convierten las opciones que siguen existiendo
+// en el grupo ya desvinculado (groupOptions); una marca propia que
+// ya existía para la misma opción no se toca.
+async function convertSharedOffsToOwn(
+  ctx: Ctx,
+  item: MenuItemRow,
+  link: ModifierLinkRow,
+  groupOptions: string[],
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const nowMs = Date.now();
+  const sharedRows = await loadSharedOptionOffRows(ctx);
+  for (const shared of sharedRows) {
+    if (shared.groupId !== link.groupId) continue;
+    if (!soldOutStillActive(shared, nowMs)) continue;
+    if (!groupOptions.includes(shared.optionValue)) continue;
+    const existing = await db
+      .select()
+      .from(schema.menuItemOptionAvailability)
+      .where(
+        and(
+          eq(schema.menuItemOptionAvailability.itemKey, item.itemKey),
+          eq(schema.menuItemOptionAvailability.branch, shared.branch),
+          eq(schema.menuItemOptionAvailability.groupName, link.localName),
+          eq(schema.menuItemOptionAvailability.optionValue, shared.optionValue),
+        ),
+      )
+      .limit(1);
+    if (existing[0]) {
+      if (existing[0].available === 0) continue;
+      await db
+        .update(schema.menuItemOptionAvailability)
+        .set({
+          available: 0,
+          mode: shared.mode,
+          expiresAt: shared.expiresAt,
+        })
+        .where(eq(schema.menuItemOptionAvailability.id, existing[0].id));
+    } else {
+      await db.insert(schema.menuItemOptionAvailability).values({
+        itemKey: item.itemKey,
+        branch: shared.branch,
+        groupName: link.localName,
+        optionValue: shared.optionValue,
+        available: 0,
+        mode: shared.mode,
+        expiresAt: shared.expiresAt,
+      });
+    }
+  }
+}
+
 // Al renombrar el grupo materializado de un platillo (el título de
 // la biblioteca cambió, o el override de título cambió), las marcas
 // que cuelgan del nombre viejo — apagados por sucursal de sus
@@ -10683,6 +10997,30 @@ async function rematerializeLibraryGroup(
       .where(eq(schema.menuItems.id, plan.row.id));
     const fresh = await findMenuItem(ctx, plan.row.id);
     if (fresh) await pruneOrphanChoiceData(ctx, fresh, map);
+  }
+  // Las marcas del ingrediente compartido (Etapa 6) cuelgan del
+  // id del grupo y del NOMBRE de la opción: una opción que ya no
+  // existe en la definición nueva deja su marca huérfana y se
+  // poda, igual que pruneOrphanChoiceData poda las marcas por
+  // platillo — así una opción que un día se vuelva a agregar no
+  // nace apagada por una marca vieja. (El renombre del TÍTULO del
+  // grupo no toca estas marcas: cuelgan del id, no del nombre, y
+  // por eso el apagado compartido sigue al grupo renombrado.)
+  const libraryOptionNames = new Set(
+    libraryDef.options.map((option) => option.name),
+  );
+  const sharedRows = await db
+    .select()
+    .from(schema.modifierGroupOptionAvailability)
+    .where(
+      eq(schema.modifierGroupOptionAvailability.groupId, groupRow.id),
+    );
+  for (const shared of sharedRows) {
+    if (!libraryOptionNames.has(shared.optionValue)) {
+      await db
+        .delete(schema.modifierGroupOptionAvailability)
+        .where(eq(schema.modifierGroupOptionAvailability.id, shared.id));
+    }
   }
   return plans.length;
 }
@@ -15746,6 +16084,39 @@ async function applyMenuDoc(
           overridesJson: link.overridesJson,
         })
         .onConflictDoNothing();
+    }
+    // Los vínculos que la publicación RETIRA (Etapa 6): igual que
+    // al guardar en vivo, los apagados que el platillo traía por
+    // el ingrediente compartido se convierten en marcas propias
+    // suyas (con las opciones del grupo tal como quedó publicado),
+    // para que publicar un borrador que desvincula un grupo no
+    // «encienda» opciones que la cocina agotó en vivo.
+    for (const itemLinks of liveLinksByItem.values()) {
+      for (const liveLink of itemLinks) {
+        const mappedItemId =
+          itemIdMap.get(liveLink.itemId) ?? liveLink.itemId;
+        const mappedGroupId =
+          groupIdMap.get(liveLink.groupId) ?? liveLink.groupId;
+        const survives = applied.links.some(
+          (link) =>
+            link.itemId === mappedItemId && link.groupId === mappedGroupId,
+        );
+        if (survives) continue;
+        const liveItem = liveItemById.get(liveLink.itemId);
+        const appliedItem = applied.items.find(
+          (item) => item.id === mappedItemId,
+        );
+        if (!liveItem || !appliedItem) continue;
+        const def = parseStoredChoices(appliedItem.choicesJson).defs.find(
+          (candidate) => candidate.group === liveLink.localName,
+        );
+        await convertSharedOffsToOwn(
+          ctx,
+          liveItem,
+          liveLink,
+          def ? def.options.map((option) => option.name) : [],
+        );
+      }
     }
     // (6) Poda de huérfanos en los platillos cuyo contenido de
     // opciones cambió: los apagados y las fotos de grupos u
@@ -21412,6 +21783,33 @@ export const Actions = {
             );
           }
         }
+        // Los vínculos que se VAN (Etapa 6): el grupo queda como
+        // propio del platillo con su definición vigente, y los
+        // apagados que traía por el ingrediente compartido se
+        // convierten en marcas propias de este platillo, para que
+        // desvincular no «encienda» nada que la cocina agotó.
+        for (const old of oldLinks) {
+          if (
+            prepared.links.some(
+              (link) => link.groupId === old.groupId,
+            )
+          ) {
+            continue;
+          }
+          const keptGroup = prepared.groups.find(
+            (group) => group.group === old.localName,
+          );
+          await convertSharedOffsToOwn(
+            ctx,
+            row,
+            old,
+            keptGroup
+              ? keptGroup.options.map((option) =>
+                  typeof option === "string" ? option : option.name,
+                )
+              : [],
+          );
+        }
         await persistItemModifierLinks(ctx, args.id, prepared.links);
       }
       if (choices) {
@@ -21803,6 +22201,13 @@ export const Actions = {
             "). Desvincúlalo primero de cada platillo.",
         );
       }
+      // Sus marcas de ingrediente compartido (Etapa 6) se van con
+      // el grupo: sin grupo no hay vínculo posible que las lea.
+      await db
+        .delete(schema.modifierGroupOptionAvailability)
+        .where(
+          eq(schema.modifierGroupOptionAvailability.groupId, args.id),
+        );
       await db
         .delete(schema.modifierGroups)
         .where(eq(schema.modifierGroups.id, args.id));
@@ -23148,7 +23553,7 @@ export const Actions = {
 
   getKitchenAvailability: defineAction({
     description:
-      "El menú completo con su estado de agotado EN UNA sucursal, para la pestaña «Disponibilidad del menú» de la cocina: cada platillo y cada opción de sus grupos de elección trae si está apagado en esa sucursal y con qué modo ('today' = se reactiva solo mañana, 'hour' = se reactiva a la hora elegida de hoy, 'close' = se reactiva al cierre de la sucursal hoy, 'until' = hasta reactivarlo). Los apagados con vencimiento ya pasado ya no cuentan como apagados. Cada platillo trae además la dirección de su foto en versión de exhibición (la misma que ve el cliente, o null si no tiene foto propia) y la respuesta trae las secciones del menú en su orden oficial, para agrupar las tarjetas igual que en el menú del cliente.",
+      "El menú completo con su estado de agotado EN UNA sucursal, para la pestaña «Disponibilidad del menú» de la cocina: cada platillo y cada opción de sus grupos de elección trae si está apagado en esa sucursal y con qué modo ('today' = se reactiva solo mañana, 'hour' = se reactiva a la hora elegida de hoy, 'close' = se reactiva al cierre de la sucursal hoy, 'until' = hasta reactivarlo). Los apagados con vencimiento ya pasado ya no cuentan como apagados. Desde la Etapa 6, cada opción trae además su marca PROPIA (ownOff) y la del INGREDIENTE COMPARTIDO (sharedOff, con el grupo de biblioteca del que cuelga y los demás platillos que lo comparten): la opción está apagada si cualquiera de las dos está activa, y `off` trae la que dure más. Cada platillo trae su auto-inhabilitación (autoOff: el grupo obligatorio que se quedó sin opciones elegibles en esta sucursal, o null), la dirección de su foto en versión de exhibición (la misma que ve el cliente, o null si no tiene foto propia) y la respuesta trae las secciones del menú en su orden oficial, para agrupar las tarjetas igual que en el menú del cliente.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
@@ -23174,6 +23579,11 @@ export const Actions = {
               expiresAt: z.number().nullable(),
             })
             .nullable(),
+          // Auto-inhabilitación (Etapa 6): el grupo obligatorio
+          // que se quedó sin opciones elegibles en esta sucursal
+          // (el platillo no se puede pedir aquí hasta que vuelva
+          // una opción), o null si se puede pedir.
+          autoOff: z.object({ group: z.string() }).nullable(),
           options: z.array(
             z.object({
               group: z.string(),
@@ -23184,6 +23594,35 @@ export const Actions = {
                   expiresAt: z.number().nullable(),
                 })
                 .nullable(),
+              // La marca PROPIA del platillo (la de siempre) y la
+              // del INGREDIENTE COMPARTIDO (Etapa 6), por separado:
+              // la pantalla distingue «agotado solo en este
+              // platillo» de «agotado por ingrediente compartido».
+              ownOff: z
+                .object({
+                  mode: z.enum(["today", "hour", "close", "until"]),
+                  expiresAt: z.number().nullable(),
+                })
+                .nullable(),
+              sharedOff: z
+                .object({
+                  mode: z.enum(["today", "hour", "close", "until"]),
+                  expiresAt: z.number().nullable(),
+                })
+                .nullable(),
+              // El grupo de la biblioteca del que cuelga la opción
+              // en este platillo (null = grupo propio: su agotado
+              // es solo de este platillo).
+              libraryGroupId: z.number().nullable(),
+              // Nombres de los OTROS platillos que comparten el
+              // ingrediente y también traen esta opción: el
+              // alcance del apagado compartido.
+              sharedWith: z.array(z.string()),
+              // Si esta opción se apagara AHORA como ingrediente
+              // compartido, los platillos que quedarían sin poder
+              // pedirse en esta sucursal (su grupo obligatorio se
+              // vaciaría). Vacío = nadie se inhabilita.
+              wouldDisable: z.array(z.string()),
             }),
           ),
         }),
@@ -23206,6 +23645,22 @@ export const Actions = {
               expiresAt: row.expiresAt ? row.expiresAt.getTime() : null,
             }
           : { mode: "until" as const, expiresAt: null };
+      type OffState = ReturnType<typeof stateOf>;
+      // Con las dos marcas activas a la vez, el apagado dura lo
+      // que dure la MÁS larga (la opción vuelve cuando AMBAS
+      // vencen o se reactivan): ese es el estado que se pinta.
+      const effectiveOff = (
+        own: OffState | null,
+        shared: OffState | null,
+      ): OffState | null => {
+        if (!own) return shared;
+        if (!shared) return own;
+        if (own.mode === "until") return own;
+        if (shared.mode === "until") return shared;
+        return (own.expiresAt ?? 0) >= (shared.expiresAt ?? 0)
+          ? own
+          : shared;
+      };
       const itemRows = await db
         .select()
         .from(schema.menuItemAvailability)
@@ -23237,8 +23692,53 @@ export const Actions = {
             stateOf(row),
           ]),
       );
+      // Las marcas del ingrediente compartido en esta sucursal
+      // (Etapa 6), por grupo de biblioteca y opción.
+      const sharedOffByGroup = new Map<string, OffState>();
+      for (const row of await loadSharedOptionOffRows(ctx)) {
+        if (row.branch !== args.branch) continue;
+        if (!soldOutStillActive(row, nowMs)) continue;
+        sharedOffByGroup.set(
+          row.groupId + "|" + row.optionValue,
+          stateOf(row),
+        );
+      }
       const rows = await loadMenuRows(ctx);
       const sectionRows = await loadMenuCategoryRows(ctx);
+      const linksByItem = await loadModifierLinksByItem(ctx);
+      // El mapa fusionado (propio + compartido) de la sucursal,
+      // para el cálculo de auto-inhabilitación de cada platillo:
+      // el MISMO predicado que filtra el menú cotizable.
+      const mergedOptions = await loadUnavailableOptions(ctx);
+      const entryForBranch = (row: MenuItemRow): MenuEntry => {
+        const entry = rowToEntry(row);
+        entry.unavailableOptions = (
+          mergedOptions.get(row.itemKey) ?? []
+        )
+          .filter((option) => option.branch === args.branch)
+          .map(({ group, option }) => ({ group, option }));
+        return entry;
+      };
+      const autoGroupByKey = new Map<string, string | null>(
+        rows.map((row) => [
+          row.itemKey,
+          entryAutoDisabledGroup(entryForBranch(row)),
+        ]),
+      );
+      // Los platillos que comparten cada grupo de la biblioteca,
+      // con el nombre local del grupo en cada uno: el alcance de
+      // un apagado compartido y su simulación de inhabilitación.
+      const linkedByGroup = new Map<
+        number,
+        { row: MenuItemRow; localName: string }[]
+      >();
+      for (const row of rows) {
+        for (const link of linksByItem.get(row.id) ?? []) {
+          const list = linkedByGroup.get(link.groupId) ?? [];
+          list.push({ row, localName: link.localName });
+          linkedByGroup.set(link.groupId, list);
+        }
+      }
       return {
         branch: args.branch,
         sections: sectionRows.map((row) => row.name),
@@ -23246,6 +23746,8 @@ export const Actions = {
           rows.map(async (row) => {
             const entry = rowToEntry(row);
             const groups = optionGroupsFor(entry);
+            const itemLinks = linksByItem.get(row.id) ?? [];
+            const autoGroup = autoGroupByKey.get(row.itemKey) ?? null;
             return {
               id: row.id,
               key: row.itemKey,
@@ -23256,14 +23758,75 @@ export const Actions = {
               variants: entry.variants,
               globalAvailable: row.available === 1,
               off: itemOff.get(row.itemKey) ?? null,
+              autoOff: autoGroup ? { group: autoGroup } : null,
               options: Object.entries(groups).flatMap(([group, options]) =>
-                options.map((option) => ({
-                  group,
-                  option,
-                  off:
-                    optionOff.get(row.itemKey + "|" + group + "|" + option) ??
-                    null,
-                })),
+                options.map((option) => {
+                  const ownOff =
+                    optionOff.get(
+                      row.itemKey + "|" + group + "|" + option,
+                    ) ?? null;
+                  const link =
+                    itemLinks.find(
+                      (candidate) => candidate.localName === group,
+                    ) ?? null;
+                  const sharedOff = link
+                    ? (sharedOffByGroup.get(
+                        link.groupId + "|" + option,
+                      ) ?? null)
+                    : null;
+                  // El alcance: los OTROS platillos vinculados al
+                  // mismo grupo que también traen esta opción.
+                  const sharedWith: string[] = [];
+                  // La simulación: si la opción se apagara como
+                  // ingrediente compartido, qué platillos (este
+                  // incluido) quedarían inhabilitados en la
+                  // sucursal sin estarlo ya.
+                  const wouldDisable: string[] = [];
+                  if (link) {
+                    for (const other of linkedByGroup.get(link.groupId) ??
+                      []) {
+                      const otherGroups = optionGroupsFor(
+                        rowToEntry(other.row),
+                      );
+                      if (
+                        !(otherGroups[other.localName] ?? []).includes(
+                          option,
+                        )
+                      ) {
+                        continue;
+                      }
+                      if (other.row.id !== row.id) {
+                        sharedWith.push(other.row.name);
+                      }
+                      if (!ownOff && !sharedOff) {
+                        const simulated = entryForBranch(other.row);
+                        simulated.unavailableOptions = [
+                          ...(simulated.unavailableOptions ?? []),
+                          { group: other.localName, option },
+                        ];
+                        if (
+                          entryAutoDisabledGroup(simulated) !== null &&
+                          (autoGroupByKey.get(other.row.itemKey) ??
+                            null) === null
+                        ) {
+                          wouldDisable.push(other.row.name);
+                        }
+                      }
+                    }
+                    sharedWith.sort((a, b) => a.localeCompare(b));
+                    wouldDisable.sort((a, b) => a.localeCompare(b));
+                  }
+                  return {
+                    group,
+                    option,
+                    off: effectiveOff(ownOff, sharedOff),
+                    ownOff,
+                    sharedOff,
+                    libraryGroupId: link ? link.groupId : null,
+                    sharedWith,
+                    wouldDisable,
+                  };
+                }),
               ),
             };
           }),
@@ -23274,7 +23837,7 @@ export const Actions = {
 
   setKitchenSoldOut: defineAction({
     description:
-      "La cocina marca un platillo completo o UNA de sus opciones como agotado SOLO en su sucursal, o lo reactiva: mode 'today' = agotado por hoy (se reactiva solo al empezar el día siguiente en Toronto), 'hour' = agotado hasta una hora de hoy (untilTime, se reactiva solo a esa hora), 'close' = agotado hasta el cierre de la sucursal hoy (si hoy está cerrada, es 24 horas o el cierre ya pasó, vence a medianoche), 'until' = agotado hasta reactivarlo, 'on' = disponible otra vez. Son los mismos datos que edita el portal; el menú del cliente se actualiza al momento y ningún pedido nuevo puede elegir lo agotado. Una cuenta de cocina con sucursal fija solo opera en la suya.",
+      "La cocina marca un platillo completo o UNA de sus opciones como agotado SOLO en su sucursal, o lo reactiva: mode 'today' = agotado por hoy (se reactiva solo al empezar el día siguiente en Toronto), 'hour' = agotado hasta una hora de hoy (untilTime, se reactiva solo a esa hora), 'close' = agotado hasta el cierre de la sucursal hoy (si hoy está cerrada, es 24 horas o el cierre ya pasó, vence a medianoche), 'until' = agotado hasta reactivarlo, 'on' = disponible otra vez. Son los mismos datos que edita el portal; el menú del cliente se actualiza al momento y ningún pedido nuevo puede elegir lo agotado. Una cuenta de cocina con sucursal fija solo opera en la suya. Desde la Etapa 6, si la opción es de un grupo VINCULADO a la biblioteca, el apagado es del INGREDIENTE COMPARTIDO: se aplica a todos los platillos vinculados en esa sucursal (la respuesta lo dice con shared y affectedItems), puede agotar la última opción del grupo (los platillos cuyo grupo obligatorio se vacía se auto-inhabilitan en la sucursal) y al reactivar vuelve el ingrediente en todos; en un grupo propio, el apagado sigue siendo solo de ese platillo y la guarda de la última opción sigue vigente.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
@@ -23290,7 +23853,13 @@ export const Actions = {
         .regex(/^\d{2}:\d{2}$/, "Hora inválida")
         .optional(),
     }),
-    response: z.object({ ok: z.literal(true) }),
+    response: z.object({
+      ok: z.literal(true),
+      // Solo en target 'option' (Etapa 6): si el apagado fue del
+      // ingrediente compartido y en cuántos platillos aplicó.
+      shared: z.boolean().optional(),
+      affectedItems: z.number().optional(),
+    }),
     async handler(ctx, args) {
       await requireKitchenAccess(ctx, args.staffToken);
       await assertKitchenBranchAccess(ctx, args.staffToken, args.branch);
@@ -23345,9 +23914,20 @@ export const Actions = {
         if (!validOptions || !validOptions.includes(option)) {
           throw new Error("Esa opción no es parte de este platillo.");
         }
+        // ¿La opción cuelga de un grupo VINCULADO a la biblioteca
+        // en este platillo? Entonces el apagado es del INGREDIENTE
+        // COMPARTIDO (Etapa 6): se marca una sola vez y manda en
+        // todos los platillos vinculados de la sucursal.
+        const link = await findItemGroupLink(ctx, row.id, group);
         // La misma guarda del portal: no se apaga la última opción
-        // disponible de un grupo en la sucursal.
-        if (turningOff) {
+        // disponible de un grupo en la sucursal. SOLO aplica a los
+        // grupos PROPIOS del platillo: en un grupo compartido,
+        // agotar la última opción es justamente el caso de la
+        // Etapa 6 — los platillos cuyo grupo obligatorio se vacía
+        // se auto-inhabilitan en la sucursal (la pantalla avisa
+        // antes, con el alcance y los platillos afectados), así
+        // que aquí no se bloquea.
+        if (turningOff && !link) {
           const unavailableOptions = await loadUnavailableOptions(ctx);
           const offHere = (unavailableOptions.get(row.itemKey) ?? []).filter(
             (unavailableOption) =>
@@ -23369,38 +23949,40 @@ export const Actions = {
             );
           }
         }
-        const existing = await db
-          .select()
-          .from(schema.menuItemOptionAvailability)
-          .where(
-            and(
-              eq(schema.menuItemOptionAvailability.itemKey, row.itemKey),
-              eq(schema.menuItemOptionAvailability.branch, args.branch),
-              eq(schema.menuItemOptionAvailability.groupName, group),
-              eq(schema.menuItemOptionAvailability.optionValue, option),
-            ),
-          )
-          .limit(1);
-        if (existing[0]) {
-          await db
-            .update(schema.menuItemOptionAvailability)
-            .set({
-              available: turningOff ? 0 : 1,
-              mode: modeValue,
-              expiresAt,
-            })
-            .where(eq(schema.menuItemOptionAvailability.id, existing[0].id));
-        } else {
-          await db.insert(schema.menuItemOptionAvailability).values({
-            itemKey: row.itemKey,
-            branch: args.branch,
-            groupName: group,
-            optionValue: option,
-            available: turningOff ? 0 : 1,
-            mode: modeValue,
-            expiresAt,
-          });
+        const written = await writeOptionOffState(ctx, {
+          item: row,
+          branch: args.branch,
+          group,
+          option,
+          off: turningOff,
+          mode: turningOff ? (args.mode as KitchenSoldOutMode) : null,
+          expiresAt,
+        });
+        // El alcance del apagado compartido, para el aviso de la
+        // pantalla: cuántos platillos vinculados traen la opción.
+        let affectedItems = 1;
+        if (written === "shared" && link) {
+          const linksByItem = await loadModifierLinksByItem(ctx);
+          affectedItems = 0;
+          for (const other of rows) {
+            const otherLink = (linksByItem.get(other.id) ?? []).find(
+              (candidate) => candidate.groupId === link.groupId,
+            );
+            if (!otherLink) continue;
+            const otherGroups = optionGroupsFor(rowToEntry(other));
+            if (
+              (otherGroups[otherLink.localName] ?? []).includes(option)
+            ) {
+              affectedItems += 1;
+            }
+          }
         }
+        ctx.invalidateQueries();
+        return {
+          ok: true as const,
+          shared: written === "shared",
+          affectedItems,
+        };
       }
       ctx.invalidateQueries();
       return { ok: true as const };
@@ -23491,7 +24073,12 @@ export const Actions = {
       }
       // Marcar agotada la opción que faltó, en el mismo toque, si la
       // cocina lo pidió (solo si el modelo de disponibilidad la
-      // puede representar: un grupo de elección o la carne).
+      // puede representar: un grupo de elección o la carne). Desde
+      // la Etapa 6 la marca pasa por el camino que le toca: si el
+      // grupo está vinculado a la biblioteca, lo que se acabó es
+      // el INGREDIENTE y la marca es la compartida (se agota en
+      // todos los platillos vinculados de la sucursal); si no, la
+      // marca por platillo de siempre.
       if (args.soldOutMode) {
         const groups = optionGroupsFor(entry);
         if ((groups[selection.group] ?? []).includes(selection.option)) {
@@ -23501,30 +24088,16 @@ export const Actions = {
             args.soldOutMode,
             args.soldOutUntilTime,
           );
-          const existing = await db
-            .select()
-            .from(schema.menuItemOptionAvailability)
-            .where(
-              and(
-                eq(schema.menuItemOptionAvailability.itemKey, line.itemKey ?? ""),
-                eq(schema.menuItemOptionAvailability.branch, row.branch),
-                eq(schema.menuItemOptionAvailability.groupName, selection.group),
-                eq(schema.menuItemOptionAvailability.optionValue, selection.option),
-              ),
-            )
-            .limit(1);
-          if (existing[0]) {
-            await db
-              .update(schema.menuItemOptionAvailability)
-              .set({ available: 0, mode: args.soldOutMode, expiresAt })
-              .where(eq(schema.menuItemOptionAvailability.id, existing[0].id));
-          } else {
-            await db.insert(schema.menuItemOptionAvailability).values({
-              itemKey: line.itemKey ?? "",
+          const itemRow = (await loadMenuRows(ctx)).find(
+            (candidate) => candidate.itemKey === (line.itemKey ?? ""),
+          );
+          if (itemRow) {
+            await writeOptionOffState(ctx, {
+              item: itemRow,
               branch: row.branch,
-              groupName: selection.group,
-              optionValue: selection.option,
-              available: 0,
+              group: selection.group,
+              option: selection.option,
+              off: true,
               mode: args.soldOutMode,
               expiresAt,
             });

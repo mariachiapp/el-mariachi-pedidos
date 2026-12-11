@@ -16670,6 +16670,12 @@ export function App() {
       menuItems.filter((item) => {
         if (!item.available) return false;
         if (item.unavailableBranches.includes(branch)) return false;
+        // Auto-inhabilitación (Etapa 6): si una selección
+        // obligatoria del platillo se quedó sin opciones en esta
+        // sucursal (se acabó el ingrediente), el platillo no se
+        // puede pedir aquí y sale de la oferta, igual que lo
+        // filtra el servidor al cotizar.
+        if ((item.autoDisabledBranches ?? []).includes(branch)) return false;
         // Menú programado (Etapa 5): el platillo marcado «solo en
         // este menú» solo se ofrece mientras alguno de sus menús
         // esté en ventana en esta sucursal; fuera de ventana
@@ -16719,6 +16725,7 @@ export function App() {
             (item) =>
               item.available &&
               !item.unavailableBranches.includes(target) &&
+              !(item.autoDisabledBranches ?? []).includes(target) &&
               // La ventana de los menús programados también es por
               // sucursal (Etapa 5): si en la nueva sucursal un
               // platillo «solo en este menú» no está en ventana, el
@@ -17396,7 +17403,9 @@ export function App() {
     menuItems
       .filter(
         (item) =>
-          item.available && !item.unavailableBranches.includes(target),
+          item.available &&
+          !item.unavailableBranches.includes(target) &&
+          !(item.autoDisabledBranches ?? []).includes(target),
       )
       .map((item) =>
         toMenuEntry(item, target, priceModeForFulfillment(fulfillment)),
@@ -18102,7 +18111,9 @@ export function App() {
         const freshMenu = (fresh.items ?? [])
           .filter(
             (item) =>
-              item.available && !item.unavailableBranches.includes(branch),
+              item.available &&
+              !item.unavailableBranches.includes(branch) &&
+              !(item.autoDisabledBranches ?? []).includes(branch),
           )
           .map((item) =>
             toMenuEntry(item, branch, priceModeForFulfillment(fulfillment)),
