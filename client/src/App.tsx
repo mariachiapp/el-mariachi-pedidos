@@ -117,6 +117,7 @@ priceLine,
 priceModeForFulfillment,
 promoDiscountCents,
 resolveEntryPrices,
+scheduledMenuActiveAt,
 selectionsForLine,
 tacoCount,
 ticketLine,
@@ -126,6 +127,7 @@ type CustomSelection,
 type LineInput,
 type MenuEntry,
 type PriceMode,
+type ScheduledMenuDef,
 } from "../../server/src/catalog";
 import {
 LangContext,
@@ -2237,6 +2239,42 @@ const DISH_PHOTOS: Record<string, string> = {
 // menú vigente que el dueño dejó en el portal del restaurante.
 export type MenuItemData = ApiResponse<typeof api, "getMenu">["items"][number];
 
+// Menús programados (Etapa 5): los nombres de los menús especiales
+// del platillo que están EN VENTANA en una sucursal ahora mismo.
+// La resolución es la misma del servidor (catalog.ts): el cliente
+// la usa para pintar la oferta y etiquetar los platillos del menú
+// especial; la palabra final al pedir la tiene el servidor, que
+// rechaza al cotizar lo que no esté en ventana.
+export function activeScheduledMenuNames(
+  item: MenuItemData,
+  defs: ScheduledMenuDef[],
+  branch: Branch,
+  now: Date,
+): string[] {
+  return (item.menus ?? [])
+    .filter((ref) => {
+      const def = defs.find((candidate) => candidate.id === ref.id);
+      return def ? scheduledMenuActiveAt(def, branch, now) : false;
+    })
+    .map((ref) => ref.name);
+}
+
+// ¿El platillo se puede pedir en una sucursal ahora por la capa
+// de menús programados? El del menú principal (sin la marca de
+// «solo en este menú») siempre; el exclusivo, solo con alguno de
+// sus menús en ventana en esa sucursal. Los demás filtros
+// (disponible, agotado en la sucursal, sección oculta) se aplican
+// aparte y se suman: un menú en ventana nunca revive un agotado.
+export function itemOrderableViaMenus(
+  item: MenuItemData,
+  defs: ScheduledMenuDef[],
+  branch: Branch,
+  now: Date,
+): boolean {
+  if (!item.menuExclusive) return true;
+  return activeScheduledMenuNames(item, defs, branch, now).length > 0;
+}
+
 // Una portada del carrusel de Inicio (acción listHeroSlides).
 export type HeroSlideData = ApiResponse<
   typeof api,
@@ -3061,11 +3099,16 @@ function BuilderDialog({
   isFavorite,
   onToggleFavorite,
   onShare,
+  scheduledMenus,
 }: {
   draft: LineInput;
   setDraft: (draft: LineInput) => void;
   menu: MenuEntry[];
   items: MenuItemData[];
+  // Menús programados encendidos (Etapa 5): la ficha etiqueta el
+  // platillo con el nombre del menú especial en ventana, igual
+  // que las tarjetas de Inicio.
+  scheduledMenus?: ScheduledMenuDef[];
   // Sucursal y modalidad elegidas: la ficha tacha el precio
   // normal cuando la promoción del artículo (Etapa 3) está
   // vigente en este contexto.
@@ -3191,6 +3234,23 @@ function BuilderDialog({
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-6">
           <h2 className="mt-4 text-2xl font-bold">{title}</h2>
+          {itemData && branch
+            ? (() => {
+                const menuTag = activeScheduledMenuNames(
+                  itemData,
+                  scheduledMenus ?? [],
+                  branch as Branch,
+                  new Date(),
+                )[0];
+                return menuTag ? (
+                  <p className="mt-1">
+                    <span className="inline-block rounded-full bg-[#fdf3e3] px-2.5 py-0.5 text-xs font-bold text-[#8a5a00]">
+                      {tx(menuTag)}
+                    </span>
+                  </p>
+                ) : null;
+              })()
+            : null}
           {promo ? (
             <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="text-lg font-extrabold">
@@ -14231,6 +14291,7 @@ function MenuCard({
   price,
   oldPrice,
   badge,
+  menuName,
   photo,
   photoAlt,
   onOpen,
@@ -14243,6 +14304,11 @@ function MenuCard({
   // tarjetas de «Los favoritos».
   oldPrice?: string;
   badge?: string;
+  // Nombre del menú programado en ventana al que pertenece el
+  // platillo (Etapa 5): se pinta como una etiqueta discreta bajo
+  // el precio, para que el cliente distinga los platillos del
+  // menú especial («Menú de noche») de los del principal.
+  menuName?: string;
   photo: string;
   photoAlt: string;
   onOpen: () => void;
@@ -14320,6 +14386,13 @@ function MenuCard({
             </span>
           ) : null}
         </p>
+        {menuName ? (
+          <p className="mt-1">
+            <span className="inline-block rounded-full bg-[#fdf3e3] px-2 py-0.5 text-[11px] font-bold text-[#8a5a00]">
+              {tx(menuName)}
+            </span>
+          </p>
+        ) : null}
       </div>
     </article>
   );
@@ -16581,11 +16654,32 @@ export function App() {
   // Secciones del menú según el Portal (orden y visibilidad): las
   // manda getMenu desde la tabla de secciones del dueño.
   const menuSections = menuQuery.data?.categories;
+  // Menús programados encendidos (Etapa 5) con sus sucursales y
+  // su horario: getMenu solo manda los activos, así que aquí se
+  // les pone el interruptor en la forma que resuelve catalog.ts.
+  const scheduledMenuDefs = useMemo<ScheduledMenuDef[]>(
+    () =>
+      (menuQuery.data?.scheduledMenus ?? []).map((menu) => ({
+        ...menu,
+        active: true,
+      })),
+    [menuQuery.data],
+  );
   const availableItems = useMemo(
     () =>
       menuItems.filter((item) => {
         if (!item.available) return false;
         if (item.unavailableBranches.includes(branch)) return false;
+        // Menú programado (Etapa 5): el platillo marcado «solo en
+        // este menú» solo se ofrece mientras alguno de sus menús
+        // esté en ventana en esta sucursal; fuera de ventana
+        // desaparece de la oferta, igual que lo filtra el
+        // servidor al cotizar.
+        if (
+          !itemOrderableViaMenus(item, scheduledMenuDefs, branch, new Date())
+        ) {
+          return false;
+        }
         // Sección oculta en el Portal: el platillo no se muestra ni
         // se vende solo si TODAS sus secciones están ocultas (un
         // platillo puede repetirse en varias, migración 0055). Una
@@ -16601,7 +16695,7 @@ export function App() {
         });
         return anyVisible;
       }),
-    [menuItems, branch, menuSections],
+    [menuItems, branch, menuSections, scheduledMenuDefs],
   );
   // Aviso cuando cambiar de sucursal vacía el carrito (ver changeBranch).
   const [menuNotice, setMenuNotice] = useState("");
@@ -16623,7 +16717,18 @@ export function App() {
         menuItems
           .filter(
             (item) =>
-              item.available && !item.unavailableBranches.includes(target),
+              item.available &&
+              !item.unavailableBranches.includes(target) &&
+              // La ventana de los menús programados también es por
+              // sucursal (Etapa 5): si en la nueva sucursal un
+              // platillo «solo en este menú» no está en ventana, el
+              // carrito se vacía igual que si no se vendiera ahí.
+              itemOrderableViaMenus(
+                item,
+                scheduledMenuDefs,
+                target,
+                new Date(),
+              ),
           )
           .map(
             (item) =>
@@ -19058,6 +19163,14 @@ export function App() {
                       <div key={item.key} className="w-[115px] shrink-0">
                       <MenuCard
                         compact
+                        menuName={
+                          activeScheduledMenuNames(
+                            item,
+                            scheduledMenuDefs,
+                            branch,
+                            new Date(),
+                          )[0]
+                        }
                         name={storedItemName(item, lang) ?? item.name}
                         price={
                           prices.length > 1
@@ -19141,6 +19254,14 @@ export function App() {
                     return (
                       <MenuCard
                         key={item.key}
+                        menuName={
+                          activeScheduledMenuNames(
+                            item,
+                            scheduledMenuDefs,
+                            branch,
+                            new Date(),
+                          )[0]
+                        }
                         name={storedItemName(item, lang) ?? item.name}
                         price={
                           prices.length > 1
@@ -19224,6 +19345,16 @@ export function App() {
                       return (
                       <MenuCard
                         key={variant}
+                        menuName={
+                          itemData
+                            ? activeScheduledMenuNames(
+                                itemData,
+                                scheduledMenuDefs,
+                                branch,
+                                new Date(),
+                              )[0]
+                            : undefined
+                        }
                         name={
                           variant === "1 taco"
                             ? tx("1 taco")
@@ -19264,6 +19395,16 @@ export function App() {
                   return [
                     <MenuCard
                       key={entry.key}
+                      menuName={
+                        itemData
+                          ? activeScheduledMenuNames(
+                              itemData,
+                              scheduledMenuDefs,
+                              branch,
+                              new Date(),
+                            )[0]
+                          : undefined
+                      }
                       name={
                         (itemData ? storedItemName(itemData, lang) : null) ??
                         entry.name
@@ -20920,6 +21061,7 @@ export function App() {
           setDraft={setDraft}
           menu={menu}
           items={availableItems}
+          scheduledMenus={scheduledMenuDefs}
           branch={branch}
           fulfillment={fulfillment}
           promo={percentPromoFor(menu[draft.product]?.key ?? "")}
