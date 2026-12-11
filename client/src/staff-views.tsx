@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   keepPreviousData,
@@ -24196,6 +24197,1440 @@ function AdminMenuPublishing({
   );
 }
 
+// ── Administrador visual de cinco pestañas (Etapa 7) ─────────────
+//
+// La reorganización del Portal → Menú: los mismos datos y las
+// mismas acciones de siempre (Etapas 1 a 6), presentados en cinco
+// pestañas como las de Uber Eats Manager — Descripción general,
+// Menús, Categorías, Artículos y Grupos de modificadores — sobre
+// la identidad visual de la app (blanco, botones redondeados,
+// rojo de marca). El editor completo del platillo, el panel de
+// borrador/publicación, las secciones, la biblioteca y los menús
+// programados son LOS MISMOS componentes de antes: solo cambió
+// dónde vive cada uno.
+
+type MenuAdminTab = "general" | "menus" | "categorias" | "articulos" | "grupos";
+
+const MENU_ADMIN_TABS: { key: MenuAdminTab; label: string }[] = [
+  { key: "general", label: "Descripción general" },
+  { key: "menus", label: "Menús" },
+  { key: "categorias", label: "Categorías" },
+  { key: "articulos", label: "Artículos" },
+  { key: "grupos", label: "Grupos de modificadores" },
+];
+
+// El resumen de estado de un platillo en las listas del
+// administrador (precio + dónde no está disponible): el mismo
+// texto que la lista agrupada de antes mostraba.
+function menuItemSummaryText(
+  item: MenuItemData,
+  t: (spanish: string, vars?: Record<string, string | number>) => string,
+  tx: (spanish: string) => string,
+): string {
+  const prices = item.variants.map((variant) => variant.cents);
+  const summary =
+    prices.length > 1
+      ? t("Desde {price}", { price: money(Math.min(...prices)) })
+      : money(prices[0] ?? 0);
+  let text = summary;
+  if (item.custom) text += t(" · Agregado por ti");
+  if (!item.available) {
+    text += t(" · Oculto en todas las sucursales");
+  } else if (item.unavailableBranches.length > 0) {
+    text += t(" · No disponible en {branches}", {
+      branches: item.unavailableBranches.map(branchShortName).join(", "),
+    });
+  }
+  if ((item.unavailableOptions ?? []).length > 0) {
+    text += t(" · Sin {list}", {
+      list: [
+        ...new Set(
+          (item.unavailableOptions ?? []).map((unavailableOption) =>
+            t("{option} en {branch}", {
+              option: tx(unavailableOption.option),
+              branch: branchShortName(unavailableOption.branch),
+            }),
+          ),
+        ),
+      ].join(", "),
+    });
+  }
+  return text;
+}
+
+// Una foto servida por la app, como base64 para volver a subirla
+// (al duplicar un platillo, su foto y las de sus presentaciones y
+// opciones se copian con las acciones de foto de siempre).
+async function servedPhotoToImage(
+  url: string,
+): Promise<{ dataBase64: string; mimeType: string }> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("photo fetch failed");
+  const blob = await response.blob();
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("photo read failed"));
+    reader.readAsDataURL(blob);
+  });
+  const comma = dataUrl.indexOf(",");
+  return {
+    dataBase64: dataUrl.slice(comma + 1),
+    mimeType: blob.type || "image/jpeg",
+  };
+}
+
+// Duplicar un platillo con las acciones de siempre: se crea la
+// copia con createMenuItem (nombre, descripción, presentaciones,
+// grupos — convertidos con las mismas funciones del editor —,
+// capas de precio de la Etapa 3 y datos privados que salen de
+// getMenuItemAdminDetails), se le agregan las demás secciones
+// que el original tenga (la membresía SUMA, como siempre) y se
+// copian sus fotos (la del platillo, las de presentaciones y las
+// de opciones) con las acciones de foto. Las fotos son «si se
+// puede»: si alguna falla, la copia nace igual y el aviso lo
+// dice. Devuelve la copia creada y si las fotos se copiaron.
+async function duplicateMenuDish(
+  item: MenuItemData,
+  staffToken: string | undefined,
+  draft: boolean,
+): Promise<{ created: MenuItemData; photosOk: boolean }> {
+  const draftArg = draft || undefined;
+  let details: ApiResponse<typeof api, "getMenuItemAdminDetails"> | null =
+    null;
+  try {
+    details = await api.getMenuItemAdminDetails({
+      staffToken,
+      id: item.id,
+      draft: draftArg,
+    });
+  } catch {
+    details = null;
+  }
+  let libraryGroups: LibraryGroupData[] = [];
+  try {
+    const library = await api.listModifierGroups({
+      staffToken,
+      draft: draftArg,
+    });
+    libraryGroups = library.groups;
+  } catch {
+    libraryGroups = [];
+  }
+  const choices =
+    item.choices.length > 0
+      ? choiceGroupsToSave(
+          item.choices.map((choice) => choiceToDraft(choice)),
+          libraryGroups,
+        )
+      : undefined;
+  const branchPrices =
+    item.branchPrices && Object.keys(item.branchPrices).length > 0
+      ? item.branchPrices
+      : undefined;
+  const fulfillmentPrices =
+    item.fulfillmentPrices &&
+    (Object.keys(item.fulfillmentPrices.pickup).length > 0 ||
+      Object.keys(item.fulfillmentPrices.delivery).length > 0)
+      ? item.fulfillmentPrices
+      : undefined;
+  const promoPrice =
+    item.promoPrice && details?.promoStartsAtLocal && details?.promoEndsAtLocal
+      ? {
+          variants: item.promoPrice.variants,
+          startsAtLocal: details.promoStartsAtLocal,
+          endsAtLocal: details.promoEndsAtLocal,
+        }
+      : undefined;
+  const created = await api.createMenuItem({
+    staffToken,
+    draft: draftArg,
+    name: (item.name + " (copia)").slice(0, 80),
+    description: item.description,
+    category: item.category,
+    variants: item.variants.map((variant) => ({
+      label: variant.label,
+      cents: variant.cents,
+    })),
+    ...(choices ? { choices } : {}),
+    ...(details &&
+    (details.nameEs || details.nameEn || details.descriptionEs || details.descriptionEn)
+      ? {
+          translations: {
+            nameEs: details.nameEs,
+            nameEn: details.nameEn,
+            descriptionEs: details.descriptionEs,
+            descriptionEn: details.descriptionEn,
+          },
+        }
+      : {}),
+    ...(branchPrices ? { branchPrices } : {}),
+    ...(fulfillmentPrices ? { fulfillmentPrices } : {}),
+    ...(promoPrice ? { promoPrice } : {}),
+    ...(details?.costCents != null ? { costCents: details.costCents } : {}),
+    ...(details?.internalCode ? { internalCode: details.internalCode } : {}),
+    ...(item.orderLimit != null ? { orderLimit: item.orderLimit } : {}),
+    ...(details?.prepMinutes != null
+      ? { prepMinutes: details.prepMinutes }
+      : {}),
+  });
+  const copy = created.item;
+  // Las demás secciones del original (la primaria ya viene con
+  // la creación): asignar SUMA membresías, nunca quita.
+  const extraCategories = (item.categories ?? []).filter(
+    (name) => name !== item.category,
+  );
+  for (const category of extraCategories) {
+    try {
+      await api.assignDishesToCategory({
+        staffToken,
+        draft: draftArg,
+        category,
+        dishIds: [copy.id],
+      });
+    } catch {
+      // Una sección que ya no exista no frena la copia.
+    }
+  }
+  // Fotos: la del platillo, las de cada presentación y las de
+  // cada opción que tenga foto propia.
+  let photosOk = true;
+  const copyPhoto = async (run: () => Promise<unknown>) => {
+    try {
+      await run();
+    } catch {
+      photosOk = false;
+    }
+  };
+  if (item.photoUrl) {
+    const url = item.photoUrl;
+    await copyPhoto(async () =>
+      api.setMenuItemPhoto({
+        staffToken,
+        draft: draftArg,
+        id: copy.id,
+        image: await servedPhotoToImage(url),
+      }),
+    );
+  }
+  for (const variant of item.variants) {
+    if (!variant.photoUrl) continue;
+    const url = variant.photoUrl;
+    await copyPhoto(async () =>
+      api.setMenuItemVariantPhoto({
+        staffToken,
+        draft: draftArg,
+        id: copy.id,
+        variant: variant.label,
+        image: await servedPhotoToImage(url),
+      }),
+    );
+  }
+  for (const choice of item.choices) {
+    for (const [option, url] of Object.entries(choice.optionPhotos ?? {})) {
+      if (!url) continue;
+      await copyPhoto(async () =>
+        api.setMenuItemChoicePhoto({
+          staffToken,
+          draft: draftArg,
+          id: copy.id,
+          group: choice.group,
+          option,
+          image: await servedPhotoToImage(url),
+        }),
+      );
+    }
+  }
+  return { created: copy, photosOk };
+}
+
+// Normaliza un texto para buscar: minúsculas y sin acentos, para
+// que «pozole» encuentre «Pozole» y «quesabirria» a «Quesabirrias».
+function menuSearchNormalize(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+function menuDishMatchesQuery(item: MenuItemData, query: string): boolean {
+  const q = menuSearchNormalize(query);
+  if (!q) return true;
+  const haystack = [
+    item.name,
+    item.names.fr,
+    item.names.es,
+    item.names.en,
+    item.category,
+    ...(item.categories ?? []),
+    ...item.choices.flatMap((choice) => [
+      choice.group,
+      choice.libraryInternalName ?? "",
+    ]),
+  ]
+    .map(menuSearchNormalize)
+    .join(" \n ");
+  return q
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((word) => haystack.includes(word));
+}
+
+
+// ---------- Pestaña «Descripción general» (Etapa 7) ----------
+//
+// El menú por secciones como filas expandibles con su conteo,
+// buscador inteligente (platillos, secciones y grupos), orden
+// con arrastrar y soltar o con botones de subir/bajar, edición
+// rápida de precio y disponibilidad, y duplicar platillos. Todo
+// guarda con las acciones de siempre y respeta el modo borrador:
+// en borrador, cada cambio cae en el borrador.
+function AdminMenuOverview({
+  items,
+  categories,
+  sections,
+  loading,
+  error,
+  onRetry,
+  draft,
+  searchInputRef,
+  onNotice,
+  onEdit,
+  onPreview,
+  onGoToTab,
+}: {
+  items: MenuItemData[];
+  categories: string[];
+  sections: MenuSectionData[];
+  loading: boolean;
+  error: boolean;
+  onRetry: () => void;
+  draft: boolean;
+  searchInputRef: RefObject<HTMLInputElement | null>;
+  onNotice: (message: string) => void;
+  onEdit: (item: MenuItemData) => void;
+  onPreview: () => void;
+  onGoToTab: (tab: MenuAdminTab) => void;
+}) {
+  const { t, tx, terr } = useLang();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const queryClient = useQueryClient();
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [failure, setFailure] = useState("");
+  const [quickEditId, setQuickEditId] = useState<number | null>(null);
+  const [quickPrices, setQuickPrices] = useState<Record<string, string>>({});
+  const [quickAvailable, setQuickAvailable] = useState(true);
+  const [quickError, setQuickError] = useState("");
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [dupBusyId, setDupBusyId] = useState<number | null>(null);
+  const [dragId, setDragId] = useState<number | null>(null);
+  const [dragOverId, setDragOverId] = useState<number | null>(null);
+  const [orderBusy, setOrderBusy] = useState(false);
+
+  const libraryQuery = useQuery({
+    queryKey: ["modifier-groups", draft ? "draft" : "live"],
+    queryFn: () =>
+      api.listModifierGroups({ staffToken, draft: draft || undefined }),
+    staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const libraryGroups = useMemo(
+    () => libraryQuery.data?.groups ?? [],
+    [libraryQuery.data],
+  );
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["menu"] });
+    if (draft) {
+      void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["menu-draft-state"],
+      });
+    }
+  };
+  const showError = (err: unknown, fallback: string) =>
+    setFailure(
+      err instanceof Error &&
+        !/foreign key|sqlite|constraint failed/i.test(err.message)
+        ? terr(err.message)
+        : fallback,
+    );
+
+  const searching = query.trim().length > 0;
+  // Los grupos de la biblioteca que coinciden con la búsqueda:
+  // el buscador también encuentra personalizaciones por nombre.
+  const groupMatches = useMemo(() => {
+    if (!searching) return [];
+    const q = menuSearchNormalize(query);
+    return libraryGroups.filter((group) =>
+      [group.title, group.internalName, group.description]
+        .map(menuSearchNormalize)
+        .join(" ")
+        .includes(q),
+    );
+  }, [searching, query, libraryGroups]);
+  const groupUsage = (groupId: number) =>
+    items.filter((item) =>
+      item.choices.some((choice) => choice.libraryGroupId === groupId),
+    ).length;
+
+  // Las secciones con sus platillos (agrupados por su categoría
+  // primaria, como la lista de antes). Al buscar, solo quedan las
+  // secciones con coincidencias y se muestran expandidas.
+  const groups = useMemo(() => {
+    const map = new Map<string, MenuItemData[]>();
+    for (const item of items) {
+      const list = map.get(item.category) ?? [];
+      list.push(item);
+      map.set(item.category, list);
+    }
+    const entries = [...map.entries()].sort((a, b) => {
+      const indexA = categories.indexOf(a[0]);
+      const indexB = categories.indexOf(b[0]);
+      return (
+        (indexA === -1 ? entries.length : indexA) -
+        (indexB === -1 ? entries.length : indexB)
+      );
+    });
+    if (!searching) return entries.map(([name, list]) => ({ name, list }));
+    return entries
+      .map(([name, list]) => {
+        const sectionMatches = menuSearchNormalize(name).includes(
+          menuSearchNormalize(query),
+        );
+        return {
+          name,
+          list: sectionMatches
+            ? list
+            : list.filter((item) => menuDishMatchesQuery(item, query)),
+        };
+      })
+      .filter((entry) => entry.list.length > 0);
+  }, [items, categories, searching, query]);
+
+  const matchCount = searching
+    ? groups.reduce((sum, entry) => sum + entry.list.length, 0)
+    : items.length;
+
+  const sectionVisible = (name: string) =>
+    sections.find((section) => section.name === name)?.visible ?? true;
+
+  const toggleSection = (name: string) =>
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+
+  const applyDishOrder = async (orderedIds: number[]) => {
+    setOrderBusy(true);
+    setFailure("");
+    try {
+      await api.reorderMenuItems({
+        staffToken,
+        draft: draft || undefined,
+        orderedIds,
+      });
+      invalidate();
+      onNotice(
+        draft
+          ? t("El orden quedó guardado en el BORRADOR.")
+          : t("El orden del menú se actualizó."),
+      );
+    } catch (err) {
+      showError(err, t("No se pudo guardar el orden. Inténtalo de nuevo."));
+    } finally {
+      setOrderBusy(false);
+    }
+  };
+
+  const moveDish = (list: MenuItemData[], index: number, dir: 1 | -1) => {
+    const target = index + dir;
+    if (target < 0 || target >= list.length) return;
+    const ids = list.map((item) => item.id);
+    const [moved] = ids.splice(index, 1);
+    if (moved === undefined) return;
+    ids.splice(target, 0, moved);
+    void applyDishOrder(ids);
+  };
+
+  const dropDish = (list: MenuItemData[], targetId: number) => {
+    if (dragId === null || dragId === targetId) return;
+    const ids = list.map((item) => item.id);
+    const from = ids.indexOf(dragId);
+    const to = ids.indexOf(targetId);
+    if (from === -1 || to === -1) return;
+    ids.splice(from, 1);
+    ids.splice(to, 0, dragId);
+    setDragId(null);
+    setDragOverId(null);
+    void applyDishOrder(ids);
+  };
+
+  const moveSection = async (name: string, dir: "up" | "down") => {
+    setFailure("");
+    try {
+      await api.moveMenuCategory({
+        staffToken,
+        draft: draft || undefined,
+        name,
+        direction: dir,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["menu-categories"] });
+      void queryClient.invalidateQueries({ queryKey: ["menu"] });
+      if (draft) {
+        void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+        void queryClient.invalidateQueries({
+          queryKey: ["menu-draft-state"],
+        });
+      }
+      onNotice(t("El orden de las secciones se actualizó."));
+    } catch (err) {
+      showError(err, t("No se pudo guardar el orden. Inténtalo de nuevo."));
+    }
+  };
+
+  const openQuick = (item: MenuItemData) => {
+    setQuickEditId(item.id);
+    setQuickPrices(
+      Object.fromEntries(
+        item.variants.map((variant) => [
+          variant.label,
+          (variant.cents / 100).toFixed(2),
+        ]),
+      ),
+    );
+    setQuickAvailable(item.available);
+    setQuickError("");
+  };
+
+  const saveQuick = async (item: MenuItemData) => {
+    const variants: { label: string; cents: number }[] = [];
+    for (const variant of item.variants) {
+      const raw = (quickPrices[variant.label] ?? "").trim().replace(",", ".");
+      const value = Number(raw);
+      if (!/^\d+(\.\d{1,2})?$/.test(raw) || !(value > 0)) {
+        setQuickError(
+          t("El precio de «{label}» no es un monto válido.", {
+            label: tx(variant.label),
+          }),
+        );
+        return;
+      }
+      variants.push({ label: variant.label, cents: Math.round(value * 100) });
+    }
+    setQuickBusy(true);
+    setQuickError("");
+    try {
+      // Sin «choices» ni campos profesionales: esos quedan como
+      // están; la edición rápida solo toca precio y disponibilidad.
+      await api.updateMenuItem({
+        staffToken,
+        draft: draft || undefined,
+        id: item.id,
+        name: item.name,
+        description: item.description,
+        category: item.category,
+        available: quickAvailable,
+        variants,
+      });
+      invalidate();
+      setQuickEditId(null);
+      onNotice(
+        draft
+          ? t("«{name}» quedó guardado en el BORRADOR: los clientes lo verán cuando publiques.", {
+              name: tx(item.name),
+            })
+          : t("«{name}» quedó guardado: el menú de los clientes ya muestra el cambio.", {
+              name: tx(item.name),
+            }),
+      );
+    } catch (err) {
+      setQuickError(
+        err instanceof Error &&
+          !/foreign key|sqlite|constraint failed/i.test(err.message)
+          ? terr(err.message)
+          : t("No se guardó el cambio. Inténtalo de nuevo."),
+      );
+    } finally {
+      setQuickBusy(false);
+    }
+  };
+
+  const runDuplicate = async (item: MenuItemData) => {
+    setDupBusyId(item.id);
+    setFailure("");
+    try {
+      const { created, photosOk } = await duplicateMenuDish(
+        item,
+        staffToken,
+        draft,
+      );
+      invalidate();
+      onNotice(
+        t("«{name}» se duplicó como «{copy}»: la copia quedó al final de su sección, lista para editar.", {
+          name: tx(item.name),
+          copy: tx(created.name),
+        }) +
+          (photosOk
+            ? ""
+            : t(" La foto no se pudo copiar: súbela desde el editor de la copia.")),
+      );
+    } catch (err) {
+      showError(err, t("No se pudo duplicar el platillo. Inténtalo de nuevo."));
+    } finally {
+      setDupBusyId(null);
+    }
+  };
+
+  return (
+    <div className="mt-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-52 flex-1">
+          <input
+            ref={searchInputRef}
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("Buscar platillo, sección o grupo…")}
+            aria-label={t("Buscar en el menú")}
+            className="min-h-11 w-full rounded-full border border-[var(--border)] bg-white px-4 text-sm"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={onPreview}
+          className="min-h-11 shrink-0 rounded-full border border-[var(--border)] bg-white px-4 text-sm font-semibold"
+        >
+          {t("Vista previa como cliente")}
+        </button>
+      </div>
+      {searching ? (
+        <p className="mt-2 text-sm text-[var(--dim)]" aria-live="polite">
+          {t("{count} resultados para «{query}»", {
+            count: matchCount,
+            query: query.trim(),
+          })}
+        </p>
+      ) : null}
+
+      {failure ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {failure}
+        </p>
+      ) : null}
+
+      {searching && groupMatches.length > 0 ? (
+        <section
+          aria-label={t("Grupos de modificadores")}
+          className="mt-4 rounded-2xl border border-[var(--border)] p-4"
+        >
+          <h3 className="text-base font-bold">{t("Grupos de modificadores")}</h3>
+          <div className="mt-1 divide-y divide-[var(--border)]">
+            {groupMatches.map((group) => (
+              <div key={group.id} className="flex items-center gap-3 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold leading-snug">{tx(group.title)}</p>
+                  <p className="text-sm text-[var(--dim)]">
+                    {tx(group.internalName)}
+                    {" · "}
+                    {groupUsage(group.id) === 1
+                      ? t("Se usa en 1 platillo")
+                      : t("Se usa en {count} platillos", {
+                          count: groupUsage(group.id),
+                        })}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onGoToTab("grupos")}
+                  className="min-h-10 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-semibold"
+                >
+                  {t("Abrir")}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {loading ? (
+        <SkeletonRows className="mt-4" count={5} />
+      ) : error ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("No se pudo cargar el menú.")}{" "}
+          <button type="button" className="font-bold underline" onClick={onRetry}>
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : groups.length === 0 ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {searching
+            ? t("Ningún platillo coincide con la búsqueda.")
+            : t("El menú todavía no tiene platillos.")}
+        </p>
+      ) : (
+        groups.map(({ name, list }) => {
+          const isOpen = searching || expanded.has(name);
+          const sectionIndex = sections.findIndex(
+            (section) => section.name === name,
+          );
+          return (
+            <section
+              key={name}
+              className="mt-4 rounded-2xl border border-[var(--border)]"
+              aria-label={tx(name)}
+            >
+              <div className="flex items-center gap-1 px-3 py-2">
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  onClick={() => toggleSection(name)}
+                  className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left"
+                >
+                  <span aria-hidden="true" className="text-[var(--dim)]">
+                    {isOpen ? "▾" : "▸"}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-base font-bold">
+                    {tx(name)}
+                  </span>
+                  <span className="shrink-0 rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-xs font-bold text-[var(--dim)]">
+                    {list.length === 1
+                      ? t("1 platillo")
+                      : t("{count} platillos", { count: list.length })}
+                  </span>
+                  {!sectionVisible(name) ? (
+                    <span className="shrink-0 rounded-full bg-black px-2.5 py-0.5 text-xs font-bold text-white">
+                      {t("Oculta")}
+                    </span>
+                  ) : null}
+                </button>
+                {sectionIndex > 0 ? (
+                  <button
+                    type="button"
+                    aria-label={t("Subir la sección {name}", { name: tx(name) })}
+                    onClick={() => void moveSection(name, "up")}
+                    className="min-h-10 w-9 shrink-0 rounded-full text-sm font-bold text-[var(--dim)]"
+                  >
+                    ↑
+                  </button>
+                ) : null}
+                {sectionIndex >= 0 && sectionIndex < sections.length - 1 ? (
+                  <button
+                    type="button"
+                    aria-label={t("Bajar la sección {name}", { name: tx(name) })}
+                    onClick={() => void moveSection(name, "down")}
+                    className="min-h-10 w-9 shrink-0 rounded-full text-sm font-bold text-[var(--dim)]"
+                  >
+                    ↓
+                  </button>
+                ) : null}
+              </div>
+              {isOpen ? (
+                <div className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
+                  {list.map((item, index) => (
+                    <div
+                      key={item.id}
+                      draggable
+                      onDragStart={() => setDragId(item.id)}
+                      onDragEnd={() => {
+                        setDragId(null);
+                        setDragOverId(null);
+                      }}
+                      onDragOver={(event) => {
+                        event.preventDefault();
+                        setDragOverId(item.id);
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        dropDish(list, item.id);
+                      }}
+                      className={
+                        "px-3 py-2.5 " +
+                        (dragOverId === item.id && dragId !== item.id
+                          ? "bg-[#fff7e6]"
+                          : "")
+                      }
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          aria-hidden="true"
+                          title={t("Arrastra para reordenar")}
+                          className="shrink-0 cursor-grab px-1 text-[var(--dim)]"
+                        >
+                          ⠿
+                        </span>
+                        <img
+                          src={productPhoto(item)}
+                          alt=""
+                          className="h-12 w-12 shrink-0 rounded-lg object-cover"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-semibold leading-snug">
+                            {tx(item.name)}
+                          </p>
+                          <p className="text-sm text-[var(--dim)]">
+                            {menuItemSummaryText(item, t, tx)}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 flex-col">
+                          <button
+                            type="button"
+                            aria-label={t("Subir {name}", { name: tx(item.name) })}
+                            disabled={index === 0 || orderBusy}
+                            onClick={() => moveDish(list, index, -1)}
+                            className="min-h-6 px-2 text-xs font-bold text-[var(--dim)] disabled:opacity-30"
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={t("Bajar {name}", { name: tx(item.name) })}
+                            disabled={index === list.length - 1 || orderBusy}
+                            onClick={() => moveDish(list, index, 1)}
+                            className="min-h-6 px-2 text-xs font-bold text-[var(--dim)] disabled:opacity-30"
+                          >
+                            ↓
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          aria-expanded={quickEditId === item.id}
+                          onClick={() =>
+                            quickEditId === item.id
+                              ? setQuickEditId(null)
+                              : openQuick(item)
+                          }
+                          className="min-h-10 shrink-0 rounded-full border border-[var(--border)] bg-white px-3 text-sm font-semibold"
+                        >
+                          {t("Precio")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onEdit(item)}
+                          className="min-h-10 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-semibold"
+                        >
+                          {t("Editar")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={dupBusyId === item.id}
+                          onClick={() => void runDuplicate(item)}
+                          className="min-h-10 shrink-0 rounded-full border border-[var(--border)] bg-white px-3 text-sm font-semibold disabled:opacity-50"
+                        >
+                          {dupBusyId === item.id
+                            ? t("Duplicando…")
+                            : t("Duplicar")}
+                        </button>
+                      </div>
+                      {quickEditId === item.id ? (
+                        <div className="mt-2 rounded-xl bg-[var(--space-surface-alt)] p-3">
+                          <p className="text-sm font-bold">
+                            {t("Edición rápida")}
+                          </p>
+                          <div className="mt-2 space-y-2">
+                            {item.variants.map((variant) => (
+                              <label
+                                key={variant.label}
+                                className="flex items-center gap-2 text-sm"
+                              >
+                                <span className="min-w-0 flex-1 truncate">
+                                  {tx(variant.label)}
+                                </span>
+                                <span className="text-[var(--dim)]">$</span>
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  aria-label={t("Precio de {label}", {
+                                    label: tx(variant.label),
+                                  })}
+                                  value={quickPrices[variant.label] ?? ""}
+                                  onChange={(event) =>
+                                    setQuickPrices((current) => ({
+                                      ...current,
+                                      [variant.label]: event.target.value,
+                                    }))
+                                  }
+                                  className="min-h-10 w-24 rounded-lg border border-[var(--border)] bg-white px-2 text-right"
+                                />
+                              </label>
+                            ))}
+                          </div>
+                          <label className="mt-3 flex items-center gap-2 text-sm font-semibold">
+                            <input
+                              type="checkbox"
+                              checked={quickAvailable}
+                              onChange={(event) =>
+                                setQuickAvailable(event.target.checked)
+                              }
+                              className="h-5 w-5"
+                            />
+                            {t("Disponible para pedir")}
+                          </label>
+                          {quickError ? (
+                            <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+                              {quickError}
+                            </p>
+                          ) : null}
+                          <div className="mt-3 flex gap-2">
+                            <button
+                              type="button"
+                              disabled={quickBusy}
+                              onClick={() => void saveQuick(item)}
+                              className="min-h-10 rounded-full bg-[var(--brand)] px-4 text-sm font-semibold text-white disabled:opacity-50"
+                            >
+                              {quickBusy ? t("Guardando…") : t("Guardar")}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQuickEditId(null)}
+                              className="min-h-10 rounded-full border border-[var(--border)] bg-white px-4 text-sm font-semibold"
+                            >
+                              {t("Cancelar")}
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </section>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
+
+// ---------- Pestaña «Artículos» (Etapa 7) ----------
+//
+// Todos los platillos en filas compactas (foto, nombre, precio,
+// estado), con buscador, acceso al editor completo de siempre y
+// selección múltiple para cambios masivos: cambiar el precio
+// (fijo o por porcentaje) o agregar los seleccionados a una
+// sección — siempre con una confirmación que dice a cuántos
+// platillos afecta, y respetando el modo borrador.
+function AdminMenuArticles({
+  items,
+  categories,
+  loading,
+  error,
+  onRetry,
+  draft,
+  onNotice,
+  onEdit,
+}: {
+  items: MenuItemData[];
+  categories: string[];
+  loading: boolean;
+  error: boolean;
+  onRetry: () => void;
+  draft: boolean;
+  onNotice: (message: string) => void;
+  onEdit: (item: MenuItemData) => void;
+}) {
+  const { t, tx, terr } = useLang();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const queryClient = useQueryClient();
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [failure, setFailure] = useState("");
+  const [dupBusyId, setDupBusyId] = useState<number | null>(null);
+  // Panel de cambio masivo abierto y su confirmación en dos pasos.
+  const [bulkPanel, setBulkPanel] = useState<"price" | "section" | null>(
+    null,
+  );
+  const [bulkConfirm, setBulkConfirm] = useState(false);
+  const [priceMode, setPriceMode] = useState<"fixed" | "percent">("percent");
+  const [priceValue, setPriceValue] = useState("");
+  const [targetSection, setTargetSection] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkError, setBulkError] = useState("");
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["menu"] });
+    if (draft) {
+      void queryClient.invalidateQueries({ queryKey: ["menu-draft"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["menu-draft-state"],
+      });
+    }
+  };
+  const showError = (err: unknown, fallback: string) =>
+    setFailure(
+      err instanceof Error &&
+        !/foreign key|sqlite|constraint failed/i.test(err.message)
+        ? terr(err.message)
+        : fallback,
+    );
+
+  const filtered = useMemo(
+    () => items.filter((item) => menuDishMatchesQuery(item, query)),
+    [items, query],
+  );
+  const selectedItems = useMemo(
+    () => items.filter((item) => selected.has(item.id)),
+    [items, selected],
+  );
+
+  const toggleSelected = (id: number) =>
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((item) => selected.has(item.id));
+  const toggleAllFiltered = () =>
+    setSelected((current) => {
+      const next = new Set(current);
+      if (allFilteredSelected) {
+        for (const item of filtered) next.delete(item.id);
+      } else {
+        for (const item of filtered) next.add(item.id);
+      }
+      return next;
+    });
+
+  const openBulk = (panel: "price" | "section") => {
+    setBulkPanel(panel);
+    setBulkConfirm(false);
+    setBulkError("");
+    if (panel === "section" && !targetSection && categories.length > 0) {
+      setTargetSection(categories[0]!);
+    }
+  };
+
+  // El texto de la confirmación: qué va a pasar y a cuántos
+  // platillos afecta, antes de tocar nada.
+  const bulkConfirmText = (): string => {
+    const n = selectedItems.length;
+    if (bulkPanel === "price") {
+      if (priceMode === "fixed") {
+        return t(
+          "Vas a poner el precio de TODAS las presentaciones de {count} platillos en ${value}. ¿Continuar?",
+          { count: n, value: priceValue.trim() },
+        );
+      }
+      const pct = Number(priceValue.trim().replace(",", "."));
+      return pct >= 0
+        ? t(
+            "Vas a SUBIR {pct}% el precio de todas las presentaciones de {count} platillos. ¿Continuar?",
+            { pct: priceValue.trim(), count: n },
+          )
+        : t(
+            "Vas a BAJAR {pct}% el precio de todas las presentaciones de {count} platillos. ¿Continuar?",
+            { pct: String(Math.abs(pct)), count: n },
+          );
+    }
+    return t(
+      "Vas a agregar {count} platillos a la sección «{section}». No se quitarán de las secciones donde ya están. ¿Continuar?",
+      { count: n, section: targetSection },
+    );
+  };
+
+  const applyBulkPrice = async () => {
+    const raw = priceValue.trim().replace(",", ".");
+    let compute: (cents: number) => number;
+    if (priceMode === "fixed") {
+      if (!/^\d+(\.\d{1,2})?$/.test(raw) || !(Number(raw) > 0)) {
+        setBulkError(t("Escribe el precio nuevo, por ejemplo 12.50."));
+        return;
+      }
+      const fixed = Math.round(Number(raw) * 100);
+      compute = () => fixed;
+    } else {
+      if (!/^-?\d+(\.\d{1,2})?$/.test(raw) || Number(raw) === 0) {
+        setBulkError(
+          t("Escribe el porcentaje, por ejemplo 10 para subir o -10 para bajar."),
+        );
+        return;
+      }
+      const factor = 1 + Number(raw) / 100;
+      compute = (cents) => Math.max(1, Math.round(cents * factor));
+    }
+    setBulkBusy(true);
+    setBulkError("");
+    let done = 0;
+    let failed = 0;
+    for (const item of selectedItems) {
+      try {
+        // Sin «choices» ni campos profesionales: quedan como
+        // están; el cambio masivo solo toca los precios.
+        await api.updateMenuItem({
+          staffToken,
+          draft: draft || undefined,
+          id: item.id,
+          name: item.name,
+          description: item.description,
+          category: item.category,
+          available: item.available,
+          variants: item.variants.map((variant) => ({
+            label: variant.label,
+            cents: compute(variant.cents),
+          })),
+        });
+        done += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    setBulkBusy(false);
+    setBulkPanel(null);
+    setBulkConfirm(false);
+    setSelected(new Set());
+    invalidate();
+    if (failed === 0) {
+      onNotice(
+        draft
+          ? t("Precios actualizados en {count} platillos del BORRADOR.", {
+              count: done,
+            })
+          : t("Precios actualizados en {count} platillos.", { count: done }),
+      );
+    } else {
+      setFailure(
+        t(
+          "Se actualizaron {done} platillos, pero {failed} no se pudieron guardar. Revisa esos platillos en su editor.",
+          { done, failed },
+        ),
+      );
+    }
+  };
+
+  const applyBulkSection = async () => {
+    if (!targetSection) {
+      setBulkError(t("Elige la sección de destino."));
+      return;
+    }
+    setBulkBusy(true);
+    setBulkError("");
+    try {
+      const result = await api.assignDishesToCategory({
+        staffToken,
+        draft: draft || undefined,
+        category: targetSection,
+        dishIds: selectedItems.map((item) => item.id),
+      });
+      setBulkPanel(null);
+      setBulkConfirm(false);
+      setSelected(new Set());
+      invalidate();
+      onNotice(
+        result.added === 0
+          ? t("Esos platillos ya estaban en «{section}»: no cambió nada.", {
+              section: targetSection,
+            })
+          : t("Se agregaron {count} platillos a «{section}» (los que ya estaban no se duplican).", {
+              count: result.added,
+              section: targetSection,
+            }),
+      );
+    } catch (err) {
+      setBulkError(
+        err instanceof Error &&
+          !/foreign key|sqlite|constraint failed/i.test(err.message)
+          ? terr(err.message)
+          : t("No se pudo agregar a la sección. Inténtalo de nuevo."),
+      );
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const runDuplicate = async (item: MenuItemData) => {
+    setDupBusyId(item.id);
+    setFailure("");
+    try {
+      const { created, photosOk } = await duplicateMenuDish(
+        item,
+        staffToken,
+        draft,
+      );
+      invalidate();
+      onNotice(
+        t("«{name}» se duplicó como «{copy}»: la copia quedó al final de su sección, lista para editar.", {
+          name: tx(item.name),
+          copy: tx(created.name),
+        }) +
+          (photosOk
+            ? ""
+            : t(" La foto no se pudo copiar: súbela desde el editor de la copia.")),
+      );
+    } catch (err) {
+      showError(err, t("No se pudo duplicar el platillo. Inténtalo de nuevo."));
+    } finally {
+      setDupBusyId(null);
+    }
+  };
+
+  return (
+    <div className="mt-4">
+      <input
+        type="search"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder={t("Buscar platillo…")}
+        aria-label={t("Buscar platillo")}
+        className="min-h-11 w-full rounded-full border border-[var(--border)] bg-white px-4 text-sm"
+      />
+
+      {failure ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {failure}
+        </p>
+      ) : null}
+
+      {selectedItems.length > 0 ? (
+        <div className="mt-3 rounded-2xl border border-[var(--brand)] bg-[#fdf3f4] p-3">
+          <p className="text-sm font-bold">
+            {selectedItems.length === 1
+              ? t("1 platillo seleccionado")
+              : t("{count} platillos seleccionados", {
+                  count: selectedItems.length,
+                })}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => openBulk("price")}
+              className="min-h-10 rounded-full bg-[var(--brand)] px-4 text-sm font-semibold text-white"
+            >
+              {t("Cambiar precio")}
+            </button>
+            <button
+              type="button"
+              onClick={() => openBulk("section")}
+              className="min-h-10 rounded-full border border-[var(--border)] bg-white px-4 text-sm font-semibold"
+            >
+              {t("Agregar a una sección")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelected(new Set())}
+              className="min-h-10 rounded-full px-3 text-sm font-semibold text-[var(--dim)]"
+            >
+              {t("Limpiar selección")}
+            </button>
+          </div>
+
+          {bulkPanel === "price" ? (
+            <div className="mt-3 rounded-xl bg-white p-3">
+              <p className="text-sm font-bold">{t("Cambiar precio en lote")}</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <select
+                  aria-label={t("Tipo de cambio de precio")}
+                  value={priceMode}
+                  onChange={(event) => {
+                    setPriceMode(event.target.value as "fixed" | "percent");
+                    setBulkConfirm(false);
+                  }}
+                  className="min-h-10 rounded-lg border border-[var(--border)] bg-white px-2 text-sm"
+                >
+                  <option value="percent">{t("Por porcentaje")}</option>
+                  <option value="fixed">{t("Precio fijo")}</option>
+                </select>
+                <span className="text-sm text-[var(--dim)]">
+                  {priceMode === "fixed" ? "$" : "%"}
+                </span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  aria-label={t("Valor del cambio de precio")}
+                  value={priceValue}
+                  onChange={(event) => {
+                    setPriceValue(event.target.value);
+                    setBulkConfirm(false);
+                  }}
+                  placeholder={priceMode === "fixed" ? "12.50" : "10"}
+                  className="min-h-10 w-28 rounded-lg border border-[var(--border)] bg-white px-2 text-right text-sm"
+                />
+              </div>
+              {bulkError ? (
+                <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+                  {bulkError}
+                </p>
+              ) : null}
+              {!bulkConfirm ? (
+                <button
+                  type="button"
+                  onClick={() => setBulkConfirm(true)}
+                  className="mt-3 min-h-10 rounded-full bg-black px-4 text-sm font-semibold text-white"
+                >
+                  {t("Revisar y aplicar")}
+                </button>
+              ) : (
+                <div className="mt-3">
+                  <p className="text-sm font-semibold">{bulkConfirmText()}</p>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={() => void applyBulkPrice()}
+                      className="min-h-10 rounded-full bg-[var(--brand)] px-4 text-sm font-semibold text-white disabled:opacity-50"
+                    >
+                      {bulkBusy ? t("Aplicando…") : t("Sí, aplicar")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkConfirm(false)}
+                      className="min-h-10 rounded-full border border-[var(--border)] bg-white px-4 text-sm font-semibold"
+                    >
+                      {t("Cancelar")}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {bulkPanel === "section" ? (
+            <div className="mt-3 rounded-xl bg-white p-3">
+              <p className="text-sm font-bold">{t("Agregar a una sección")}</p>
+              <select
+                aria-label={t("Sección de destino")}
+                value={targetSection}
+                onChange={(event) => {
+                  setTargetSection(event.target.value);
+                  setBulkConfirm(false);
+                }}
+                className="mt-2 min-h-10 w-full rounded-lg border border-[var(--border)] bg-white px-2 text-sm"
+              >
+                {categories.map((name) => (
+                  <option key={name} value={name}>
+                    {tx(name)}
+                  </option>
+                ))}
+              </select>
+              {bulkError ? (
+                <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+                  {bulkError}
+                </p>
+              ) : null}
+              {!bulkConfirm ? (
+                <button
+                  type="button"
+                  onClick={() => setBulkConfirm(true)}
+                  className="mt-3 min-h-10 rounded-full bg-black px-4 text-sm font-semibold text-white"
+                >
+                  {t("Revisar y aplicar")}
+                </button>
+              ) : (
+                <div className="mt-3">
+                  <p className="text-sm font-semibold">{bulkConfirmText()}</p>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={() => void applyBulkSection()}
+                      className="min-h-10 rounded-full bg-[var(--brand)] px-4 text-sm font-semibold text-white disabled:opacity-50"
+                    >
+                      {bulkBusy ? t("Aplicando…") : t("Sí, aplicar")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkConfirm(false)}
+                      className="min-h-10 rounded-full border border-[var(--border)] bg-white px-4 text-sm font-semibold"
+                    >
+                      {t("Cancelar")}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {loading ? (
+        <SkeletonRows className="mt-4" count={5} />
+      ) : error ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("No se pudo cargar el menú.")}{" "}
+          <button type="button" className="font-bold underline" onClick={onRetry}>
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <>
+          <label className="mt-3 flex items-center gap-2 text-sm font-semibold">
+            <input
+              type="checkbox"
+              checked={allFilteredSelected}
+              onChange={toggleAllFiltered}
+              className="h-5 w-5"
+            />
+            {t("Seleccionar todos los de la lista")}
+          </label>
+          {filtered.length === 0 ? (
+            <p className="mt-3 text-[var(--dim)]">
+              {t("Ningún platillo coincide con la búsqueda.")}
+            </p>
+          ) : (
+            <div className="mt-1 divide-y divide-[var(--border)]">
+              {filtered.map((item) => (
+                <div key={item.id} className="flex items-center gap-2 py-2.5">
+                  <input
+                    type="checkbox"
+                    aria-label={t("Seleccionar {name}", {
+                      name: tx(item.name),
+                    })}
+                    checked={selected.has(item.id)}
+                    onChange={() => toggleSelected(item.id)}
+                    className="h-5 w-5 shrink-0"
+                  />
+                  <img
+                    src={productPhoto(item)}
+                    alt=""
+                    className="h-12 w-12 shrink-0 rounded-lg object-cover"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold leading-snug">
+                      {tx(item.name)}
+                    </p>
+                    <p className="text-sm text-[var(--dim)]">
+                      {tx(item.category)}
+                      {" · "}
+                      {menuItemSummaryText(item, t, tx)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onEdit(item)}
+                    className="min-h-10 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-semibold"
+                  >
+                    {t("Editar")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dupBusyId === item.id}
+                    onClick={() => void runDuplicate(item)}
+                    className="min-h-10 shrink-0 rounded-full border border-[var(--border)] bg-white px-3 text-sm font-semibold disabled:opacity-50"
+                  >
+                    {dupBusyId === item.id ? t("Duplicando…") : t("Duplicar")}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+
 function AdminMenu({
   items,
   loading,
@@ -24207,7 +25642,7 @@ function AdminMenu({
   error: boolean;
   onRetry: () => void;
 }) {
-  const { t, tx } = useLang();
+  const { t } = useLang();
   const staffToken = loadStaffToken("admin") ?? undefined;
   const [editingId, setEditingId] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
@@ -24218,6 +25653,16 @@ function AdminMenu({
     undefined,
   );
   const [notice, setNotice] = useState("");
+  // La pestaña activa del administrador (Etapa 7). Todo lo demás
+  // (borrador, editores, secciones, biblioteca, menús) conserva
+  // su estado por encima de las pestañas: cambiar de pestaña no
+  // pierde el modo borrador ni el aviso.
+  const [tab, setTab] = useState<MenuAdminTab>("general");
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const publishingRef = useRef<HTMLDivElement | null>(null);
+  const previewRef = useRef<HTMLDivElement | null>(null);
   // Modo borrador (Etapa 4): cuando está activo, TODA la pantalla
   // (lista, secciones, biblioteca y editores) lee y escribe en el
   // BORRADOR; el menú en vivo sigue intacto para los clientes
@@ -24276,27 +25721,72 @@ function AdminMenu({
       ...new Set([...CATEGORIES, ...shownItems.map((item) => item.category)]),
     ];
   }, [sections, shownItems]);
-  const groups = useMemo(() => {
-    const map = new Map<string, MenuItemData[]>();
-    for (const item of shownItems) {
-      const list = map.get(item.category) ?? [];
-      list.push(item);
-      map.set(item.category, list);
+
+  const editingItem =
+    editingId !== null
+      ? (shownItems.find((item) => item.id === editingId) ?? null)
+      : null;
+  const toggleEdit = (item: MenuItemData) => {
+    setEditingId(editingId === item.id ? null : item.id);
+    setAdding(false);
+    setAddingCategory(undefined);
+  };
+
+  const draftState = draftStateQuery.data;
+  const previewCategories =
+    draftMode && draftQuery.data?.hasDraft
+      ? draftQuery.data.categories
+      : sections.map((section) => ({
+          name: section.name,
+          visible: section.visible,
+        }));
+
+  const focusSearch = () => {
+    setMoreOpen(false);
+    setTab("general");
+    window.setTimeout(() => searchInputRef.current?.focus(), 80);
+  };
+  const goPublishing = () => {
+    setMoreOpen(false);
+    setTab("general");
+    window.setTimeout(
+      () =>
+        publishingRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        }),
+      80,
+    );
+  };
+  const openPreview = () => {
+    setMoreOpen(false);
+    setPreviewOpen(true);
+    window.setTimeout(
+      () =>
+        previewRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        }),
+      80,
+    );
+  };
+  // El «Guardar» de la barra inferior: en vivo cada cambio ya se
+  // guarda al momento (no hay nada pendiente que guardar); en
+  // modo borrador, lo que sigue es publicar, y el botón lleva al
+  // panel de publicación.
+  const saveFromBar = () => {
+    setMoreOpen(false);
+    if (draftMode) {
+      goPublishing();
+      return;
     }
-    const entries = [...map.entries()];
-    entries.sort((a, b) => {
-      const indexA = categories.indexOf(a[0]);
-      const indexB = categories.indexOf(b[0]);
-      return (
-        (indexA === -1 ? entries.length : indexA) -
-        (indexB === -1 ? entries.length : indexB)
-      );
-    });
-    return entries;
-  }, [shownItems, categories]);
+    setNotice(
+      t("En el menú en vivo cada cambio se guarda al momento: no hay nada pendiente. Si quieres preparar cambios sin que los vean los clientes, crea un borrador en «Descripción general»."),
+    );
+  };
 
   return (
-    <div className="mt-5">
+    <div className="mt-5 pb-24">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           {draftMode ? (
@@ -24344,31 +25834,126 @@ function AdminMenu({
         </p>
       ) : null}
 
-      <AdminMenuPublishing
-        state={draftStateQuery.data}
-        stateLoading={draftStateQuery.isPending}
-        draftMode={draftMode}
-        onEnterDraft={() => setDraftMode(true)}
-        onExitDraft={() => setDraftMode(false)}
-        onNotice={setNotice}
-        previewItems={draftQuery.data?.items}
-        previewCategories={draftQuery.data?.categories}
-      />
+      {draftState?.hasDraft ? (
+        <p
+          aria-live="polite"
+          className={
+            "mt-3 rounded-full px-3 py-1.5 text-sm font-bold " +
+            (draftState.hasChanges
+              ? "bg-[#fdecea] text-[#b02a12]"
+              : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+          }
+        >
+          {draftState.hasChanges
+            ? t("● Cambios sin publicar en el borrador")
+            : t("Borrador abierto, sin cambios")}
+          {draftState.scheduledAt
+            ? t(" · Se publicará solo el {when}", {
+                when: formatDraftDateTime(draftState.scheduledAt),
+              })
+            : ""}
+        </p>
+      ) : null}
 
-      <AdminMenuSections
-        sections={sections}
-        items={shownItems}
-        itemsLoading={listLoading}
-        loading={sectionsQuery.isPending}
-        error={sectionsQuery.isError}
-        onRetry={() => void sectionsQuery.refetch()}
-        onNotice={setNotice}
-        draft={draftMode}
-      />
+      <div
+        role="tablist"
+        aria-label={t("Administrador de menús")}
+        className="mt-4 flex gap-1 overflow-x-auto border-b border-[var(--border)]"
+      >
+        {MENU_ADMIN_TABS.map((tabDef) => (
+          <button
+            key={tabDef.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === tabDef.key}
+            onClick={() => setTab(tabDef.key)}
+            className={
+              "min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3 text-sm " +
+              (tab === tabDef.key
+                ? "border-[var(--brand)] font-bold text-[var(--brand)]"
+                : "border-transparent font-semibold text-[var(--dim)]")
+            }
+          >
+            {t(tabDef.label)}
+          </button>
+        ))}
+      </div>
 
-      <AdminModifierLibrary onNotice={setNotice} draft={draftMode} />
+      {previewOpen ? (
+        <div ref={previewRef}>
+          <MenuDocPreview
+            title={t("Vista previa del menú (como lo ven los clientes)")}
+            items={shownItems}
+            categories={previewCategories}
+            onClose={() => setPreviewOpen(false)}
+          />
+        </div>
+      ) : null}
 
-      <AdminScheduledMenus items={items} onNotice={setNotice} />
+      {tab === "general" ? (
+        <div>
+          <div ref={publishingRef}>
+            <AdminMenuPublishing
+              state={draftStateQuery.data}
+              stateLoading={draftStateQuery.isPending}
+              draftMode={draftMode}
+              onEnterDraft={() => setDraftMode(true)}
+              onExitDraft={() => setDraftMode(false)}
+              onNotice={setNotice}
+              previewItems={draftQuery.data?.items}
+              previewCategories={draftQuery.data?.categories}
+            />
+          </div>
+          <AdminMenuOverview
+            items={shownItems}
+            categories={categories}
+            sections={sections}
+            loading={listLoading}
+            error={listError}
+            onRetry={retryList}
+            draft={draftMode}
+            searchInputRef={searchInputRef}
+            onNotice={setNotice}
+            onEdit={toggleEdit}
+            onPreview={openPreview}
+            onGoToTab={setTab}
+          />
+        </div>
+      ) : null}
+
+      {tab === "menus" ? (
+        <AdminScheduledMenus items={items} onNotice={setNotice} />
+      ) : null}
+
+      {tab === "categorias" ? (
+        <AdminMenuSections
+          sections={sections}
+          items={shownItems}
+          itemsLoading={listLoading}
+          loading={sectionsQuery.isPending}
+          error={sectionsQuery.isError}
+          onRetry={() => void sectionsQuery.refetch()}
+          onNotice={setNotice}
+          draft={draftMode}
+        />
+      ) : null}
+
+      {tab === "articulos" ? (
+        <AdminMenuArticles
+          items={shownItems}
+          categories={categories}
+          loading={listLoading}
+          error={listError}
+          onRetry={retryList}
+          draft={draftMode}
+          onNotice={setNotice}
+          onEdit={toggleEdit}
+        />
+      ) : null}
+
+      {tab === "grupos" ? (
+        <AdminModifierLibrary onNotice={setNotice} draft={draftMode} />
+      ) : null}
 
       {adding ? (
         <AdminNewItem
@@ -24381,97 +25966,109 @@ function AdminMenu({
         />
       ) : null}
 
-      {listLoading ? (
-        <SkeletonRows className="mt-4" count={5} />
-      ) : listError ? (
-        <p className="mt-4 text-[var(--dim)]">
-          {t("No se pudo cargar el menú.")}{" "}
-          <button type="button" className="font-bold underline" onClick={retryList}>
-            {t("Reintentar")}
+      {editingItem ? (
+        <AdminItemEditor
+          item={editingItem}
+          categories={categories}
+          allItems={shownItems}
+          onClose={() => setEditingId(null)}
+          onNotice={setNotice}
+          draft={draftMode}
+        />
+      ) : null}
+
+      {/* Barra inferior fija del administrador (Etapa 7): Buscar,
+          Agregar, Guardar y Más, como la referencia. En escritorio
+          se ve igual, centrada en el ancho del Portal. */}
+      <div
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border)] bg-white/95 backdrop-blur"
+        style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+      >
+        {moreOpen ? (
+          <div className="mx-auto max-w-3xl border-b border-[var(--border)] px-2 py-1">
+            <button
+              type="button"
+              onClick={openPreview}
+              className="block min-h-11 w-full rounded-lg px-3 text-left text-sm font-semibold"
+            >
+              {t("Vista previa como cliente")}
+            </button>
+            <button
+              type="button"
+              onClick={goPublishing}
+              className="block min-h-11 w-full rounded-lg px-3 text-left text-sm font-semibold"
+            >
+              {t("Borrador y publicación")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                setTab("menus");
+              }}
+              className="block min-h-11 w-full rounded-lg px-3 text-left text-sm font-semibold"
+            >
+              {t("Ir a Menús")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                setTab("categorias");
+              }}
+              className="block min-h-11 w-full rounded-lg px-3 text-left text-sm font-semibold"
+            >
+              {t("Ir a Categorías")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                setTab("grupos");
+              }}
+              className="block min-h-11 w-full rounded-lg px-3 text-left text-sm font-semibold"
+            >
+              {t("Ir a Grupos de modificadores")}
+            </button>
+          </div>
+        ) : null}
+        <div className="mx-auto flex max-w-3xl items-stretch justify-around px-2 py-1.5">
+          <button
+            type="button"
+            onClick={focusSearch}
+            className="min-h-11 flex-1 rounded-full text-sm font-semibold"
+          >
+            {t("Buscar")}
           </button>
-        </p>
-      ) : (
-        groups.map(([categoryName, list]) => (
-          <section key={categoryName} className="mt-6" aria-label={tx(categoryName)}>
-            <h3 className="text-lg font-bold">{tx(categoryName)}</h3>
-            <div className="mt-1 divide-y divide-[var(--border)]">
-              {list.map((item) => {
-                const prices = item.variants.map((variant) => variant.cents);
-                const summary =
-                  prices.length > 1
-                    ? t("Desde {price}", { price: money(Math.min(...prices)) })
-                    : money(prices[0] ?? 0);
-                return (
-                  <div key={item.id} className="py-3">
-                    <div className="flex items-center gap-3">
-                      <img
-                        src={productPhoto(item)}
-                        alt=""
-                        className="h-14 w-14 shrink-0 rounded-lg object-cover"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="font-semibold leading-snug">{tx(item.name)}</p>
-                        <p className="text-sm text-[var(--dim)]">
-                          {summary}
-                          {item.custom ? t(" · Agregado por ti") : ""}
-                          {!item.available
-                            ? t(" · Oculto en todas las sucursales")
-                            : item.unavailableBranches.length > 0
-                              ? t(" · No disponible en {branches}", {
-                                  branches: item.unavailableBranches
-                                    .map(branchShortName)
-                                    .join(", "),
-                                })
-                              : ""}
-                          {(item.unavailableOptions ?? []).length > 0
-                            ? t(" · Sin {list}", {
-                                list: [
-                                  ...new Set(
-                                    (item.unavailableOptions ?? []).map(
-                                      (unavailableOption) =>
-                                        t("{option} en {branch}", {
-                                          option: tx(unavailableOption.option),
-                                          branch: branchShortName(
-                                            unavailableOption.branch,
-                                          ),
-                                        }),
-                                    ),
-                                  ),
-                                ].join(", "),
-                              })
-                            : ""}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        aria-expanded={editingId === item.id}
-                        onClick={() => {
-                          setEditingId(editingId === item.id ? null : item.id);
-                          setAdding(false);
-                          setAddingCategory(undefined);
-                        }}
-                        className="min-h-10 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-semibold"
-                      >
-                        {editingId === item.id ? t("Cerrar") : t("Editar")}
-                      </button>
-                    </div>
-                    {editingId === item.id ? (
-                      <AdminItemEditor
-                        item={item}
-                        categories={categories}
-                        allItems={shownItems}
-                        onClose={() => setEditingId(null)}
-                        onNotice={setNotice}
-                        draft={draftMode}
-                      />
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        ))
-      )}
+          <button
+            type="button"
+            onClick={() => {
+              setMoreOpen(false);
+              setAddingCategory(undefined);
+              setAdding(true);
+              setEditingId(null);
+            }}
+            className="min-h-11 flex-1 rounded-full text-sm font-semibold"
+          >
+            {t("Agregar")}
+          </button>
+          <button
+            type="button"
+            onClick={saveFromBar}
+            className="min-h-11 flex-1 rounded-full text-sm font-semibold"
+          >
+            {t("Guardar")}
+          </button>
+          <button
+            type="button"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((open) => !open)}
+            className="min-h-11 flex-1 rounded-full text-sm font-semibold"
+          >
+            {t("Más")}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

@@ -1871,6 +1871,20 @@ export const FIELDS = {
       "required": true
     }
   },
+  "reorderMenuItems": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "draft": {
+      "name": "draft",
+      "type": "checkbox"
+    },
+    "orderedIds": {
+      "name": "orderedIds",
+      "type": "number",
+      "step": "any"
+    }
+  },
   "setMenuCategoryVisible": {
     "staffToken": {
       "name": "staffToken"
