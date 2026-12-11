@@ -1727,6 +1727,94 @@ export const FIELDS = {
       "type": "checkbox"
     }
   },
+  "listScheduledMenus": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "createScheduledMenu": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "name": {
+      "name": "name",
+      "required": true
+    }
+  },
+  "updateScheduledMenu": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "name": {
+      "name": "name",
+      "required": true
+    },
+    "active": {
+      "name": "active",
+      "required": true,
+      "type": "checkbox"
+    },
+    "branches": {
+      "name": "branches"
+    },
+    "categories": {
+      "name": "categories"
+    },
+    "schedule": {
+      "days": {
+        "name": "days"
+      },
+      "exceptions": {
+        "date": {
+          "name": "date",
+          "required": true
+        },
+        "off": {
+          "name": "off",
+          "required": true,
+          "type": "checkbox"
+        },
+        "bands": {
+          "start": {
+            "name": "start",
+            "required": true
+          },
+          "end": {
+            "name": "end",
+            "required": true
+          }
+        }
+      }
+    },
+    "items": {
+      "itemKey": {
+        "name": "itemKey",
+        "required": true
+      },
+      "exclusive": {
+        "name": "exclusive",
+        "required": true,
+        "type": "checkbox"
+      }
+    }
+  },
+  "deleteScheduledMenu": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
   "listMenuCategories": {
     "staffToken": {
       "name": "staffToken"

@@ -593,6 +593,83 @@ export const menuVersions = sqliteTable(
   ],
 );
 
+// Menús programados con horario (migración 0062, Etapa 5 del
+// administrador profesional de menús): además del MENÚ PRINCIPAL
+// (el menú de siempre, activo siempre y sin horario — no es una
+// fila de esta tabla), el dueño puede crear menús que COEXISTEN
+// con él (decisión 1 del plan): durante la ventana de su horario,
+// los platillos del menú programado se SUMAN a la oferta de sus
+// sucursales; fuera de la ventana no se pueden pedir si no están
+// también en el principal. Las definiciones de estos menús son
+// configuración OPERATIVA: se editan en el Portal y se aplican EN
+// VIVO (como los horarios de sucursal), NO viven en el borrador
+// de la Etapa 4 ni una publicación las toca. La resolución de la
+// ventana (bandas por día, cruce de medianoche, excepciones por
+// fecha, America/Toronto con DST) vive en catalog.ts y la
+// comparten cliente y servidor; la palabra final es la del
+// servidor al cotizar.
+export const menus = sqliteTable("menus", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Nombre del menú, el que ve el cliente como etiqueta en los
+  // platillos del menú especial («Menú de noche»). Único sin
+  // importar mayúsculas (se valida al guardar).
+  name: text("name").notNull(),
+  // 1 = el menú corre según su horario; 0 = apagado por completo
+  // (nunca ofrece, esté en la hora que esté).
+  active: integer("active").notNull().default(1),
+  // Sucursales donde el menú aplica (JSON, direcciones de
+  // BRANCHES). '[]' = las tres.
+  branchesJson: text("branches_json").notNull().default("[]"),
+  // Secciones completas que el menú incluye (JSON, nombres de
+  // sección): todo platillo que pertenezca a una de estas
+  // secciones es del menú (sin salir del principal por ello).
+  categoriesJson: text("categories_json").notNull().default("[]"),
+  // El horario del menú (JSON, la forma MenuSchedule de
+  // catalog.ts): bandas por día de la semana y excepciones por
+  // fecha, en hora de Montréal.
+  scheduleJson: text("schedule_json")
+    .notNull()
+    .default('{"days":[[],[],[],[],[],[],[]],"exceptions":[]}'),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Platillos elegidos a mano dentro de un menú programado: la
+// fila liga un menú con un platillo por su CLAVE estable
+// (`item_key`, la misma que usan la disponibilidad y las fotos),
+// así que renombrar el platillo o publicar un borrador no rompe
+// el vínculo; si el platillo se elimina, la fila queda huérfana y
+// las lecturas la ignoran. `exclusive` = 1 significa «solo en
+// este menú»: el platillo SALE del menú principal y solo se
+// puede pedir mientras alguno de sus menús esté en ventana en la
+// sucursal. Con 0 (lo normal), el platillo sigue en el principal
+// y el menú programado solo lo ETIQUETA cuando está en ventana.
+export const menuScheduledItems = sqliteTable(
+  "menu_scheduled_items",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    menuId: integer("menu_id")
+      .notNull()
+      .references(() => menus.id),
+    // Clave estable del platillo (menu_items.item_key).
+    itemKey: text("item_key").notNull(),
+    // 1 = solo en este menú (fuera del principal); 0 = también en
+    // el principal.
+    exclusive: integer("exclusive").notNull().default(0),
+  },
+  (table) => [
+    uniqueIndex("menu_scheduled_items_menu_item").on(
+      table.menuId,
+      table.itemKey,
+    ),
+  ],
+);
+
 // Opinión del cliente sobre un pedido ya recibido, estilo Uber Eats:
 // cuando el pedido se entregó (o quedó listo para recoger), el cliente
 // lo califica con estrellas (1–5) y puede marcar qué salió mal

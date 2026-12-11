@@ -48,6 +48,7 @@ import {
   BRANCH_COORDS,
   CATEGORIES,
   COURIER_STATUS,
+  DAY_NAMES,
   HANDOFF_DOOR,
   PICKUP_ASAP,
   PROMO_KIND_BOGO,
@@ -63,6 +64,8 @@ import {
   type Branch,
   type DayHours,
   type MenuEntry,
+  type MenuSchedule,
+  type MenuTimeBand,
 } from "../../server/src/catalog";
 import {
   useLang,
@@ -22505,6 +22508,788 @@ function AdminModifierLibrary({
   );
 }
 
+// Menús programados con horario (Etapa 5 del Administrador
+// Profesional de Menús). Además del MENÚ PRINCIPAL (el menú de
+// siempre, activo siempre), el dueño puede crear menús que se
+// SUMAN a la oferta durante su ventana: «Menú de noche» de
+// viernes y sábado, «Menú de fin de semana», etc. Cada menú
+// elige sus sucursales, sus platillos (a mano o por sección
+// completa) y su horario: varias bandas por día, bandas que
+// cruzan la medianoche y excepciones por fecha, en hora de
+// Montréal. Un platillo marcado «solo en este menú» sale del
+// principal y solo se puede pedir en la ventana de sus menús.
+// ESTAS definiciones son configuración operativa: se aplican AL
+// MOMENTO al guardar, fuera del borrador — por eso esta sección
+// no sigue el modo borrador de la pantalla.
+type ScheduledMenuData = ApiResponse<
+  typeof api,
+  "listScheduledMenus"
+>["menus"][number];
+
+interface ScheduledMenuDraftState {
+  id: number | null;
+  name: string;
+  active: boolean;
+  branches: string[];
+  categories: string[];
+  days: MenuTimeBand[][];
+  exceptions: { date: string; off: boolean; bands: MenuTimeBand[] }[];
+  // Platillos elegidos a mano: clave → «solo en este menú».
+  items: Record<string, boolean>;
+}
+
+function scheduledMenuDraftFrom(
+  menu: ScheduledMenuData,
+): ScheduledMenuDraftState {
+  const items: Record<string, boolean> = {};
+  for (const item of menu.items) items[item.itemKey] = item.exclusive;
+  return {
+    id: menu.id,
+    name: menu.name,
+    active: menu.active,
+    branches: [...menu.branches],
+    categories: [...menu.categories],
+    days: menu.schedule.days.map((bands) =>
+      bands.map((band) => ({ ...band })),
+    ),
+    exceptions: menu.schedule.exceptions.map((exception) => ({
+      date: exception.date,
+      off: exception.off,
+      bands: exception.bands.map((band) => ({ ...band })),
+    })),
+    items,
+  };
+}
+
+function emptyScheduledMenuDraft(): ScheduledMenuDraftState {
+  return {
+    id: null,
+    name: "",
+    active: true,
+    branches: [],
+    categories: [],
+    days: DAY_NAMES.map(() => []),
+    exceptions: [],
+    items: {},
+  };
+}
+
+// Resumen corto del horario para la lista de menús: cuántos días
+// tienen bandas, si alguna cruza la medianoche y cuántas
+// excepciones hay.
+function scheduledMenuSummary(
+  menu: ScheduledMenuData,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string {
+  const daysWithBands = menu.schedule.days.filter(
+    (bands) => bands.length > 0,
+  ).length;
+  const crosses = menu.schedule.days.some((bands) =>
+    bands.some((band) => band.end <= band.start),
+  );
+  if (daysWithBands === 0 && menu.schedule.exceptions.length === 0) {
+    return t("Sin horario: nunca está en ventana");
+  }
+  const parts: string[] = [];
+  if (daysWithBands > 0) {
+    parts.push(
+      daysWithBands === 1
+        ? t("1 día con bandas")
+        : t("{n} días con bandas", { n: daysWithBands }),
+    );
+  }
+  if (crosses) parts.push(t("cruza la medianoche"));
+  if (menu.schedule.exceptions.length > 0) {
+    parts.push(
+      menu.schedule.exceptions.length === 1
+        ? t("1 excepción por fecha")
+        : t("{n} excepciones por fecha", {
+            n: menu.schedule.exceptions.length,
+          }),
+    );
+  }
+  return parts.join(" · ");
+}
+
+function AdminScheduledMenus({
+  items,
+  onNotice,
+}: {
+  // Los platillos EN VIVO del catálogo (los menús programados
+  // son configuración en vivo, aunque la pantalla esté en modo
+  // borrador para el contenido).
+  items: MenuItemData[];
+  onNotice: (message: string) => void;
+}) {
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const [editing, setEditing] =
+    useState<ScheduledMenuDraftState | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(
+    null,
+  );
+  const [formError, setFormError] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+
+  const menusQuery = useQuery({
+    queryKey: ["scheduled-menus"],
+    queryFn: () => api.listScheduledMenus({ staffToken }),
+    staleTime: 10000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const menus = useMemo(
+    () => menusQuery.data?.menus ?? [],
+    [menusQuery.data],
+  );
+  const sectionsQuery = useQuery({
+    queryKey: ["menu-categories", "live"],
+    queryFn: () => api.listMenuCategories({ staffToken }),
+    staleTime: 30000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const sectionNames = useMemo(
+    () => (sectionsQuery.data?.categories ?? []).map((entry) => entry.name),
+    [sectionsQuery.data],
+  );
+
+  const friendlyError = (err: unknown, fallback: string) =>
+    err instanceof Error &&
+    !/foreign key|sqlite|constraint failed/i.test(err.message)
+      ? terr(err.message)
+      : fallback;
+
+  const invalidateMenus = () => {
+    void queryClient.invalidateQueries({ queryKey: ["scheduled-menus"] });
+    void queryClient.invalidateQueries({ queryKey: ["menu"] });
+  };
+
+  const saveMenu = useMutation({
+    mutationFn: async (draft: ScheduledMenuDraftState) => {
+      const schedule: MenuSchedule = {
+        days: draft.days,
+        exceptions: draft.exceptions,
+      };
+      const payloadItems = Object.entries(draft.items).map(
+        ([itemKey, exclusive]) => ({ itemKey, exclusive }),
+      );
+      let id = draft.id;
+      if (id === null) {
+        const created = await api.createScheduledMenu({
+          staffToken,
+          name: draft.name.trim(),
+        });
+        id = created.menu.id;
+      }
+      return await api.updateScheduledMenu({
+        staffToken,
+        id,
+        name: draft.name.trim(),
+        active: draft.active,
+        branches: draft.branches as typeof BRANCHES[number][],
+        categories: draft.categories,
+        schedule,
+        items: payloadItems,
+      });
+    },
+    onSuccess: (data) => {
+      invalidateMenus();
+      setEditing(null);
+      setFormError("");
+      onNotice(
+        t("Menú «{name}» guardado: ya está aplicado en vivo.", {
+          name: data.menu.name,
+        }),
+      );
+    },
+    onError: (err) =>
+      setFormError(friendlyError(err, t("No se pudo guardar el menú."))),
+  });
+
+  const deleteMenu = useMutation({
+    mutationFn: (id: number) =>
+      api.deleteScheduledMenu({ staffToken, id }),
+    onSuccess: (_data, id) => {
+      invalidateMenus();
+      setConfirmDeleteId(null);
+      setDeleteError("");
+      const menu = menus.find((entry) => entry.id === id);
+      onNotice(
+        t("Menú «{name}» eliminado: sus platillos volvieron al menú principal.", {
+          name: menu?.name ?? "",
+        }),
+      );
+    },
+    onError: (err) =>
+      setDeleteError(friendlyError(err, t("No se pudo eliminar el menú."))),
+  });
+
+  const submitEditing = () => {
+    if (!editing) return;
+    if (!editing.name.trim()) {
+      setFormError(t("Escribe el nombre del menú."));
+      return;
+    }
+    setFormError("");
+    saveMenu.mutate(editing);
+  };
+
+  const bandEditor = (
+    bands: MenuTimeBand[],
+    onChange: (next: MenuTimeBand[]) => void,
+    idPrefix: string,
+  ) => (
+    <div className="space-y-1.5">
+      {bands.map((band, index) => (
+        <div key={index} className="flex items-center gap-2">
+          <input
+            type="time"
+            aria-label={t("Apertura")}
+            value={band.start}
+            onChange={(event) => {
+              const next = bands.map((candidate, i) =>
+                i === index
+                  ? { ...candidate, start: event.target.value }
+                  : candidate,
+              );
+              onChange(next);
+            }}
+            className="min-h-10 rounded-lg border border-[var(--border)] px-2 outline-none focus:ring-2 focus:ring-black"
+          />
+          <span aria-hidden="true">–</span>
+          <input
+            type="time"
+            aria-label={t("Cierre")}
+            value={band.end}
+            onChange={(event) => {
+              const next = bands.map((candidate, i) =>
+                i === index
+                  ? { ...candidate, end: event.target.value }
+                  : candidate,
+              );
+              onChange(next);
+            }}
+            className="min-h-10 rounded-lg border border-[var(--border)] px-2 outline-none focus:ring-2 focus:ring-black"
+          />
+          <button
+            type="button"
+            onClick={() =>
+              onChange(bands.filter((_, i) => i !== index))
+            }
+            className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#b02a12]"
+          >
+            {t("Quitar")}
+          </button>
+        </div>
+      ))}
+      <button
+        type="button"
+        onClick={() =>
+          onChange([...bands, { start: "18:00", end: "22:00" }])
+        }
+        className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold"
+      >
+        {t("+ Agregar banda")}
+      </button>
+      <span className="sr-only">{idPrefix}</span>
+    </div>
+  );
+
+  return (
+    <div className="mt-6 rounded-xl border border-[var(--border)] p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="font-bold">{t("Menús programados")}</h3>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            {t("Además de tu menú de siempre (el «Menú principal», activo siempre), puedes tener menús especiales con horario: un «Menú de noche», uno de fin de semana… Durante su ventana, sus platillos se SUMAN a la oferta y el cliente los ve con la etiqueta del menú. Un platillo marcado «solo en este menú» no se vende fuera de la ventana. Todo esto se aplica AL MOMENTO al guardar: no pasa por el borrador.")}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setFormError("");
+            setEditing(emptyScheduledMenuDraft());
+          }}
+          className="min-h-11 shrink-0 rounded-full bg-black px-4 font-semibold text-white"
+        >
+          {t("+ Nuevo menú")}
+        </button>
+      </div>
+
+      <div className="mt-3 rounded-lg bg-[var(--space-surface-alt)] p-3">
+        <p className="font-semibold">
+          {t("Menú principal")}
+          <span className="ml-2 rounded-full bg-[#e8f7ee] px-2 py-0.5 text-xs font-bold text-[#0d6e35]">
+            {t("Siempre activo")}
+          </span>
+        </p>
+        <p className="mt-0.5 text-xs text-[var(--dim)]">
+          {t("Es el menú de siempre: todos los platillos que no estén marcados «solo en este menú» en un menú programado. Se edita en esta misma pantalla, con su borrador y publicación.")}
+        </p>
+      </div>
+
+      {menusQuery.isPending ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">{t("Cargando…")}</p>
+      ) : menusQuery.isError ? (
+        <div className="mt-3">
+          <p className="text-sm font-semibold text-[#b02a12]">
+            {t("No se pudieron cargar los menús programados.")}
+          </p>
+          <button
+            type="button"
+            onClick={() => void menusQuery.refetch()}
+            className="mt-1.5 min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3.5 text-sm font-semibold"
+          >
+            {t("Reintentar")}
+          </button>
+        </div>
+      ) : menus.length === 0 && !editing ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("Todavía no tienes menús programados. Crea el primero con «+ Nuevo menú».")}
+        </p>
+      ) : (
+        <div className="mt-3 space-y-2">
+          {menus.map((menu) => (
+            <div
+              key={menu.id}
+              className="rounded-lg bg-[var(--space-surface-alt)] p-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-semibold">
+                    {tx(menu.name)}
+                    <span
+                      className={
+                        "ml-2 rounded-full px-2 py-0.5 text-xs font-bold " +
+                        (menu.active
+                          ? "bg-[#e8f7ee] text-[#0d6e35]"
+                          : "bg-[#fdecea] text-[#b02a12]")
+                      }
+                    >
+                      {menu.active ? t("Encendido") : t("Apagado")}
+                    </span>
+                  </p>
+                  <p className="mt-0.5 text-xs text-[var(--dim)]">
+                    {menu.branches.length === 0
+                      ? t("Las tres sucursales")
+                      : menu.branches.map(branchShortName).join(", ")}
+                    {" · "}
+                    {scheduledMenuSummary(menu, t)}
+                  </p>
+                  <p className="mt-0.5 text-xs">
+                    {menu.items.length === 0 && menu.categories.length === 0
+                      ? t("Sin platillos todavía.")
+                      : t("{direct} elegidos a mano ({exclusive} solo de este menú) y {sections} secciones completas.", {
+                          direct: menu.items.length,
+                          exclusive: menu.items.filter(
+                            (item) => item.exclusive,
+                          ).length,
+                          sections: menu.categories.length,
+                        })}
+                  </p>
+                </div>
+                <div className="flex shrink-0 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormError("");
+                      setEditing(scheduledMenuDraftFrom(menu));
+                    }}
+                    className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold"
+                  >
+                    {t("Editar")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteError("");
+                      setConfirmDeleteId(menu.id);
+                    }}
+                    className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#b02a12]"
+                  >
+                    {t("Eliminar")}
+                  </button>
+                </div>
+              </div>
+              {confirmDeleteId === menu.id ? (
+                <div className="mt-2 rounded-lg bg-white p-2.5">
+                  <p className="text-sm font-semibold">
+                    {t("¿Eliminar el menú «{name}»? Sus platillos marcados «solo en este menú» vuelven al menú principal; ningún platillo se borra.", {
+                      name: menu.name,
+                    })}
+                  </p>
+                  <div className="mt-1.5 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={deleteMenu.isPending}
+                      onClick={() => {
+                        setDeleteError("");
+                        deleteMenu.mutate(menu.id);
+                      }}
+                      className="min-h-9 flex-1 rounded-lg bg-[#b02a12] px-3 text-sm font-semibold text-white disabled:opacity-40"
+                    >
+                      {t("Sí, eliminar")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="min-h-9 rounded-lg bg-[var(--space-surface-alt)] px-3 text-sm font-semibold"
+                    >
+                      {t("Cancelar")}
+                    </button>
+                  </div>
+                  {deleteError ? (
+                    <p className="mt-1.5 text-sm font-semibold text-[#b02a12]">
+                      {deleteError}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {editing ? (
+        <div className="mt-3 rounded-xl border-2 border-black p-3">
+          <p className="text-sm font-bold">
+            {editing.id === null
+              ? t("Menú programado nuevo")
+              : t("Editar «{name}»", { name: editing.name })}
+          </p>
+
+          <label
+            htmlFor="scheduled-menu-name"
+            className="mt-3 block text-sm font-semibold"
+          >
+            {t("Nombre del menú")}
+          </label>
+          <input
+            id="scheduled-menu-name"
+            value={editing.name}
+            onChange={(event) =>
+              setEditing({ ...editing, name: event.target.value })
+            }
+            placeholder={t("Ej. Menú de noche")}
+            className="mt-1 min-h-10 w-full rounded-lg border border-[var(--border)] px-2 outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-black"
+          />
+          <p className="mt-0.5 text-xs text-[var(--dim)]">
+            {t("Es la etiqueta que el cliente ve en los platillos del menú cuando está en ventana.")}
+          </p>
+
+          <label className="mt-3 flex min-h-10 items-center gap-2 text-sm font-semibold">
+            <input
+              type="checkbox"
+              checked={editing.active}
+              onChange={(event) =>
+                setEditing({ ...editing, active: event.target.checked })
+              }
+              className="h-5 w-5"
+            />
+            {t("Menú encendido")}
+          </label>
+          <p className="text-xs text-[var(--dim)]">
+            {t("Apagado, el menú nunca ofrece nada, esté en la hora que esté.")}
+          </p>
+
+          <p className="mt-4 text-sm font-semibold">{t("Sucursales")}</p>
+          <div className="mt-1 flex flex-wrap gap-2">
+            {BRANCHES.map((branch) => (
+              <label
+                key={branch}
+                className="flex min-h-10 items-center gap-2 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold"
+              >
+                <input
+                  type="checkbox"
+                  checked={editing.branches.includes(branch)}
+                  onChange={(event) =>
+                    setEditing({
+                      ...editing,
+                      branches: event.target.checked
+                        ? [...editing.branches, branch]
+                        : editing.branches.filter(
+                            (candidate) => candidate !== branch,
+                          ),
+                    })
+                  }
+                  className="h-5 w-5"
+                />
+                {branchShortName(branch)}
+              </label>
+            ))}
+          </div>
+          <p className="mt-0.5 text-xs text-[var(--dim)]">
+            {t("Sin ninguna marcada, el menú aplica en las tres sucursales.")}
+          </p>
+
+          <p className="mt-4 text-sm font-semibold">
+            {t("Horario por día")}
+          </p>
+          <p className="text-xs text-[var(--dim)]">
+            {t("Puedes poner varias bandas el mismo día. Si el cierre es MENOR que la apertura, la banda cruza la medianoche: de 22:00 a 02:00 el menú corre desde las 10 de la noche hasta las 2 de la mañana. Todo en hora de Montréal.")}
+          </p>
+          <div className="mt-2 space-y-3">
+            {DAY_NAMES.map((dayName, dayIndex) => (
+              <div key={dayName}>
+                <p className="text-sm font-semibold">{t(dayName)}</p>
+                <div className="mt-1">
+                  {bandEditor(
+                    editing.days[dayIndex] ?? [],
+                    (next) => {
+                      const days = editing.days.map((bands, i) =>
+                        i === dayIndex ? next : bands,
+                      );
+                      setEditing({ ...editing, days });
+                    },
+                    "day-" + dayIndex,
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <p className="mt-4 text-sm font-semibold">
+            {t("Excepciones por fecha")}
+          </p>
+          <p className="text-xs text-[var(--dim)]">
+            {t("Para un día concreto: que el menú NO corra esa fecha (ni lo que cruzaría desde la víspera) o que corra con un horario especial.")}
+          </p>
+          <div className="mt-2 space-y-2">
+            {editing.exceptions.map((exception, index) => (
+              <div
+                key={index}
+                className="rounded-lg bg-[var(--space-surface-alt)] p-2.5"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    aria-label={t("Fecha de la excepción")}
+                    value={exception.date}
+                    onChange={(event) => {
+                      const exceptions = editing.exceptions.map(
+                        (candidate, i) =>
+                          i === index
+                            ? { ...candidate, date: event.target.value }
+                            : candidate,
+                      );
+                      setEditing({ ...editing, exceptions });
+                    }}
+                    className="min-h-10 rounded-lg border border-[var(--border)] bg-white px-2 outline-none focus:ring-2 focus:ring-black"
+                  />
+                  <label className="flex items-center gap-1.5 text-sm font-semibold">
+                    <input
+                      type="radio"
+                      name={"exception-mode-" + index}
+                      checked={exception.off}
+                      onChange={() => {
+                        const exceptions = editing.exceptions.map(
+                          (candidate, i) =>
+                            i === index
+                              ? { ...candidate, off: true, bands: [] }
+                              : candidate,
+                        );
+                        setEditing({ ...editing, exceptions });
+                      }}
+                      className="h-5 w-5"
+                    />
+                    {t("No corre ese día")}
+                  </label>
+                  <label className="flex items-center gap-1.5 text-sm font-semibold">
+                    <input
+                      type="radio"
+                      name={"exception-mode-" + index}
+                      checked={!exception.off}
+                      onChange={() => {
+                        const exceptions = editing.exceptions.map(
+                          (candidate, i) =>
+                            i === index
+                              ? { ...candidate, off: false }
+                              : candidate,
+                        );
+                        setEditing({ ...editing, exceptions });
+                      }}
+                      className="h-5 w-5"
+                    />
+                    {t("Horario especial")}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditing({
+                        ...editing,
+                        exceptions: editing.exceptions.filter(
+                          (_, i) => i !== index,
+                        ),
+                      })
+                    }
+                    className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#b02a12]"
+                  >
+                    {t("Quitar")}
+                  </button>
+                </div>
+                {!exception.off ? (
+                  <div className="mt-2">
+                    {bandEditor(
+                      exception.bands,
+                      (next) => {
+                        const exceptions = editing.exceptions.map(
+                          (candidate, i) =>
+                            i === index
+                              ? { ...candidate, bands: next }
+                              : candidate,
+                        );
+                        setEditing({ ...editing, exceptions });
+                      },
+                      "exception-" + index,
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() =>
+                setEditing({
+                  ...editing,
+                  exceptions: [
+                    ...editing.exceptions,
+                    { date: "", off: true, bands: [] },
+                  ],
+                })
+              }
+              className="min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold"
+            >
+              {t("+ Agregar excepción")}
+            </button>
+          </div>
+
+          <p className="mt-4 text-sm font-semibold">
+            {t("Secciones completas del menú")}
+          </p>
+          <p className="text-xs text-[var(--dim)]">
+            {t("Todo platillo de una sección marcada entra al menú (sin salir del principal).")}
+          </p>
+          <div className="mt-1 flex flex-wrap gap-2">
+            {sectionNames.map((name) => (
+              <label
+                key={name}
+                className="flex min-h-10 items-center gap-2 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold"
+              >
+                <input
+                  type="checkbox"
+                  checked={editing.categories.includes(name)}
+                  onChange={(event) =>
+                    setEditing({
+                      ...editing,
+                      categories: event.target.checked
+                        ? [...editing.categories, name]
+                        : editing.categories.filter(
+                            (candidate) => candidate !== name,
+                          ),
+                    })
+                  }
+                  className="h-5 w-5"
+                />
+                {tx(name)}
+              </label>
+            ))}
+          </div>
+
+          <p className="mt-4 text-sm font-semibold">
+            {t("Platillos del menú")}
+          </p>
+          <p className="text-xs text-[var(--dim)]">
+            {t("Marca los platillos del menú. «Solo en este menú» lo saca del menú principal: fuera de la ventana no se puede pedir. Sin la marca, el platillo se sigue vendiendo siempre y el menú solo lo etiqueta en su ventana.")}
+          </p>
+          <div className="mt-2 max-h-96 space-y-1 overflow-y-auto pr-1">
+            {items.map((item) => {
+              const included = item.key in editing.items;
+              return (
+                <div
+                  key={item.key}
+                  className="flex items-center gap-2 rounded-lg bg-[var(--space-surface-alt)] px-2.5 py-2"
+                >
+                  <label className="flex min-w-0 flex-1 items-center gap-2 text-sm font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={included}
+                      onChange={(event) => {
+                        const next = { ...editing.items };
+                        if (event.target.checked) next[item.key] = false;
+                        else delete next[item.key];
+                        setEditing({ ...editing, items: next });
+                      }}
+                      className="h-5 w-5 shrink-0"
+                    />
+                    <span className="min-w-0">
+                      {tx(item.name)}
+                      <span className="block text-xs font-normal text-[var(--dim)]">
+                        {tx(item.category)}
+                      </span>
+                    </span>
+                  </label>
+                  <label
+                    className={
+                      "flex shrink-0 items-center gap-1.5 text-xs font-semibold " +
+                      (included ? "" : "opacity-40")
+                    }
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={!included}
+                      checked={editing.items[item.key] === true}
+                      onChange={(event) =>
+                        setEditing({
+                          ...editing,
+                          items: {
+                            ...editing.items,
+                            [item.key]: event.target.checked,
+                          },
+                        })
+                      }
+                      className="h-4 w-4"
+                    />
+                    {t("Solo en este menú")}
+                  </label>
+                </div>
+              );
+            })}
+          </div>
+
+          {formError ? (
+            <p
+              className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+              role="alert"
+            >
+              {formError}
+            </p>
+          ) : null}
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              disabled={saveMenu.isPending}
+              onClick={submitEditing}
+              className="min-h-10 flex-1 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+            >
+              {t("Guardar el menú")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditing(null)}
+              className="min-h-10 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-semibold"
+            >
+              {t("Cancelar")}
+            </button>
+          </div>
+          <p className="mt-2 text-xs text-[var(--dim)]">
+            {t("Al guardar, el cambio se aplica en vivo en ese momento: no necesitas publicar nada.")}
+          </p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 // Borrador, publicación e historial del menú (Etapa 4 del
 // Administrador Profesional de Menús). El administrador prepara
 // cambios sobre una COPIA del menú (platillos, precios,
@@ -23423,6 +24208,8 @@ function AdminMenu({
       />
 
       <AdminModifierLibrary onNotice={setNotice} draft={draftMode} />
+
+      <AdminScheduledMenus items={items} onNotice={setNotice} />
 
       {adding ? (
         <AdminNewItem
