@@ -10491,3 +10491,210 @@ Object.assign(STRINGS, {
     en: "Check the prep time: minutes between 1 and 600, or empty.",
   },
 });
+Object.assign(STRINGS, {
+  // Administrador de menús, Etapa 7: las cinco pestañas, la
+  // Descripción general con buscador y reorden, la edición
+  // rápida, el duplicar, los cambios masivos y el indicador del
+  // borrador, más los mensajes del reorden en el servidor.
+  "Administrador de menús": { fr: "Gestionnaire de menus", en: "Menu manager" },
+  "Grupos de modificadores": { fr: "Groupes de modificateurs", en: "Modifier groups" },
+  "Borrador y publicación": { fr: "Brouillon et publication", en: "Draft and publishing" },
+  "● Cambios sin publicar en el borrador": {
+    fr: "● Changements non publiés dans le brouillon",
+    en: "● Unpublished changes in the draft",
+  },
+  "Borrador abierto, sin cambios": {
+    fr: "Brouillon ouvert, sans changements",
+    en: "Draft open, no changes",
+  },
+  " · Se publicará solo el {when}": {
+    fr: " · Il sera publié tout seul le {when}",
+    en: " · It will publish on its own on {when}",
+  },
+  "Estás editando el BORRADOR: nada de lo que cambies aquí lo ven los clientes hasta que publiques desde el panel de abajo. La disponibilidad por sucursal y los agotados se siguen aplicando al momento, fuera del borrador.": {
+    fr: "Tu modifies le BROUILLON : rien de ce que tu changes ici n'est visible pour les clients tant que tu ne publies pas depuis le panneau plus bas. La disponibilité par succursale et les articles épuisés continuent de s'appliquer tout de suite, hors du brouillon.",
+    en: "You are editing the DRAFT: nothing you change here is visible to customers until you publish from the panel below. Per-branch availability and sold-out items still apply right away, outside the draft.",
+  },
+  "Buscar platillo, sección o grupo…": {
+    fr: "Rechercher un article, une section ou un groupe…",
+    en: "Search for a dish, section or group…",
+  },
+  "Buscar platillo": { fr: "Rechercher un article", en: "Search for a dish" },
+  "Buscar platillo…": { fr: "Rechercher un article…", en: "Search for a dish…" },
+  "{count} resultados para «{query}»": {
+    fr: "{count} résultats pour « {query} »",
+    en: "{count} results for “{query}”",
+  },
+  "Ningún platillo coincide con la búsqueda.": {
+    fr: "Aucun article ne correspond à la recherche.",
+    en: "No dish matches the search.",
+  },
+  "El menú todavía no tiene platillos.": {
+    fr: "Le menu n'a pas encore d'articles.",
+    en: "The menu has no dishes yet.",
+  },
+  "Se usa en 1 platillo": { fr: "Utilisé dans 1 article", en: "Used in 1 dish" },
+  "Se usa en {count} platillos": {
+    fr: "Utilisé dans {count} articles",
+    en: "Used in {count} dishes",
+  },
+  "Abrir": { fr: "Ouvrir", en: "Open" },
+  "Arrastra para reordenar": { fr: "Glisse pour réordonner", en: "Drag to reorder" },
+  "Subir {name}": { fr: "Monter {name}", en: "Move {name} up" },
+  "Bajar {name}": { fr: "Descendre {name}", en: "Move {name} down" },
+  "Subir la sección {name}": {
+    fr: "Monter la section {name}",
+    en: "Move section {name} up",
+  },
+  "Bajar la sección {name}": {
+    fr: "Descendre la section {name}",
+    en: "Move section {name} down",
+  },
+  "Edición rápida": { fr: "Modification rapide", en: "Quick edit" },
+  "Precio de {label}": { fr: "Prix de {label}", en: "Price of {label}" },
+  "El precio de «{label}» no es un monto válido.": {
+    fr: "Le prix de « {label} » n'est pas un montant valide.",
+    en: "The price for “{label}” is not a valid amount.",
+  },
+  "Duplicar": { fr: "Dupliquer", en: "Duplicate" },
+  "Duplicando…": { fr: "Duplication…", en: "Duplicating…" },
+  "«{name}» se duplicó como «{copy}»: la copia quedó al final de su sección, lista para editar.": {
+    fr: "« {name} » a été dupliqué comme « {copy} » : la copie est à la fin de sa section, prête à modifier.",
+    en: "“{name}” was duplicated as “{copy}”: the copy is at the end of its section, ready to edit.",
+  },
+  " La foto no se pudo copiar: súbela desde el editor de la copia.": {
+    fr: " La photo n'a pas pu être copiée : téléverse-la depuis l'éditeur de la copie.",
+    en: " The photo could not be copied: upload it from the copy's editor.",
+  },
+  "No se pudo duplicar el platillo. Inténtalo de nuevo.": {
+    fr: "Impossible de dupliquer l'article. Réessaie.",
+    en: "Could not duplicate the dish. Try again.",
+  },
+  "El orden del menú se actualizó.": {
+    fr: "L'ordre du menu a été mis à jour.",
+    en: "The menu order was updated.",
+  },
+  "El orden quedó guardado en el BORRADOR.": {
+    fr: "L'ordre a été enregistré dans le BROUILLON.",
+    en: "The order was saved in the DRAFT.",
+  },
+  "No se pudo guardar el orden. Inténtalo de nuevo.": {
+    fr: "Impossible d'enregistrer l'ordre. Réessaie.",
+    en: "Could not save the order. Try again.",
+  },
+  "«{name}» quedó guardado en el BORRADOR: los clientes lo verán cuando publiques.": {
+    fr: "« {name} » a été enregistré dans le BROUILLON : les clients le verront quand tu publieras.",
+    en: "“{name}” was saved in the DRAFT: customers will see it when you publish.",
+  },
+  "Vista previa como cliente": { fr: "Aperçu comme client", en: "Preview as a customer" },
+  "Vista previa del menú (como lo ven los clientes)": {
+    fr: "Aperçu du menu (tel que les clients le voient)",
+    en: "Menu preview (as customers see it)",
+  },
+  "En el menú en vivo cada cambio se guarda al momento: no hay nada pendiente. Si quieres preparar cambios sin que los vean los clientes, crea un borrador en «Descripción general».": {
+    fr: "Dans le menu en ligne, chaque changement s'enregistre tout de suite : il n'y a rien en attente. Si tu veux préparer des changements sans que les clients les voient, crée un brouillon dans « Description générale ».",
+    en: "On the live menu every change saves right away: there is nothing pending. If you want to prepare changes without customers seeing them, create a draft in “Overview”.",
+  },
+  "Ir a Menús": { fr: "Aller à Menus", en: "Go to Menus" },
+  "Ir a Categorías": { fr: "Aller à Catégories", en: "Go to Categories" },
+  "Ir a Grupos de modificadores": {
+    fr: "Aller à Groupes de modificateurs",
+    en: "Go to Modifier groups",
+  },
+  "Más": { fr: "Plus", en: "More" },
+  "Seleccionar {name}": { fr: "Sélectionner {name}", en: "Select {name}" },
+  "Seleccionar todos los de la lista": {
+    fr: "Sélectionner tout dans la liste",
+    en: "Select all in the list",
+  },
+  "1 platillo seleccionado": { fr: "1 article sélectionné", en: "1 dish selected" },
+  "{count} platillos seleccionados": {
+    fr: "{count} articles sélectionnés",
+    en: "{count} dishes selected",
+  },
+  "Cambiar precio": { fr: "Changer le prix", en: "Change price" },
+  "Agregar a una sección": { fr: "Ajouter à une section", en: "Add to a section" },
+  "Limpiar selección": { fr: "Effacer la sélection", en: "Clear selection" },
+  "Cambiar precio en lote": { fr: "Changer le prix en lot", en: "Bulk price change" },
+  "Tipo de cambio de precio": {
+    fr: "Type de changement de prix",
+    en: "Price change type",
+  },
+  "Por porcentaje": { fr: "Par pourcentage", en: "By percentage" },
+  "Precio fijo": { fr: "Prix fixe", en: "Fixed price" },
+  "Valor del cambio de precio": {
+    fr: "Valeur du changement de prix",
+    en: "Price change value",
+  },
+  "Escribe el porcentaje, por ejemplo 10 para subir o -10 para bajar.": {
+    fr: "Écris le pourcentage, par exemple 10 pour augmenter ou -10 pour baisser.",
+    en: "Enter the percentage, for example 10 to raise or -10 to lower.",
+  },
+  "Escribe el precio nuevo, por ejemplo 12.50.": {
+    fr: "Écris le nouveau prix, par exemple 12,50.",
+    en: "Enter the new price, for example 12.50.",
+  },
+  "Revisar y aplicar": { fr: "Vérifier et appliquer", en: "Review and apply" },
+  "Sí, aplicar": { fr: "Oui, appliquer", en: "Yes, apply" },
+  "Precios actualizados en {count} platillos.": {
+    fr: "Prix mis à jour dans {count} articles.",
+    en: "Prices updated on {count} dishes.",
+  },
+  "Precios actualizados en {count} platillos del BORRADOR.": {
+    fr: "Prix mis à jour dans {count} articles du BROUILLON.",
+    en: "Prices updated on {count} dishes in the DRAFT.",
+  },
+  "Sección de destino": { fr: "Section de destination", en: "Destination section" },
+  "Elige la sección de destino.": {
+    fr: "Choisis la section de destination.",
+    en: "Choose the destination section.",
+  },
+  "Se agregaron {count} platillos a «{section}» (los que ya estaban no se duplican).": {
+    fr: "{count} articles ajoutés à « {section} » (ceux qui y étaient déjà ne sont pas doublés).",
+    en: "{count} dishes added to “{section}” (ones already there are not duplicated).",
+  },
+  "Esos platillos ya estaban en «{section}»: no cambió nada.": {
+    fr: "Ces articles étaient déjà dans « {section} » : rien n'a changé.",
+    en: "Those dishes were already in “{section}”: nothing changed.",
+  },
+  "No se pudo agregar a la sección. Inténtalo de nuevo.": {
+    fr: "Impossible d'ajouter à la section. Réessaie.",
+    en: "Could not add to the section. Try again.",
+  },
+  "La lista de platillos para reordenar trae repetidos.": {
+    fr: "La liste des articles à réordonner contient des doublons.",
+    en: "The list of dishes to reorder contains duplicates.",
+  },
+  "Uno de los platillos a reordenar ya no está en el menú.": {
+    fr: "Un des articles à réordonner n'est plus dans le menu.",
+    en: "One of the dishes to reorder is no longer on the menu.",
+  },
+  "Uno de los platillos ya no está en el borrador.": {
+    fr: "Un des articles n'est plus dans le brouillon.",
+    en: "One of the dishes is no longer in the draft.",
+  },
+  "Vas a poner el precio de TODAS las presentaciones de {count} platillos en ${value}. ¿Continuar?": {
+    fr: "Tu vas mettre le prix de TOUTES les présentations de {count} articles à {value} $. Continuer ?",
+    en: "You are about to set the price of ALL sizes of {count} dishes to ${value}. Continue?",
+  },
+  "Vas a SUBIR {pct}% el precio de todas las presentaciones de {count} platillos. ¿Continuar?": {
+    fr: "Tu vas AUGMENTER de {pct} % le prix de toutes les présentations de {count} articles. Continuer ?",
+    en: "You are about to RAISE the price of all sizes of {count} dishes by {pct}%. Continue?",
+  },
+  "Vas a BAJAR {pct}% el precio de todas las presentaciones de {count} platillos. ¿Continuar?": {
+    fr: "Tu vas BAISSER de {pct} % le prix de toutes les présentations de {count} articles. Continuer ?",
+    en: "You are about to LOWER the price of all sizes of {count} dishes by {pct}%. Continue?",
+  },
+  "Vas a agregar {count} platillos a la sección «{section}». No se quitarán de las secciones donde ya están. ¿Continuar?": {
+    fr: "Tu vas ajouter {count} articles à la section « {section} ». Ils ne seront pas retirés des sections où ils sont déjà. Continuer ?",
+    en: "You are about to add {count} dishes to the “{section}” section. They will not be removed from the sections they are already in. Continue?",
+  },
+  "Se actualizaron {done} platillos, pero {failed} no se pudieron guardar. Revisa esos platillos en su editor.": {
+    fr: "{done} articles ont été mis à jour, mais {failed} n'ont pas pu être enregistrés. Vérifie ces articles dans leur éditeur.",
+    en: "{done} dishes were updated, but {failed} could not be saved. Check those dishes in their editor.",
+  },
+  "Esa sección ya no está en el borrador.": {
+    fr: "Cette section n'est plus dans le brouillon.",
+    en: "That section is no longer in the draft.",
+  },
+});

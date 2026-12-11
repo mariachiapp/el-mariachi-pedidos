@@ -16856,6 +16856,43 @@ async function draftMoveMenuCategory(
   return docCategoryList(doc);
 }
 
+// Reordenar platillos dentro del BORRADOR (Etapa 7): los ids
+// dados ocupan, en el orden dado, los lugares que esos mismos
+// platillos ya ocupaban en el orden global del documento; los
+// demás platillos no se mueven. Es el espejo de la acción en
+// vivo reorderMenuItems.
+async function draftReorderMenuItems(
+  ctx: Ctx,
+  args: { staffToken?: string; orderedIds: number[] },
+): Promise<{ ok: true }> {
+  const { row, doc } = await loadDraftForEdit(ctx);
+  const sorted = [...doc.items].sort(
+    (a, b) => a.sortOrder - b.sortOrder || a.id - b.id,
+  );
+  const wanted = new Set(args.orderedIds);
+  if (wanted.size !== args.orderedIds.length) {
+    throw new Error("La lista de platillos para reordenar trae repetidos.");
+  }
+  const positions: number[] = [];
+  sorted.forEach((item, index) => {
+    if (wanted.has(item.id)) positions.push(index);
+  });
+  if (positions.length !== args.orderedIds.length) {
+    throw new Error("Uno de los platillos a reordenar ya no está en el menú.");
+  }
+  const finalOrder = sorted.map((item) => item.id);
+  positions.forEach((position, k) => {
+    finalOrder[position] = args.orderedIds[k]!;
+  });
+  const byId = new Map(doc.items.map((item) => [item.id, item]));
+  finalOrder.forEach((id, index) => {
+    const item = byId.get(id);
+    if (item) item.sortOrder = index;
+  });
+  await saveDraftDoc(ctx, row, doc, await adminUsername(ctx, args.staffToken));
+  return { ok: true as const };
+}
+
 async function draftSetMenuCategoryVisible(
   ctx: Ctx,
   args: { staffToken?: string; name: string; visible: boolean },
@@ -22896,6 +22933,57 @@ export const Actions = {
         ctx.invalidateQueries();
       }
       return await menuCategoryList(ctx);
+    },
+  }),
+
+  reorderMenuItems: defineAction({
+    description:
+      "Reordena platillos del menú (Etapa 7 del administrador profesional de menús): los ids dados ocupan, en el orden dado, los lugares que esos mismos platillos ya ocupaban en el orden global del menú; los demás platillos no se mueven de su lugar. Es lo que usan el arrastrar y soltar y los botones de subir/bajar de la «Descripción general»: normalmente se mandan los ids de UNA sección en su orden nuevo, y solo cambia el orden relativo entre ellos. Al final el orden guardado se normaliza (0..n-1) para que el orden de la base sea exactamente el que se ve. Con draft, el reorden se aplica al BORRADOR. Solo el administrador.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      draft: z.boolean().optional(),
+      orderedIds: z
+        .array(z.number().int().refine((value) => value !== 0))
+        .min(1)
+        .max(500),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      if (args.draft) return await draftReorderMenuItems(ctx, args);
+      const rows = await selectMenuRows(ctx);
+      const wanted = new Set(args.orderedIds);
+      if (wanted.size !== args.orderedIds.length) {
+        throw new Error(
+          "La lista de platillos para reordenar trae repetidos.",
+        );
+      }
+      const positions: number[] = [];
+      rows.forEach((row, index) => {
+        if (wanted.has(row.id)) positions.push(index);
+      });
+      if (positions.length !== args.orderedIds.length) {
+        throw new Error(
+          "Uno de los platillos a reordenar ya no está en el menú.",
+        );
+      }
+      const finalOrder = rows.map((row) => row.id);
+      positions.forEach((position, k) => {
+        finalOrder[position] = args.orderedIds[k]!;
+      });
+      const db = ctx.db<typeof schema>();
+      for (let index = 0; index < finalOrder.length; index++) {
+        const row = rows.find((candidate) => candidate.id === finalOrder[index]);
+        if (row && row.sortOrder !== index) {
+          await db
+            .update(schema.menuItems)
+            .set({ sortOrder: index })
+            .where(eq(schema.menuItems.id, row.id));
+        }
+      }
+      ctx.invalidateQueries();
+      return { ok: true as const };
     },
   }),
 
