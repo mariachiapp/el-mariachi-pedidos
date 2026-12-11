@@ -390,6 +390,81 @@ export function isOptionUnavailable(
   );
 }
 
+// Auto-inhabilitación por grupo imposible (Etapa 6 del
+// administrador profesional de menús): si en el contexto de la
+// entrada (sus unavailableOptions YA vienen filtrados a una
+// sucursal, vengan del apagado por platillo o del compartido por
+// ingrediente) una selección OBLIGATORIA se queda sin ninguna
+// opción elegible, el platillo NO se puede pedir en esa sucursal
+// — cualquier línea que el cliente arme sería rechazada por
+// priceLine — y esta función devuelve el grupo que lo imposibilita
+// (o el grupo de presentaciones «__variant__» si la carne-
+// presentación se agotó entera). Con todo elegible, devuelve null.
+//
+// «Obligatoria» se mide EXACTAMENTE como la mide priceLine:
+// - la presentación-carne: hace falta al menos una presentación
+//   elegible;
+// - un grupo extendido: su mínimo exigible (choiceGroupMin: el
+//   mínimo configurado, o 1 si es obligatorio) debe caber en las
+//   unidades que aún se pueden marcar con las opciones vivas (con
+//   repetición, cada opción viva aporta hasta su tope por opción,
+//   sin pasar el máximo del grupo);
+// - un grupo del mapa de siempre (y los grupos posicionales de
+//   los flujos guiados antojito/especialidad, que priceLine
+//   valida posición por posición): obligatorio y de una, hace
+//   falta al menos una opción viva.
+// Un grupo opcional o con mínimo 0 NUNCA inhabilita el platillo:
+// se sigue pidiendo sin esa selección, como valida priceLine.
+export function entryAutoDisabledGroup(entry: MenuEntry): string | null {
+  if (isMeatVariantKind(entry.kind)) {
+    const labels = Object.keys(entry.variants);
+    if (
+      labels.length > 0 &&
+      labels.every((label) =>
+        isOptionUnavailable(entry, VARIANT_OPTION_GROUP, label),
+      )
+    ) {
+      return VARIANT_OPTION_GROUP;
+    }
+  }
+  // Los flujos guiados con validación posicional (antojito y
+  // especialidad) ignoran las banderas de los grupos extendidos al
+  // cotizar: sus grupos de choices son todos obligatorios de una.
+  const guidedPositional =
+    entry.kind === "antojito" || entry.kind === "specialty";
+  if (entry.choiceDefs && !guidedPositional) {
+    for (const def of entry.choiceDefs) {
+      const min = choiceGroupMin(def);
+      if (min <= 0) continue;
+      const alive = def.options.filter(
+        (option) => !isOptionUnavailable(entry, def.group, option.name),
+      );
+      let capacity: number;
+      if (!def.multi) {
+        capacity = alive.length > 0 ? 1 : 0;
+      } else if (def.repeat) {
+        capacity = Math.min(
+          alive.length * choiceOptionMaxQty(def),
+          choiceGroupMax(def),
+        );
+      } else {
+        capacity = alive.length;
+      }
+      if (capacity < min) return def.group;
+    }
+    return null;
+  }
+  for (const [group, options] of Object.entries(entry.choices)) {
+    if (
+      options.length > 0 &&
+      options.every((option) => isOptionUnavailable(entry, group, option))
+    ) {
+      return group;
+    }
+  }
+  return null;
+}
+
 function unavailableOptionError(option: string): Error {
   return new Error(
     "La opción «" +

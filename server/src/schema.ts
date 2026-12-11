@@ -532,6 +532,43 @@ export const menuItemModifierLinks = sqliteTable(
   ],
 );
 
+// Agotado por INGREDIENTE COMPARTIDO (migración 0063, Etapa 6 del
+// administrador profesional de menús): la marca de agotado de UNA
+// opción de un grupo de la BIBLIOTECA en una sucursal. Una fila
+// (group_id, branch, option_value, available = 0) apaga esa opción
+// en TODOS los platillos vinculados al grupo en esa sucursal, al
+// momento — la identidad compartida es el grupo (decisión 3 del
+// plan), no el nombre de la opción en cada platillo. Convive con
+// la marca por platillo de menu_item_option_availability: la
+// opción está apagada si CUALQUIERA de las dos está activa (la
+// cocina apaga el ingrediente; el Portal, solo su platillo), y
+// reactivar una no borra la otra. `mode` y `expires_at` son los
+// mismos de la migración 0038 ('today', 'hour', 'close', 'until';
+// NULL = 'until'). Sin fila, la opción compartida se puede elegir.
+export const modifierGroupOptionAvailability = sqliteTable(
+  "modifier_group_option_availability",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    groupId: integer("group_id")
+      .notNull()
+      .references(() => modifierGroups.id),
+    branch: text("branch").notNull(),
+    optionValue: text("option_value").notNull(),
+    // 1 = se puede elegir en esta sucursal; 0 = agotada en todos
+    // los platillos vinculados al grupo en esta sucursal.
+    available: integer("available").notNull().default(1),
+    mode: text("mode"),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [
+    uniqueIndex("modifier_group_option_availability_group_branch_option").on(
+      table.groupId,
+      table.branch,
+      table.optionValue,
+    ),
+  ],
+);
+
 // EL borrador del menú completo (migración 0061, Etapa 4 del
 // administrador profesional de menús): UNA sola fila con la foto
 // completa del CONTENIDO del menú (platillos, secciones,
