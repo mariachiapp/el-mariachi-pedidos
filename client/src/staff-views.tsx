@@ -11879,6 +11879,7 @@ function AdminMarketing({
         <>
           <MarketingBrandCard content={content} onNotice={onNotice} />
           <MarketingSlidesSection items={items} onNotice={onNotice} />
+          <MarketingStoriesSection items={items} onNotice={onNotice} />
           <MarketingCoverForm
             key={JSON.stringify([
               content.heroTitle,
@@ -12251,6 +12252,585 @@ function MarketingSlidesSection({
         </p>
       ) : null}
     </section>
+  );
+}
+
+// Historias de promos de Inicio: lista, orden, activas/ocultas,
+// foto, título, texto, platillo y vigencia de cada una. Mismo
+// patrón que «Portadas»: la foto se sube aparte y, sin foto
+// propia, la historia usa la foto de su platillo.
+function MarketingStoriesSection({
+  items,
+  onNotice,
+}: {
+  items: MenuItemData[];
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const queryClient = useQueryClient();
+  const storiesQuery = useQuery({
+    queryKey: ["promo-stories-admin"],
+    queryFn: () => api.listAdminPromoStories({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  const stories = storiesQuery.data?.stories ?? [];
+  const [editingId, setEditingId] = useState<number | "new" | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({
+      queryKey: ["promo-stories-admin"],
+    });
+    void queryClient.invalidateQueries({ queryKey: ["promo-stories"] });
+  };
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? err.message : fallback);
+
+  const reorder = useMutation({
+    mutationFn: (ids: number[]) =>
+      api.reorderPromoStories({ staffToken, ids }),
+    onSuccess: () => {
+      invalidate();
+      setError("");
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo reordenar las historias.")),
+  });
+  const setActive = useMutation({
+    mutationFn: ({ id, active }: { id: number; active: boolean }) =>
+      api.setPromoStoryActive({ staffToken, id, active }),
+    onSuccess: () => {
+      invalidate();
+      setError("");
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo cambiar la historia.")),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deletePromoStory({ staffToken, id }),
+    onSuccess: () => {
+      invalidate();
+      setError("");
+      setConfirmDeleteId(null);
+      onNotice(t("Historia eliminada."));
+    },
+    onError: (err) =>
+      showError(err, t("No se pudo eliminar la historia.")),
+  });
+
+  const move = (index: number, direction: -1 | 1) => {
+    const next = [...stories];
+    const target = index + direction;
+    if (target < 0 || target >= next.length) return;
+    const tmp = next[index]!;
+    next[index] = next[target]!;
+    next[target] = tmp;
+    reorder.mutate(next.map((story) => story.id));
+  };
+
+  const busy = reorder.isPending || setActive.isPending || remove.isPending;
+
+  return (
+    <section aria-label={t("Historias")}>
+      <h3 className="text-lg font-bold">{t("Historias")}</h3>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">
+        {t("Las historias que ve el cliente en Inicio, bajo las portadas: círculos con foto que abren a pantalla completa. La primera es la que sale primero.")}
+      </p>
+      {storiesQuery.isPending ? (
+        <SkeletonRows className="mt-3" count={3} />
+      ) : storiesQuery.isError ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          {t("No se pudieron cargar las historias.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void storiesQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <>
+          <ul className="mt-3 space-y-3">
+            {stories.map((story, index) => {
+              const itemName = story.itemKey
+                ? (items.find((item) => item.key === story.itemKey)?.name ??
+                  story.itemKey)
+                : null;
+              return (
+                <li
+                  key={story.id}
+                  className="rounded-2xl border border-[var(--border)] p-3"
+                >
+                  <div className="flex items-center gap-3">
+                    {story.imageUrl ? (
+                      <img
+                        src={story.imageUrl}
+                        alt=""
+                        className="h-14 w-14 shrink-0 rounded-full object-cover"
+                      />
+                    ) : (
+                      <div
+                        aria-hidden="true"
+                        className="h-14 w-14 shrink-0 rounded-full bg-gradient-to-br from-[#a31621] via-[#8c1d18] to-[#5c1210]"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold leading-snug">
+                        {index + 1}. {story.title}
+                      </p>
+                      <p className="truncate text-xs text-[var(--dim)]">
+                        {story.text}
+                      </p>
+                      <p className="text-xs text-[var(--dim)]">
+                        {story.active ? t("Activa") : t("Oculta")}
+                        {itemName ? " · " + tx(itemName) : ""}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-col gap-1">
+                      <button
+                        type="button"
+                        disabled={busy || index === 0}
+                        aria-label={t("Mover arriba")}
+                        onClick={() => move(index, -1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-base font-bold disabled:opacity-40"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || index === stories.length - 1}
+                        aria-label={t("Mover abajo")}
+                        onClick={() => move(index, 1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--space-surface-alt)] text-base font-bold disabled:opacity-40"
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        setEditingId(editingId === story.id ? null : story.id)
+                      }
+                      className="min-h-10 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+                    >
+                      {editingId === story.id
+                        ? t("Cancelar")
+                        : t("Editar historia")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        setActive.mutate({
+                          id: story.id,
+                          active: !story.active,
+                        })
+                      }
+                      className="min-h-10 rounded-full px-4 text-sm font-semibold underline underline-offset-2 disabled:opacity-40"
+                    >
+                      {story.active ? t("Ocultar") : t("Mostrar")}
+                    </button>
+                    {confirmDeleteId === story.id ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => remove.mutate(story.id)}
+                        className="min-h-10 rounded-full bg-[#b02a12] px-4 text-sm font-semibold text-white disabled:opacity-40"
+                      >
+                        {t("¿Eliminar esta historia?")}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmDeleteId(story.id)}
+                        className="min-h-10 rounded-full px-4 text-sm font-semibold underline underline-offset-2 disabled:opacity-40"
+                      >
+                        {t("Eliminar historia")}
+                      </button>
+                    )}
+                  </div>
+                  {editingId === story.id ? (
+                    <MarketingStoryForm
+                      story={story}
+                      items={items}
+                      onDone={() => {
+                        setEditingId(null);
+                        invalidate();
+                      }}
+                      onNotice={onNotice}
+                    />
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+          {editingId === "new" ? (
+            <div className="mt-3 rounded-2xl border border-[var(--border)] p-3">
+              <MarketingStoryForm
+                story={null}
+                items={items}
+                onDone={() => {
+                  setEditingId(null);
+                  invalidate();
+                }}
+                onNotice={onNotice}
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setEditingId("new")}
+              className="mt-3 min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+            >
+              {t("Agregar historia")}
+            </button>
+          )}
+        </>
+      )}
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+// La fila del Portal trae la forma completa de la historia del
+// servidor (posición, estado y vigencia incluidas).
+type AdminPromoStoryData = ApiResponse<
+  typeof api,
+  "listAdminPromoStories"
+>["stories"][number];
+
+// ISO → valor de un input datetime-local (hora local del aparato).
+function toLocalInputValue(iso: string | null): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return (
+    date.getFullYear() +
+    "-" +
+    pad(date.getMonth() + 1) +
+    "-" +
+    pad(date.getDate()) +
+    "T" +
+    pad(date.getHours()) +
+    ":" +
+    pad(date.getMinutes())
+  );
+}
+
+// Formulario para crear o editar una historia: foto (opcional),
+// título corto, texto corto, platillo del botón y vigencia
+// opcional. Sin foto propia se previsualiza la del platillo.
+function MarketingStoryForm({
+  story,
+  items,
+  onDone,
+  onNotice,
+}: {
+  story: AdminPromoStoryData | null;
+  items: MenuItemData[];
+  onDone: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, tx, terr } = useLang();
+  const [title, setTitle] = useState(story?.title ?? "");
+  const [text, setText] = useState(story?.text ?? "");
+  const [itemKey, setItemKey] = useState(story?.itemKey ?? "");
+  const [startsAt, setStartsAt] = useState(toLocalInputValue(story?.startsAt ?? null));
+  const [endsAt, setEndsAt] = useState(toLocalInputValue(story?.endsAt ?? null));
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const photoRef = useRef<HTMLInputElement>(null);
+  const fields = story ? FIELDS.updatePromoStory : FIELDS.createPromoStory;
+  const titleId = story ? "promo-story-title-" + story.id : "promo-story-title-new";
+  const textId = story ? "promo-story-text-" + story.id : "promo-story-text-new";
+  const itemId = story ? "promo-story-item-" + story.id : "promo-story-item-new";
+  const startsId = story ? "promo-story-starts-" + story.id : "promo-story-starts-new";
+  const endsId = story ? "promo-story-ends-" + story.id : "promo-story-ends-new";
+
+  useEffect(() => {
+    return () => {
+      if (photoPreview) URL.revokeObjectURL(photoPreview);
+    };
+  }, [photoPreview]);
+
+  const queryClient = useQueryClient();
+  const invalidateStories = () => {
+    void queryClient.invalidateQueries({
+      queryKey: ["promo-stories-admin"],
+    });
+    void queryClient.invalidateQueries({ queryKey: ["promo-stories"] });
+  };
+
+  const selectedItem = itemKey
+    ? (items.find((item) => item.key === itemKey) ?? null)
+    : null;
+  // La foto que el cliente vería: la recién elegida, la propia de
+  // la historia (el servidor ya resuelve la del platillo en
+  // imageUrl) o, al crear, la del platillo recién seleccionado.
+  const previewUrl =
+    photoPreview ?? story?.imageUrl ?? selectedItem?.photoUrl ?? null;
+
+  const save = useMutation({
+    mutationFn: async () => {
+      // Primero los textos; la foto se sube aparte, con su propia
+      // acción, sobre la historia ya guardada.
+      let saved: AdminPromoStoryData;
+      const windowArgs = {
+        startsAt: startsAt ? new Date(startsAt).toISOString() : null,
+        endsAt: endsAt ? new Date(endsAt).toISOString() : null,
+      };
+      if (story) {
+        saved = (
+          await api.updatePromoStory({
+            staffToken,
+            id: story.id,
+            title: title.trim(),
+            text: text.trim(),
+            itemKey: itemKey || null,
+            active: story.active,
+            ...windowArgs,
+          })
+        ).story;
+      } else {
+        saved = (
+          await api.createPromoStory({
+            staffToken,
+            title: title.trim(),
+            text: text.trim(),
+            itemKey: itemKey || null,
+            ...windowArgs,
+          })
+        ).story;
+      }
+      if (photoFile) {
+        const image = await fileToBase64(photoFile);
+        saved = (
+          await api.setPromoStoryImage({ staffToken, id: saved.id, image })
+        ).story;
+      }
+      return saved;
+    },
+    onSuccess: () => {
+      setError("");
+      onNotice(t("Historia guardada."));
+      onDone();
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo guardar la historia."),
+      ),
+  });
+
+  const removePhoto = useMutation({
+    mutationFn: () =>
+      api.removePromoStoryImage({ staffToken, id: story!.id }),
+    onSuccess: () => {
+      setError("");
+      setPhotoFile(null);
+      if (photoPreview) URL.revokeObjectURL(photoPreview);
+      setPhotoPreview(null);
+      invalidateStories();
+      onNotice(t("Foto quitada: la historia usa la foto de su platillo."));
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo quitar la foto."),
+      ),
+  });
+
+  const submit = () => {
+    if (!title.trim()) {
+      setError(t("Escribe el título de la historia."));
+      return;
+    }
+    if (startsAt && endsAt && new Date(endsAt) <= new Date(startsAt)) {
+      setError(t("La fecha de fin debe ser después de la de inicio."));
+      return;
+    }
+    setError("");
+    save.mutate();
+  };
+
+  const onPhotoChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (photoPreview) URL.revokeObjectURL(photoPreview);
+    setPhotoFile(file);
+    setPhotoPreview(URL.createObjectURL(file));
+  };
+
+  const inputClass =
+    "mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black";
+
+  return (
+    <div className="mt-3 space-y-4 border-t border-[var(--border)] pt-3">
+      <div>
+        <p className="text-sm font-semibold">{t("Foto")}</p>
+        {previewUrl ? (
+          <img
+            src={previewUrl}
+            alt=""
+            className="mt-1.5 h-28 w-full rounded-xl object-cover"
+          />
+        ) : (
+          <p className="mt-1.5 text-sm text-[var(--dim)]">
+            {t("Sin foto propia: se usa la foto del platillo elegido.")}
+          </p>
+        )}
+        <input
+          ref={photoRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="hidden"
+          aria-label={t("Elegir la foto de la historia")}
+          onChange={onPhotoChange}
+        />
+        <button
+          type="button"
+          disabled={save.isPending}
+          onClick={() => photoRef.current?.click()}
+          className="mt-2 min-h-10 rounded-full bg-black px-4 text-sm font-semibold text-white disabled:opacity-40"
+        >
+          {save.isPending
+            ? t("Subiendo…")
+            : photoFile || story?.imageUrl
+              ? t("Cambiar la foto")
+              : t("Subir foto")}
+        </button>
+        {story?.imageUrl && !photoFile ? (
+          <button
+            type="button"
+            disabled={save.isPending || removePhoto.isPending}
+            onClick={() => removePhoto.mutate()}
+            className="mt-2 min-h-10 rounded-full px-4 text-sm font-semibold underline underline-offset-2 disabled:opacity-40"
+          >
+            {removePhoto.isPending ? t("Quitando…") : t("Quitar la foto")}
+          </button>
+        ) : null}
+      </div>
+      <div>
+        <label htmlFor={titleId} className="text-sm font-semibold">
+          {t("Título de la historia")}
+        </label>
+        <input
+          id={titleId}
+          aria-label={t("Título de la historia")}
+          {...fields.title}
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+          placeholder={t("Ej. Gran Combo")}
+          className={inputClass}
+        />
+      </div>
+      <div>
+        <label htmlFor={textId} className="text-sm font-semibold">
+          {t("Texto de la historia")}
+        </label>
+        <input
+          id={textId}
+          aria-label={t("Texto de la historia")}
+          {...fields.text}
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          placeholder={t("Ej. Para compartir: tacos, quesabirrias y pozole.")}
+          className={inputClass}
+        />
+      </div>
+      <div>
+        <label htmlFor={itemId} className="text-sm font-semibold">
+          {t("El botón de esta historia abre")}
+        </label>
+        <select
+          id={itemId}
+          aria-label={t("El botón de esta historia abre")}
+          value={itemKey}
+          onChange={(event) => setItemKey(event.target.value)}
+          className={inputClass + " cursor-pointer"}
+        >
+          <option value="">{t("Sin platillo: la historia no lleva botón")}</option>
+          {items.map((item) => (
+            <option key={item.key} value={item.key}>
+              {tx(item.name)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <p className="text-sm font-semibold">{t("Vigencia (opcional)")}</p>
+        <div className="mt-1.5 grid grid-cols-2 gap-3">
+          <div>
+            <label htmlFor={startsId} className="text-xs text-[var(--dim)]">
+              {t("Desde")}
+            </label>
+            <input
+              id={startsId}
+              aria-label={t("Desde")}
+              type="datetime-local"
+              value={startsAt}
+              onChange={(event) => setStartsAt(event.target.value)}
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label htmlFor={endsId} className="text-xs text-[var(--dim)]">
+              {t("Hasta")}
+            </label>
+            <input
+              id={endsId}
+              aria-label={t("Hasta")}
+              type="datetime-local"
+              value={endsAt}
+              onChange={(event) => setEndsAt(event.target.value)}
+              className={inputClass}
+            />
+          </div>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={save.isPending}
+          onClick={submit}
+          className="min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+        >
+          {save.isPending ? t("Guardando…") : t("Guardar historia")}
+        </button>
+        <button
+          type="button"
+          onClick={onDone}
+          className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2"
+        >
+          {t("Cancelar")}
+        </button>
+      </div>
+      {error ? (
+        <p
+          role="alert"
+          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+    </div>
   );
 }
 

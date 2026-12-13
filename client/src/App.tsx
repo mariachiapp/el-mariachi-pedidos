@@ -2317,6 +2317,74 @@ function saveCachedHeroSlides(slides: HeroSlideData[]): void {
   }
 }
 
+// Una historia de promos de Inicio (acción listPromoStories).
+export type PromoStoryData = ApiResponse<
+  typeof api,
+  "listPromoStories"
+>["stories"][number];
+
+// Las historias también se guardan en el dispositivo, como las
+// portadas: la fila sale en la primera pintura al volver a abrir
+// la app, mientras llega la lista fresca del servidor.
+const PROMO_STORIES_CACHE_KEY = "mariachi-promo-stories-v1";
+
+function readCachedPromoStories(): PromoStoryData[] | null {
+  try {
+    const raw = window.localStorage.getItem(PROMO_STORIES_CACHE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const stories = parsed.filter(
+      (value): value is PromoStoryData =>
+        typeof value === "object" &&
+        value !== null &&
+        typeof (value as { id?: unknown }).id === "number" &&
+        typeof (value as { title?: unknown }).title === "string",
+    );
+    return stories.length > 0 ? stories : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedPromoStories(stories: PromoStoryData[]): void {
+  try {
+    window.localStorage.setItem(
+      PROMO_STORIES_CACHE_KEY,
+      JSON.stringify(stories),
+    );
+  } catch {
+    // Sin almacenamiento: la app sigue igual, solo sin caché.
+  }
+}
+
+// Historias ya vistas en este dispositivo: su aro se apaga a gris
+// (el rojo de la marca solo marca lo nuevo, como en las apps
+// grandes). Se guarda la lista de ids vistos en localStorage.
+const STORIES_SEEN_KEY = "historias-vistas";
+
+function readSeenStoryIds(): number[] {
+  try {
+    const raw = window.localStorage.getItem(STORIES_SEEN_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (value): value is number => typeof value === "number",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveSeenStoryIds(ids: number[]): void {
+  try {
+    window.localStorage.setItem(STORIES_SEEN_KEY, JSON.stringify(ids));
+  } catch {
+    // Sin almacenamiento: los aros se quedan en rojo, nada más.
+  }
+}
+
 // Un pedido del historial tal como lo devuelve el servidor (acción
 // getMyOrders): trae sus líneas ya cotizadas y guardadas, su sucursal,
 // su forma de entrega, su domicilio y su propina — todo lo que
@@ -15046,6 +15114,353 @@ function HeroCarousel({
   );
 }
 
+// Fila de historias de promos de Inicio: círculos con foto bajo el
+// carrusel de portadas, discretos como en las apps grandes. El aro
+// es rojo de la marca solo en las historias SIN ver; al verlas se
+// apaga a gris. Sin historias públicas la fila NO se pinta (Inicio
+// queda como siempre) y mientras cargan salen círculos esqueleto
+// en el tono crema del sistema, sin texto «Cargando…».
+function PromoStoriesRow({
+  stories,
+  availableItems,
+  menu,
+  openDish,
+}: {
+  stories: PromoStoryData[] | null;
+  availableItems: MenuItemData[];
+  menu: { variants: Record<string, number> }[];
+  openDish: (product: number, variant?: string) => void;
+}) {
+  const { t } = useLang();
+  const [seenIds, setSeenIds] = useState<number[]>(() => readSeenStoryIds());
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+
+  const markSeen = (id: number) => {
+    setSeenIds((current) => {
+      if (current.includes(id)) return current;
+      const next = [...current, id];
+      saveSeenStoryIds(next);
+      return next;
+    });
+  };
+
+  // Cargando (sin caché todavía): círculos esqueleto en crema.
+  if (stories === null) {
+    return (
+      <div aria-hidden="true" className="mt-4 flex gap-4 overflow-hidden">
+        {Array.from({ length: 5 }, (_, index) => (
+          <div
+            key={index}
+            className="flex w-[62px] shrink-0 flex-col items-center gap-1.5"
+          >
+            <div className="skeleton-pulse h-[54px] w-[54px] rounded-full bg-[#f6efe1]" />
+            <div className="skeleton-pulse h-2.5 w-10 rounded bg-[#efe6d4]" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (stories.length === 0) return null;
+
+  return (
+    <>
+      <div
+        className="-mx-4 mt-4 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        role="group"
+        aria-label={t("Historias")}
+      >
+        <div className="flex gap-4">
+          {stories.map((story, index) => {
+            const seen = seenIds.includes(story.id);
+            return (
+              <button
+                key={story.id}
+                type="button"
+                data-promo-story={story.id}
+                data-story-seen={seen ? "1" : undefined}
+                aria-label={t("Ver la historia {title}", {
+                  title: story.title,
+                })}
+                onClick={() => setViewerIndex(index)}
+                className="flex w-[62px] shrink-0 flex-col items-center gap-1.5"
+              >
+                <span
+                  aria-hidden="true"
+                  className="block rounded-full border-2 p-[2px]"
+                  style={{
+                    borderColor: seen ? "var(--border)" : "var(--accent)",
+                  }}
+                >
+                  {story.imageUrl ? (
+                    <img
+                      src={story.imageUrl}
+                      alt=""
+                      draggable={false}
+                      className="block h-[54px] w-[54px] rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="flex h-[54px] w-[54px] items-center justify-center rounded-full bg-gradient-to-br from-[#a31621] via-[#8c1d18] to-[#5c1210] text-lg font-extrabold text-white">
+                      {story.title.trim().charAt(0).toUpperCase()}
+                    </span>
+                  )}
+                </span>
+                <span className="w-full truncate text-center text-[11px] leading-tight text-[var(--dim)]">
+                  {story.title}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {viewerIndex !== null ? (
+        <PromoStoryViewer
+          stories={stories}
+          startIndex={viewerIndex}
+          availableItems={availableItems}
+          menu={menu}
+          openDish={openDish}
+          onSeen={markSeen}
+          onClose={() => setViewerIndex(null)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+const STORY_DURATION_MS = 5000;
+
+// Visor de historias a pantalla completa: la foto lo cubre todo,
+// los segmentos de arriba se llenan solos (~5 s por historia y se
+// pasa a la siguiente; al terminar la última, se cierra), tocar a
+// la derecha/izquierda navega y mantener presionado pausa. El
+// botón «Pedir ahora» — solo si la historia trae platillo — cierra
+// el visor y abre la ficha de ese platillo, como el de las
+// portadas.
+function PromoStoryViewer({
+  stories,
+  startIndex,
+  availableItems,
+  menu,
+  openDish,
+  onSeen,
+  onClose,
+}: {
+  stories: PromoStoryData[];
+  startIndex: number;
+  availableItems: MenuItemData[];
+  menu: { variants: Record<string, number> }[];
+  openDish: (product: number, variant?: string) => void;
+  onSeen: (id: number) => void;
+  onClose: () => void;
+}) {
+  const { t } = useLang();
+  const [index, setIndex] = useState(startIndex);
+  const [elapsed, setElapsed] = useState(0);
+  const pausedRef = useRef(false);
+  const downRef = useRef<{ x: number; at: number } | null>(null);
+  const story = stories[index] ?? stories[0]!;
+
+  const goTo = (next: number) => {
+    if (next < 0) {
+      setElapsed(0);
+      return;
+    }
+    if (next >= stories.length) {
+      onClose();
+      return;
+    }
+    setIndex(next);
+    setElapsed(0);
+  };
+
+  // La historia en pantalla se marca vista al abrirse.
+  useEffect(() => {
+    onSeen(story.id);
+    // onSeen es estable por identidad de la historia en pantalla.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [story.id]);
+
+  // El reloj de la historia: avanza solo, se detiene en pausa y
+  // con la pestaña oculta.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (pausedRef.current || document.hidden) return;
+      setElapsed((current) => {
+        const next = current + 50;
+        if (next >= STORY_DURATION_MS) {
+          window.setTimeout(() => goTo(index + 1), 0);
+          return STORY_DURATION_MS;
+        }
+        return next;
+      });
+    }, 50);
+    return () => window.clearInterval(timer);
+    // goTo lee el índice vigente; el reloj se recrea por historia.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [index, stories.length]);
+
+  // Escape cierra; las flechas navegan.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+      if (event.key === "ArrowRight") goTo(index + 1);
+      if (event.key === "ArrowLeft") goTo(index - 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [index, stories.length]);
+
+  const itemIndex = story.itemKey
+    ? availableItems.findIndex((item) => item.key === story.itemKey)
+    : -1;
+  const item = itemIndex >= 0 ? (menu[itemIndex] ?? null) : null;
+
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    pausedRef.current = true;
+    downRef.current = { x: event.clientX, at: Date.now() };
+  };
+  const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    pausedRef.current = false;
+    const down = downRef.current;
+    downRef.current = null;
+    if (!down) return;
+    // Solo navega el toque corto; la presión larga solo pausaba.
+    if (Date.now() - down.at > 300) return;
+    const width = event.currentTarget.clientWidth || 1;
+    const x = event.clientX;
+    if (x < width / 3) goTo(index - 1);
+    else if (x > (width * 2) / 3) goTo(index + 1);
+  };
+
+  return (
+    <div
+      className="sheet-in fixed inset-0 z-40 bg-black"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("Historia {n} de {total}", {
+        n: index + 1,
+        total: stories.length,
+      })}
+      data-promo-story-viewer={story.id}
+      onPointerDown={onPointerDown}
+      onPointerUp={onPointerUp}
+      onPointerLeave={() => {
+        pausedRef.current = false;
+        downRef.current = null;
+      }}
+    >
+      {story.imageUrl ? (
+        <img
+          key={story.id}
+          src={story.imageUrl}
+          alt=""
+          draggable={false}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      ) : (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-br from-[#a31621] via-[#8c1d18] to-[#5c1210]"
+        />
+      )}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/50 to-transparent"
+      />
+      <div className="absolute inset-x-0 top-0 flex gap-1 px-3 pt-3">
+        {stories.map((segment, segmentIndex) => (
+          <div
+            key={segment.id}
+            aria-hidden="true"
+            className="h-[3px] flex-1 overflow-hidden rounded-full bg-white/35"
+          >
+            <div
+              className="h-full rounded-full bg-white"
+              style={{
+                width:
+                  segmentIndex < index
+                    ? "100%"
+                    : segmentIndex > index
+                      ? "0%"
+                      : Math.min(100, (elapsed / STORY_DURATION_MS) * 100) +
+                        "%",
+              }}
+            />
+          </div>
+        ))}
+      </div>
+      <button
+        type="button"
+        aria-label={t("Cerrar la historia")}
+        onClick={onClose}
+        onPointerDown={(event) => event.stopPropagation()}
+        onPointerUp={(event) => event.stopPropagation()}
+        className="absolute right-3 top-8 flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-white"
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          className="h-5 w-5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+        >
+          <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        aria-label={t("Historia anterior")}
+        onClick={() => goTo(index - 1)}
+        onPointerDown={(event) => event.stopPropagation()}
+        onPointerUp={(event) => event.stopPropagation()}
+        className="absolute left-1 top-1/2 flex h-10 w-8 -translate-y-1/2 items-center justify-center text-lg font-bold text-white/70"
+      >
+        ‹
+      </button>
+      <button
+        type="button"
+        aria-label={t("Historia siguiente")}
+        onClick={() => goTo(index + 1)}
+        onPointerDown={(event) => event.stopPropagation()}
+        onPointerUp={(event) => event.stopPropagation()}
+        className="absolute right-1 top-1/2 flex h-10 w-8 -translate-y-1/2 items-center justify-center text-lg font-bold text-white/70"
+      >
+        ›
+      </button>
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-5 pb-8 text-white">
+        <h2 className="max-w-lg text-2xl font-extrabold leading-tight">
+          {story.title}
+        </h2>
+        {story.text ? (
+          <p className="mt-1 max-w-md text-sm text-white/85">{story.text}</p>
+        ) : null}
+        {item ? (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              openDish(
+                itemIndex,
+                item.variants["6 tacos + bebida"] != null
+                  ? "6 tacos + bebida"
+                  : undefined,
+              );
+            }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onPointerUp={(event) => event.stopPropagation()}
+            className="pointer-events-auto mt-3 min-h-11 rounded-full bg-[var(--accent)] px-5 font-semibold text-white"
+          >
+            {t("Pedir ahora")}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 // Saludo personal de Inicio según la hora del día del teléfono del
 // cliente: devuelve la CLAVE en español del saludo que toca (las
 // traducciones viven en la tabla compartida). El francés saluda
@@ -16489,6 +16904,22 @@ export function App() {
       saveCachedHeroSlides(heroSlidesQuery.data.slides);
     }
   }, [heroSlidesQuery.data]);
+  // Historias de promos: la fila de círculos bajo las portadas.
+  // También salen al instante desde la caché del dispositivo.
+  const promoStoriesQuery = useQuery({
+    queryKey: ["promo-stories"],
+    queryFn: () => api.listPromoStories({}),
+    placeholderData: () => {
+      const cached = readCachedPromoStories();
+      return cached ? { stories: cached } : undefined;
+    },
+  });
+  const promoStories = promoStoriesQuery.data?.stories ?? null;
+  useEffect(() => {
+    if (promoStoriesQuery.data) {
+      saveCachedPromoStories(promoStoriesQuery.data.stories);
+    }
+  }, [promoStoriesQuery.data]);
   // Cupón de Marketing aplicado en este carrito: lo valida el
   // servidor (desde el carrito o tocando una promoción en Inicio) y
   // al enviar el pedido viaja solo su código.
@@ -19041,6 +19472,18 @@ export function App() {
             {!searching ? (
               <HeroCarousel
                 slides={heroSlides}
+                availableItems={availableItems}
+                menu={menu}
+                openDish={openDish}
+              />
+            ) : null}
+
+            {/* Historias de promos: fila de círculos bajo las
+                portadas que el dueño manda en Marketing. Sin
+                historias vigentes no se pinta nada. */}
+            {!searching ? (
+              <PromoStoriesRow
+                stories={promoStories}
                 availableItems={availableItems}
                 menu={menu}
                 openDish={openDish}
