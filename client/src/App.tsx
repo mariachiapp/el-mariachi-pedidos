@@ -19109,10 +19109,11 @@ export function App() {
               pastilla a la derecha) para aprovechar el ancho y que
               el logotipo no baje tanto. El selector muestra el
               nombre CORTO de la sucursal (jamás se envuelve ni se
-              corta) con su pin y la flecha pegada al texto; la
-              notita del tiempo de cocina va debajo, en letra
-              pequeña. La dirección completa vive en la hoja de
-              sucursales. */}
+              corta) con su pin y la flecha pegada al texto. El chip
+              del tiempo de cocina ya NO vive en este bloque: bajó a
+              su propio renglón bajo esta fila, porque la pastilla
+              del Crédito se le encimaba. La dirección completa vive
+              en la hoja de sucursales. */}
           <div className="mt-3 flex items-center justify-between gap-x-3">
             <div className="min-w-0 shrink">
               <label htmlFor="branch" className="sr-only">
@@ -19138,34 +19139,6 @@ export function App() {
                       <path d="M6 9l6 6 6-6" />
                     </svg>
                   </span>
-                  {homeEstimate ? (
-                    homeEstimate.kind === "chip" ? (
-                      <span
-                        data-branch-note="1"
-                        data-kitchen-state={homeEstimate.estado.key}
-                        className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold leading-tight text-[var(--text)]"
-                      >
-                        <span
-                          data-chip-dot="1"
-                          aria-hidden="true"
-                          className="h-[9px] w-[9px] shrink-0 rounded-full"
-                          style={{ backgroundColor: homeEstimate.estado.dot }}
-                        />
-                        <span>{homeEstimate.estado.label}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {homeEstimate.prefix}{" "}
-                          <span data-chip-minutes="1" className="font-bold text-[var(--accent)]">
-                            {homeEstimate.minutesText}
-                          </span>
-                        </span>
-                      </span>
-                    ) : (
-                      <span data-branch-note="1" className="mt-0.5 block pl-[22px] text-xs font-semibold leading-tight text-[var(--accent)]">
-                        {homeEstimate.text}
-                      </span>
-                    )
-                  ) : null}
                 </span>
                 <select
                   id="branch"
@@ -19247,6 +19220,43 @@ export function App() {
               ) : null
             ) : null}
           </div>
+          {/* El chip del tiempo real de cocina en su PROPIO
+              renglón, a ancho completo, debajo de la fila de la
+              sucursal y el Crédito: cuando vivía dentro del bloque
+              de la sucursal, la pastilla del Crédito se le encimaba
+              en pantallas de teléfono y tapaba los minutos
+              (captura de Brian, 2026-12-13). Mismo chip y misma
+              nota de siempre, solo cambia el renglón. */}
+          {homeEstimate ? (
+            <div className="mt-2">
+              {homeEstimate.kind === "chip" ? (
+                <span
+                  data-branch-note="1"
+                  data-kitchen-state={homeEstimate.estado.key}
+                  className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold leading-tight text-[var(--text)]"
+                >
+                  <span
+                    data-chip-dot="1"
+                    aria-hidden="true"
+                    className="h-[9px] w-[9px] shrink-0 rounded-full"
+                    style={{ backgroundColor: homeEstimate.estado.dot }}
+                  />
+                  <span>{homeEstimate.estado.label}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {homeEstimate.prefix}{" "}
+                    <span data-chip-minutes="1" className="font-bold text-[var(--accent)]">
+                      {homeEstimate.minutesText}
+                    </span>
+                  </span>
+                </span>
+              ) : (
+                <span data-branch-note="1" className="mt-0.5 block pl-[22px] text-xs font-semibold leading-tight text-[var(--accent)]">
+                  {homeEstimate.text}
+                </span>
+              )}
+            </div>
+          ) : null}
           {/* Ubicación del cliente: al tocarla se abre la hoja de
               «Direcciones»; al fijar su ubicación, la app cambia
               sola a la sucursal más cercana. */}
