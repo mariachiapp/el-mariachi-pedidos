@@ -16585,14 +16585,37 @@ export function App() {
       null,
     [kitchenEstimates, branch],
   );
-  const homeEstimateText = useMemo(() => {
+  // La notita de Inicio en dos formas: sin minutos (pausa,
+  // cierre o fuera de horario) sigue siendo el texto plano de
+  // siempre, «Cerrada por el momento»; con la cocina abierta es
+  // la pastilla «Limpio» aprobada por el dueño (2026-12-13):
+  // punto de color y etiqueta del estado VIVO de la cocina —
+  // derivado solo de busy/activeOrders que ya trae la
+  // estimación, sin tocar el cálculo del servidor — y la frase
+  // de tiempo de siempre partida en prefijo y minutos, con los
+  // minutos en rojo de marca.
+  const homeEstimate = useMemo(() => {
     if (!homeKitchenEstimate) return null;
     if (homeKitchenEstimate.minutes == null) {
-      return t("Cerrada por el momento");
+      return { kind: "cerrada" as const, text: t("Cerrada por el momento") };
     }
-    return fulfillment === "entrega"
-      ? t("Preparación ~{min} min", { min: homeKitchenEstimate.minutes })
-      : t("Listo en ~{min} min", { min: homeKitchenEstimate.minutes });
+    const { busy, activeOrders, minutes } = homeKitchenEstimate;
+    const estado =
+      busy || activeOrders >= 5
+        ? { key: "llena", label: t("Cocina llena"), dot: "#a31621" }
+        : activeOrders >= 3
+          ? {
+              key: "movimiento",
+              label: t("Cocina en movimiento"),
+              dot: "#e8a13a",
+            }
+          : { key: "tranquila", label: t("Cocina tranquila"), dot: "#2e9e4f" };
+    return {
+      kind: "chip" as const,
+      estado,
+      prefix: fulfillment === "entrega" ? t("Preparación") : t("Listo en"),
+      minutesText: t("~{min} min", { min: minutes }),
+    };
   }, [homeKitchenEstimate, fulfillment, t]);
   const trackedKitchenEstimate = useMemo(
     () =>
@@ -18684,10 +18707,33 @@ export function App() {
                       <path d="M6 9l6 6 6-6" />
                     </svg>
                   </span>
-                  {homeEstimateText ? (
-                    <span data-branch-note="1" className="mt-0.5 block pl-[22px] text-xs font-semibold leading-tight text-[var(--accent)]">
-                      {homeEstimateText}
-                    </span>
+                  {homeEstimate ? (
+                    homeEstimate.kind === "chip" ? (
+                      <span
+                        data-branch-note="1"
+                        data-kitchen-state={homeEstimate.estado.key}
+                        className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold leading-tight text-[var(--text)]"
+                      >
+                        <span
+                          data-chip-dot="1"
+                          aria-hidden="true"
+                          className="h-[9px] w-[9px] shrink-0 rounded-full"
+                          style={{ backgroundColor: homeEstimate.estado.dot }}
+                        />
+                        <span>{homeEstimate.estado.label}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {homeEstimate.prefix}{" "}
+                          <span data-chip-minutes="1" className="font-bold text-[var(--accent)]">
+                            {homeEstimate.minutesText}
+                          </span>
+                        </span>
+                      </span>
+                    ) : (
+                      <span data-branch-note="1" className="mt-0.5 block pl-[22px] text-xs font-semibold leading-tight text-[var(--accent)]">
+                        {homeEstimate.text}
+                      </span>
+                    )
                   ) : null}
                 </span>
                 <select
