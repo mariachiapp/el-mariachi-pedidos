@@ -6327,6 +6327,94 @@ Object.assign(STRINGS, {
   },
   "Carrusel": { fr: "Carrousel", en: "Carousel" },
   "Ver la portada {n}": { fr: "Voir la couverture {n}", en: "See cover {n}" },
+  // Historias de promos de Inicio
+  "Historias": { fr: "Histoires", en: "Stories" },
+  "Las historias que ve el cliente en Inicio, bajo las portadas: círculos con foto que abren a pantalla completa. La primera es la que sale primero.":
+    {
+      fr: "Les histoires que le client voit sur l'Accueil, sous les couvertures : des cercles avec photo qui s'ouvrent en plein écran. La première sort en premier.",
+      en: "The stories the customer sees on Home, under the covers: photo circles that open full screen. The first one shows first.",
+    },
+  "Agregar historia": { fr: "Ajouter une histoire", en: "Add story" },
+  "Editar historia": { fr: "Modifier l'histoire", en: "Edit story" },
+  "Guardar historia": { fr: "Enregistrer l'histoire", en: "Save story" },
+  "Eliminar historia": { fr: "Supprimer l'histoire", en: "Delete story" },
+  "¿Eliminar esta historia?": {
+    fr: "Supprimer cette histoire ?",
+    en: "Delete this story?",
+  },
+  "Título de la historia": { fr: "Titre de l'histoire", en: "Story title" },
+  "Texto de la historia": { fr: "Texte de l'histoire", en: "Story text" },
+  "Ej. Gran Combo": { fr: "Ex. Grand Combo", en: "E.g. Gran Combo" },
+  "Ej. Para compartir: tacos, quesabirrias y pozole.":
+    {
+      fr: "Ex. À partager : tacos, quesabirrias et pozole.",
+      en: "E.g. Made to share: tacos, quesabirrias and pozole.",
+    },
+  "El botón de esta historia abre": {
+    fr: "Le bouton de cette histoire ouvre",
+    en: "This story's button opens",
+  },
+  "Sin platillo: la historia no lleva botón": {
+    fr: "Sans plat : l'histoire n'a pas de bouton",
+    en: "No dish: the story has no button",
+  },
+  "Sin foto propia: se usa la foto del platillo elegido.":
+    {
+      fr: "Sans photo propre : on utilise la photo du plat choisi.",
+      en: "No photo of its own: the chosen dish's photo is used.",
+    },
+  "Foto quitada: la historia usa la foto de su platillo.": {
+    fr: "Photo retirée : l'histoire utilise la photo de son plat.",
+    en: "Photo removed: the story uses its dish's photo.",
+  },
+  "Vigencia (opcional)": { fr: "Validité (optionnel)", en: "Schedule (optional)" },
+  "Desde": { fr: "Du", en: "From" },
+  "Hasta": { fr: "Au", en: "Until" },
+  "Historia guardada.": { fr: "Histoire enregistrée.", en: "Story saved." },
+  "Historia eliminada.": { fr: "Histoire supprimée.", en: "Story deleted." },
+  "No se pudo guardar la historia.": {
+    fr: "Impossible d'enregistrer l'histoire.",
+    en: "Could not save the story.",
+  },
+  "No se pudo eliminar la historia.": {
+    fr: "Impossible de supprimer l'histoire.",
+    en: "Could not delete the story.",
+  },
+  "No se pudo cambiar la historia.": {
+    fr: "Impossible de modifier l'histoire.",
+    en: "Could not update the story.",
+  },
+  "No se pudo reordenar las historias.": {
+    fr: "Impossible de réordonner les histoires.",
+    en: "Could not reorder the stories.",
+  },
+  "No se pudieron cargar las historias.": {
+    fr: "Impossible de charger les histoires.",
+    en: "Could not load the stories.",
+  },
+  "Escribe el título de la historia.": {
+    fr: "Écris le titre de l'histoire.",
+    en: "Write the story title.",
+  },
+  "La fecha de fin debe ser después de la de inicio.": {
+    fr: "La date de fin doit être après celle du début.",
+    en: "The end date must be after the start date.",
+  },
+  "Ver la historia {title}": {
+    fr: "Voir l'histoire {title}",
+    en: "View the story {title}",
+  },
+  "Historia {n} de {total}": {
+    fr: "Histoire {n} sur {total}",
+    en: "Story {n} of {total}",
+  },
+  "Historia anterior": { fr: "Histoire précédente", en: "Previous story" },
+  "Historia siguiente": { fr: "Histoire suivante", en: "Next story" },
+  "Cerrar la historia": { fr: "Fermer l'histoire", en: "Close the story" },
+  "Elegir la foto de la historia": {
+    fr: "Choisir la photo de l'histoire",
+    en: "Choose the story photo",
+  },
   "Sin foto: la portada se muestra sobre el rojo de la marca.": {
     fr: "Sans photo : la couverture s'affiche sur le rouge de la marque.",
     en: "Without a photo: the cover shows on the brand's red.",

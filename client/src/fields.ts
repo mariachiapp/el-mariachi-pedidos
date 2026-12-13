@@ -270,6 +270,133 @@ export const FIELDS = {
       "type": "checkbox"
     }
   },
+  "listPromoStories": {},
+  "listAdminPromoStories": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "createPromoStory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "title": {
+      "name": "title",
+      "required": true
+    },
+    "text": {
+      "name": "text"
+    },
+    "itemKey": {
+      "name": "itemKey"
+    },
+    "startsAt": {
+      "name": "startsAt"
+    },
+    "endsAt": {
+      "name": "endsAt"
+    }
+  },
+  "updatePromoStory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "title": {
+      "name": "title",
+      "required": true
+    },
+    "text": {
+      "name": "text"
+    },
+    "itemKey": {
+      "name": "itemKey"
+    },
+    "startsAt": {
+      "name": "startsAt"
+    },
+    "endsAt": {
+      "name": "endsAt"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "active": {
+      "name": "active",
+      "type": "checkbox"
+    }
+  },
+  "setPromoStoryImage": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "image": {
+      "dataBase64": {
+        "name": "dataBase64",
+        "required": true
+      },
+      "mimeType": {
+        "name": "mimeType",
+        "required": true
+      }
+    }
+  },
+  "removePromoStoryImage": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "deletePromoStory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "reorderPromoStories": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "ids": {
+      "name": "ids",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "setPromoStoryActive": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "active": {
+      "name": "active",
+      "required": true,
+      "type": "checkbox"
+    }
+  },
   "listPromotions": {
     "staffToken": {
       "name": "staffToken"

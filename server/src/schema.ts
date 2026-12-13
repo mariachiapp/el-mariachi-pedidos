@@ -839,6 +839,35 @@ export const heroSlides = sqliteTable("hero_slides", {
     .$defaultFn(() => new Date()),
 });
 
+// Historias de promos de Inicio (Portal → Marketing → «Historias»):
+// círculos con foto bajo el carrusel de portadas que abren un visor
+// a pantalla completa. Mismo sistema que las portadas: la foto vive
+// en blobs (`image_blob_key`, p. ej. `site/story-….png`); null = la
+// historia usa la foto del platillo de `item_key` si lo tiene.
+// `position` = 1, 2, 3… (sin huecos); `active` = 0 la oculta sin
+// borrarla; `starts_at`/`ends_at` acotan su vigencia (null = sin
+// límite en ese extremo). La tabla nace vacía: solo hay historias
+// cuando el dueño las crea.
+export const promoStories = sqliteTable("promo_stories", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  position: integer("position").notNull().default(0),
+  imageBlobKey: text("image_blob_key"),
+  title: text("title").notNull().default(""),
+  text: text("text").notNull().default(""),
+  // Clave del platillo que abre el botón «Pedir ahora» del visor
+  // (menu_items.item_key); null = la historia no lleva botón.
+  itemKey: text("item_key"),
+  active: integer("active").notNull().default(1),
+  startsAt: integer("starts_at", { mode: "timestamp_ms" }),
+  endsAt: integer("ends_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // Cupones de descuento de la sección «Marketing» del Portal. El
 // cliente escribe el código en el carrito y el servidor lo valida y
 // calcula el descuento al crear el pedido (el cliente nunca pone el
