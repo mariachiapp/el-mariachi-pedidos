@@ -8314,6 +8314,30 @@ Object.assign(STRINGS, {
     fr: "Préparation ~{min} min",
     en: "Prep ~{min} min",
   },
+  "Cocina tranquila": {
+    fr: "Cuisine calme",
+    en: "Kitchen calm",
+  },
+  "Cocina en movimiento": {
+    fr: "Cuisine active",
+    en: "Kitchen busy",
+  },
+  "Cocina llena": {
+    fr: "Cuisine très occupée",
+    en: "Kitchen very busy",
+  },
+  "Listo en": {
+    fr: "Prêt dans",
+    en: "Ready in",
+  },
+  "Preparación": {
+    fr: "Préparation",
+    en: "Prep",
+  },
+  "~{min} min": {
+    fr: "~{min} min",
+    en: "~{min} min",
+  },
   "Llega en ~{min} min": {
     fr: "Arrivée dans ~{min} min",
     en: "Arrives in ~{min} min",
