@@ -7684,6 +7684,155 @@ const heroSlideInputSchema = z.object({
   itemKey: z.string().max(80).nullable().default(null),
 });
 
+// Historia de promos de Inicio (una fila de promo_stories). Mismo
+// sistema que las portadas: los textos del dueño se muestran tal
+// como los escribió, sin traducir. La vista pública solo trae lo
+// que el cliente pinta (foto, título, texto y platillo); la del
+// Portal trae además posición, estado y vigencia.
+const promoStorySchema = z.object({
+  id: z.number(),
+  title: z.string(),
+  text: z.string(),
+  imageUrl: z.string().nullable(),
+  itemKey: z.string().nullable(),
+});
+
+const adminPromoStorySchema = promoStorySchema.extend({
+  position: z.number(),
+  active: z.boolean(),
+  startsAt: z.string().nullable(),
+  endsAt: z.string().nullable(),
+});
+
+type PromoStoryRow = typeof schema.promoStories.$inferSelect;
+
+async function promoStoryImageUrl(
+  ctx: Ctx,
+  row: PromoStoryRow,
+  options: { displayPhotos?: boolean } = {},
+): Promise<string | null> {
+  // La foto propia manda; sin foto propia, la historia se viste
+  // con la foto del platillo al que lleva su botón (así el dueño
+  // puede crearla solo eligiendo el platillo).
+  const blobKey =
+    row.imageBlobKey ??
+    (row.itemKey
+      ? ((await loadMenuRows(ctx)).find(
+          (item) => item.itemKey === row.itemKey,
+        )?.photoBlobKey ?? null)
+      : null);
+  if (!blobKey) return null;
+  // La lista pública sirve la versión de exhibición (liviana);
+  // el Portal sigue viendo el original (ver images.ts).
+  return options.displayPhotos
+    ? await customerPhotoUrl(ctx, blobKey)
+    : await ctx.blobs.getUrl(blobKey);
+}
+
+async function toPromoStory(
+  ctx: Ctx,
+  row: PromoStoryRow,
+  options: { displayPhotos?: boolean } = {},
+): Promise<z.infer<typeof promoStorySchema>> {
+  return {
+    id: row.id,
+    title: row.title,
+    text: row.text,
+    imageUrl: await promoStoryImageUrl(ctx, row, options),
+    itemKey: row.itemKey,
+  };
+}
+
+async function toAdminPromoStory(
+  ctx: Ctx,
+  row: PromoStoryRow,
+): Promise<z.infer<typeof adminPromoStorySchema>> {
+  return {
+    ...(await toPromoStory(ctx, row)),
+    position: row.position,
+    active: row.active === 1,
+    startsAt: row.startsAt ? row.startsAt.toISOString() : null,
+    endsAt: row.endsAt ? row.endsAt.toISOString() : null,
+  };
+}
+
+// Las historias se guardan en orden 1, 2, 3… sin huecos; al
+// borrar o reordenar se vuelve a numerar.
+async function renumberPromoStories(ctx: Ctx): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.promoStories)
+    .orderBy(asc(schema.promoStories.position), asc(schema.promoStories.id));
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (row.position !== i + 1) {
+      await db
+        .update(schema.promoStories)
+        .set({ position: i + 1, updatedAt: new Date() })
+        .where(eq(schema.promoStories.id, row.id));
+    }
+  }
+}
+
+// onlyPublic = solo las que el cliente puede ver ahora: activas y
+// dentro de su ventana de vigencia (los instantes se comparan tal
+// cual, como la vigencia de los cupones).
+async function listPromoStoryRows(
+  ctx: Ctx,
+  onlyPublic: boolean,
+): Promise<PromoStoryRow[]> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.promoStories)
+    .orderBy(asc(schema.promoStories.position), asc(schema.promoStories.id));
+  if (!onlyPublic) return rows;
+  const now = Date.now();
+  return rows.filter(
+    (row) =>
+      row.active === 1 &&
+      (!row.startsAt || row.startsAt.getTime() <= now) &&
+      (!row.endsAt || row.endsAt.getTime() > now),
+  );
+}
+
+async function validatePromoStoryItemKey(
+  ctx: Ctx,
+  itemKey: string | null,
+): Promise<void> {
+  if (!itemKey) return;
+  const rows = await loadMenuRows(ctx);
+  if (!rows.some((row) => row.itemKey === itemKey)) {
+    throw new Error("El platillo de la historia ya no está en el menú.");
+  }
+}
+
+function promoStoryWindow(
+  startsAt: string | null,
+  endsAt: string | null,
+): { startsAt: Date | null; endsAt: Date | null } {
+  const start = startsAt ? new Date(startsAt) : null;
+  const end = endsAt ? new Date(endsAt) : null;
+  if (start && end && end.getTime() <= start.getTime()) {
+    throw new Error("La fecha de fin debe ser después de la de inicio.");
+  }
+  return { startsAt: start, endsAt: end };
+}
+
+// Campos que el dueño edita de una historia (crear o editar):
+// título corto, texto corto, platillo opcional y vigencia
+// opcional. La foto se sube aparte con setPromoStoryImage, como
+// las demás fotos del Portal.
+const promoStoryInputSchema = z.object({
+  staffToken: z.string().min(1).max(200).optional(),
+  title: z.string().trim().min(1).max(40),
+  text: z.string().trim().max(140).default(""),
+  itemKey: z.string().max(80).nullable().default(null),
+  startsAt: z.string().datetime().nullable().default(null),
+  endsAt: z.string().datetime().nullable().default(null),
+});
+
 async function findPromotionByCode(
   ctx: Ctx,
   code: string,
@@ -17950,6 +18099,294 @@ export const Actions = {
       const row = rows[0];
       if (!row) throw new Error("Esa portada ya no existe.");
       return { slide: await toHeroSlide(ctx, row) };
+    },
+  }),
+
+  // Historias de promos de Inicio: la fila de círculos bajo el
+  // carrusel de portadas. El cliente solo ve las activas y
+  // vigentes al abrir la app (solo las activas y vigentes); el
+  // dueño las maneja en Marketing (sección «Historias»).
+  listPromoStories: defineAction({
+    description:
+      "Devuelve las historias de promos activas y dentro de su vigencia, en orden: foto (la propia o la del platillo), título, texto y el platillo que abre su botón «Pedir ahora» (o null). Es pública: la lee cualquier cliente al abrir la app.",
+    request: z.object({}),
+    response: z.object({ stories: z.array(promoStorySchema) }),
+    async handler(ctx) {
+      const rows = await listPromoStoryRows(ctx, true);
+      return {
+        stories: await Promise.all(
+          rows.map((row) => toPromoStory(ctx, row, { displayPhotos: true })),
+        ),
+      };
+    },
+  }),
+
+  listAdminPromoStories: defineAction({
+    description:
+      "Lista todas las historias de promos para la sección «Historias» de Marketing, incluidas las ocultas y las fuera de vigencia, en orden, con su foto, título, texto, platillo, si está activa y su ventana de vigencia.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ stories: z.array(adminPromoStorySchema) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const rows = await listPromoStoryRows(ctx, false);
+      return {
+        stories: await Promise.all(
+          rows.map((row) => toAdminPromoStory(ctx, row)),
+        ),
+      };
+    },
+  }),
+
+  createPromoStory: defineAction({
+    description:
+      "Crea una historia de promos nueva desde Marketing: título corto, texto corto, platillo opcional y vigencia opcional. Queda al final de la fila y activa; su foto se sube aparte con setPromoStoryImage (sin foto, se usa la del platillo).",
+    request: promoStoryInputSchema,
+    response: z.object({ story: adminPromoStorySchema }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await validatePromoStoryItemKey(ctx, args.itemKey);
+      const window = promoStoryWindow(args.startsAt, args.endsAt);
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select({ position: schema.promoStories.position })
+        .from(schema.promoStories);
+      const position =
+        existing.reduce((max, row) => Math.max(max, row.position), 0) + 1;
+      const inserted = await db
+        .insert(schema.promoStories)
+        .values({
+          position,
+          imageBlobKey: null,
+          title: args.title,
+          text: args.text,
+          itemKey: args.itemKey,
+          active: 1,
+          startsAt: window.startsAt,
+          endsAt: window.endsAt,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .returning();
+      const row = inserted[0];
+      if (!row) throw new Error("No se pudo crear la historia.");
+      ctx.invalidateQueries();
+      return { story: await toAdminPromoStory(ctx, row) };
+    },
+  }),
+
+  updatePromoStory: defineAction({
+    description:
+      "Guarda los textos de una historia de promos desde Marketing: título, texto, platillo, vigencia y si está activa. La foto y el orden se cambian con sus propias acciones.",
+    request: promoStoryInputSchema.extend({
+      id: z.number().int().positive(),
+      active: z.boolean().default(true),
+    }),
+    response: z.object({ story: adminPromoStorySchema }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await validatePromoStoryItemKey(ctx, args.itemKey);
+      const window = promoStoryWindow(args.startsAt, args.endsAt);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.promoStories)
+        .where(eq(schema.promoStories.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("Esa historia ya no existe.");
+      await db
+        .update(schema.promoStories)
+        .set({
+          title: args.title,
+          text: args.text,
+          itemKey: args.itemKey,
+          active: args.active ? 1 : 0,
+          startsAt: window.startsAt,
+          endsAt: window.endsAt,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.promoStories.id, args.id));
+      ctx.invalidateQueries();
+      const updated = await db
+        .select()
+        .from(schema.promoStories)
+        .where(eq(schema.promoStories.id, args.id))
+        .limit(1);
+      const updatedRow = updated[0];
+      if (!updatedRow) throw new Error("Esa historia ya no existe.");
+      return { story: await toAdminPromoStory(ctx, updatedRow) };
+    },
+  }),
+
+  setPromoStoryImage: defineAction({
+    description:
+      "Sube la foto de una historia de promos desde la sección «Historias» de Marketing (JPEG, PNG o WebP, hasta unos 4 MB): queda como foto de esa historia en Inicio, en lugar de la que tuviera o de la foto del platillo si no tenía foto propia.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      image: z.object({
+        dataBase64: z.string().min(1),
+        mimeType: z.string(),
+      }),
+    }),
+    response: z.object({ story: adminPromoStorySchema }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const { bytes, extension } = decodePortalImage(args.image);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.promoStories)
+        .where(eq(schema.promoStories.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("Esa historia ya no existe.");
+      const imageBlobKey =
+        "site/story-" + Date.now().toString(36) + "." + extension;
+      await ctx.blobs.put(imageBlobKey, bytes, {
+        contentType: args.image.mimeType,
+      });
+      await warmDisplayVersion(ctx, imageBlobKey);
+      await db
+        .update(schema.promoStories)
+        .set({ imageBlobKey, updatedAt: new Date() })
+        .where(eq(schema.promoStories.id, args.id));
+      ctx.invalidateQueries();
+      const updated = await db
+        .select()
+        .from(schema.promoStories)
+        .where(eq(schema.promoStories.id, args.id))
+        .limit(1);
+      const updatedRow = updated[0];
+      if (!updatedRow) throw new Error("Esa historia ya no existe.");
+      return { story: await toAdminPromoStory(ctx, updatedRow) };
+    },
+  }),
+
+  removePromoStoryImage: defineAction({
+    description:
+      "Quita la foto propia de una historia de promos desde la sección «Historias» de Marketing: la historia vuelve a mostrar la foto de su platillo, si lo tiene.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ story: adminPromoStorySchema }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.promoStories)
+        .set({ imageBlobKey: null, updatedAt: new Date() })
+        .where(eq(schema.promoStories.id, args.id));
+      ctx.invalidateQueries();
+      const rows = await db
+        .select()
+        .from(schema.promoStories)
+        .where(eq(schema.promoStories.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("Esa historia ya no existe.");
+      return { story: await toAdminPromoStory(ctx, row) };
+    },
+  }),
+
+  deletePromoStory: defineAction({
+    description:
+      "Borra una historia de promos desde Marketing y vuelve a numerar las que quedan.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.promoStories)
+        .where(eq(schema.promoStories.id, args.id));
+      await renumberPromoStories(ctx);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  reorderPromoStories: defineAction({
+    description:
+      "Cambia el orden de las historias de promos de Inicio desde Marketing: recibe los ids en el orden deseado y reescribe la posición de cada historia según ese orden. Las historias no incluidas conservan su posición relativa.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      ids: z.array(z.number().int().positive()).min(1).max(20),
+    }),
+    response: z.object({ stories: z.array(adminPromoStorySchema) }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select({ id: schema.promoStories.id })
+        .from(schema.promoStories);
+      const current = new Set(rows.map((row) => row.id));
+      if (args.ids.some((id) => !current.has(id))) {
+        throw new Error(
+          "Las historias cambiaron: vuelve a cargar la lista e inténtalo de nuevo.",
+        );
+      }
+      // Las historias del orden nuevo quedan primero (1, 2, 3…);
+      // las no incluidas conservan su orden relativo detrás.
+      const rest = rows
+        .map((row) => row.id)
+        .filter((id) => !args.ids.includes(id));
+      const ordered = [...args.ids, ...rest];
+      for (let i = 0; i < ordered.length; i += 1) {
+        await db
+          .update(schema.promoStories)
+          .set({ position: i + 1, updatedAt: new Date() })
+          .where(eq(schema.promoStories.id, ordered[i]!));
+      }
+      ctx.invalidateQueries();
+      const orderedRows = await listPromoStoryRows(ctx, false);
+      return {
+        stories: await Promise.all(
+          orderedRows.map((row) => toAdminPromoStory(ctx, row)),
+        ),
+      };
+    },
+  }),
+
+  setPromoStoryActive: defineAction({
+    description:
+      "Enciende o apaga una historia de promos desde Marketing: apagada no se muestra en Inicio, pero no se borra.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      active: z.boolean(),
+    }),
+    response: z.object({ story: adminPromoStorySchema }),
+    privileged: [privileged.authHashValue],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.promoStories)
+        .set({ active: args.active ? 1 : 0, updatedAt: new Date() })
+        .where(eq(schema.promoStories.id, args.id));
+      ctx.invalidateQueries();
+      const rows = await db
+        .select()
+        .from(schema.promoStories)
+        .where(eq(schema.promoStories.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("Esa historia ya no existe.");
+      return { story: await toAdminPromoStory(ctx, row) };
     },
   }),
 
