@@ -5047,7 +5047,7 @@ function EmailLoginForm({
               inputMode="email"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="tucorreo@ejemplo.com"
+              placeholder={t("tucorreo@ejemplo.com")}
               className={inputClass}
             />
           </div>
@@ -5786,7 +5786,7 @@ function RegisterView({
               inputMode="email"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="tucorreo@ejemplo.com"
+              placeholder={t("tucorreo@ejemplo.com")}
               className={inputClass}
             />
             {email.trim() && !emailValid ? (
@@ -12158,7 +12158,7 @@ function CartPanel({
                       inputMode="email"
                       value={guestEmail}
                       onChange={(event) => setGuestEmail(event.target.value)}
-                      placeholder="tucorreo@ejemplo.com"
+                      placeholder={t("tucorreo@ejemplo.com")}
                       className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
                     />
                     <p className="mt-1 text-xs text-[var(--dim)]">
@@ -15182,7 +15182,7 @@ function PromoStoriesRow({
                   title: story.title,
                 })}
                 onClick={() => setViewerIndex(index)}
-                className="flex w-[62px] shrink-0 flex-col items-center gap-1.5"
+                className="flex w-[70px] shrink-0 flex-col items-center gap-1.5"
               >
                 <span
                   aria-hidden="true"
@@ -19439,13 +19439,13 @@ export function App() {
                 className="card-press mt-3 flex w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left shadow-[0_2px_16px_rgba(0,0,0,0.06)]"
               >
                 <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-2">
-                    <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                  <span className="flex items-center gap-1.5">
+                    <span className="min-w-0 truncate rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] font-bold text-white">
                       {trackedIsDelivery
                         ? (trackedHeadline?.title ?? t("Recibido"))
                         : (trackedStages[trackedOrder.stage] ?? t("Recibido"))}
                     </span>
-                    <span className="truncate text-xs font-medium text-[var(--dim)]">
+                    <span className="shrink-0 whitespace-nowrap text-xs font-medium text-[var(--dim)]">
                       {t("Pedido {code}", { code: orderCodeLabel(trackedOrder) })}
                     </span>
                   </span>
