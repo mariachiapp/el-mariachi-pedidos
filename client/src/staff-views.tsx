@@ -714,6 +714,19 @@ function ExpressCourierBlock({
   );
 }
 
+// ¿Programado fuera de su ventana de preparación? El servidor
+// manda cuándo entra la ventana (prepWindowStartAt: la hora
+// prometida menos 45 minutos); mientras no entra, el pedido
+// vive en la sección «Programados» del tablero y NO se puede
+// marcar listo (el servidor además lo rechaza). Los pedidos
+// «lo antes posible» nunca traen prepWindowStartAt: jamás
+// caen en esta regla.
+function isScheduledOutOfWindow(order: Order, now: number): boolean {
+  if (order.pickupTime === PICKUP_ASAP) return false;
+  if (!order.prepWindowStartAt) return false;
+  return new Date(order.prepWindowStartAt).getTime() > now;
+}
+
 function KitchenCard({
   order,
   now,
@@ -964,17 +977,25 @@ function KitchenCard({
           {t("Aceptar y preparar")}
         </button>
       ) : order.stage === 1 ? (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={(event) => {
-            event.stopPropagation();
-            onReady(order);
-          }}
-          className="mt-2.5 min-h-12 w-full rounded-xl bg-[var(--accent)] px-4 text-base font-bold text-white disabled:opacity-50"
-        >
-          {t("Marcar listo")}
-        </button>
+        isScheduledOutOfWindow(order, now) ? (
+          <p className="mt-2.5 rounded-xl bg-[var(--space-surface-alt)] px-4 py-3 text-center text-sm font-bold">
+            {t("Disponible a las {time}", {
+              time: clockTime(order.prepWindowStartAt ?? "", lang),
+            })}
+          </p>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={(event) => {
+              event.stopPropagation();
+              onReady(order);
+            }}
+            className="mt-2.5 min-h-12 w-full rounded-xl bg-[var(--accent)] px-4 text-base font-bold text-white disabled:opacity-50"
+          >
+            {t("Marcar listo")}
+          </button>
+        )
       ) : !isDelivery && order.stage === 2 ? (
         <button
           type="button"
@@ -1720,14 +1741,22 @@ function KitchenTicket({
           )
         ) : null}
         {order.stage === 1 ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onReady(order)}
-            className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
-          >
-            {t("Marcar listo")}
-          </button>
+          isScheduledOutOfWindow(order, now) ? (
+            <p className="flex min-h-14 w-full items-center justify-center rounded-xl bg-[var(--space-surface-alt)] px-4 text-lg font-bold">
+              {t("Disponible a las {time}", {
+                time: clockTime(order.prepWindowStartAt ?? "", lang),
+              })}
+            </p>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onReady(order)}
+              className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
+            >
+              {t("Marcar listo")}
+            </button>
+          )
         ) : null}
         {!isDelivery && order.stage === 2 ? (
           <button
@@ -6096,6 +6125,15 @@ function KitchenDisplay({
             ? order.stage >= 2 && !isOrderPickedUp(order)
             : order.stage === stage,
       )
+      // Los programados fuera de su ventana de preparación no
+      // ocupan las columnas de trabajo: viven en «Programados»
+      // (abajo) y entran solos cuando la ventana llega.
+      .filter(
+        (order) =>
+          stage === 2 ||
+          stage === 3 ||
+          !isScheduledOutOfWindow(order, now),
+      )
       .filter(
         (order) =>
           stage !== 2 && stage !== 3
@@ -6124,6 +6162,20 @@ function KitchenDisplay({
       });
   };
   const pickedUpOrders = columnOrdersFor(3);
+  // Programados fuera de ventana (por preparar o en
+  // preparación): su propia sección, ordenados por su hora
+  // prometida — el que sale primero va arriba.
+  const scheduledOrders = orders
+    .filter(
+      (order) =>
+        (order.stage === 0 || order.stage === 1) &&
+        isScheduledOutOfWindow(order, now),
+    )
+    .sort((a, b) => {
+      const stamp = (order: Order) =>
+        new Date(order.promisedAt ?? order.createdAt).getTime();
+      return stamp(a) - stamp(b) || a.id - b.id;
+    });
   const hiddenReadyCount = orders.filter(
     (order) =>
       order.stage >= 2 &&
@@ -6530,6 +6582,32 @@ function KitchenDisplay({
               );
             })}
           </div>
+          {/* Programados: los pedidos con hora elegida que aún
+              no entran a su ventana de preparación (45 minutos
+              antes de la hora prometida). Se ven — con su hora y
+              su cuenta atrás en la propia tarjeta — pero no
+              ocupan las columnas de trabajo ni se pueden marcar
+              listos; al entrar la ventana pasan solos al tablero. */}
+          {scheduledOrders.length > 0 ? (
+            <section
+              className="mt-8"
+              aria-label={t("Programados")}
+              data-testid="kitchen-scheduled-section"
+            >
+              <h3 className="flex items-center gap-2 text-xl font-extrabold">
+                {t("Programados")}
+                <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold tabular-nums text-[var(--text)]">
+                  {scheduledOrders.length}
+                </span>
+              </h3>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                {t("Pedidos programados para más tarde: entran solos al tablero cuando entra su ventana de preparación.")}
+              </p>
+              <div className="mt-3 space-y-3">
+                {scheduledOrders.map((order) => renderCard(order))}
+              </div>
+            </section>
+          ) : null}
           {/* Recogidos: fuera del flujo principal del tablero, al
               final y a un toque — su encabezado con contador abre
               y cierra la lista, con las mismas comandas y acciones
