@@ -6294,6 +6294,29 @@ Object.assign(STRINGS, {
   },
   "Título": { fr: "Titre", en: "Title" },
   "Título de la portada": { fr: "Titre de la couverture", en: "Cover title" },
+  "Textos por idioma (opcional)": {
+    fr: "Textes par langue (facultatif)",
+    en: "Texts by language (optional)",
+  },
+  "Si un idioma queda vacío, se usa el francés; si tampoco hay, el texto general.": {
+    fr: "Si une langue reste vide, le français est utilisé; sinon, le texte général.",
+    en: "If a language is left empty, French is used; if there is none either, the general text.",
+  },
+  "Título en francés": { fr: "Titre en français", en: "Title in French" },
+  "Subtítulo en francés": {
+    fr: "Sous-titre en français",
+    en: "Subtitle in French",
+  },
+  "Título en español": { fr: "Titre en espagnol", en: "Title in Spanish" },
+  "Subtítulo en español": {
+    fr: "Sous-titre en espagnol",
+    en: "Subtitle in Spanish",
+  },
+  "Título en inglés": { fr: "Titre en anglais", en: "Title in English" },
+  "Subtítulo en inglés": {
+    fr: "Sous-titre en anglais",
+    en: "Subtitle in English",
+  },
   "El botón de esta portada abre": {
     fr: "Le bouton de cette couverture ouvre",
     en: "This cover's button opens",

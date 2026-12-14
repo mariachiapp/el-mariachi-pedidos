@@ -8,7 +8,11 @@ import { randomBytes, randomInt } from "node:crypto";
 import { defineAction, z, type ActionsModule, type Ctx } from "./sdk";
 import { privileged } from "./privileged";
 import { appUrl, appUrlOrEmpty } from "./stripe";
-import { customerPhotoUrl, warmDisplayVersion } from "./images";
+import {
+  customerCardPhotoUrl,
+  customerPhotoUrl,
+  warmDisplayVersion,
+} from "./images";
 import {
   createUberDelivery,
   cancelUberDelivery,
@@ -7596,24 +7600,59 @@ async function toAdminPromotion(
   };
 }
 
-// Portada del carrusel de Inicio (una fila de hero_slides). Los
-// textos del dueño se muestran tal como los escribió, sin traducir.
+// Portada del carrusel de Inicio (una fila de hero_slides). Desde
+// la migración 0065 el título y el subtítulo pueden ir POR IDIOMA:
+// `title`/`subtitle` de la respuesta ya vienen RESUELTOS para el
+// idioma pedido (respaldo: francés → texto heredado), y los campos
+// titleFr/titleEs/… traen los textos crudos por idioma (los usa el
+// editor del Portal; null = sin texto en ese idioma).
 const heroSlideSchema = z.object({
   id: z.number(),
   position: z.number(),
   imageUrl: z.string().nullable(),
   title: z.string(),
   subtitle: z.string(),
+  titleFr: z.string().nullable(),
+  titleEs: z.string().nullable(),
+  titleEn: z.string().nullable(),
+  subtitleFr: z.string().nullable(),
+  subtitleEs: z.string().nullable(),
+  subtitleEn: z.string().nullable(),
   itemKey: z.string().nullable(),
   active: z.boolean(),
 });
 
 type HeroSlideRow = typeof schema.heroSlides.$inferSelect;
 
+type HeroLang = "fr" | "es" | "en";
+
+// Resolución de un texto de portada para un idioma: el texto de
+// ese idioma si existe; si no, el francés; si tampoco, el texto
+// heredado (title/subtitle de siempre). Nunca devuelve hueco si
+// la portada tiene algún texto.
+function resolveHeroText(
+  row: HeroSlideRow,
+  field: "title" | "subtitle",
+  lang: HeroLang | undefined,
+): string {
+  const byLang: Record<HeroLang, string | null> =
+    field === "title"
+      ? { fr: row.titleFr, es: row.titleEs, en: row.titleEn }
+      : { fr: row.subtitleFr, es: row.subtitleEs, en: row.subtitleEn };
+  const legacy = field === "title" ? row.title : row.subtitle;
+  const clean = (value: string | null | undefined) =>
+    value != null && value.trim() !== "" ? value : null;
+  if (lang) {
+    const wanted = clean(byLang[lang]);
+    if (wanted) return wanted;
+  }
+  return clean(byLang.fr) ?? legacy;
+}
+
 async function toHeroSlide(
   ctx: Ctx,
   row: HeroSlideRow,
-  options: { displayPhotos?: boolean } = {},
+  options: { displayPhotos?: boolean; lang?: HeroLang } = {},
 ): Promise<z.infer<typeof heroSlideSchema>> {
   return {
     id: row.id,
@@ -7625,8 +7664,14 @@ async function toHeroSlide(
         ? await customerPhotoUrl(ctx, row.imageBlobKey)
         : await ctx.blobs.getUrl(row.imageBlobKey)
       : null,
-    title: row.title,
-    subtitle: row.subtitle,
+    title: resolveHeroText(row, "title", options.lang),
+    subtitle: resolveHeroText(row, "subtitle", options.lang),
+    titleFr: row.titleFr,
+    titleEs: row.titleEs,
+    titleEn: row.titleEn,
+    subtitleFr: row.subtitleFr,
+    subtitleEs: row.subtitleEs,
+    subtitleEn: row.subtitleEn,
     itemKey: row.itemKey,
     active: row.active === 1,
   };
@@ -7675,14 +7720,29 @@ async function validateHeroSlideItemKey(
 }
 
 // Campos que el dueño edita de una portada (crear o editar): título,
-// subtítulo y platillo opcional. La foto se sube aparte con
+// subtítulo y platillo opcional, más el título y el subtítulo POR
+// IDIOMA (migración 0065; vacío o null = ese idioma cae al respaldo:
+// francés → texto heredado). La foto se sube aparte con
 // setHeroSlideImage, como las demás fotos del Portal.
 const heroSlideInputSchema = z.object({
   staffToken: z.string().min(1).max(200).optional(),
   title: z.string().trim().min(1).max(80),
   subtitle: z.string().trim().max(140).default(""),
+  titleFr: z.string().trim().max(80).nullable().default(null),
+  titleEs: z.string().trim().max(80).nullable().default(null),
+  titleEn: z.string().trim().max(80).nullable().default(null),
+  subtitleFr: z.string().trim().max(140).nullable().default(null),
+  subtitleEs: z.string().trim().max(140).nullable().default(null),
+  subtitleEn: z.string().trim().max(140).nullable().default(null),
   itemKey: z.string().max(80).nullable().default(null),
 });
+
+// Un texto por idioma vacío se guarda como NULL: «sin texto en
+// este idioma» (manda el respaldo), nunca como cadena vacía.
+function heroLangValue(value: string | null | undefined): string | null {
+  const trimmed = (value ?? "").trim();
+  return trimmed === "" ? null : trimmed;
+}
 
 // Historia de promos de Inicio (una fila de promo_stories). Mismo
 // sistema que las portadas: los textos del dueño se muestran tal
@@ -8383,6 +8443,7 @@ const menuItemSchema = z.object({
       label: z.string(),
       cents: z.number(),
       photoUrl: z.string().nullable(),
+      photoDisplayUrl: z.string().nullable(),
     }),
   ),
   // Grupos de elección del platillo («Relleno», «Elige tu carne», …)
@@ -8397,6 +8458,9 @@ const menuItemSchema = z.object({
       group: z.string(),
       options: z.array(z.string()),
       optionPhotos: z.record(z.string(), z.string().nullable()),
+      // Las mismas fotos de opción en versión de exhibición
+      // (1200 px), para la cabecera de la ficha (REN-2).
+      optionDisplayPhotos: z.record(z.string(), z.string().nullable()),
       // Atributos del modelo extendido (2026-12-10): si el cliente
       // DEBE elegir del grupo (false = lo puede dejar vacío), si
       // puede marcar varias opciones a la vez, y el recargo en
@@ -8519,7 +8583,13 @@ const menuItemSchema = z.object({
   // en la sucursal (el cliente lo filtra de la oferta y el
   // servidor lo rechaza al cotizar fuera de ventana).
   menuExclusive: z.boolean(),
+  // Foto del platillo: `photoUrl` es la versión de TARJETA
+  // (600 px) que pintan las tarjetas del menú; `photoDisplayUrl`
+  // es la de EXHIBICIÓN (1200 px) para la cabecera de la ficha
+  // (REN-2, 2026-12-14). Sin displayPhotos (Portal) ambas son la
+  // dirección del original.
   photoUrl: z.string().nullable(),
+  photoDisplayUrl: z.string().nullable(),
 });
 
 type MenuItemRow = typeof schema.menuItems.$inferSelect;
@@ -9589,10 +9659,18 @@ async function rowToPublicItem(
     scheduledContext?: ScheduledMenuContext;
   } = {},
 ): Promise<z.infer<typeof menuItemSchema>> {
-  // Con displayPhotos (el menú que lee el cliente) las fotos van
-  // en su versión de exhibición liviana; el Portal sigue viendo
-  // los originales (ver images.ts).
+  // Con displayPhotos (el menú que lee el cliente) las fotos de
+  // las TARJETAS van en su versión de tarjeta (600 px, REN-2) y la
+  // versión de exhibición (1200 px) viaja aparte, en los campos
+  // *DisplayUrl, para la cabecera de la ficha; el Portal sigue
+  // viendo los originales (ver images.ts).
   const photoUrlFor = async (blobKey: string | null | undefined) =>
+    blobKey
+      ? options.displayPhotos
+        ? await customerCardPhotoUrl(ctx, blobKey)
+        : await ctx.blobs.getUrl(blobKey)
+      : null;
+  const displayPhotoUrlFor = async (blobKey: string | null | undefined) =>
     blobKey
       ? options.displayPhotos
         ? await customerPhotoUrl(ctx, blobKey)
@@ -9649,16 +9727,19 @@ async function rowToPublicItem(
       label,
       cents: Number(cents),
       photoUrl: await photoUrlFor(blobKey),
+      photoDisplayUrl: await displayPhotoUrlFor(blobKey),
     });
   }
   const choiceList: z.infer<typeof menuItemSchema>["choices"] = [];
   for (const def of storedChoices.defs) {
     const optionPhotos: Record<string, string | null> = {};
+    const optionDisplayPhotos: Record<string, string | null> = {};
     const optionCents: Record<string, number> = {};
     for (const option of def.options) {
-      optionPhotos[option.name] = await photoUrlFor(
-        choicePhotos[def.group]?.[option.name],
-      );
+      const optionBlobKey = choicePhotos[def.group]?.[option.name];
+      optionPhotos[option.name] = await photoUrlFor(optionBlobKey);
+      optionDisplayPhotos[option.name] =
+        await displayPhotoUrlFor(optionBlobKey);
       optionCents[option.name] = option.cents;
     }
     const link = itemLinks.find(
@@ -9668,6 +9749,7 @@ async function rowToPublicItem(
       group: def.group,
       options: def.options.map((option) => option.name),
       optionPhotos,
+      optionDisplayPhotos,
       required: def.required,
       multi: def.multi,
       optionCents,
@@ -9747,6 +9829,7 @@ async function rowToPublicItem(
       .map((menu) => ({ id: menu.id, name: menu.name })),
     menuExclusive: scheduledInfo.exclusive,
     photoUrl: await photoUrlFor(row.photoBlobKey),
+    photoDisplayUrl: await displayPhotoUrlFor(row.photoBlobKey),
   };
 }
 
@@ -17830,14 +17913,18 @@ export const Actions = {
   // en Marketing (sección «Portadas»).
   listHeroSlides: defineAction({
     description:
-      "Devuelve las portadas activas del carrusel de Inicio, en orden: foto, título, subtítulo y el platillo que abre su botón (o null, y el botón baja al menú). Es pública: la lee cualquier cliente al abrir la app.",
-    request: z.object({}),
+      "Devuelve las portadas activas del carrusel de Inicio, en orden: foto, título, subtítulo y el platillo que abre su botón (o null, y el botón baja al menú). Con `lang` (fr/es/en), el título y el subtítulo vienen resueltos para ese idioma (respaldo: francés → texto heredado). Es pública: la lee cualquier cliente al abrir la app.",
+    request: z.object({
+      lang: z.enum(["fr", "es", "en"]).optional(),
+    }),
     response: z.object({ slides: z.array(heroSlideSchema) }),
-    async handler(ctx) {
+    async handler(ctx, args) {
       const rows = await listHeroSlideRows(ctx, true);
       return {
         slides: await Promise.all(
-          rows.map((row) => toHeroSlide(ctx, row, { displayPhotos: true })),
+          rows.map((row) =>
+            toHeroSlide(ctx, row, { displayPhotos: true, lang: args.lang }),
+          ),
         ),
       };
     },
@@ -17882,6 +17969,12 @@ export const Actions = {
           imageBlobKey: null,
           title: args.title,
           subtitle: args.subtitle,
+          titleFr: heroLangValue(args.titleFr),
+          titleEs: heroLangValue(args.titleEs),
+          titleEn: heroLangValue(args.titleEn),
+          subtitleFr: heroLangValue(args.subtitleFr),
+          subtitleEs: heroLangValue(args.subtitleEs),
+          subtitleEn: heroLangValue(args.subtitleEn),
           itemKey: args.itemKey,
           active: 1,
           createdAt: new Date(),
@@ -17920,6 +18013,12 @@ export const Actions = {
         .set({
           title: args.title,
           subtitle: args.subtitle,
+          titleFr: heroLangValue(args.titleFr),
+          titleEs: heroLangValue(args.titleEs),
+          titleEn: heroLangValue(args.titleEn),
+          subtitleFr: heroLangValue(args.subtitleFr),
+          subtitleEs: heroLangValue(args.subtitleEs),
+          subtitleEn: heroLangValue(args.subtitleEn),
           itemKey: args.itemKey,
           active: args.active ? 1 : 0,
           updatedAt: new Date(),
