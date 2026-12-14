@@ -119,7 +119,7 @@ const EMBEDDED_APPEARANCE: Appearance = {
     colorBackground: "#ffffff",
     colorText: "#111111",
     colorTextSecondary: "#6b6b6b",
-    colorDanger: "#b02a12",
+    colorDanger: "#a31621",
     fontFamily:
       'Archivo, system-ui, -apple-system, "Segoe UI", sans-serif',
     fontSizeBase: "16px",
@@ -152,7 +152,7 @@ const EMBEDDED_APPEARANCE: Appearance = {
       boxShadow: "0 0 0 1px #a31621",
     },
     ".Error": {
-      color: "#b02a12",
+      color: "#a31621",
     },
   },
 };
@@ -379,7 +379,7 @@ function EmbeddedForm(props: {
         <div className="mt-3">
           <p
             role="alert"
-            className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
           >
             {error}
           </p>
@@ -412,7 +412,7 @@ function EmbeddedMountFallback(props: {
     <div>
       <p
         role="alert"
-        className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+        className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
       >
         {t(
           "El formulario de pago no cargó bien. Puedes pagar en la página segura de Stripe, sin perder tu pedido.",
@@ -627,7 +627,7 @@ function SetupCardForm(props: {
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {error}
         </p>
@@ -649,7 +649,7 @@ function SetupMountFallback(props: {
   return (
     <p
       role="alert"
-      className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+      className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
     >
       {t(
         "El formulario de la tarjeta no cargó bien. Puedes seguir sin guardar una tarjeta y agregarla después en tu Billetera.",

@@ -2,9 +2,18 @@
 <html lang="fr">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#ffffff" />
+    <!-- La fuente Archivo se carga con <link> y preconnect (antes era
+         un @import dentro del CSS, que bloqueaba el renderizado en
+         serie): mismos pesos (400–800) y display=swap de siempre. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800&display=swap"
+    />
     <!-- El icono y el manifest PWA se inyectan en el HTML compilado
          (build.mjs paso 4): Bun intentaría empaquetarlos como assets. -->
     <title>Mariachi Delivery Montréal | Pozolería El Mariachi</title>

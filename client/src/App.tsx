@@ -40,10 +40,11 @@ export function loadTrackingMapModule(): Promise<typeof import("./map")> {
 
 // Vistas del personal (Cocina, Portal, Repartidor): su código vive
 // en ./staff-views y NO forma parte de la carga inicial del
-// cliente. El trozo se precarga en reposo y al tocar la navegación
-// (prefetchStaffArea), así la primera entrada sigue siendo
-// instantánea; si aún no hubiera llegado, el Suspense muestra el
-// mismo esqueleto cálido de las vistas del personal de siempre.
+// cliente. El trozo se descarga solo al entrar al área del personal
+// (import() dinámico al montar la vista, o prefetchStaffArea al
+// tocar su navegación); si aún no hubiera llegado, el Suspense
+// muestra el mismo esqueleto cálido de las vistas del personal de
+// siempre.
 const KitchenArea = lazy(
   () => import("./staff-views").then((m) => ({ default: m.KitchenArea })),
 );
@@ -647,7 +648,7 @@ function OrderHelpCard({
         {existing.issue || existing.wish ? (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {existing.issue ? (
-              <span className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-semibold text-[#b02a12]">
+              <span className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-semibold text-[#a31621]">
                 {complaintIssueLabel(lang, existing.issue)}
               </span>
             ) : null}
@@ -738,7 +739,7 @@ function OrderHelpCard({
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {error}
         </p>
@@ -858,7 +859,7 @@ export function LineSwapNote({ line }: { line: OrderLineData }) {
   }
   if (swap.state === "rejected") {
     return (
-      <p className="mt-0.5 text-xs font-semibold text-[#b02a12]">
+      <p className="mt-0.5 text-xs font-semibold text-[#a31621]">
         {t("Pediste ayuda o reembolso por este artículo")}
       </p>
     );
@@ -1089,13 +1090,13 @@ function OrderSwapCards({
               type="button"
               disabled={answer.isPending}
               onClick={() => answer.mutate({ lineIndex: index, choice: null })}
-              className="mt-3 flex min-h-11 items-center font-bold text-[#b02a12] disabled:opacity-50"
+              className="mt-3 flex min-h-11 items-center font-bold text-[#a31621] disabled:opacity-50"
             >
               {t("Ninguna me sirve — pedir ayuda o reembolso")}
             </button>
             {error ? (
               <p
-                className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+                className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#a31621]"
                 role="alert"
               >
                 {terr(error)}
@@ -1189,7 +1190,7 @@ function OrderCancelControl({
           setError("");
           setSheetOpen(true);
         }}
-        className="mt-4 flex min-h-12 w-full items-center justify-center rounded-xl border border-[#d92d20] px-4 font-bold text-[#b02a12]"
+        className="mt-4 flex min-h-12 w-full items-center justify-center rounded-xl border border-[#d92d20] px-4 font-bold text-[#a31621]"
       >
         {t("Cancelar pedido")}
       </button>
@@ -1213,7 +1214,7 @@ function OrderCancelControl({
             </p>
           ) : express ? (
             <>
-              <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 font-bold text-[#b02a12]">
+              <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 font-bold text-[#a31621]">
                 {t(
                   "Este pedido NO tiene reembolso: se te cobrará el total completo.",
                 )}
@@ -1297,7 +1298,7 @@ function CancelOrderSheet({
         {error ? (
           <p
             role="alert"
-            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
           >
             {error}
           </p>
@@ -1308,7 +1309,7 @@ function CancelOrderSheet({
               type="button"
               disabled={busy}
               onClick={onConfirm}
-              className="flex min-h-14 w-full items-center justify-center rounded-xl bg-[#b02a12] px-4 text-base font-bold text-white disabled:opacity-60"
+              className="flex min-h-14 w-full items-center justify-center rounded-xl bg-[#a31621] px-4 text-base font-bold text-white disabled:opacity-60"
             >
               {busy ? t("Cancelando…") : confirmLabel}
             </button>
@@ -2287,9 +2288,16 @@ export type HeroSlideData = ApiResponse<
 // guarda el navegador (el servidor la sirve con caché inmutable).
 const HERO_SLIDES_CACHE_KEY = "mariachi-hero-slides-v1";
 
-function readCachedHeroSlides(): HeroSlideData[] | null {
+// La caché es POR IDIOMA (0065): los textos de la portada vienen
+// resueltos para el idioma activo, así que la primera pintura al
+// cambiar de idioma nunca muestra los textos de otro idioma.
+function heroSlidesCacheKey(lang: string): string {
+  return HERO_SLIDES_CACHE_KEY + "-" + lang;
+}
+
+function readCachedHeroSlides(lang: string): HeroSlideData[] | null {
   try {
-    const raw = window.localStorage.getItem(HERO_SLIDES_CACHE_KEY);
+    const raw = window.localStorage.getItem(heroSlidesCacheKey(lang));
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return null;
@@ -2306,10 +2314,10 @@ function readCachedHeroSlides(): HeroSlideData[] | null {
   }
 }
 
-function saveCachedHeroSlides(slides: HeroSlideData[]): void {
+function saveCachedHeroSlides(lang: string, slides: HeroSlideData[]): void {
   try {
     window.localStorage.setItem(
-      HERO_SLIDES_CACHE_KEY,
+      heroSlidesCacheKey(lang),
       JSON.stringify(slides),
     );
   } catch {
@@ -2703,13 +2711,25 @@ export function productPhoto(item: MenuItemData): string {
   return item.photoUrl ?? DISH_PHOTOS[item.key] ?? CATEGORY_PHOTOS[item.category] ?? tacosImg;
 }
 
+// La foto del platillo en versión de EXHIBICIÓN (1200 px), para la
+// cabecera de la ficha (REN-2): las tarjetas usan productPhoto
+// (600 px); la ficha, donde la foto se ve grande, usa esta.
+export function productDisplayPhoto(item: MenuItemData): string {
+  return item.photoDisplayUrl ?? productPhoto(item);
+}
+
 // Foto de UNA presentación del platillo (migración 0040): si el
 // dueño le subió foto propia a esa presentación, esa manda; si no,
 // la foto del platillo. Las tarjetas de «Tacos» y la cabecera de la
 // ficha usan esta, para que cada presentación se vea con su foto.
-export function variantPhoto(item: MenuItemData, variant: string): string {
-  const own = item.variants.find((v) => v.label === variant)?.photoUrl;
-  return own ?? productPhoto(item);
+export function variantPhoto(
+  item: MenuItemData,
+  variant: string,
+  display = false,
+): string {
+  const found = item.variants.find((v) => v.label === variant);
+  const own = display ? found?.photoDisplayUrl : found?.photoUrl;
+  return own ?? (display ? productDisplayPhoto(item) : productPhoto(item));
 }
 
 // Foto de la OPCIÓN elegida (migración 0057): si el dueño le subió
@@ -2725,6 +2745,7 @@ export function choicePhoto(
   item: MenuItemData,
   entry: MenuEntry,
   draft: LineInput,
+  display = false,
 ): string | null {
   // Platillo EXTENDIDO: las elecciones viajan por grupo (picks) y
   // la foto manda de la ÚLTIMA opción elegida que tenga foto propia,
@@ -2733,9 +2754,12 @@ export function choicePhoto(
     let foundPicks: string | null = null;
     for (const def of entry.choiceDefs) {
       for (const selected of draft.picks[def.group] ?? []) {
-        const photo = item.choices.find(
+        const choice = item.choices.find(
           (choice) => choice.group === def.group,
-        )?.optionPhotos?.[selected];
+        );
+        const photo = display
+          ? choice?.optionDisplayPhotos?.[selected]
+          : choice?.optionPhotos?.[selected];
         if (photo) foundPicks = photo;
       }
     }
@@ -2752,9 +2776,12 @@ export function choicePhoto(
     const realGroup = /^Taco \d+$/.test(groupName) ? "Relleno" : groupName;
     const selected = draft.options[index];
     if (!selected) return;
-    const photo = item.choices.find(
+    const choice = item.choices.find(
       (choice) => choice.group === realGroup,
-    )?.optionPhotos?.[selected];
+    );
+    const photo = display
+      ? choice?.optionDisplayPhotos?.[selected]
+      : choice?.optionPhotos?.[selected];
     if (photo) found = photo;
   });
   return found;
@@ -3079,7 +3106,7 @@ function OptionRow({
       <span>
         <span className="block text-base">{label}</span>
         {disabled ? (
-          <span className="block text-sm font-semibold text-[#b02a12]">
+          <span className="block text-sm font-semibold text-[#a31621]">
             {t("No disponible en esta sucursal")}
           </span>
         ) : sub ? (
@@ -3244,8 +3271,8 @@ function BuilderDialog({
   // platillo). La cabecera la muestra COMPLETA, sin recorte,
   // centrada sobre fondo blanco.
   const sheetPhoto = itemData
-    ? (choicePhoto(itemData, entry, draft) ??
-      variantPhoto(itemData, draft.variant))
+    ? (choicePhoto(itemData, entry, draft, true) ??
+      variantPhoto(itemData, draft.variant, true))
     : tacosImg;
 
   const setVariant = (variant: string) => {
@@ -3515,7 +3542,7 @@ function BuilderDialog({
                       <span>
                         {tx(meat)}
                         {meatOff ? (
-                          <span className="block text-sm font-semibold text-[#b02a12]">
+                          <span className="block text-sm font-semibold text-[#a31621]">
                             {t("No disponible en esta sucursal")}
                           </span>
                         ) : null}
@@ -3653,7 +3680,7 @@ function BuilderDialog({
                               {tx(option.name)}
                             </span>
                             {off ? (
-                              <span className="block text-sm font-semibold text-[#b02a12]">
+                              <span className="block text-sm font-semibold text-[#a31621]">
                                 {t("No disponible en esta sucursal")}
                               </span>
                             ) : subFor(option) ? (
@@ -3883,9 +3910,9 @@ function BuilderDialog({
               onAdd();
               onAddFlight?.(photo, rect);
             }}
-            className="flex min-h-14 flex-1 items-center justify-between rounded-lg bg-[var(--accent)] px-4 text-base font-semibold text-white disabled:opacity-40"
+            className="flex min-h-14 flex-1 items-center justify-between gap-2 rounded-lg bg-[var(--accent)] px-3 text-sm font-semibold text-white disabled:opacity-40"
           >
-            <span>{status.hint}</span>
+            <span className="whitespace-nowrap">{status.hint}</span>
             <span>{money(status.cents * draft.count)}</span>
           </button>
         </div>
@@ -4336,7 +4363,7 @@ export function FeedbackStars({
           viewBox="0 0 24 24"
           className={
             className +
-            (star <= value ? " text-[var(--gold)]" : " text-[#d8d8d8]")
+            (star <= value ? " text-[#b97e0c]" : " text-[#d8d8d8]")
           }
           fill="currentColor"
         >
@@ -4452,7 +4479,7 @@ function OrderFeedbackCard({
             {existing.issues.map((code) => (
               <span
                 key={code}
-                className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-semibold text-[#b02a12]"
+                className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-semibold text-[#a31621]"
               >
                 {FEEDBACK_ISSUES_I18N[lang].find((issue) => issue.code === code)
                   ?.label ?? code}
@@ -4519,7 +4546,7 @@ function OrderFeedbackCard({
               viewBox="0 0 24 24"
               className={
                 "h-9 w-9 " +
-                (star <= rating ? "text-[var(--gold)]" : "text-[#d8d8d8]")
+                (star <= rating ? "text-[#b97e0c]" : "text-[#d8d8d8]")
               }
               fill="currentColor"
             >
@@ -4575,7 +4602,7 @@ function OrderFeedbackCard({
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {error}
         </p>
@@ -5014,7 +5041,7 @@ function EmailLoginForm({
       {error ? (
         <p
           role="alert"
-          className="mb-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mb-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {error}
         </p>
@@ -5742,7 +5769,7 @@ function RegisterView({
       {error ? (
         <p
           role="alert"
-          className="mt-4 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-4 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {error}
         </p>
@@ -6154,7 +6181,7 @@ function RegisterView({
               {cardCheckError ? (
                 <p
                   role="alert"
-                  className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+                  className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#a31621]"
                 >
                   {cardCheckError}
                 </p>
@@ -6401,7 +6428,7 @@ function AccountPanel({
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {error}
         </p>
@@ -6515,7 +6542,7 @@ function AccountPanel({
         <div className="mt-4">
           {accountQuery.isError ? (
             <>
-              <p role="alert" className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+              <p role="alert" className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#a31621]">
                 {t(
                   "No se pudo revisar tu sesión. Revisa tu conexión e inténtalo de nuevo.",
                 )}
@@ -8359,7 +8386,7 @@ function OrderPrivateLinkCard({ orderKey }: { orderKey: string }) {
       {failed ? (
         <p
           role="alert"
-          className="mt-2 text-sm font-semibold text-[#b02a12]"
+          className="mt-2 text-sm font-semibold text-[#a31621]"
         >
           {t("No se pudo copiar. Mantén presionado el enlace para copiarlo.")}
         </p>
@@ -8455,7 +8482,7 @@ function GuestAccountOffer({
       {linkError ? (
         <p
           role="alert"
-          className="mt-2 text-sm font-semibold text-[#b02a12]"
+          className="mt-2 text-sm font-semibold text-[#a31621]"
         >
           {linkError}
         </p>
@@ -8609,7 +8636,7 @@ function ProfileRow({
         className={
           "flex h-10 w-10 shrink-0 items-center justify-center rounded-full " +
           (danger
-            ? "bg-[#fdeceb] text-[#b02a12]"
+            ? "bg-[#fdeceb] text-[#a31621]"
             : "bg-[var(--space-surface-alt)]")
         }
       >
@@ -8618,7 +8645,7 @@ function ProfileRow({
       <span
         className={
           "min-w-0 flex-1 whitespace-nowrap font-semibold " +
-          (danger ? "text-[#b02a12]" : "")
+          (danger ? "text-[#a31621]" : "")
         }
       >
         {label}
@@ -8677,7 +8704,7 @@ function PrefToggle({
         <span
           aria-hidden="true"
           className={
-            "absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all " +
+            "absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-[left] " +
             (checked ? "left-7" : "left-1")
           }
         />
@@ -9204,7 +9231,7 @@ function ProfileView({
           {photoError ? (
             <p
               role="alert"
-              className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+              className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#a31621]"
             >
               {photoError}
             </p>
@@ -9244,7 +9271,7 @@ function ProfileView({
           {acctError ? (
             <p
               role="alert"
-              className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+              className="rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#a31621]"
             >
               {acctError}
             </p>
@@ -9311,7 +9338,7 @@ function ProfileView({
             </div>
           </div>
           {profileError ? (
-            <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+            <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]">
               {profileError}
             </p>
           ) : null}
@@ -9476,7 +9503,7 @@ function ProfileView({
                           type="button"
                           disabled={walletBusy}
                           onClick={() => removeCard.mutate(card.id)}
-                          className="min-h-11 flex-1 rounded-full bg-[#b02a12] px-4 font-semibold text-white disabled:opacity-50"
+                          className="min-h-11 flex-1 rounded-full bg-[#a31621] px-4 font-semibold text-white disabled:opacity-50"
                         >
                           {t("Quitar tarjeta")}
                         </button>
@@ -9505,7 +9532,7 @@ function ProfileView({
                         type="button"
                         disabled={walletBusy}
                         onClick={() => setConfirmRemoveId(card.id)}
-                        className="min-h-10 flex-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#b02a12] disabled:opacity-50"
+                        className="min-h-10 flex-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#a31621] disabled:opacity-50"
                       >
                         {t("Quitar tarjeta")}
                       </button>
@@ -9516,7 +9543,7 @@ function ProfileView({
             </ul>
           )}
           {walletError ? (
-            <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+            <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]">
               {walletError}
             </p>
           ) : null}
@@ -9651,7 +9678,7 @@ function ProfileView({
                 <button
                   type="button"
                   onClick={() => onRemoveSavedAddress(address)}
-                  className="min-h-10 flex-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#b02a12]"
+                  className="min-h-10 flex-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#a31621]"
                 >
                   {t("Quitar")}
                 </button>
@@ -9769,7 +9796,7 @@ function ProfileView({
 
       {account ? (
         <div className="mt-9 rounded-2xl border border-[#f3c1bb] px-4 py-4">
-          <h3 className="flex items-center gap-2 text-base font-bold text-[#b02a12]">
+          <h3 className="flex items-center gap-2 text-base font-bold text-[#a31621]">
             {ProfileIcons.trash}
             {t("Eliminar mi cuenta")}
           </h3>
@@ -9784,7 +9811,7 @@ function ProfileView({
                   setDeleteError("");
                   setDeleteStage(1);
                 }}
-                className="mt-3 min-h-11 w-full rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold text-[#b02a12]"
+                className="mt-3 min-h-11 w-full rounded-full bg-[var(--space-surface-alt)] px-4 font-semibold text-[#a31621]"
               >
                 {t("Eliminar mi cuenta")}
               </button>
@@ -9795,7 +9822,7 @@ function ProfileView({
                 {t("¿Seguro? Tu cuenta y tu Crédito Mariachi se pierden para siempre.")}
               </p>
               {deleteError ? (
-                <p role="alert" className="mt-2 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+                <p role="alert" className="mt-2 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#a31621]">
                   {deleteError}
                 </p>
               ) : null}
@@ -9804,7 +9831,7 @@ function ProfileView({
                   type="button"
                   disabled={deleteAccount.isPending}
                   onClick={() => deleteAccount.mutate()}
-                  className="min-h-11 flex-1 rounded-full bg-[#b02a12] px-4 font-semibold text-white disabled:opacity-50"
+                  className="min-h-11 flex-1 rounded-full bg-[#a31621] px-4 font-semibold text-white disabled:opacity-50"
                 >
                   {deleteAccount.isPending
                     ? t("Eliminando…")
@@ -10042,7 +10069,7 @@ function ProfileView({
           {photoError ? (
             <p
               role="alert"
-              className="mt-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+              className="mt-3 rounded-lg bg-[#fdeceb] px-4 py-3 text-sm font-semibold text-[#a31621]"
             >
               {photoError}
             </p>
@@ -11121,7 +11148,7 @@ function CartPanel({
             <h2 className="text-xl font-bold leading-tight">{t("Tu pedido")}</h2>
             <p className="text-sm text-[var(--dim)]">El Mariachi · {branch}</p>
             {branchNotice ? (
-              <p className="mt-0.5 text-sm font-semibold text-[#b02a12]">
+              <p className="mt-0.5 text-sm font-semibold text-[#a31621]">
                 {terr(branchNotice)}
               </p>
             ) : null}
@@ -11529,7 +11556,7 @@ function CartPanel({
                         autoComplete="off"
                         autoCapitalize="characters"
                         placeholder={t("Ej. 2X1QUESABIRRIA")}
-                        className="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 font-semibold uppercase outline-none placeholder:font-normal placeholder:normal-case placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                        className="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 font-semibold uppercase outline-none placeholder:font-normal placeholder:normal-case placeholder:text-[#6b6b6b] focus:ring-2 focus:ring-black"
                       />
                       <button
                         type="button"
@@ -11549,7 +11576,7 @@ function CartPanel({
                     {couponMessage ? (
                       <p
                         role="alert"
-                        className="mt-2 text-sm font-semibold text-[#b02a12]"
+                        className="mt-2 text-sm font-semibold text-[#a31621]"
                       >
                         {couponMessage}
                       </p>
@@ -11853,12 +11880,12 @@ function CartPanel({
                         aria-controls="address-suggestions"
                         aria-autocomplete="list"
                         placeholder="Ej. 3675 rue Masson"
-                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#6b6b6b] focus:ring-2 focus:ring-black"
                       />
                       {fieldErrors.address ? (
                         <p
                           role="alert"
-                          className="mt-1 text-sm font-semibold text-[#b02a12]"
+                          className="mt-1 text-sm font-semibold text-[#a31621]"
                         >
                           {fieldErrors.address}
                         </p>
@@ -11917,7 +11944,7 @@ function CartPanel({
                         onChange={(event) => setDeliveryPostal(event.target.value)}
                         autoComplete="postal-code"
                         placeholder="H1X 1S9"
-                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#6b6b6b] focus:ring-2 focus:ring-black"
                       />
                     </div>
                     <div>
@@ -11933,7 +11960,7 @@ function CartPanel({
                         onChange={(event) => setDeliveryUnit(event.target.value)}
                         autoComplete="address-line2"
                         placeholder={t("Ej. Apto 4, piso 2")}
-                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#6b6b6b] focus:ring-2 focus:ring-black"
                       />
                     </div>
                     <fieldset>
@@ -11986,7 +12013,7 @@ function CartPanel({
                         onChange={(event) => setDeliveryAccessCode(event.target.value)}
                         autoComplete="off"
                         placeholder={t("Ej. 4521# o timbre 204")}
-                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                        className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#6b6b6b] focus:ring-2 focus:ring-black"
                       />
                     </div>
                     <div>
@@ -12002,7 +12029,7 @@ function CartPanel({
                         onChange={(event) => setDeliveryNotes(event.target.value)}
                         rows={2}
                         placeholder={t("Ej. Entrada por el costado, deja el pedido junto a la planta")}
-                        className="mt-1.5 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2.5 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                        className="mt-1.5 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2.5 outline-none placeholder:text-[#6b6b6b] focus:ring-2 focus:ring-black"
                       />
                     </div>
                     {deliveryQuote ? (
@@ -12074,7 +12101,7 @@ function CartPanel({
                         </p>
                       </fieldset>
                     ) : quoteError ? (
-                      <p className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]" role="alert">
+                      <p className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]" role="alert">
                         {terr(quoteError)}
                       </p>
                     ) : quoteBusy ? (
@@ -12106,12 +12133,12 @@ function CartPanel({
                     }}
                     autoComplete="name"
                     placeholder={t("Tu nombre")}
-                    className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                    className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#6b6b6b] focus:ring-2 focus:ring-black"
                   />
                   {fieldErrors.name ? (
                     <p
                       role="alert"
-                      className="mt-1 text-sm font-semibold text-[#b02a12]"
+                      className="mt-1 text-sm font-semibold text-[#a31621]"
                     >
                       {fieldErrors.name}
                     </p>
@@ -12132,12 +12159,12 @@ function CartPanel({
                     }}
                     placeholder="514 555 1234"
                     className="mt-1.5"
-                    inputClassName="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                    inputClassName="min-h-12 min-w-0 flex-1 rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#6b6b6b] focus:ring-2 focus:ring-black"
                   />
                   {fieldErrors.phone ? (
                     <p
                       role="alert"
-                      className="mt-1 text-sm font-semibold text-[#b02a12]"
+                      className="mt-1 text-sm font-semibold text-[#a31621]"
                     >
                       {fieldErrors.phone}
                     </p>
@@ -12159,7 +12186,7 @@ function CartPanel({
                       value={guestEmail}
                       onChange={(event) => setGuestEmail(event.target.value)}
                       placeholder={t("tucorreo@ejemplo.com")}
-                      className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#9a9a9a] focus:ring-2 focus:ring-black"
+                      className="mt-1.5 min-h-12 w-full rounded-lg bg-[var(--space-surface-alt)] px-4 py-2 outline-none placeholder:text-[#6b6b6b] focus:ring-2 focus:ring-black"
                     />
                     <p className="mt-1 text-xs text-[var(--dim)]">
                       {t(
@@ -12568,7 +12595,7 @@ function CartPanel({
                           <button
                             type="button"
                             onClick={() => onFixCartProblem(problem, null)}
-                            className="mt-2 min-h-11 font-bold text-[#b02a12] underline"
+                            className="mt-2 min-h-11 font-bold text-[#a31621] underline"
                           >
                             {t("Quitar del carrito")}
                           </button>
@@ -12580,7 +12607,7 @@ function CartPanel({
               ) : null}
 
               {message ? (
-                <p className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]" role="alert">
+                <p className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]" role="alert">
                   {terr(message)}
                 </p>
               ) : null}
@@ -14422,7 +14449,7 @@ function MenuCard({
           onClick={onOpen}
           className={
             "absolute flex items-center justify-center rounded-full bg-white text-black shadow-md ring-1 ring-black/10 " +
-            (compact ? "-bottom-3 right-1.5 h-8 w-8" : "-bottom-4 right-2.5 h-10 w-10")
+            (compact ? "-bottom-3 right-1.5 h-10 w-10" : "-bottom-4 right-2.5 h-11 w-11")
           }
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" className={compact ? "h-4 w-4" : "h-5 w-5"} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
@@ -14430,7 +14457,14 @@ function MenuCard({
           </svg>
         </button>
       </div>
-      <div onClick={onOpen} className={compact ? "mt-4 cursor-pointer" : "mt-5 cursor-pointer"}>
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={t("Ver {name}", { name: tx(name) })}
+        className={
+          "block w-full cursor-pointer text-left " + (compact ? "mt-4" : "mt-5")
+        }
+      >
         <h3
           className={
             "line-clamp-2 font-semibold leading-snug " +
@@ -14461,7 +14495,7 @@ function MenuCard({
             </span>
           </p>
         ) : null}
-      </div>
+      </button>
     </article>
   );
 }
@@ -14507,7 +14541,7 @@ export function BranchStatusBadge({ state }: { state: string }) {
           ? "bg-[#e8f7ee] text-[#0d6e35]"
           : state === "fuera-de-horario"
             ? "bg-[#fdf3e3] text-[#8a5a00]"
-            : "bg-[#fdecea] text-[#b02a12]")
+            : "bg-[#fdecea] text-[#a31621]")
       }
     >
       {t(BRANCH_STATE_LABELS[state] ?? state)}
@@ -14730,7 +14764,7 @@ function LocationSheet({
           {busy ? t("Buscando tu ubicación…") : t("Usar mi ubicación actual")}
         </button>
         {error ? (
-          <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+          <p role="alert" className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]">
             {error}
           </p>
         ) : null}
@@ -15097,7 +15131,7 @@ function HeroCarousel({
                   goTo(index);
                 }}
                 className={
-                  "h-2 rounded-full transition-all " +
+                  "h-2 rounded-full transition-[width,background-color] " +
                   (index === active
                     ? "w-6 bg-[#a31621]"
                     : "w-2 bg-[#c9c9c9]")
@@ -15866,38 +15900,12 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Precarga en reposo del código del personal: cuando el teléfono
-  // ya cargó la tienda y está tranquilo, el trozo de Cocina, Portal
-  // y Repartidor se descarga en segundo plano para que la primera
-  // entrada del personal abra al instante, sin esperas ni textos de
-  // carga. En el cliente no cuesta nada: nunca abre esas vistas.
-  useEffect(() => {
-    let idleId: number | null = null;
-    let timer: number | null = null;
-    const w = window as unknown as {
-      requestIdleCallback?: (
-        cb: () => void,
-        opts?: { timeout: number },
-      ) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof w.requestIdleCallback === "function") {
-      idleId = w.requestIdleCallback(
-        () => {
-          void import("./staff-views");
-        },
-        { timeout: 3500 },
-      );
-    } else {
-      timer = window.setTimeout(() => {
-        void import("./staff-views");
-      }, 2500);
-    }
-    return () => {
-      if (idleId != null) w.cancelIdleCallback?.(idleId);
-      if (timer != null) window.clearTimeout(timer);
-    };
-  }, []);
+  // El código del personal NO se precarga en reposo (auditoría
+  // 2026-12-14, REN-1): el trozo de Cocina, Portal y Repartidor se
+  // descarga SOLO cuando alguien entra al área del personal (la
+  // puerta ?vista=equipo, su pestaña o una sesión guardada que se
+  // retoma arriba), vía los import() dinámicos y prefetchStaffArea.
+  // El teléfono del cliente jamás paga esa descarga.
   // La app abre en la sucursal favorita del cliente si guardó una
   // (Perfil → Configuración); si no, en la más cercana a la
   // ubicación que fijó en este dispositivo.
@@ -16890,10 +16898,10 @@ export function App() {
   // dispositivo sale en la primera pintura y la fresca la reemplaza
   // al llegar, así la portada no tarda ni parpadea.
   const heroSlidesQuery = useQuery({
-    queryKey: ["hero-slides"],
-    queryFn: () => api.listHeroSlides({}),
+    queryKey: ["hero-slides", lang],
+    queryFn: () => api.listHeroSlides({ lang }),
     placeholderData: () => {
-      const cached = readCachedHeroSlides();
+      const cached = readCachedHeroSlides(lang);
       return cached ? { slides: cached } : undefined;
     },
     staleTime: 30000,
@@ -16901,9 +16909,9 @@ export function App() {
   const heroSlides = heroSlidesQuery.data?.slides ?? null;
   useEffect(() => {
     if (heroSlidesQuery.data) {
-      saveCachedHeroSlides(heroSlidesQuery.data.slides);
+      saveCachedHeroSlides(lang, heroSlidesQuery.data.slides);
     }
-  }, [heroSlidesQuery.data]);
+  }, [heroSlidesQuery.data, lang]);
   // Historias de promos: la fila de círculos bajo las portadas.
   // También salen al instante desde la caché del dispositivo.
   const promoStoriesQuery = useQuery({
@@ -19378,7 +19386,7 @@ export function App() {
                   "mt-4 rounded-lg px-4 py-3 text-sm font-semibold " +
                   (branchStatus?.state === "fuera-de-horario"
                     ? "bg-[#fdf3e3] text-[#8a5a00]"
-                    : "bg-[#fdecea] text-[#b02a12]")
+                    : "bg-[#fdecea] text-[#a31621]")
                 }
               >
                 {branchNotice}{" "}
@@ -19389,7 +19397,7 @@ export function App() {
               </p>
             ) : null}
             {menuQuery.isError ? (
-              <p className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]" role="alert">
+              <p className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]" role="alert">
                 {t("No se pudo cargar el menú.")}{" "}
                 <button type="button" className="underline" onClick={() => void menuQuery.refetch()}>
                   {t("Reintentar")}
@@ -20854,7 +20862,7 @@ export function App() {
                         </button>
                         <div
                           className={
-                            "grid transition-all duration-300 ease-in-out " +
+                            "grid transition-[grid-template-rows,opacity] duration-300 ease-in-out " +
                             (open
                               ? "grid-rows-[1fr] opacity-100"
                               : "grid-rows-[0fr] opacity-0")

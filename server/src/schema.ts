@@ -827,6 +827,16 @@ export const heroSlides = sqliteTable("hero_slides", {
   imageBlobKey: text("image_blob_key"),
   title: text("title").notNull().default(""),
   subtitle: text("subtitle").notNull().default(""),
+  // Título y subtítulo POR IDIOMA (migración 0065): el cliente
+  // muestra el de su idioma con respaldo al francés y, si tampoco
+  // hay, al texto heredado de arriba (title/subtitle). NULL o
+  // vacío = sin texto en ese idioma.
+  titleFr: text("title_fr"),
+  titleEs: text("title_es"),
+  titleEn: text("title_en"),
+  subtitleFr: text("subtitle_fr"),
+  subtitleEs: text("subtitle_es"),
+  subtitleEn: text("subtitle_en"),
   // Clave del platillo que abre el botón de la portada
   // (menu_items.item_key); null = el botón baja al menú.
   itemKey: text("item_key"),
