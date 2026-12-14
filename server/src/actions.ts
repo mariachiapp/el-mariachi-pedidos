@@ -281,6 +281,11 @@ const orderSchema = z.object({
   // mientras un pedido ASAP no se acepta. El seguimiento del
   // cliente y la cuenta regresiva de la comanda la leen de aquí.
   promisedAt: z.string().nullable(),
+  // Inicio de la ventana de preparación de un pedido programado
+  // (su hora prometida menos 45 minutos): hasta ese instante el
+  // pedido vive en la sección «Programados» de Cocina y no se
+  // puede marcar listo. Null en pedidos «lo antes posible».
+  prepWindowStartAt: z.string().nullable(),
   pickupTime: z.string(),
   fulfillment: z.string(),
   // «Comer en sala» (migración 0051): cuando el pedido es el
@@ -2779,6 +2784,49 @@ function promisedAtOf(row: OrderRow): Date | null {
   );
 }
 
+// ---------- Ventana de preparación de los programados ----------
+//
+// Un pedido PROGRAMADO (el cliente eligió hora: pickupTime trae
+// su «HH:MM», no es PICKUP_ASAP) entra a su ventana de
+// preparación PREP_WINDOW_MINUTES antes de su hora prometida.
+// Fuera de ventana vive en la sección «Programados» de Cocina y
+// el servidor RECHAZA marcarlo listo (markOrderReady y el avance
+// equivalente de advanceStage): la comida no puede salir horas
+// antes por un toque distraído (caso real P6PVD, 2026-12-14:
+// programado para las 19:00, aceptado a las 15:14 con el botón
+// de listo vivo). Aceptarlo sigue permitido en cualquier momento
+// (confirma el pedido; la promesa no se toca) y la anulación
+// automática sigue contando desde la hora programada
+// (orderDueAt), no desde la ventana. Un pedido «lo antes
+// posible» NUNCA es programado para esta regla: su pickupTime es
+// PICKUP_ASAP aunque la cocina le haya fijado promisedAt al
+// aceptar, así que jamás cae en «Programados».
+export const PREP_WINDOW_MINUTES = 45;
+
+// Cuándo entra el pedido a su ventana de preparación (su hora
+// prometida menos la ventana). Null en pedidos «lo antes
+// posible» y en programados sin hora resoluble.
+function prepWindowStartOf(row: OrderRow): Date | null {
+  if ((row.pickupTime ?? PICKUP_ASAP) === PICKUP_ASAP) return null;
+  const promised = promisedAtOf(row);
+  if (!promised) return null;
+  return new Date(promised.getTime() - PREP_WINDOW_MINUTES * 60_000);
+}
+
+// ¿Programado TODAVÍA fuera de su ventana de preparación?
+function scheduledOutOfWindow(row: OrderRow, now = new Date()): boolean {
+  const start = prepWindowStartOf(row);
+  return start != null && start.getTime() > now.getTime();
+}
+
+// El error con el que el servidor frena un «marcar listo»
+// prematuro: claro, con la hora desde la que sí se podrá, y
+// localizado en el cliente por patrón (translateServerMessage).
+function scheduledReadyBlockMessage(row: OrderRow): string {
+  const start = prepWindowStartOf(row);
+  return `Este pedido es programado: se puede marcar listo desde las ${start ? torontoTimeString(start) : ""}.`;
+}
+
 function toOrder(
   row: OrderRow,
   courierName: string | null = null,
@@ -2857,6 +2905,7 @@ function toOrder(
     printedAt: row.printedAt ? row.printedAt.toISOString() : null,
     pickedUpAt: row.pickedUpAt ? row.pickedUpAt.toISOString() : null,
     promisedAt: promisedAtOf(row)?.toISOString() ?? null,
+    prepWindowStartAt: prepWindowStartOf(row)?.toISOString() ?? null,
     pickupTime: row.pickupTime ?? PICKUP_ASAP,
     fulfillment: row.fulfillment ?? FULFILLMENT_PICKUP,
     dineIn,
@@ -21989,6 +22038,12 @@ export const Actions = {
       if (row.stage !== args.from) {
         throw new Error("La etapa ya cambió. Actualiza la cocina.");
       }
+      // Avanzar a «Listos» (desde preparación) es el mismo paso
+      // que markOrderReady: un programado fuera de su ventana de
+      // preparación no puede darlo todavía.
+      if (args.from === 1 && scheduledOutOfWindow(row)) {
+        throw new Error(scheduledReadyBlockMessage(row));
+      }
       const next = args.from + 1;
       await db
         .update(schema.orders)
@@ -22060,7 +22115,7 @@ export const Actions = {
 
   markOrderReady: defineAction({
     description:
-      "La cocina marca un pedido en preparación como listo y guarda la hora: en recogida queda «Listo para recoger»; en entrega a domicilio queda listo para el repartidor — aparece en «Entregas disponibles» del portal del repartidor cuando el pago está confirmado, y el repartidor lo marca entregado al llegar con el cliente, que es la etapa final. Si el dueño conectó Twilio y encendió los avisos SMS, el cliente recibe solo el mensaje de texto de que su pedido está listo.",
+      "La cocina marca un pedido en preparación como listo y guarda la hora: en recogida queda «Listo para recoger»; en entrega a domicilio queda listo para el repartidor — aparece en «Entregas disponibles» del portal del repartidor cuando el pago está confirmado, y el repartidor lo marca entregado al llegar con el cliente, que es la etapa final. Un pedido programado fuera de su ventana de preparación (45 minutos antes de su hora prometida) se RECHAZA: vive en la sección «Programados» hasta que la ventana entra. Si el dueño conectó Twilio y encendió los avisos SMS, el cliente recibe solo el mensaje de texto de que su pedido está listo.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
@@ -22080,6 +22135,13 @@ export const Actions = {
       await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
       if (row.stage !== 1) {
         throw new Error("Este pedido no está en preparación. Actualiza la cocina.");
+      }
+      // Programado fuera de su ventana de preparación: marcarlo
+      // listo sacaría la comida horas antes de su hora. El freno
+      // vive AQUÍ, en el servidor — la pantalla además ni
+      // muestra el botón hasta que entra la ventana.
+      if (scheduledOutOfWindow(row)) {
+        throw new Error(scheduledReadyBlockMessage(row));
       }
       // Atómico, como la aceptación: solo pasa a «Listos» si
       // sigue en preparación en este instante.
