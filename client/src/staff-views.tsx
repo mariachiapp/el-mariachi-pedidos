@@ -252,7 +252,7 @@ function TicketValue({
                 {token}
               </b>
             ) : (
-              <span className="inline-block rounded-md bg-[#fdecea] px-1.5 py-0.5 font-extrabold text-[#b02a12] ring-1 ring-[#d92d20]">
+              <span className="inline-block rounded-md bg-[#fdecea] px-1.5 py-0.5 font-extrabold text-[#a31621] ring-1 ring-[#d92d20]">
                 {token}
               </span>
             )
@@ -503,7 +503,7 @@ function ExpressTrackingPanel({
             data-testid={"express-loc-age-" + order.id}
             className={
               stale
-                ? "font-bold text-[#b02a12]"
+                ? "font-bold text-[#a31621]"
                 : "font-medium text-[var(--dim)]"
             }
           >
@@ -624,7 +624,7 @@ function ExpressCourierBlock({
       {packAlert ? (
         <p
           data-testid={"express-pack-" + order.id}
-          className="mb-1.5 rounded-lg bg-[#b02a12] px-3 py-2 text-sm font-extrabold text-white"
+          className="mb-1.5 rounded-lg bg-[#a31621] px-3 py-2 text-sm font-extrabold text-white"
         >
           {t("Prepara la bolsa · El repartidor está cerca")}
         </p>
@@ -647,7 +647,7 @@ function ExpressCourierBlock({
           {arrival.kind === "arrived" ? (
             <p
               data-testid={"express-arrived-" + order.id}
-              className="mt-0.5 inline-block rounded-full bg-[#b02a12] px-2.5 py-1 text-sm font-extrabold text-white"
+              className="mt-0.5 inline-block rounded-full bg-[#a31621] px-2.5 py-1 text-sm font-extrabold text-white"
             >
               {t("El repartidor llegó")}
             </p>
@@ -902,7 +902,7 @@ function KitchenCard({
               className={
                 "inline-flex items-center rounded-full px-2.5 py-1 text-xs font-bold " +
                 (promiseOverdue
-                  ? "bg-[#fdecea] text-[#b02a12]"
+                  ? "bg-[#fdecea] text-[#a31621]"
                   : "bg-[var(--space-surface-alt)]")
               }
             >
@@ -914,7 +914,7 @@ function KitchenCard({
               className={
                 "inline-flex items-center rounded-full px-2 py-1 text-xs font-bold tabular-nums " +
                 (promiseOverdue
-                  ? "bg-[#b02a12] text-white"
+                  ? "bg-[#a31621] text-white"
                   : "bg-black text-white")
               }
             >
@@ -1368,7 +1368,7 @@ function KitchenTicket({
             className={
               "inline-flex items-center rounded-full px-3 py-1 text-sm font-bold " +
               (promiseOverdue
-                ? "bg-[#fdecea] text-[#b02a12]"
+                ? "bg-[#fdecea] text-[#a31621]"
                 : "bg-[var(--space-surface-alt)]")
             }
           >
@@ -1381,7 +1381,7 @@ function KitchenTicket({
             className={
               "inline-flex items-center rounded-full px-2.5 py-1 text-xs font-bold tabular-nums " +
               (promiseOverdue
-                ? "bg-[#b02a12] text-white"
+                ? "bg-[#a31621] text-white"
                 : "bg-black text-white")
             }
           >
@@ -1434,7 +1434,7 @@ function KitchenTicket({
                   {removals.map((removal, removalIndex) => (
                     <span
                       key={removalIndex}
-                      className="inline-block rounded-md bg-[#fdecea] px-2 py-0.5 text-sm font-extrabold uppercase tracking-wide text-[#b02a12] ring-2 ring-[#d92d20]"
+                      className="inline-block rounded-md bg-[#fdecea] px-2 py-0.5 text-sm font-extrabold uppercase tracking-wide text-[#a31621] ring-2 ring-[#d92d20]"
                     >
                       {translateTicketPart(lang, "value", removal.value)}
                     </span>
@@ -1498,7 +1498,7 @@ function KitchenTicket({
             : ""}
         </p>
         {order.itemRemovals > 0 && order.paymentStatus !== "pagado" ? (
-          <p className="mt-1 text-sm font-bold text-[#b02a12]">
+          <p className="mt-1 text-sm font-bold text-[#a31621]">
             {t("Artículo no disponible: se descuentan {amount} · A cobrar: {due}", {
               amount: money(order.itemRemovals),
               due: money(order.amountDue),
@@ -1789,8 +1789,8 @@ function KitchenTicket({
           className={
             "flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 px-4 font-bold " +
             (problemOpen
-              ? "border-[#b02a12] bg-[#fdecea] text-[#b02a12]"
-              : "border-[#b02a12] text-[#b02a12]")
+              ? "border-[#a31621] bg-[#fdecea] text-[#a31621]"
+              : "border-[#a31621] text-[#a31621]")
           }
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
@@ -2173,7 +2173,7 @@ function StaffGate({
         {error ? (
           <p
             role="alert"
-            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
           >
             {error}
           </p>
@@ -2464,7 +2464,7 @@ function StaffPushControl({
   }
   if (state === "denied") {
     return (
-      <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+      <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]">
         {t("Este navegador bloqueó los avisos. Actívalos en los ajustes del sitio para que el aparato suene con la pantalla bloqueada.")}
       </p>
     );
@@ -2498,7 +2498,7 @@ function StaffPushControl({
           : t("Activa los avisos para que tu teléfono suene cuando una entrega esté lista o te la asignen, aunque la pantalla esté bloqueada o la app cerrada.")}
       </p>
       {error ? (
-        <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+        <p role="alert" className="mt-2 text-sm font-semibold text-[#a31621]">
           {error}
         </p>
       ) : null}
@@ -2816,7 +2816,7 @@ function KitchenAvailability({
                 label,
               })
             }
-            className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+            className="min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
           >
             {t("Sí, agotar en todos")}
           </button>
@@ -2848,7 +2848,7 @@ function KitchenAvailability({
             type="button"
             disabled={busy || !/^\d{2}:\d{2}$/.test(hourValue)}
             onClick={() => askOrFire("hour", hourValue)}
-            className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+            className="min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
           >
             {t("Marcar agotado")}
           </button>
@@ -2868,7 +2868,7 @@ function KitchenAvailability({
         type="button"
         disabled={busy}
         onClick={() => askOrFire("today")}
-        className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+        className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#a31621] disabled:opacity-50"
       >
         {t("Agotado por hoy")}
       </button>
@@ -2880,7 +2880,7 @@ function KitchenAvailability({
           setSharedConfirm(null);
           setHourPickKey(rowKey);
         }}
-        className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+        className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#a31621] disabled:opacity-50"
       >
         {t("Agotado hasta una hora")}
       </button>
@@ -2888,7 +2888,7 @@ function KitchenAvailability({
         type="button"
         disabled={busy}
         onClick={() => askOrFire("close")}
-        className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+        className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#a31621] disabled:opacity-50"
       >
         {t("Agotado hasta el cierre")}
       </button>
@@ -2896,7 +2896,7 @@ function KitchenAvailability({
         type="button"
         disabled={busy}
         onClick={() => askOrFire("until")}
-        className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+        className="min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
       >
         {t("Agotado hasta reactivarlo")}
       </button>
@@ -2980,7 +2980,7 @@ function KitchenAvailability({
         data-autooff={item.autoOff ? "true" : "false"}
         className={
           "flex flex-col overflow-hidden rounded-2xl border bg-[var(--surface)] " +
-          (off ? "border-[#b02a12]" : "border-[var(--border)]")
+          (off ? "border-[#a31621]" : "border-[var(--border)]")
         }
       >
         <div className="relative">
@@ -2994,7 +2994,7 @@ function KitchenAvailability({
             }
           />
           {off ? (
-            <span className="absolute left-3 top-3 rounded-full bg-[#b02a12] px-3 py-1.5 text-sm font-extrabold uppercase tracking-wide text-white">
+            <span className="absolute left-3 top-3 rounded-full bg-[#a31621] px-3 py-1.5 text-sm font-extrabold uppercase tracking-wide text-white">
               {t("Agotado")}
             </span>
           ) : null}
@@ -3014,14 +3014,14 @@ function KitchenAvailability({
             {tx(item.name)}
           </h4>
           {off ? (
-            <p className="mt-1 text-sm font-bold text-[#b02a12]">
+            <p className="mt-1 text-sm font-bold text-[#a31621]">
               {soldOutChipText(t, off, lang)}
             </p>
           ) : null}
           {!off && item.autoOff ? (
             <p
               data-testid={"cocina-dispo-autooff-" + item.key}
-              className="mt-1 text-sm font-bold text-[#b02a12]"
+              className="mt-1 text-sm font-bold text-[#a31621]"
             >
               {t("No se puede pedir en esta sucursal: se acabaron las opciones de «{grupo}». Vuelve solo cuando regrese una opción.", {
                 grupo: tx(optionGroupLabel(item.autoOff.group, item.kind)),
@@ -3101,7 +3101,7 @@ function KitchenAvailability({
                         </span>
                         <b>{tx(option.option)}</b>
                         {option.off ? (
-                          <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#b02a12]">
+                          <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#a31621]">
                             {soldOutChipText(t, option.off, lang)}
                           </span>
                         ) : null}
@@ -3111,7 +3111,7 @@ function KitchenAvailability({
                           </span>
                         ) : null}
                         {option.ownOff && option.sharedOff ? (
-                          <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#b02a12]">
+                          <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#a31621]">
                             {t("y en este platillo")}
                           </span>
                         ) : null}
@@ -3214,7 +3214,7 @@ function KitchenAvailability({
       </p>
       {error ? (
         <p
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
           role="alert"
         >
           {terr(error)}
@@ -3511,7 +3511,7 @@ function KitchenLineSwap({
       ) : null}
       {swap?.state === "rejected" ? (
         <div className="rounded-lg bg-[#fdecea] px-3 py-2">
-          <p className="text-sm font-bold text-[#b02a12]">
+          <p className="text-sm font-bold text-[#a31621]">
             {t("El cliente pidió ayuda/reembolso")}
           </p>
           <button
@@ -3523,7 +3523,7 @@ function KitchenLineSwap({
             {t("Reembolsar artículo")}
           </button>
           {!canRefund ? (
-            <p className="mt-1.5 text-xs font-semibold text-[#b02a12]">
+            <p className="mt-1.5 text-xs font-semibold text-[#a31621]">
               {t("Solo el encargado puede reembolsar")}
             </p>
           ) : null}
@@ -3634,7 +3634,7 @@ function KitchenLineSwap({
                         untilTime: dishHourValue,
                       })
                     }
-                    className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+                    className="min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
                   >
                     {t("Marcar agotado")}
                   </button>
@@ -3652,7 +3652,7 @@ function KitchenLineSwap({
                     type="button"
                     disabled={busy}
                     onClick={() => markDish.mutate({ mode: "today" })}
-                    className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+                    className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#a31621] disabled:opacity-50"
                   >
                     {t("Agotado por hoy")}
                   </button>
@@ -3663,7 +3663,7 @@ function KitchenLineSwap({
                       setDishHourValue("");
                       setDishHourOpen(true);
                     }}
-                    className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+                    className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#a31621] disabled:opacity-50"
                   >
                     {t("Agotado hasta una hora")}
                   </button>
@@ -3671,7 +3671,7 @@ function KitchenLineSwap({
                     type="button"
                     disabled={busy}
                     onClick={() => markDish.mutate({ mode: "close" })}
-                    className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#b02a12] disabled:opacity-50"
+                    className="min-h-11 rounded-full bg-[#fdecea] px-4 font-bold text-[#a31621] disabled:opacity-50"
                   >
                     {t("Agotado hasta el cierre")}
                   </button>
@@ -3679,7 +3679,7 @@ function KitchenLineSwap({
                     type="button"
                     disabled={busy}
                     onClick={() => markDish.mutate({ mode: "until" })}
-                    className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+                    className="min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
                   >
                     {t("Agotado hasta reactivarlo")}
                   </button>
@@ -3848,7 +3848,7 @@ function KitchenLineSwap({
               ) : null}
               {error ? (
                 <p
-                  className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+                  className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#a31621]"
                   role="alert"
                 >
                   {terr(error)}
@@ -3885,7 +3885,7 @@ function KitchenLineSwap({
       ) : null}
       {!formOpen && error ? (
         <p
-          className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+          className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#a31621]"
           role="alert"
         >
           {terr(error)}
@@ -4082,7 +4082,7 @@ function KitchenSoundSettings({
       </p>
       {error ? (
         <p
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
           role="alert"
         >
           {terr(error)}
@@ -4384,7 +4384,7 @@ function KitchenHistory({
           {!rangeValid ? (
             <p
               role="alert"
-              className="text-sm font-semibold text-[#b02a12]"
+              className="text-sm font-semibold text-[#a31621]"
             >
               {t("La fecha final no puede ser anterior a la inicial.")}
             </p>
@@ -4475,7 +4475,7 @@ function KitchenHistory({
       {detailError ? (
         <p
           role="alert"
-          className="mt-2 text-sm font-semibold text-[#b02a12]"
+          className="mt-2 text-sm font-semibold text-[#a31621]"
         >
           {detailError}
         </p>
@@ -4778,7 +4778,7 @@ function KitchenPrinters({ branch }: { branch: Branch }) {
           {connectError || printer.lastError ? (
             <p
               role="alert"
-              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
             >
               {connectError || printer.lastError}
             </p>
@@ -6027,7 +6027,7 @@ function KitchenDisplay({
             data-testid="kitchen-pause-confirm"
             disabled={setPaused.isPending}
             onClick={() => setPaused.mutate(true)}
-            className="min-h-11 rounded-full bg-[#b02a12] px-4 font-bold text-white disabled:opacity-50"
+            className="min-h-11 rounded-full bg-[#a31621] px-4 font-bold text-white disabled:opacity-50"
           >
             {t("Sí, pausar")}
           </button>
@@ -6358,7 +6358,7 @@ function KitchenDisplay({
         </p>
       ) : null}
       {section === "pedidos" && error ? (
-        <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]" role="alert">
+        <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]" role="alert">
           {terr(error)}
         </p>
       ) : null}
@@ -6417,7 +6417,7 @@ function KitchenDisplay({
             <p
               data-testid="kitchen-offline-banner"
               role="alert"
-              className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-bold text-[#b02a12]"
+              className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-bold text-[#a31621]"
             >
               {t("Sin conexión: los pedidos nuevos no llegarán hasta que vuelva. La app reintenta sola.")}
             </p>
@@ -6616,7 +6616,7 @@ function KitchenDisplay({
                   })}
                 </span>
                 {order.autoCancelledAt ? (
-                  <span className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#b02a12]">
+                  <span className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#a31621]">
                     {t("Anulado automático")}
                   </span>
                 ) : null}
@@ -7818,7 +7818,7 @@ function CourierDisplay({ sharing }: { sharing: CourierSharingState }) {
           {!me.active ? (
             <p
               role="alert"
-              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
             >
               {t("Estás desactivado: no puedes tomar entregas nuevas. El dueño puede activarte en Portal → Repartidores.")}
             </p>
@@ -7826,7 +7826,7 @@ function CourierDisplay({ sharing }: { sharing: CourierSharingState }) {
           {failure ? (
             <p
               role="alert"
-              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
             >
               {terr(failure)}
             </p>
@@ -8355,7 +8355,7 @@ function AdminBranchCard({
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {terr(error)}
         </p>
@@ -8487,7 +8487,7 @@ function AdminBranchAvailability({
       {failure ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {terr(failure)}
         </p>
@@ -8720,7 +8720,7 @@ function AdminCouriers({
         {error ? (
           <p
             role="alert"
-            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
           >
             {terr(error)}
           </p>
@@ -9431,7 +9431,7 @@ function AdminOrderDetailModal({
                     {removals.map((removal, removalIndex) => (
                       <span
                         key={removalIndex}
-                        className="inline-block rounded-md bg-[#fdecea] px-2 py-0.5 text-sm font-extrabold uppercase tracking-wide text-[#b02a12] ring-2 ring-[#d92d20]"
+                        className="inline-block rounded-md bg-[#fdecea] px-2 py-0.5 text-sm font-extrabold uppercase tracking-wide text-[#a31621] ring-2 ring-[#d92d20]"
                       >
                         {translateTicketPart(lang, "value", removal.value)}
                       </span>
@@ -9532,7 +9532,7 @@ function AdminOrderDetailModal({
             />
           </label>
           {flagsError ? (
-            <p className="mt-2 text-sm font-semibold text-[#b02a12]">
+            <p className="mt-2 text-sm font-semibold text-[#a31621]">
               {flagsError}
             </p>
           ) : null}
@@ -9826,7 +9826,7 @@ function AdminReports() {
           {pdfError ? (
             <p
               role="alert"
-              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
             >
               {terr(pdfError)}
             </p>
@@ -10041,7 +10041,7 @@ function AdminReports() {
                 </button>
               </form>
               {searchError ? (
-                <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+                <p role="alert" className="mt-2 text-sm font-semibold text-[#a31621]">
                   {searchError}
                 </p>
               ) : null}
@@ -10120,7 +10120,7 @@ function AdminReports() {
                 </>
               )}
               {detailError ? (
-                <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+                <p role="alert" className="mt-2 text-sm font-semibold text-[#a31621]">
                   {detailError}
                 </p>
               ) : null}
@@ -10676,7 +10676,7 @@ function AdminMonthlyClosings() {
       </div>
 
       {error ? (
-        <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]">
+        <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]">
           {error}
         </p>
       ) : null}
@@ -10696,7 +10696,7 @@ function AdminMonthlyClosings() {
             {preview?.closingNumber} · {preview?.periodStart} →{" "}
             {preview?.periodEnd}
             {preview?.provisional ? (
-              <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#b02a12]">
+              <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#a31621]">
                 {t("Provisoire")}
               </span>
             ) : null}
@@ -10951,7 +10951,7 @@ function AdminMonthlyClosings() {
               <p className="font-bold">
                 {invoice.reference} · {money(invoice.totalCents)}
                 {invoice.status === "a_reviser" ? (
-                  <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#b02a12]">
+                  <span className="ml-2 rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#a31621]">
                     à réviser
                   </span>
                 ) : null}
@@ -11341,7 +11341,7 @@ function AdminMonthlyStatements({ branches }: { branches: string[] }) {
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {terr(error)}
         </p>
@@ -11507,7 +11507,7 @@ function AdminFeedback() {
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {terr(error)}
         </p>
@@ -11594,7 +11594,7 @@ function AdminFeedback() {
                         {t("Atendida")}
                       </span>
                     ) : (
-                      <span className="shrink-0 rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#b02a12]">
+                      <span className="shrink-0 rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#a31621]">
                         {t("Sin atender")}
                       </span>
                     )
@@ -11609,7 +11609,7 @@ function AdminFeedback() {
                     {entry.issues.map((code) => (
                       <span
                         key={code}
-                        className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-semibold text-[#b02a12]"
+                        className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-semibold text-[#a31621]"
                       >
                         {feedbackIssueLabel(lang, code)}
                       </span>
@@ -11700,7 +11700,7 @@ function AdminComplaints() {
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {terr(error)}
         </p>
@@ -11773,7 +11773,7 @@ function AdminComplaints() {
                       {t("Atendida")}
                     </span>
                   ) : (
-                    <span className="shrink-0 rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#b02a12]">
+                    <span className="shrink-0 rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#a31621]">
                       {t("Sin atender")}
                     </span>
                   )}
@@ -11996,7 +11996,7 @@ function MarketingBrandCard({
       {error ? (
         <p
           role="alert"
-          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {terr(error)}
         </p>
@@ -12189,7 +12189,7 @@ function MarketingSlidesSection({
                         type="button"
                         disabled={busy}
                         onClick={() => remove.mutate(slide.id)}
-                        className="min-h-10 rounded-full bg-[#b02a12] px-4 text-sm font-semibold text-white disabled:opacity-40"
+                        className="min-h-10 rounded-full bg-[#a31621] px-4 text-sm font-semibold text-white disabled:opacity-40"
                       >
                         {t("¿Eliminar esta portada?")}
                       </button>
@@ -12246,7 +12246,7 @@ function MarketingSlidesSection({
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {terr(error)}
         </p>
@@ -12441,7 +12441,7 @@ function MarketingStoriesSection({
                         type="button"
                         disabled={busy}
                         onClick={() => remove.mutate(story.id)}
-                        className="min-h-10 rounded-full bg-[#b02a12] px-4 text-sm font-semibold text-white disabled:opacity-40"
+                        className="min-h-10 rounded-full bg-[#a31621] px-4 text-sm font-semibold text-white disabled:opacity-40"
                       >
                         {t("¿Eliminar esta historia?")}
                       </button>
@@ -12498,7 +12498,7 @@ function MarketingStoriesSection({
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {terr(error)}
         </p>
@@ -12825,7 +12825,7 @@ function MarketingStoryForm({
       {error ? (
         <p
           role="alert"
-          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {terr(error)}
         </p>
@@ -12851,6 +12851,14 @@ function MarketingSlideForm({
   const { t, tx, terr } = useLang();
   const [title, setTitle] = useState(slide?.title ?? "");
   const [subtitle, setSubtitle] = useState(slide?.subtitle ?? "");
+  // Textos por idioma (0065): vacío = ese idioma usa el respaldo
+  // (francés → texto general de arriba).
+  const [titleFr, setTitleFr] = useState(slide?.titleFr ?? "");
+  const [titleEs, setTitleEs] = useState(slide?.titleEs ?? "");
+  const [titleEn, setTitleEn] = useState(slide?.titleEn ?? "");
+  const [subtitleFr, setSubtitleFr] = useState(slide?.subtitleFr ?? "");
+  const [subtitleEs, setSubtitleEs] = useState(slide?.subtitleEs ?? "");
+  const [subtitleEn, setSubtitleEn] = useState(slide?.subtitleEn ?? "");
   const [itemKey, setItemKey] = useState(slide?.itemKey ?? "");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
@@ -12862,6 +12870,7 @@ function MarketingSlideForm({
     ? "hero-slide-subtitle-" + slide.id
     : "hero-slide-subtitle-new";
   const itemId = slide ? "hero-slide-item-" + slide.id : "hero-slide-item-new";
+  const langIdBase = slide ? "hero-slide-" + slide.id : "hero-slide-new";
 
   useEffect(() => {
     return () => {
@@ -12882,6 +12891,14 @@ function MarketingSlideForm({
       // Primero los textos; la foto se sube aparte, con su propia
       // acción, sobre la portada ya guardada.
       let saved: HeroSlideData;
+      const langTexts = {
+        titleFr: titleFr.trim() || null,
+        titleEs: titleEs.trim() || null,
+        titleEn: titleEn.trim() || null,
+        subtitleFr: subtitleFr.trim() || null,
+        subtitleEs: subtitleEs.trim() || null,
+        subtitleEn: subtitleEn.trim() || null,
+      };
       if (slide) {
         saved = (
           await api.updateHeroSlide({
@@ -12889,6 +12906,7 @@ function MarketingSlideForm({
             id: slide.id,
             title: title.trim(),
             subtitle: subtitle.trim(),
+            ...langTexts,
             itemKey: itemKey || null,
             active: slide.active,
           })
@@ -12899,6 +12917,7 @@ function MarketingSlideForm({
             staffToken,
             title: title.trim(),
             subtitle: subtitle.trim(),
+            ...langTexts,
             itemKey: itemKey || null,
           })
         ).slide;
@@ -13034,6 +13053,72 @@ function MarketingSlideForm({
           className={inputClass}
         />
       </div>
+      <div className="space-y-4 rounded-xl border border-[var(--border)] p-3">
+        <div>
+          <p className="text-sm font-semibold">
+            {t("Textos por idioma (opcional)")}
+          </p>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            {t(
+              "Si un idioma queda vacío, se usa el francés; si tampoco hay, el texto general.",
+            )}
+          </p>
+        </div>
+        {(
+          [
+            ["fr", "Título en francés", "Subtítulo en francés", titleFr, setTitleFr, subtitleFr, setSubtitleFr, fields.titleFr, fields.subtitleFr],
+            ["es", "Título en español", "Subtítulo en español", titleEs, setTitleEs, subtitleEs, setSubtitleEs, fields.titleEs, fields.subtitleEs],
+            ["en", "Título en inglés", "Subtítulo en inglés", titleEn, setTitleEn, subtitleEn, setSubtitleEn, fields.titleEn, fields.subtitleEn],
+          ] as const
+        ).map(
+          ([
+            langCode,
+            titleLabel,
+            subtitleLabel,
+            titleValue,
+            setTitleValue,
+            subtitleValue,
+            setSubtitleValue,
+            titleAttrs,
+            subtitleAttrs,
+          ]) => (
+            <div key={langCode} className="space-y-4">
+              <div>
+                <label
+                  htmlFor={langIdBase + "-title-" + langCode}
+                  className="text-sm font-semibold"
+                >
+                  {t(titleLabel)}
+                </label>
+                <input
+                  id={langIdBase + "-title-" + langCode}
+                  aria-label={t(titleLabel)}
+                  {...titleAttrs}
+                  value={titleValue}
+                  onChange={(event) => setTitleValue(event.target.value)}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={langIdBase + "-subtitle-" + langCode}
+                  className="text-sm font-semibold"
+                >
+                  {t(subtitleLabel)}
+                </label>
+                <input
+                  id={langIdBase + "-subtitle-" + langCode}
+                  aria-label={t(subtitleLabel)}
+                  {...subtitleAttrs}
+                  value={subtitleValue}
+                  onChange={(event) => setSubtitleValue(event.target.value)}
+                  className={inputClass}
+                />
+              </div>
+            </div>
+          ),
+        )}
+      </div>
       <div>
         <label htmlFor={itemId} className="text-sm font-semibold">
           {t("El botón de esta portada abre")}
@@ -13073,7 +13158,7 @@ function MarketingSlideForm({
       {error ? (
         <p
           role="alert"
-          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {terr(error)}
         </p>
@@ -13287,7 +13372,7 @@ function MarketingCoverForm({
       {error ? (
         <p
           role="alert"
-          className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {terr(error)}
         </p>
@@ -13564,7 +13649,7 @@ function AdminPromotions({
       };
     }
     if (promo.endsAt && new Date(promo.endsAt).getTime() < now) {
-      return { label: "Vencida", className: "bg-[#fdecea] text-[#b02a12]" };
+      return { label: "Vencida", className: "bg-[#fdecea] text-[#a31621]" };
     }
     return { label: "Activa ahora", className: "bg-[#e8f7ee] text-[#0d6e35]" };
   };
@@ -13769,14 +13854,14 @@ function AdminPromotions({
                       </button>
                       {confirmDeleteId === promo.id ? (
                         <>
-                          <span className="flex items-center text-sm font-semibold text-[#b02a12]">
+                          <span className="flex items-center text-sm font-semibold text-[#a31621]">
                             {t("¿Eliminar esta promoción?")}
                           </span>
                           <button
                             type="button"
                             disabled={remove.isPending}
                             onClick={() => remove.mutate(promo.id)}
-                            className="min-h-10 rounded-full bg-[#b02a12] px-4 text-sm font-semibold text-white disabled:opacity-40"
+                            className="min-h-10 rounded-full bg-[#a31621] px-4 text-sm font-semibold text-white disabled:opacity-40"
                           >
                             {t("Sí, eliminar")}
                           </button>
@@ -13792,7 +13877,7 @@ function AdminPromotions({
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(promo.id)}
-                          className="min-h-10 rounded-full px-3 text-sm font-semibold text-[#b02a12] underline underline-offset-2"
+                          className="min-h-10 rounded-full px-3 text-sm font-semibold text-[#a31621] underline underline-offset-2"
                         >
                           {t("Eliminar")}
                         </button>
@@ -14285,7 +14370,7 @@ function AdminPromotions({
           {error ? (
             <p
               role="alert"
-              className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+              className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
             >
               {terr(error)}
             </p>
@@ -14780,7 +14865,7 @@ function AdminPrintPromo({
         {error ? (
           <p
             role="alert"
-            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+            className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
           >
             {terr(error)}
           </p>
@@ -15462,7 +15547,7 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
               className={
                 "rounded-full px-3 py-1 text-xs font-bold " +
                 (!settings.configured
-                  ? "bg-[#fdecea] text-[#b02a12]"
+                  ? "bg-[#fdecea] text-[#a31621]"
                   : settings.enabled
                     ? "bg-[#e8f7ee] text-[#0d6e35]"
                     : "bg-[#fdf3e3] text-[#8a5a00]")
@@ -15621,7 +15706,7 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
           {error ? (
             <p
               role="alert"
-              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
             >
               {error}
             </p>
@@ -15660,7 +15745,7 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
               <p
                 id="sms-test-phone-error"
                 role="alert"
-                className="mt-1 text-sm font-semibold text-[#b02a12]"
+                className="mt-1 text-sm font-semibold text-[#a31621]"
               >
                 {testError}
               </p>
@@ -15685,7 +15770,7 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
                   "mt-3 rounded-lg px-4 py-3 text-sm font-semibold " +
                   (testResult.sent
                     ? "bg-[#e8f7ee] text-[#0d6e35]"
-                    : "bg-[#fdecea] text-[#b02a12]")
+                    : "bg-[#fdecea] text-[#a31621]")
                 }
               >
                 {testResult.detail}
@@ -15726,7 +15811,7 @@ function AdminSms({ onNotice }: { onNotice: (message: string) => void }) {
                           (entry.status === "enviado"
                             ? "bg-[#e8f7ee] text-[#0d6e35]"
                             : entry.status === "error"
-                              ? "bg-[#fdecea] text-[#b02a12]"
+                              ? "bg-[#fdecea] text-[#a31621]"
                               : "bg-[#fdf3e3] text-[#8a5a00]")
                         }
                       >
@@ -16271,7 +16356,7 @@ function CustomerCreditPanel({
       {creditQuery.isPending ? (
         <SkeletonRows count={2} />
       ) : creditQuery.isError || !credit ? (
-        <p role="alert" className="text-sm font-semibold text-[#b02a12]">
+        <p role="alert" className="text-sm font-semibold text-[#a31621]">
           {creditQuery.error instanceof Error
             ? terr(creditQuery.error.message)
             : t("No se pudo cargar el crédito de este cliente.")}
@@ -16310,7 +16395,7 @@ function CustomerCreditPanel({
             {error ? (
               <p
                 role="alert"
-                className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+                className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#a31621]"
               >
                 {error}
               </p>
@@ -16572,7 +16657,7 @@ function AdminCustomers({
       ) : dbQuery.isError || !data ? (
         <p
           role="alert"
-          className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {dbQuery.error instanceof Error
             ? terr(dbQuery.error.message)
@@ -16709,7 +16794,7 @@ function AdminCustomers({
             {error ? (
               <p
                 role="alert"
-                className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+                className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
               >
                 {error}
               </p>
@@ -17090,7 +17175,7 @@ function AdminStaff({
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {error}
         </p>
@@ -17100,7 +17185,7 @@ function AdminStaff({
       ) : usersQuery.isError ? (
         <p
           role="alert"
-          className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {usersQuery.error instanceof Error
             ? terr(usersQuery.error.message)
@@ -17129,7 +17214,7 @@ function AdminStaff({
                         "rounded-full px-2.5 py-1 text-xs font-bold " +
                         (user.active
                           ? "bg-[#e6f7ee] text-[#0a6b38]"
-                          : "bg-[#fdecea] text-[#b02a12]")
+                          : "bg-[#fdecea] text-[#a31621]")
                       }
                     >
                       {user.active ? t("Activa") : t("Desactivada")}
@@ -19084,7 +19169,7 @@ function AdminChoiceGroupsEditor({
                 <button
                   type="button"
                   onClick={applyCopy}
-                  className="min-h-9 flex-1 rounded-lg bg-[#b02a12] px-3 text-sm font-semibold text-white"
+                  className="min-h-9 flex-1 rounded-lg bg-[#a31621] px-3 text-sm font-semibold text-white"
                 >
                   {t("Sí, reemplazar")}
                 </button>
@@ -19212,7 +19297,7 @@ function AdminChoiceGroupsEditor({
                       onClick={() =>
                         onChange(groups.filter((_, i) => i !== groupIndex))
                       }
-                      className="min-h-9 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#b02a12]"
+                      className="min-h-9 shrink-0 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold text-[#a31621]"
                     >
                       {t("Quitar grupo")}
                     </button>
@@ -19222,7 +19307,7 @@ function AdminChoiceGroupsEditor({
                 {linked ? (
                   <div className="mt-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#b02a12]">
+                      <span className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#a31621]">
                         {t("De la biblioteca · {name}", {
                           name: group.libraryInternalName ?? "",
                         })}
@@ -19274,7 +19359,7 @@ function AdminChoiceGroupsEditor({
                               });
                               setConfirmUnlink(null);
                             }}
-                            className="min-h-9 flex-1 rounded-lg bg-[#b02a12] px-3 text-sm font-semibold text-white"
+                            className="min-h-9 flex-1 rounded-lg bg-[#a31621] px-3 text-sm font-semibold text-white"
                           >
                             {t("Sí, desvincular")}
                           </button>
@@ -19847,7 +19932,7 @@ function AdminChoiceGroupsEditor({
                           </button>
                         </div>
                         {saveLibError ? (
-                          <p className="mt-1.5 text-sm font-semibold text-[#b02a12]">
+                          <p className="mt-1.5 text-sm font-semibold text-[#a31621]">
                             {saveLibError}
                           </p>
                         ) : null}
@@ -19924,7 +20009,7 @@ function AdminChoiceGroupsEditor({
                   </p>
                 ) : null}
                 {sharedError ? (
-                  <p className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]" role="alert">
+                  <p className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#a31621]" role="alert">
                     {sharedError}
                   </p>
                 ) : null}
@@ -21654,7 +21739,7 @@ function AdminItemEditor({
       ) : null}
 
       {error ? (
-        <p className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]" role="alert">
+        <p className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#a31621]" role="alert">
           {error}
         </p>
       ) : null}
@@ -21692,7 +21777,7 @@ function AdminItemEditor({
                   type="button"
                   disabled={busy}
                   onClick={() => removeItem.mutate()}
-                  className="min-h-10 flex-1 rounded-lg bg-[#b02a12] px-4 text-sm font-semibold text-white disabled:opacity-40"
+                  className="min-h-10 flex-1 rounded-lg bg-[#a31621] px-4 text-sm font-semibold text-white disabled:opacity-40"
                 >
                   {removeItem.isPending ? t("Eliminando…") : t("Sí, eliminar")}
                 </button>
@@ -21711,7 +21796,7 @@ function AdminItemEditor({
               type="button"
               disabled={busy}
               onClick={() => setConfirmDelete(true)}
-              className="min-h-10 rounded-lg px-3 text-sm font-semibold text-[#b02a12] disabled:opacity-40"
+              className="min-h-10 rounded-lg px-3 text-sm font-semibold text-[#a31621] disabled:opacity-40"
             >
               {t("Eliminar platillo")}
             </button>
@@ -22008,7 +22093,7 @@ function AdminNewItem({
       </div>
 
       {error ? (
-        <p className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]" role="alert">
+        <p className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#a31621]" role="alert">
           {error}
         </p>
       ) : null}
@@ -22278,7 +22363,7 @@ function AdminSectionDishesPanel({
           {failure ? (
             <p
               role="alert"
-              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
             >
               {failure}
             </p>
@@ -22549,7 +22634,7 @@ function AdminMenuSections({
       {failure ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {failure}
         </p>
@@ -22732,7 +22817,7 @@ function AdminMenuSections({
                       type="button"
                       disabled={busy}
                       onClick={() => remove.mutate(section.name)}
-                      className="min-h-11 rounded-full bg-[#b02a12] px-4 font-semibold text-white disabled:opacity-40"
+                      className="min-h-11 rounded-full bg-[#a31621] px-4 font-semibold text-white disabled:opacity-40"
                     >
                       {t("Borrar")}
                     </button>
@@ -23008,7 +23093,7 @@ function AdminModifierLibrary({
         <p className="mt-3 text-sm text-[var(--dim)]">{t("Cargando…")}</p>
       ) : libraryQuery.isError ? (
         <div className="mt-3">
-          <p className="text-sm font-semibold text-[#b02a12]">
+          <p className="text-sm font-semibold text-[#a31621]">
             {t("No se pudo cargar la biblioteca.")}
           </p>
           <button
@@ -23096,7 +23181,7 @@ function AdminModifierLibrary({
                       setDeleteError("");
                       setConfirmDeleteId(lib.id);
                     }}
-                    className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#b02a12]"
+                    className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#a31621]"
                   >
                     {t("Eliminar")}
                   </button>
@@ -23119,7 +23204,7 @@ function AdminModifierLibrary({
                         setDeleteError("");
                         deleteGroup.mutate(lib.id);
                       }}
-                      className="min-h-9 flex-1 rounded-lg bg-[#b02a12] px-3 text-sm font-semibold text-white disabled:opacity-40"
+                      className="min-h-9 flex-1 rounded-lg bg-[#a31621] px-3 text-sm font-semibold text-white disabled:opacity-40"
                     >
                       {t("Sí, eliminar")}
                     </button>
@@ -23132,7 +23217,7 @@ function AdminModifierLibrary({
                     </button>
                   </div>
                   {deleteError ? (
-                    <p className="mt-1.5 text-sm font-semibold text-[#b02a12]">
+                    <p className="mt-1.5 text-sm font-semibold text-[#a31621]">
                       {deleteError}
                     </p>
                   ) : null}
@@ -23218,7 +23303,7 @@ function AdminModifierLibrary({
             </p>
           ) : null}
           {formError ? (
-            <p className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]" role="alert">
+            <p className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#a31621]" role="alert">
               {formError}
             </p>
           ) : null}
@@ -23516,7 +23601,7 @@ function AdminScheduledMenus({
             onClick={() =>
               onChange(bands.filter((_, i) => i !== index))
             }
-            className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#b02a12]"
+            className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#a31621]"
           >
             {t("Quitar")}
           </button>
@@ -23572,7 +23657,7 @@ function AdminScheduledMenus({
         <p className="mt-3 text-sm text-[var(--dim)]">{t("Cargando…")}</p>
       ) : menusQuery.isError ? (
         <div className="mt-3">
-          <p className="text-sm font-semibold text-[#b02a12]">
+          <p className="text-sm font-semibold text-[#a31621]">
             {t("No se pudieron cargar los menús programados.")}
           </p>
           <button
@@ -23603,7 +23688,7 @@ function AdminScheduledMenus({
                         "ml-2 rounded-full px-2 py-0.5 text-xs font-bold " +
                         (menu.active
                           ? "bg-[#e8f7ee] text-[#0d6e35]"
-                          : "bg-[#fdecea] text-[#b02a12]")
+                          : "bg-[#fdecea] text-[#a31621]")
                       }
                     >
                       {menu.active ? t("Encendido") : t("Apagado")}
@@ -23645,7 +23730,7 @@ function AdminScheduledMenus({
                       setDeleteError("");
                       setConfirmDeleteId(menu.id);
                     }}
-                    className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#b02a12]"
+                    className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#a31621]"
                   >
                     {t("Eliminar")}
                   </button>
@@ -23666,7 +23751,7 @@ function AdminScheduledMenus({
                         setDeleteError("");
                         deleteMenu.mutate(menu.id);
                       }}
-                      className="min-h-9 flex-1 rounded-lg bg-[#b02a12] px-3 text-sm font-semibold text-white disabled:opacity-40"
+                      className="min-h-9 flex-1 rounded-lg bg-[#a31621] px-3 text-sm font-semibold text-white disabled:opacity-40"
                     >
                       {t("Sí, eliminar")}
                     </button>
@@ -23679,7 +23764,7 @@ function AdminScheduledMenus({
                     </button>
                   </div>
                   {deleteError ? (
-                    <p className="mt-1.5 text-sm font-semibold text-[#b02a12]">
+                    <p className="mt-1.5 text-sm font-semibold text-[#a31621]">
                       {deleteError}
                     </p>
                   ) : null}
@@ -23862,7 +23947,7 @@ function AdminScheduledMenus({
                         ),
                       })
                     }
-                    className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#b02a12]"
+                    className="min-h-9 rounded-full bg-white px-3 text-sm font-semibold text-[#a31621]"
                   >
                     {t("Quitar")}
                   </button>
@@ -23998,7 +24083,7 @@ function AdminScheduledMenus({
 
           {formError ? (
             <p
-              className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+              className="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#a31621]"
               role="alert"
             >
               {formError}
@@ -24452,7 +24537,7 @@ function AdminMenuPublishing({
 
       {failure ? (
         <p
-          className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-3 py-2 text-sm font-semibold text-[#a31621]"
           role="alert"
         >
           {failure}
@@ -24559,7 +24644,7 @@ function AdminMenuPublishing({
                   setFailure("");
                   setConfirmDiscard(true);
                 }}
-                className="min-h-11 rounded-full border border-[var(--border)] px-4 text-sm font-semibold text-[#b02a12] disabled:opacity-40"
+                className="min-h-11 rounded-full border border-[var(--border)] px-4 text-sm font-semibold text-[#a31621] disabled:opacity-40"
               >
                 {t("Descartar borrador")}
               </button>
@@ -24570,11 +24655,11 @@ function AdminMenuPublishing({
 
       {hasDraft ? (
         confirmPublish ? (
-          <p className="mt-2 text-sm font-semibold text-[#b02a12]">
+          <p className="mt-2 text-sm font-semibold text-[#a31621]">
             {t("Publicar aplica TODO el borrador al menú de los clientes de una vez. ¿Seguro?")}
           </p>
         ) : confirmDiscard ? (
-          <p className="mt-2 text-sm font-semibold text-[#b02a12]">
+          <p className="mt-2 text-sm font-semibold text-[#a31621]">
             {t("Descartar borra el borrador completo y cualquier publicación programada. El menú publicado no se toca. ¿Seguro?")}
           </p>
         ) : null
@@ -24747,7 +24832,7 @@ function AdminMenuPublishing({
                     )}
                   </div>
                   {restoreArmedId === version.id ? (
-                    <p className="mt-2 text-sm font-semibold text-[#b02a12]">
+                    <p className="mt-2 text-sm font-semibold text-[#a31621]">
                       {t("Tu borrador actual tiene cambios sin publicar: traer esta versión lo REEMPLAZA por completo. El menú en vivo no se toca. ¿Seguro?")}
                     </p>
                   ) : null}
@@ -25399,7 +25484,7 @@ function AdminMenuOverview({
       {failure ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {failure}
         </p>
@@ -25653,7 +25738,7 @@ function AdminMenuOverview({
                             {t("Disponible para pedir")}
                           </label>
                           {quickError ? (
-                            <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+                            <p role="alert" className="mt-2 text-sm font-semibold text-[#a31621]">
                               {quickError}
                             </p>
                           ) : null}
@@ -25966,7 +26051,7 @@ function AdminMenuArticles({
       {failure ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {failure}
         </p>
@@ -26038,7 +26123,7 @@ function AdminMenuArticles({
                 />
               </div>
               {bulkError ? (
-                <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+                <p role="alert" className="mt-2 text-sm font-semibold text-[#a31621]">
                   {bulkError}
                 </p>
               ) : null}
@@ -26094,7 +26179,7 @@ function AdminMenuArticles({
                 ))}
               </select>
               {bulkError ? (
-                <p role="alert" className="mt-2 text-sm font-semibold text-[#b02a12]">
+                <p role="alert" className="mt-2 text-sm font-semibold text-[#a31621]">
                   {bulkError}
                 </p>
               ) : null}
@@ -26420,7 +26505,7 @@ function AdminMenu({
           className={
             "mt-3 rounded-full px-3 py-1.5 text-sm font-bold " +
             (draftState.hasChanges
-              ? "bg-[#fdecea] text-[#b02a12]"
+              ? "bg-[#fdecea] text-[#a31621]"
               : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
           }
         >
@@ -27145,7 +27230,7 @@ export function EquipoArea({
       {error ? (
         <p
           role="alert"
-          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#b02a12]"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
         >
           {error}
         </p>

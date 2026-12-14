@@ -155,7 +155,11 @@ export const FIELDS = {
       "name": "staffToken"
     }
   },
-  "listHeroSlides": {},
+  "listHeroSlides": {
+    "lang": {
+      "name": "lang"
+    }
+  },
   "listAdminHeroSlides": {
     "staffToken": {
       "name": "staffToken"
@@ -172,6 +176,24 @@ export const FIELDS = {
     "subtitle": {
       "name": "subtitle"
     },
+    "titleFr": {
+      "name": "titleFr"
+    },
+    "titleEs": {
+      "name": "titleEs"
+    },
+    "titleEn": {
+      "name": "titleEn"
+    },
+    "subtitleFr": {
+      "name": "subtitleFr"
+    },
+    "subtitleEs": {
+      "name": "subtitleEs"
+    },
+    "subtitleEn": {
+      "name": "subtitleEn"
+    },
     "itemKey": {
       "name": "itemKey"
     }
@@ -186,6 +208,24 @@ export const FIELDS = {
     },
     "subtitle": {
       "name": "subtitle"
+    },
+    "titleFr": {
+      "name": "titleFr"
+    },
+    "titleEs": {
+      "name": "titleEs"
+    },
+    "titleEn": {
+      "name": "titleEn"
+    },
+    "subtitleFr": {
+      "name": "subtitleFr"
+    },
+    "subtitleEs": {
+      "name": "subtitleEs"
+    },
+    "subtitleEn": {
+      "name": "subtitleEn"
     },
     "itemKey": {
       "name": "itemKey"
