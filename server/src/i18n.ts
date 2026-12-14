@@ -998,6 +998,16 @@ export function translateServerMessage(lang: Lang, message: string): string {
       { seconds: cooldownMatch[1] ?? "" },
     );
   }
+  const scheduledReadyMatch = message.match(
+    /^Este pedido es programado: se puede marcar listo desde las (.+)\.$/,
+  );
+  if (scheduledReadyMatch) {
+    return translate(
+      lang,
+      "Este pedido es programado: se puede marcar listo desde las {time}.",
+      { time: scheduledReadyMatch[1] ?? "" },
+    );
+  }
   const optionMatch = message.match(
     /^La opción «(.+)» no está disponible en esta sucursal\. Elige otra opción\.$/,
   );
@@ -9144,6 +9154,23 @@ Object.assign(STRINGS, {
   "Cancelados": {
     fr: "Annulées",
     en: "Cancelled",
+  },
+  // Cocina: sección de programados fuera de ventana (2026-12-14)
+  "Programados": {
+    fr: "Programmées",
+    en: "Scheduled",
+  },
+  "Pedidos programados para más tarde: entran solos al tablero cuando entra su ventana de preparación.": {
+    fr: "Commandes programmées pour plus tard : elles entrent seules au tableau quand leur fenêtre de préparation commence.",
+    en: "Orders scheduled for later: they move to the board on their own when their preparation window starts.",
+  },
+  "Disponible a las {time}": {
+    fr: "Disponible à {time}",
+    en: "Available at {time}",
+  },
+  "Este pedido es programado: se puede marcar listo desde las {time}.": {
+    fr: "Cette commande est programmée : elle peut être marquée prête à partir de {time}.",
+    en: "This is a scheduled order: it can be marked ready from {time}.",
   },
   "Pedidos que los clientes cancelaron hoy: no hay que prepararlos.": {
     fr: "Commandes que les clients ont annulées aujourd'hui : il ne faut pas les préparer.",
