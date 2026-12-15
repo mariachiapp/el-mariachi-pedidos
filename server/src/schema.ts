@@ -813,6 +813,12 @@ export const siteSettings = sqliteTable("site_settings", {
   heroItemKey: text("hero_item_key"),
   heroImageBlobKey: text("hero_image_blob_key"),
   logoBlobKey: text("logo_blob_key"),
+  // Pantalla de procesamiento del pedido («Haciendo tu pedido…»):
+  // imagen de fondo y muñeco de temporada que el dueño pone en
+  // Marketing para la temporada que quiera. NULL = los defectos de
+  // la app (fondo crema y la mascota de siempre).
+  orderScreenBgBlobKey: text("order_screen_bg_blob_key"),
+  orderScreenMascotBlobKey: text("order_screen_mascot_blob_key"),
   // Claves de platillos destacados en Inicio, en JSON. "[]" = la app
   // elige los favoritos de siempre (tacos, quesabirrias, pozole…).
   popularKeysJson: text("popular_keys_json").notNull().default("[]"),

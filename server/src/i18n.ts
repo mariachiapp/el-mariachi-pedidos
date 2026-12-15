@@ -6303,6 +6303,100 @@ Object.assign(STRINGS, {
     fr: "Revenir au logotype de l'app",
     en: "Back to the app's logo",
   },
+  // Pantalla de pedido (fondo y muñeco de temporada)
+  "Pantalla de pedido": { fr: "Écran de commande", en: "Order screen" },
+  "Es la pantalla que ve el cliente mientras se confirma su pedido («Haciendo tu pedido…»). Aquí cambias su imagen de fondo y su muñeco cuando quieras, por ejemplo en Navidad: sin fechas ni programación, el cambio se ve en cuanto lo subes y quitarlo vuelve a lo de siempre.":
+    {
+      fr: "C'est l'écran que le client voit pendant la confirmation de sa commande (« Commande en cours… »). Ici, tu changes son image de fond et son personnage quand tu veux, par exemple à Noël : sans dates ni programmation, le changement se voit dès l'envoi et le retirer ramène l'écran habituel.",
+      en: "This is the screen the customer sees while their order is being confirmed (“Placing your order…”). Here you change its background image and its character whenever you like, for example at Christmas: no dates or scheduling, the change shows as soon as you upload it, and removing it brings back the usual screen.",
+    },
+  "Imagen de fondo": { fr: "Image de fond", en: "Background image" },
+  "Cubre toda la pantalla detrás del cocinero y de la tarjeta del pedido. Sin imagen, la pantalla usa su fondo crema de siempre.":
+    {
+      fr: "Elle couvre tout l'écran derrière le cuisinier et la carte de la commande. Sans image, l'écran utilise son fond crème habituel.",
+      en: "It covers the whole screen behind the cook and the order card. With no image, the screen uses its usual cream background.",
+    },
+  "Fondo actual de la pantalla de pedido": {
+    fr: "Fond actuel de l'écran de commande",
+    en: "Current order screen background",
+  },
+  "Sin imagen: fondo crema de la app": {
+    fr: "Sans image : fond crème de l'app",
+    en: "No image: the app's cream background",
+  },
+  "Elegir la imagen de fondo": {
+    fr: "Choisir l'image de fond",
+    en: "Choose the background image",
+  },
+  "Cambiar fondo": { fr: "Changer le fond", en: "Change background" },
+  "Subir imagen de fondo": {
+    fr: "Envoyer une image de fond",
+    en: "Upload a background image",
+  },
+  "Volver al fondo crema": {
+    fr: "Revenir au fond crème",
+    en: "Back to the cream background",
+  },
+  "Muñeco de temporada": { fr: "Personnage de saison", en: "Seasonal character" },
+  "Reemplaza al cocinero solo en esta pantalla: el mismo muñeco con su traje de la temporada (gorro de Santa en Navidad, por ejemplo). En el resto de la app sigue la mascota de siempre.":
+    {
+      fr: "Il remplace le cuisinier seulement sur cet écran : le même personnage avec son costume de saison (bonnet de père Noël à Noël, par exemple). Dans le reste de l'app, la mascotte habituelle demeure.",
+      en: "It replaces the cook only on this screen: the same character in its seasonal outfit (a Santa hat at Christmas, for example). Everywhere else in the app, the usual mascot stays.",
+    },
+  "Muñeco actual de la pantalla de pedido": {
+    fr: "Personnage actuel de l'écran de commande",
+    en: "Current order screen character",
+  },
+  "Sin muñeco de temporada: se ve la mascota de siempre": {
+    fr: "Sans personnage de saison : la mascotte habituelle s'affiche",
+    en: "No seasonal character: the usual mascot shows",
+  },
+  "Elegir la imagen del muñeco": {
+    fr: "Choisir l'image du personnage",
+    en: "Choose the character image",
+  },
+  "Cambiar muñeco": { fr: "Changer le personnage", en: "Change character" },
+  "Subir muñeco de temporada": {
+    fr: "Envoyer un personnage de saison",
+    en: "Upload a seasonal character",
+  },
+  "Volver a la mascota de siempre": {
+    fr: "Revenir à la mascotte habituelle",
+    en: "Back to the usual mascot",
+  },
+  "Fondo actualizado: es el que se ve detrás del cocinero al hacer un pedido.":
+    {
+      fr: "Fond mis à jour : c'est celui qu'on voit derrière le cuisinier lors d'une commande.",
+      en: "Background updated: it's the one shown behind the cook when ordering.",
+    },
+  "No se pudo subir la imagen de fondo.": {
+    fr: "Impossible d'envoyer l'image de fond.",
+    en: "The background image couldn't be uploaded.",
+  },
+  "Fondo quitado: la pantalla del pedido vuelve a su fondo crema.": {
+    fr: "Fond retiré : l'écran de commande revient à son fond crème.",
+    en: "Background removed: the order screen is back to its cream background.",
+  },
+  "No se pudo quitar la imagen de fondo.": {
+    fr: "Impossible de retirer l'image de fond.",
+    en: "The background image couldn't be removed.",
+  },
+  "Muñeco actualizado: es el que se ve al hacer un pedido.": {
+    fr: "Personnage mis à jour : c'est celui qu'on voit lors d'une commande.",
+    en: "Character updated: it's the one shown when ordering.",
+  },
+  "No se pudo subir el muñeco.": {
+    fr: "Impossible d'envoyer le personnage.",
+    en: "The character couldn't be uploaded.",
+  },
+  "Muñeco quitado: la pantalla del pedido vuelve a la mascota de siempre.": {
+    fr: "Personnage retiré : l'écran de commande revient à la mascotte habituelle.",
+    en: "Character removed: the order screen is back to the usual mascot.",
+  },
+  "No se pudo quitar el muñeco.": {
+    fr: "Impossible de retirer le personnage.",
+    en: "The character couldn't be removed.",
+  },
   "Foto de la portada": { fr: "Photo de la couverture", en: "Cover photo" },
   // Carrusel de portadas de Inicio
   "Portadas": { fr: "Couvertures", en: "Covers" },
