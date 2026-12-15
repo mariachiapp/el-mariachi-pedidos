@@ -153,6 +153,45 @@ export async function notifyKitchenNewOrderPush(
   }
 }
 
+// Aviso a la cocina de la sucursal del pedido: un pedido
+// PROGRAMADO entró a su ventana de preparación (su hora
+// prometida menos 45 minutos). Al llegar, el programado NO
+// suena (vive en silencio en su sección «Programados»); este
+// es su único aviso, el que dice «ya toca prepararlo», y suena
+// aunque la tablet esté bloqueada. Lo manda el barrido de
+// ventanas (runPrepWindowPushSweep), que reclama la marca
+// windowPushSentAt antes de llamar aquí: una sola vez por
+// pedido. Nunca lanza.
+export async function notifyKitchenPrepWindowPush(
+  ctx: Ctx,
+  order: PushOrderInfo,
+): Promise<void> {
+  try {
+    if (!pushConfigured()) return;
+    const db = ctx.db<typeof schema>();
+    const rows = await db
+      .select()
+      .from(schema.pushSubscriptions)
+      .where(
+        and(
+          eq(schema.pushSubscriptions.role, "cocina"),
+          or(
+            eq(schema.pushSubscriptions.branch, order.branch),
+            isNull(schema.pushSubscriptions.branch),
+          ),
+        ),
+      );
+    await sendPushToRows(ctx, rows, {
+      title: `Pedido programado #${order.id}: a preparar`,
+      body: `${order.branch} · entró a su ventana de preparación, toca para abrir la cocina`,
+      tag: `pedido-ventana-${order.id}`,
+      url: "/?vista=cocina",
+    });
+  } catch (error) {
+    console.error("[push] aviso de ventana de preparación falló:", error);
+  }
+}
+
 // Aviso a la cocina de la sucursal del pedido: el cliente respondió
 // a un cambio de artículo ofrecido (aceptó una alternativa o pidió
 // ayuda/reembolso). Suena aunque la tablet esté bloqueada, igual que
