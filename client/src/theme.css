@@ -512,6 +512,76 @@
   }
 }
 
+/* ---- Pantalla «Haciendo tu pedido…» (motion design) ----
+   Al confirmar el pedido, una pantalla completa de marca cubre el
+   salto seco al seguimiento: la mascota entra con un resorte suave,
+   la tarjeta blanca del resumen sube desde abajo y sus filas
+   aparecen en secuencia corta; el botón principal se llena según el
+   estado REAL de la petición (asintótico mientras espera, completo
+   al confirmarse). Solo se animan transform/opacity y TODAS las
+   animaciones viven bajo `prefers-reduced-motion: no-preference`:
+   con movimiento reducido la pantalla es estática (aparece y se
+   retira sin resorte ni secuencia). */
+@keyframes order-flow-hero-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9) translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+@keyframes order-flow-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(72px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes order-flow-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes order-flow-check-in {
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .order-flow-hero {
+    animation: order-flow-hero-in 300ms ease-out both;
+  }
+  .order-flow-card {
+    animation: order-flow-card-in 380ms cubic-bezier(0.34, 1.25, 0.64, 1)
+      both;
+  }
+  .order-flow-row {
+    animation: order-flow-row-in 240ms ease-out both;
+  }
+  .order-flow-check {
+    animation: order-flow-check-in 320ms ease-out both;
+  }
+}
+
 /* ---- Animación de la mascota en el seguimiento ----
    La mascota es una imagen 3D (client/src/assets/mascot-*.webp)
    sobre el blanco de la tarjeta; el movimiento lo ponen estas clases
