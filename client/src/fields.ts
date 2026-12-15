@@ -155,6 +155,46 @@ export const FIELDS = {
       "name": "staffToken"
     }
   },
+  "setOrderScreenBgImage": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "image": {
+      "dataBase64": {
+        "name": "dataBase64",
+        "required": true
+      },
+      "mimeType": {
+        "name": "mimeType",
+        "required": true
+      }
+    }
+  },
+  "removeOrderScreenBgImage": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "setOrderScreenMascotImage": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "image": {
+      "dataBase64": {
+        "name": "dataBase64",
+        "required": true
+      },
+      "mimeType": {
+        "name": "mimeType",
+        "required": true
+      }
+    }
+  },
+  "removeOrderScreenMascotImage": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
   "listHeroSlides": {
     "lang": {
       "name": "lang"
