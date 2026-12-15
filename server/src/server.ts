@@ -18,6 +18,7 @@ import {
   Actions,
   backfillOrderCodes,
   runAutoAnnulSweep,
+  runPrepWindowPushSweep,
   runMenuScheduledPublishSweep,
   claimUniquePromoCode,
   ensureExpressDelivery,
@@ -657,6 +658,12 @@ const runStatementSweep = () => {
   // tablero de cocina lo barre además en cada sondeo; este pase
   // por horas cubre las horas en que nadie abre el tablero.
   void runAutoAnnulSweep(ctx).catch(() => undefined);
+  // Aviso push de ventana de preparación: el mismo pase por
+  // horas avisa a la cocina de los programados que entraron a
+  // su ventana mientras nadie abría el tablero (entre semana
+  // el sondeo del tablero lo barre además en cada refresco).
+  // La marca windowPushSentAt lo hace una sola vez por pedido.
+  void runPrepWindowPushSweep(ctx).catch(() => undefined);
   // Publicación programada del menú (Etapa 4): si el borrador
   // trae una publicación programada cuya hora ya llegó, el mismo
   // barrido la aplica solo. La función nunca lanza y sin

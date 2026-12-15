@@ -8881,6 +8881,11 @@ Object.assign(STRINGS, {
     fr: "Le livreur de la commande {code} est en route",
     en: "The courier for order {code} is on the way",
   },
+  // Aviso de ventana de preparación de un programado (banda y voz de la cocina)
+  "Pedido programado {code}: es hora de prepararlo": {
+    fr: "Commande programmée {code} : il est temps de la préparer",
+    en: "Scheduled order {code}: it's time to prepare it",
+  },
   "Ya viene otro repartidor del pedido {code}": {
     fr: "Un autre livreur est en route pour la commande {code}",
     en: "Another courier is on the way for order {code}",

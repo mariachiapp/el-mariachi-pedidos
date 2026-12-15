@@ -30,7 +30,9 @@ import {
 import {
   notifyCouriersDeliveryPush,
   notifyKitchenNewOrderPush,
+  notifyKitchenPrepWindowPush,
   notifyKitchenSwapPush,
+  pushConfigured,
   vapidPublicKey,
 } from "./push";
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, like, lt, lte, ne, or, sql } from "drizzle-orm";
@@ -2222,6 +2224,85 @@ export async function runAutoAnnulSweep(ctx: Ctx): Promise<number> {
     }
   }
   return annulled;
+}
+
+// ---------- Aviso push al entrar un programado a su ventana ----------
+//
+// El hueco que dejó la sección «Programados» (PR #85): cuando
+// un programado entra a su ventana de preparación (su hora
+// prometida menos PREP_WINDOW_MINUTES), pasa solo al tablero
+// activo — y con la página abierta suena el timbre de la
+// página — pero si la tablet está BLOQUEADA ningún sonido de
+// la página puede salir y el pedido puede quedar sin que
+// nadie lo note. Este barrido manda el aviso push equivalente
+// en ese momento: es el ÚNICO aviso del programado (al llegar
+// no suena: vive en silencio en su sección).
+//
+// Una sola vez por pedido, con el mismo patrón de reclamo de
+// la anulación automática: la marca windowPushSentAt se
+// reclama con una actualización condicionada (solo si sigue
+// sin avisar, sin cancelar y aún sin estar listo) y el aviso
+// sale solo tras reclamarla; correr el barrido de más — en
+// cada sondeo del tablero y en el pase por horas del
+// servidor — no duplica nada. Un programado cancelado o
+// anulado antes de su ventana nunca suena (queda fuera por
+// cancelledAt), y uno ya listo tampoco (ya se preparó). Los
+// «lo antes posible» jamás entran: prepWindowStartOf les da
+// null y su único aviso sigue siendo el de llegada. Sin
+// claves VAPID el barrido no reclama nada: la marca no se
+// quema por un aviso que no pudo salir. Nunca lanza.
+// Devuelve cuántos avisos mandó.
+export async function runPrepWindowPushSweep(ctx: Ctx): Promise<number> {
+  if (!pushConfigured()) return 0;
+  const db = ctx.db<typeof schema>();
+  const now = new Date();
+  const candidates = await db
+    .select()
+    .from(schema.orders)
+    .where(
+      and(
+        isNull(schema.orders.cancelledAt),
+        isNull(schema.orders.windowPushSentAt),
+        lt(schema.orders.stage, 2),
+      ),
+    )
+    .orderBy(asc(schema.orders.id))
+    .limit(200);
+  let sent = 0;
+  for (const row of candidates) {
+    try {
+      const start = prepWindowStartOf(row);
+      if (!start || start.getTime() > now.getTime()) continue;
+      const claimed = await db
+        .update(schema.orders)
+        .set({ windowPushSentAt: now })
+        .where(
+          and(
+            eq(schema.orders.id, row.id),
+            isNull(schema.orders.windowPushSentAt),
+            isNull(schema.orders.cancelledAt),
+            lt(schema.orders.stage, 2),
+          ),
+        )
+        .returning();
+      if (claimed.length === 0) continue;
+      await notifyKitchenPrepWindowPush(ctx, {
+        id: row.id,
+        branch: row.branch,
+        fulfillment: row.fulfillment,
+        total: row.total,
+      });
+      sent += 1;
+    } catch (error) {
+      console.error(
+        "[ventana] No se pudo evaluar el pedido #" +
+          row.id +
+          " en el barrido de ventanas de preparación:",
+        error,
+      );
+    }
+  }
+  return sent;
 }
 
 // Reparte una devolución de dinero de UN pedido entre tarjeta y
@@ -21659,7 +21740,7 @@ export const Actions = {
 
   listKitchenOrders: defineAction({
     description:
-      "Lista los pedidos más recientes de una sucursal para el tablero de cocina, del más antiguo al más nuevo dentro de esa ventana reciente. Los pedidos de entrega incluyen el repartidor asignado y el estado de su entrega (sin repartidor, asignado, en camino o entregado) para que la cocina vea quién lo lleva. Los pedidos cancelados por el cliente NO salen en las columnas activas ni disparan el aviso de pedido nuevo: vienen aparte en `cancelled`, solo los de hoy, para la sección «Cancelados» del tablero. Abrir el tablero también reintenta crear las entregas exprés pagadas que se quedaron sin crear al confirmarse el pago (autorreparación, con freno por pedido). Y barre la anulación automática: un pedido que la cocina no aceptó en 2 horas desde que venció se anula solo (con reembolso completo si ya estaba pagado) y sale de las columnas activas antes de armar la respuesta.",
+      "Lista los pedidos más recientes de una sucursal para el tablero de cocina, del más antiguo al más nuevo dentro de esa ventana reciente. Los pedidos de entrega incluyen el repartidor asignado y el estado de su entrega (sin repartidor, asignado, en camino o entregado) para que la cocina vea quién lo lleva. Los pedidos cancelados por el cliente NO salen en las columnas activas ni disparan el aviso de pedido nuevo: vienen aparte en `cancelled`, solo los de hoy, para la sección «Cancelados» del tablero. Abrir el tablero también reintenta crear las entregas exprés pagadas que se quedaron sin crear al confirmarse el pago (autorreparación, con freno por pedido). Y barre la anulación automática: un pedido que la cocina no aceptó en 2 horas desde que venció se anula solo (con reembolso completo si ya estaba pagado) y sale de las columnas activas antes de armar la respuesta. Y barre el aviso push de ventana de preparación: un programado que acaba de entrar a su ventana (hora prometida menos 45 minutos) avisa a la cocina por push, una sola vez por pedido, para que se entere aunque la tablet esté bloqueada.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
@@ -21695,6 +21776,21 @@ export const Actions = {
       } catch (error) {
         console.error(
           "[anulacion] El barrido al abrir el tablero falló:",
+          error,
+        );
+      }
+      // Aviso push de ventana de preparación: el mismo paseo
+      // por el tablero barre los programados que acaban de
+      // entrar a su ventana, para que la cocina se entere
+      // aunque la tablet esté bloqueada (el timbre de la
+      // página cubre el tablero abierto). La marca de la BD
+      // lo hace una sola vez por pedido. Nunca bloquea el
+      // tablero: si falla, el siguiente sondeo lo reintenta.
+      try {
+        await runPrepWindowPushSweep(ctx);
+      } catch (error) {
+        console.error(
+          "[ventana] El barrido al abrir el tablero falló:",
           error,
         );
       }
