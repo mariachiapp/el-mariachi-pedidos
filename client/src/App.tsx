@@ -15552,9 +15552,14 @@ interface OrderFlowState {
 function OrderFlowOverlay({
   flow,
   onDone,
+  screen,
 }: {
   flow: OrderFlowState;
   onDone: () => void;
+  // Fondo y muñeco de temporada que el dueño haya puesto en
+  // Portal → Marketing → «Pantalla de pedido» (vía getSiteContent);
+  // null en cada campo = el defecto de la app (crema / mascota).
+  screen: { bgUrl: string | null; mascotUrl: string | null } | null;
 }) {
   const { t } = useLang();
   const { summary, phase } = flow;
@@ -15665,19 +15670,36 @@ function OrderFlowOverlay({
       aria-live="polite"
       aria-label={confirmed ? t("¡Pedido confirmado!") : t("Haciendo tu pedido…")}
       data-order-flow={phase}
+      data-order-flow-bg={screen?.bgUrl ? "custom" : "default"}
       className="fixed inset-0 z-[110] flex flex-col bg-[#fdf6ec]"
     >
-      <div className="flex flex-1 items-center justify-center px-8 pt-10">
-        <div className="order-flow-hero flex items-center justify-center rounded-[32px] border border-[var(--border)] bg-white px-8 py-4 shadow-[0_2px_16px_rgba(0,0,0,0.06)]">
+      {screen?.bgUrl ? (
+        <img
+          src={screen.bgUrl}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      ) : null}
+      <div className="relative flex flex-1 items-center justify-center px-8 pt-10">
+        <div
+          className={
+            screen?.bgUrl
+              ? "order-flow-hero flex items-center justify-center px-8 py-4"
+              : "order-flow-hero flex items-center justify-center rounded-[32px] border border-[var(--border)] bg-white px-8 py-4 shadow-[0_2px_16px_rgba(0,0,0,0.06)]"
+          }
+        >
           <img
-            src={chefRecibidoImg}
+            src={screen?.mascotUrl ?? chefRecibidoImg}
             alt=""
             draggable={false}
+            data-order-flow-mascot={screen?.mascotUrl ? "custom" : "default"}
             className="mascot-img-bob h-44 w-auto max-w-full object-contain"
           />
         </div>
       </div>
-      <div className="order-flow-card rounded-t-[28px] border-t border-[var(--border)] bg-white px-6 pb-8 pt-6 shadow-[0_-8px_30px_rgba(0,0,0,0.08)]">
+      <div className="order-flow-card relative rounded-t-[28px] border-t border-[var(--border)] bg-white px-6 pb-8 pt-6 shadow-[0_-8px_30px_rgba(0,0,0,0.08)]">
         <div className="flex items-center gap-3">
           {confirmed ? (
             <span
@@ -22158,7 +22180,11 @@ export function App() {
         </div>
       ) : null}
       {orderFlow ? (
-        <OrderFlowOverlay flow={orderFlow} onDone={() => setOrderFlow(null)} />
+        <OrderFlowOverlay
+          flow={orderFlow}
+          onDone={() => setOrderFlow(null)}
+          screen={content?.orderScreen ?? null}
+        />
       ) : null}
       {showSplash ? (
         <div

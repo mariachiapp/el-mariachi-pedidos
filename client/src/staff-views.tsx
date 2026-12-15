@@ -12074,6 +12074,7 @@ function AdminMarketing({
           <MarketingBrandCard content={content} onNotice={onNotice} />
           <MarketingSlidesSection items={items} onNotice={onNotice} />
           <MarketingStoriesSection items={items} onNotice={onNotice} />
+          <MarketingOrderScreenSection content={content} onNotice={onNotice} />
           <MarketingCoverForm
             key={JSON.stringify([
               content.heroTitle,
@@ -12182,6 +12183,212 @@ function MarketingBrandCard({
               className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2 disabled:opacity-40"
             >
               {t("Volver al logotipo de la app")}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {error ? (
+        <p
+          role="alert"
+          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+// Pantalla de pedido («Haciendo tu pedido…»): la imagen de fondo y
+// el muñeco de temporada de la pantalla de procesamiento. Dos
+// espacios independientes con el mismo patrón que el logotipo:
+// subir/reemplazar y quitar (quitar = volver al defecto de la app).
+// Sin vigencias: el dueño cambia cuando quiere.
+function MarketingOrderScreenSection({
+  content,
+  onNotice,
+}: {
+  content: SiteContentData;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const bgRef = useRef<HTMLInputElement>(null);
+  const mascotRef = useRef<HTMLInputElement>(null);
+  const invalidate = () =>
+    void queryClient.invalidateQueries({ queryKey: ["site-content"] });
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? err.message : fallback);
+  const done = (message: string) => {
+    invalidate();
+    setError("");
+    onNotice(message);
+  };
+
+  const uploadBg = useMutation({
+    mutationFn: async (file: File) => {
+      const { dataBase64, mimeType } = await fileToBase64(file);
+      return api.setOrderScreenBgImage({
+        staffToken,
+        image: { dataBase64, mimeType },
+      });
+    },
+    onSuccess: () =>
+      done(t("Fondo actualizado: es el que se ve detrás del cocinero al hacer un pedido.")),
+    onError: (err) => showError(err, t("No se pudo subir la imagen de fondo.")),
+  });
+  const removeBg = useMutation({
+    mutationFn: () => api.removeOrderScreenBgImage({ staffToken }),
+    onSuccess: () =>
+      done(t("Fondo quitado: la pantalla del pedido vuelve a su fondo crema.")),
+    onError: (err) => showError(err, t("No se pudo quitar la imagen de fondo.")),
+  });
+  const uploadMascot = useMutation({
+    mutationFn: async (file: File) => {
+      const { dataBase64, mimeType } = await fileToBase64(file);
+      return api.setOrderScreenMascotImage({
+        staffToken,
+        image: { dataBase64, mimeType },
+      });
+    },
+    onSuccess: () =>
+      done(t("Muñeco actualizado: es el que se ve al hacer un pedido.")),
+    onError: (err) => showError(err, t("No se pudo subir el muñeco.")),
+  });
+  const removeMascot = useMutation({
+    mutationFn: () => api.removeOrderScreenMascotImage({ staffToken }),
+    onSuccess: () =>
+      done(t("Muñeco quitado: la pantalla del pedido vuelve a la mascota de siempre.")),
+    onError: (err) => showError(err, t("No se pudo quitar el muñeco.")),
+  });
+  const busy =
+    uploadBg.isPending ||
+    removeBg.isPending ||
+    uploadMascot.isPending ||
+    removeMascot.isPending;
+  const bgUrl = content.orderScreen.bgUrl;
+  const mascotUrl = content.orderScreen.mascotUrl;
+
+  const fileInput = (
+    ref: React.RefObject<HTMLInputElement | null>,
+    label: string,
+    onFile: (file: File) => void,
+  ) => (
+    <input
+      ref={ref}
+      type="file"
+      accept="image/jpeg,image/png,image/webp"
+      className="hidden"
+      aria-label={label}
+      onChange={(event) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (file) onFile(file);
+      }}
+    />
+  );
+
+  return (
+    <section aria-label={t("Pantalla de pedido")} className="space-y-8">
+      <div>
+        <h3 className="text-lg font-bold">{t("Pantalla de pedido")}</h3>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          {t("Es la pantalla que ve el cliente mientras se confirma su pedido («Haciendo tu pedido…»). Aquí cambias su imagen de fondo y su muñeco cuando quieras, por ejemplo en Navidad: sin fechas ni programación, el cambio se ve en cuanto lo subes y quitarlo vuelve a lo de siempre.")}
+        </p>
+      </div>
+
+      <div>
+        <h4 className="font-bold">{t("Imagen de fondo")}</h4>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          {t("Cubre toda la pantalla detrás del cocinero y de la tarjeta del pedido. Sin imagen, la pantalla usa su fondo crema de siempre.")}
+        </p>
+        <div className="mt-3 overflow-hidden rounded-2xl border border-[var(--border)] bg-[#fdf6ec]">
+          {bgUrl ? (
+            <img
+              src={bgUrl}
+              alt={t("Fondo actual de la pantalla de pedido")}
+              className="h-44 w-full object-cover"
+            />
+          ) : (
+            <p className="px-4 py-10 text-center text-sm text-[var(--dim)]">
+              {t("Sin imagen: fondo crema de la app")}
+            </p>
+          )}
+        </div>
+        {fileInput(bgRef, t("Elegir la imagen de fondo"), (file) =>
+          uploadBg.mutate(file),
+        )}
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => bgRef.current?.click()}
+            className="min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+          >
+            {uploadBg.isPending
+              ? t("Subiendo…")
+              : bgUrl
+                ? t("Cambiar fondo")
+                : t("Subir imagen de fondo")}
+          </button>
+          {bgUrl ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => removeBg.mutate()}
+              className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2 disabled:opacity-40"
+            >
+              {t("Volver al fondo crema")}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <div>
+        <h4 className="font-bold">{t("Muñeco de temporada")}</h4>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          {t("Reemplaza al cocinero solo en esta pantalla: el mismo muñeco con su traje de la temporada (gorro de Santa en Navidad, por ejemplo). En el resto de la app sigue la mascota de siempre.")}
+        </p>
+        <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[#fdf6ec] px-4 py-5">
+          {mascotUrl ? (
+            <img
+              src={mascotUrl}
+              alt={t("Muñeco actual de la pantalla de pedido")}
+              className="mx-auto h-36 w-auto max-w-full object-contain"
+            />
+          ) : (
+            <p className="px-4 py-6 text-center text-sm text-[var(--dim)]">
+              {t("Sin muñeco de temporada: se ve la mascota de siempre")}
+            </p>
+          )}
+        </div>
+        {fileInput(mascotRef, t("Elegir la imagen del muñeco"), (file) =>
+          uploadMascot.mutate(file),
+        )}
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => mascotRef.current?.click()}
+            className="min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+          >
+            {uploadMascot.isPending
+              ? t("Subiendo…")
+              : mascotUrl
+                ? t("Cambiar muñeco")
+                : t("Subir muñeco de temporada")}
+          </button>
+          {mascotUrl ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => removeMascot.mutate()}
+              className="min-h-11 rounded-full px-4 font-semibold underline underline-offset-2 disabled:opacity-40"
+            >
+              {t("Volver a la mascota de siempre")}
             </button>
           ) : null}
         </div>

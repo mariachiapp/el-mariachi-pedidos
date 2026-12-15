@@ -8317,6 +8317,12 @@ const siteContentSchema = z.object({
   heroItemKey: z.string().nullable(),
   heroImageUrl: z.string().nullable(),
   logoUrl: z.string().nullable(),
+  // Pantalla de procesamiento del pedido: fondo y muñeco de
+  // temporada vigentes (null = los defectos de la app).
+  orderScreen: z.object({
+    bgUrl: z.string().nullable(),
+    mascotUrl: z.string().nullable(),
+  }),
   popularKeys: z.array(z.string()),
   offer: z
     .object({
@@ -8391,6 +8397,16 @@ async function buildSiteContent(
     logoUrl: settings.logoBlobKey
       ? await ctx.blobs.getUrl(settings.logoBlobKey)
       : null,
+    orderScreen: {
+      bgUrl: settings.orderScreenBgBlobKey
+        ? options.displayPhotos
+          ? await customerPhotoUrl(ctx, settings.orderScreenBgBlobKey)
+          : await ctx.blobs.getUrl(settings.orderScreenBgBlobKey)
+        : null,
+      mascotUrl: settings.orderScreenMascotBlobKey
+        ? await ctx.blobs.getUrl(settings.orderScreenMascotBlobKey)
+        : null,
+    },
     popularKeys: parsePopularKeys(settings.popularKeysJson),
     offer: settings.offerTitle.trim()
       ? {
@@ -18033,6 +18049,103 @@ export const Actions = {
       await db
         .update(schema.siteSettings)
         .set({ logoBlobKey: null, updatedAt: new Date() });
+      ctx.invalidateQueries();
+      return { content: await buildSiteContent(ctx) };
+    },
+  }),
+
+  setOrderScreenBgImage: defineAction({
+    description:
+      "Sube la imagen de fondo de la pantalla de procesamiento del pedido («Haciendo tu pedido…») desde Portal → Marketing → «Pantalla de pedido» (JPEG, PNG o WebP, hasta unos 4 MB): queda como fondo a pantalla completa de esa pantalla, en lugar del fondo crema incluido. Sirve para imágenes de temporada.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      image: z.object({
+        dataBase64: z.string().min(1),
+        mimeType: z.string(),
+      }),
+    }),
+    response: z.object({ content: siteContentSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const { bytes, extension } = decodePortalImage(args.image);
+      await loadSiteSettings(ctx);
+      const blobKey =
+        "site/order-bg-" + Date.now().toString(36) + "." + extension;
+      await ctx.blobs.put(blobKey, bytes, {
+        contentType: args.image.mimeType,
+      });
+      await warmDisplayVersion(ctx, blobKey);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.siteSettings)
+        .set({ orderScreenBgBlobKey: blobKey, updatedAt: new Date() });
+      ctx.invalidateQueries();
+      return { content: await buildSiteContent(ctx) };
+    },
+  }),
+
+  removeOrderScreenBgImage: defineAction({
+    description:
+      "Quita la imagen de fondo de la pantalla de procesamiento del pedido desde Marketing: la pantalla vuelve a su fondo crema incluido.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ content: siteContentSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await loadSiteSettings(ctx);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.siteSettings)
+        .set({ orderScreenBgBlobKey: null, updatedAt: new Date() });
+      ctx.invalidateQueries();
+      return { content: await buildSiteContent(ctx) };
+    },
+  }),
+
+  setOrderScreenMascotImage: defineAction({
+    description:
+      "Sube el muñeco de temporada de la pantalla de procesamiento del pedido desde Portal → Marketing → «Pantalla de pedido» (JPEG, PNG o WebP, hasta unos 4 MB): reemplaza SOLO en esa pantalla a la mascota de siempre (por ejemplo, el mismo chef con gorro de Santa en Navidad).",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      image: z.object({
+        dataBase64: z.string().min(1),
+        mimeType: z.string(),
+      }),
+    }),
+    response: z.object({ content: siteContentSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const { bytes, extension } = decodePortalImage(args.image);
+      await loadSiteSettings(ctx);
+      const blobKey =
+        "site/order-mascot-" + Date.now().toString(36) + "." + extension;
+      await ctx.blobs.put(blobKey, bytes, {
+        contentType: args.image.mimeType,
+      });
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.siteSettings)
+        .set({ orderScreenMascotBlobKey: blobKey, updatedAt: new Date() });
+      ctx.invalidateQueries();
+      return { content: await buildSiteContent(ctx) };
+    },
+  }),
+
+  removeOrderScreenMascotImage: defineAction({
+    description:
+      "Quita el muñeco de temporada de la pantalla de procesamiento del pedido desde Marketing: la pantalla vuelve a la mascota de siempre.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ content: siteContentSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await loadSiteSettings(ctx);
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.siteSettings)
+        .set({ orderScreenMascotBlobKey: null, updatedAt: new Date() });
       ctx.invalidateQueries();
       return { content: await buildSiteContent(ctx) };
     },
