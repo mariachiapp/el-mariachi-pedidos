@@ -228,6 +228,18 @@ export const orders = sqliteTable("orders", {
   autoCancelledAt: integer("auto_cancelled_at", {
     mode: "timestamp_ms",
   }),
+  // Aviso push de ventana de preparación (migración 0066):
+  // cuándo el barrido avisó a la cocina que un pedido
+  // PROGRAMADO entró a su ventana de preparación (su hora
+  // prometida menos 45 minutos). Null = aún no avisado. Es la
+  // marca de «una sola vez»: el barrido lo reclama con una
+  // actualización condicionada antes de mandar el aviso, así
+  // ningún programado suena dos veces aunque el barrido corra
+  // en cada sondeo del tablero. Los pedidos «lo antes posible»
+  // nunca lo reciben: su aviso es el de llegada, como siempre.
+  windowPushSentAt: integer("window_push_sent_at", {
+    mode: "timestamp_ms",
+  }),
   // Marca manual de PRUEBA (migración 0048): el dueño la pone en
   // el detalle del pedido del Portal («Marcar como prueba») a los
   // pedidos que él o el personal hicieron para probar. El cierre
