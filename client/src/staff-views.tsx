@@ -5108,6 +5108,19 @@ function KitchenDisplay({
   // o en otra vista cuando entró el pedido, al abrir el tablero ese
   // pedido sigue siendo nuevo para la cocina y debe avisar igual.
   const seenIdsRef = useRef<Set<number> | null>(null);
+  // Avisos de ventana de preparación de los programados: el
+  // rastreador anota si cada programado estaba FUERA de su
+  // ventana entre un sondeo y el siguiente; al ENTRAR a la
+  // ventana suena el timbre una sola vez por pedido (el
+  // conjunto de ya avisados no se reinicia en la sesión: ni en
+  // cada sondeo ni en bucle). Al llegar, el programado NO
+  // suena: vive en silencio en su sección hasta que la ventana
+  // llega. La primera carga solo anota — salvo los que ya
+  // están en ventana y aún no están listos: para esta cocina
+  // son nuevos (la tablet dormía o el tablero estaba cerrado
+  // cuando entró la ventana) y avisan una vez al cargar.
+  const scheduledWindowRef = useRef<Map<number, boolean> | null>(null);
+  const scheduledAnnouncedRef = useRef<Set<number>>(new Set());
 
   const kitchen = useQuery({
     queryKey: ["kitchen", effectiveBranch],
@@ -5473,6 +5486,109 @@ function KitchenDisplay({
       });
     }
   }, [kitchen.data, orders, soundOn, t, lang]);
+
+  // Aviso de ventana de preparación de los programados: un
+  // programado pasa solo de su sección al tablero activo al
+  // entrar su ventana (hora prometida menos 45 minutos), pero
+  // ese paso no sonaba — el timbre solo suena al llegar un
+  // pedido nuevo — y con el equipo ocupado podía quedar sin
+  // que nadie lo notara. Aquí la TRANSICIÓN suena: el mismo
+  // timbre fuerte elegido por la cocina, la voz que lo dice
+  // («Pedido programado …, es hora de prepararlo», con el
+  // código deletreado) y la banda visible unos segundos, como
+  // los avisos exprés y de cambios. Una sola vez por pedido:
+  // el rastreador anota el estado fuera/dentro de cada
+  // programado entre sondeos y el conjunto de avisados frena
+  // cualquier repetición. Si el pedido se cancela antes de la
+  // ventana, sale de la lista y nunca suena; el «lo antes
+  // posible» nunca trae ventana y conserva solo su aviso de
+  // llegada. Con el interruptor de sonido apagado no suena ni
+  // se dice (la banda sí se ve), como en los demás avisos.
+  useEffect(() => {
+    if (!kitchen.data) return;
+    const announceWindow = (order: Order) => {
+      const label = orderCodeLabel(order);
+      const spokenLabel = order.code
+        ? spellOrderCode(order.code)
+        : String(order.id);
+      setExpressBanner({
+        text: t("Pedido programado {code}: es hora de prepararlo", {
+          code: label,
+        }),
+        warn: false,
+      });
+      if (expressBannerTimerRef.current) {
+        clearTimeout(expressBannerTimerRef.current);
+      }
+      expressBannerTimerRef.current = setTimeout(
+        () => setExpressBanner(null),
+        12000,
+      );
+      if (!soundOn) return;
+      const audio = unlockKitchenAudio();
+      playKitchenAlertSound(audio, soundChoice, soundCustomUrl);
+      try {
+        navigator.vibrate?.([220, 110, 220]);
+      } catch {
+        // Sin vibración disponible: el timbre y la banda siguen.
+      }
+      speakKitchenAnnouncement(
+        t("Pedido programado {code}: es hora de prepararlo", {
+          code: spokenLabel,
+        }),
+        lang,
+      );
+    };
+    // ¿Sigue «por preparar»? Listo (etapa 2) o recogido ya no
+    // avisa: la ventana perdió su objeto.
+    const pending = (order: Order) =>
+      order.prepWindowStartAt != null &&
+      !order.cancelledAt &&
+      order.stage < 2;
+    const nowMs = Date.now();
+    if (scheduledWindowRef.current === null) {
+      const seed = new Map<number, boolean>();
+      for (const order of orders) {
+        if (order.prepWindowStartAt == null) continue;
+        seed.set(order.id, isScheduledOutOfWindow(order, nowMs));
+      }
+      scheduledWindowRef.current = seed;
+      for (const order of orders) {
+        if (!pending(order)) continue;
+        if (seed.get(order.id) !== false) continue;
+        if (scheduledAnnouncedRef.current.has(order.id)) continue;
+        scheduledAnnouncedRef.current.add(order.id);
+        announceWindow(order);
+      }
+      return;
+    }
+    const states = scheduledWindowRef.current;
+    for (const order of orders) {
+      if (order.prepWindowStartAt == null) continue;
+      const out = isScheduledOutOfWindow(order, nowMs);
+      const previous = states.get(order.id);
+      states.set(order.id, out);
+      if (previous !== true || out) continue;
+      if (!pending(order)) continue;
+      if (scheduledAnnouncedRef.current.has(order.id)) continue;
+      scheduledAnnouncedRef.current.add(order.id);
+      announceWindow(order);
+    }
+    // El reloj del tablero (`now`, pulso de 20 s) también
+    // dispara el efecto: al abrirse la ventana, el contenido
+    // del sondeo no cambia (la hora de la ventana ya viajaba
+    // en el pedido), así que sin este pulso la transición no
+    // se detectaría hasta que algo más cambiara en la lista.
+  }, [
+    kitchen.data,
+    orders,
+    now,
+    soundOn,
+    t,
+    lang,
+    soundChoice,
+    soundCustomUrl,
+  ]);
 
   useEffect(() => {
     return () => {
