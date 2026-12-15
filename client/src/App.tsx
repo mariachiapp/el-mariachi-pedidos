@@ -153,6 +153,7 @@ localeFor,
 translateTicketPart,
 } from "../../server/src/i18n";
 import logoImg from "./assets/logo-wordmark.jpg";
+import chefRecibidoImg from "./assets/mascot-recibido.webp";
 import tacosImg from "./assets/tacos.webp";
 import guacamoleImg from "./assets/guacamole.webp";
 import picoImg from "./assets/pico.webp";
@@ -15519,6 +15520,232 @@ function greetingKeyFor(lang: Lang, hour: number): string {
 }
 
 
+// ---------- Pantalla «Haciendo tu pedido…» ----------
+// Resumen congelado del pedido que se está confirmando: se arma en
+// submitOrder ANTES de despachar la mutación, porque el éxito limpia
+// el carrito detrás de la pantalla.
+interface OrderFlowSummary {
+  placeLine: string;
+  placeNote: string | null;
+  timeLine: string;
+  items: { count: number; name: string }[];
+  extraCount: number;
+  payLine: string;
+}
+
+interface OrderFlowState {
+  phase: "processing" | "confirmed";
+  startedAt: number;
+  confirmedAt: number | null;
+  summary: OrderFlowSummary;
+}
+
+// Pantalla completa de marca que cubre el tramo entre «Ordenar
+// ahora» y el seguimiento (motion design: mascota que entra con
+// resorte suave, tarjeta que sube, filas en secuencia corta, botón
+// que se llena con el estado REAL de la petición). No decide nada:
+// la confirmación la marca el App cuando la mutación de siempre
+// navega al seguimiento, y el error la retira sin tocar el checkout.
+// Con movimiento reducido todo es estático (las clases de theme.css
+// solo animan bajo `prefers-reduced-motion: no-preference` y el
+// llenado salta a su valor).
+function OrderFlowOverlay({
+  flow,
+  onDone,
+}: {
+  flow: OrderFlowState;
+  onDone: () => void;
+}) {
+  const { t } = useLang();
+  const { summary, phase } = flow;
+  const confirmed = phase === "confirmed";
+  const [reducedMotion] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  // Llenado del botón: mientras la petición espera, avanza de forma
+  // asintótica hacia ~92 % (nunca finge el 100 %); al confirmarse el
+  // pedido de verdad, se completa.
+  const [fill, setFill] = useState(0);
+  useEffect(() => {
+    if (confirmed) {
+      setFill(1);
+      return;
+    }
+    if (reducedMotion) {
+      setFill(0.92);
+      return;
+    }
+    let raf = 0;
+    const tick = () => {
+      const elapsed = Date.now() - flow.startedAt;
+      setFill(0.92 * (1 - Math.exp(-elapsed / 1300)));
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [confirmed, reducedMotion, flow.startedAt]);
+
+  const iconProps = {
+    "aria-hidden": true,
+    viewBox: "0 0 24 24",
+    className: "h-6 w-6 shrink-0 text-neutral-500",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.8,
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+  } as const;
+  const rows: { key: string; icon: ReactNode; main: string; sub?: string | null }[] = [
+    {
+      key: "place",
+      icon: (
+        <svg {...iconProps}>
+          <path d="M12 21s-7-5.5-7-11a7 7 0 0 1 14 0c0 5.5-7 11-7 11z" />
+          <circle cx="12" cy="10" r="2.6" />
+        </svg>
+      ),
+      main: summary.placeLine,
+      sub: summary.placeNote,
+    },
+    {
+      key: "time",
+      icon: (
+        <svg {...iconProps}>
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 7.5V12l3 2" />
+        </svg>
+      ),
+      main: summary.timeLine,
+    },
+    ...summary.items.map((item, i) => ({
+      key: `item-${i}`,
+      icon:
+        i === 0 ? (
+          <svg {...iconProps}>
+            <path d="M5.5 8h13l-1.2 12a2 2 0 0 1-2 1.8H8.7a2 2 0 0 1-2-1.8L5.5 8z" />
+            <path d="M9 10V6a3 3 0 0 1 6 0v4" />
+          </svg>
+        ) : (
+          <span className="h-6 w-6 shrink-0" />
+        ),
+      main: `${item.count} × ${item.name}`,
+    })),
+    ...(summary.extraCount > 0
+      ? [
+          {
+            key: "extra",
+            icon: <span className="h-6 w-6 shrink-0" />,
+            main: t(
+              summary.extraCount === 1
+                ? "+{n} artículo más"
+                : "+{n} artículos más",
+              { n: summary.extraCount },
+            ),
+          },
+        ]
+      : []),
+    {
+      key: "pay",
+      icon: (
+        <svg {...iconProps}>
+          <rect x="3" y="5.5" width="18" height="13" rx="2.5" />
+          <path d="M3 10h18" />
+        </svg>
+      ),
+      main: summary.payLine,
+    },
+  ];
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-live="polite"
+      aria-label={confirmed ? t("¡Pedido confirmado!") : t("Haciendo tu pedido…")}
+      data-order-flow={phase}
+      className="fixed inset-0 z-[110] flex flex-col bg-[#fdf6ec]"
+    >
+      <div className="flex flex-1 items-center justify-center px-8 pt-10">
+        <div className="order-flow-hero flex items-center justify-center rounded-[32px] border border-[var(--border)] bg-white px-8 py-4 shadow-[0_2px_16px_rgba(0,0,0,0.06)]">
+          <img
+            src={chefRecibidoImg}
+            alt=""
+            draggable={false}
+            className="mascot-img-bob h-44 w-auto max-w-full object-contain"
+          />
+        </div>
+      </div>
+      <div className="order-flow-card rounded-t-[28px] border-t border-[var(--border)] bg-white px-6 pb-8 pt-6 shadow-[0_-8px_30px_rgba(0,0,0,0.08)]">
+        <div className="flex items-center gap-3">
+          {confirmed ? (
+            <span
+              aria-hidden="true"
+              className="order-flow-check flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--green)] text-white"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="h-5 w-5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={3}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M4.5 12.5l5 5L19.5 7" />
+              </svg>
+            </span>
+          ) : null}
+          <h2 className="text-2xl font-extrabold leading-tight text-[var(--text)]">
+            {confirmed ? t("¡Pedido confirmado!") : t("Haciendo tu pedido…")}
+          </h2>
+        </div>
+        <div className="mt-2">
+          {rows.map((row, i) => (
+            <div
+              key={row.key}
+              className="order-flow-row flex items-center gap-4 border-b border-[var(--border)] py-3.5 last:border-b-0"
+              style={{ animationDelay: `${120 + i * 60}ms` }}
+            >
+              {row.icon}
+              <div className="min-w-0">
+                <p className="truncate text-[17px] font-semibold text-[var(--text)]">
+                  {row.main}
+                </p>
+                {row.sub ? (
+                  <p className="truncate text-[15px] text-[var(--dim)]">
+                    {row.sub}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          ))}
+        </div>
+        <button
+          type="button"
+          disabled={!confirmed}
+          onClick={onDone}
+          data-order-flow-button={confirmed ? "ready" : "busy"}
+          className="relative mt-5 flex min-h-14 w-full items-center justify-center overflow-hidden rounded-2xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:cursor-default"
+        >
+          <span
+            aria-hidden="true"
+            className="absolute inset-y-0 left-0 bg-black/25"
+            style={{
+              width: `${Math.round(fill * 100)}%`,
+              transition: confirmed ? "width 350ms ease-out" : undefined,
+            }}
+          />
+          <span className="relative">
+            {confirmed ? t("Ver mi pedido") : t("Confirmando…")}
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   // Páginas legales públicas (/privacidad y /terminos): documentos
   // sueltos que se sirven sin cuenta y sin la app — Meta pide la
@@ -15925,6 +16152,51 @@ export function App() {
   const [query, setQuery] = useState("");
   const [cart, setCart] = useState<LineInput[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
+  // Pantalla «Haciendo tu pedido…»: cubre el tramo entre el toque en
+  // «Ordenar ahora» y la llegada al seguimiento. Es SOLO presentación:
+  // las mutaciones de pedido/pago siguen haciendo exactamente lo de
+  // siempre (crear, cobrar, limpiar el carrito, navegar); esta capa
+  // observa el resultado — si la app navega al seguimiento, la
+  // pantalla pasa a «confirmado» y se retira sola (o con el toque en
+  // «Ver mi pedido»); si la mutación falla, se retira y el checkout
+  // muestra el error de siempre. El resumen se congela al enviar,
+  // porque el éxito limpia el carrito detrás de la pantalla.
+  const [orderFlow, setOrderFlow] = useState<OrderFlowState | null>(null);
+  const orderFlowSummaryRef = useRef<OrderFlowSummary | null>(null);
+  const beginOrderFlow = (summary: OrderFlowSummary) => {
+    orderFlowSummaryRef.current = summary;
+    setOrderFlow({
+      phase: "processing",
+      startedAt: Date.now(),
+      confirmedAt: null,
+      summary,
+    });
+  };
+  const endOrderFlow = () => setOrderFlow(null);
+  // La confirmación REAL es la navegación al seguimiento que hacen
+  // los onSuccess de siempre: al verla, la pantalla cambia a
+  // «¡Pedido confirmado!» — nunca antes.
+  useEffect(() => {
+    if (orderFlow?.phase === "processing" && view === "pedido") {
+      setOrderFlow({ ...orderFlow, phase: "confirmed", confirmedAt: Date.now() });
+    }
+  }, [view, orderFlow]);
+  // Retiro automático tras confirmar: la pantalla se sostiene al
+  // menos ~900 ms en total (para que la animación se lea) y ~1.4 s
+  // en el estado confirmado; el toque en «Ver mi pedido» la retira
+  // al momento. El seguimiento ya está montado detrás.
+  useEffect(() => {
+    if (orderFlow?.phase !== "confirmed" || orderFlow.confirmedAt === null) {
+      return;
+    }
+    const wait = Math.max(
+      900 - (Date.now() - orderFlow.startedAt),
+      1400 - (Date.now() - orderFlow.confirmedAt),
+      0,
+    );
+    const id = window.setTimeout(() => setOrderFlow(null), wait);
+    return () => window.clearTimeout(id);
+  }, [orderFlow]);
   const [draft, setDraft] = useState<LineInput | null>(null);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -18171,6 +18443,9 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["my-account"] });
     },
     onError: (error) => {
+      // La pantalla «Haciendo tu pedido…» se retira: el checkout
+      // muestra el error de siempre y el cliente reintenta ahí.
+      endOrderFlow();
       setCartMessage(
         error instanceof Error
           ? terr(error.message)
@@ -18228,6 +18503,7 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["order-status"] });
     },
     onError: (error, variables) => {
+      endOrderFlow();
       setCartMessage(
         error instanceof Error
           ? terr(error.message)
@@ -18297,6 +18573,7 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["my-account"] });
     },
     onError: (error) => {
+      endOrderFlow();
       setCartMessage(
         error instanceof Error
           ? terr(error.message)
@@ -18344,6 +18621,11 @@ export function App() {
       // o el cierre del carrito). En los demás desenlaces (pedido
       // nacido pagado o página de Stripe) se guarda como siempre.
       if (!data.checkoutUrl && data.clientSecret) {
+        // El pago sigue en el formulario incrustado del panel: la
+        // pantalla «Haciendo tu pedido…» se retira en silencio y el
+        // cliente continúa ahí; volverá a salir cuando el cargo se
+        // confirme en el formulario (onEmbeddedPaid).
+        endOrderFlow();
         pendingProfileSaveRef.current = {
           name: variables.name,
           phone: variables.phone,
@@ -18390,6 +18672,7 @@ export function App() {
       }
     },
     onError: (error, variables) => {
+      endOrderFlow();
       setCartMessage(
         error instanceof Error
           ? terr(error.message)
@@ -18756,6 +19039,36 @@ export function App() {
       ...details,
       accountToken: accountToken ?? undefined,
     };
+    // Resumen congelado para la pantalla «Haciendo tu pedido…»:
+    // se arma con el carrito y el formulario TAL como se envían,
+    // antes de despachar, porque el éxito limpia el carrito detrás
+    // de la pantalla. La línea de pago refleja el camino elegido.
+    const flowCard = selectedCardId
+      ? walletCards.find((card) => card.id === selectedCardId)
+      : undefined;
+    const flowSummary: OrderFlowSummary = {
+      placeLine: isDelivery
+        ? deliveryAddress.trim()
+        : shortBranchName(branch),
+      placeNote: isDelivery
+        ? deliveryNotes.trim() || null
+        : t("Recogida en sucursal"),
+      timeLine:
+        pickupTime === PICKUP_ASAP
+          ? t("Lo antes posible")
+          : t("Hoy a las {time}", { time: pickupTime }),
+      items: cart.slice(0, 3).map((line) => ({
+        count: line.count,
+        name: tx(menu[line.product]?.name ?? ""),
+      })),
+      extraCount: Math.max(0, cart.length - 3),
+      payLine:
+        isDelivery || payMethod === "tarjeta"
+          ? flowCard
+            ? `${cardBrandLabel(flowCard.brand)} •••• ${flowCard.last4}`
+            : t("Tarjeta")
+          : t("Paga al recoger"),
+    };
     // Si el crédito cubre todo el pedido, el servidor lo nace
     // «pagado» sin abrir ningún cobro en cualquiera de estos
     // caminos (no hay cargos de $0 en Stripe).
@@ -18767,6 +19080,7 @@ export function App() {
       // billetera), la página de Stripe de siempre, a nombre de su
       // perfil para que le ofrezca sus tarjetas guardadas.
       if (selectedCardId) {
+        beginOrderFlow(flowSummary);
         payWithSavedCard.mutate({
           ...args,
           profileKey,
@@ -18779,6 +19093,7 @@ export function App() {
         // guardados para la salida de respaldo (la página de
         // Stripe con el mismo pedido).
         lastCardArgsRef.current = { ...args, profileKey };
+        beginOrderFlow(flowSummary);
         const payEmbedded = embeddedPayRef.current;
         void payEmbedded(async () => {
           const data = await startEmbeddedCardPayment.mutateAsync({
@@ -18789,9 +19104,11 @@ export function App() {
           return { clientSecret: data.clientSecret };
         });
       } else {
+        beginOrderFlow(flowSummary);
         startCardPayment.mutate({ ...args, profileKey });
       }
     } else {
+      beginOrderFlow(flowSummary);
       createOrder.mutate({ ...args, profileKey });
     }
   };
@@ -21507,6 +21824,12 @@ export function App() {
               if (status === "succeeded" || status === "processing") {
                 playPurchaseSuccessChimeOnce(key);
               }
+              // La pantalla «Haciendo tu pedido…» vuelve a salir
+              // mientras el servidor confirma el cargo; al navegar
+              // al seguimiento pasa a «confirmado» y se retira.
+              if (orderFlowSummaryRef.current) {
+                beginOrderFlow(orderFlowSummaryRef.current);
+              }
               confirmEmbeddedCardPayment.mutate({ key });
             }
             // El cargo ya se resolvió en el formulario: el
@@ -21525,6 +21848,9 @@ export function App() {
             if (cardArgs) {
               // El pedido ya nació en el intento incrustado: la
               // sesión de Stripe se crea sobre ese mismo pedido.
+              if (orderFlowSummaryRef.current) {
+                beginOrderFlow(orderFlowSummaryRef.current);
+              }
               startCardPayment.mutate(cardArgs);
             } else {
               // El formulario ni siquiera cargó (aún no hay datos
@@ -21830,6 +22156,9 @@ export function App() {
             </button>
           </div>
         </div>
+      ) : null}
+      {orderFlow ? (
+        <OrderFlowOverlay flow={orderFlow} onDone={() => setOrderFlow(null)} />
       ) : null}
       {showSplash ? (
         <div
