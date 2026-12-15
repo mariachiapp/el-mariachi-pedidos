@@ -1626,6 +1626,27 @@ export const STRINGS: Record<string, Pair> = {
   "Menú completo": { fr: "Menu complet", en: "Full menu" },
   "Cerrar el menú": { fr: "Fermer le menu", en: "Close the menu" },
   "Ver mi pedido": { fr: "Voir ma commande", en: "View my order" },
+  "Haciendo tu pedido…": {
+    fr: "Commande en cours…",
+    en: "Placing your order…",
+  },
+  "¡Pedido confirmado!": {
+    fr: "Commande confirmée !",
+    en: "Order confirmed!",
+  },
+  "Recogida en sucursal": {
+    fr: "À récupérer en succursale",
+    en: "Pickup at the branch",
+  },
+  "Entrega a domicilio · {address}": {
+    fr: "Livraison · {address}",
+    en: "Delivery · {address}",
+  },
+  "+{n} artículo más": { fr: "+{n} article de plus", en: "+{n} more item" },
+  "+{n} artículos más": {
+    fr: "+{n} articles de plus",
+    en: "+{n} more items",
+  },
   "¿Cómo quieres tu pedido?": {
     fr: "Comment veux-tu ta commande ?",
     en: "How do you want your order?",
