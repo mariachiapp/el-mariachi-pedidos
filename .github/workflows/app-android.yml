@@ -1,5 +1,8 @@
 # Compilación de PRUEBA de la app Android (Mariachi Delivery).
-# Solo se lanza a mano (workflow_dispatch). La rama NO lleva las
+# Se lanza a mano (workflow_dispatch, requiere que el flujo exista
+# en la rama por defecto) o automáticamente con un push a la rama
+# app-tienda (disparador push, limitado a esa rama: main intacta).
+# La rama NO lleva las
 # carpetas nativas: este flujo las regenera desde la configuración
 # (build web → cap add android → iconos/splash → cap sync), igual
 # que hará cualquier clon limpio. Genera el APK release SIN firma
@@ -10,6 +13,9 @@
 name: App Android (compilación sin firma)
 
 on:
+  push:
+    branches:
+      - app-tienda
   workflow_dispatch:
 
 jobs:
