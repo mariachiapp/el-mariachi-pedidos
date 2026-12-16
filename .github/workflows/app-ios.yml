@@ -1,0 +1,152 @@
+# Compilación de PRUEBA de la app iOS (Mariachi Delivery).
+# Solo se lanza a mano (workflow_dispatch). La rama NO lleva las
+# carpetas nativas: este flujo las regenera desde la configuración
+# (build web → cap add ios → iconos/splash → cap sync), igual que
+# hará cualquier clon limpio. Compila SIN firma, para comprobar que
+# el paquete — con la interfaz compilada dentro — construye el día
+# que se suba. La firma, TestFlight y la revisión llegan cuando la
+# inscripción de Apple esté completa (ver APP-TIENDA.md).
+# No publica nada.
+name: App iOS (compilación sin firma)
+
+on:
+  workflow_dispatch:
+    inputs:
+      con_simulador:
+        description: "Además: arrancar la app en un simulador y capturar el Inicio"
+        type: boolean
+        default: false
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Instalar dependencias
+        run: bun install
+
+      - name: Compilar el cliente web (la interfaz que va dentro del paquete)
+        run: bun run build:client
+
+      - name: Regenerar el proyecto nativo iOS
+        working-directory: client
+        run: ../node_modules/.bin/cap add ios
+
+      - name: Generar iconos y splash en el proyecto nativo
+        working-directory: client
+        run: ../node_modules/.bin/capacitor-assets generate --ios
+
+      - name: Sincronizar Capacitor (iOS)
+        working-directory: client
+        run: ../node_modules/.bin/cap sync ios
+
+      - name: Instalar pods
+        working-directory: client/ios/App
+        run: pod install
+
+      - name: Archivar sin firma (solo prueba de compilación)
+        run: >
+          xcodebuild
+          -workspace client/ios/App/App.xcworkspace
+          -scheme App
+          -configuration Release
+          -archivePath "$RUNNER_TEMP/MariachiDelivery.xcarchive"
+          archive
+          CODE_SIGNING_ALLOWED=NO
+          CODE_SIGNING_REQUIRED=NO
+          CODE_SIGN_IDENTITY=""
+
+      - name: Guardar el archivo compilado
+        uses: actions/upload-artifact@v4
+        with:
+          name: mariachi-delivery-ios-xcarchive-sin-firma
+          path: ${{ runner.temp }}/MariachiDelivery.xcarchive
+
+  # Job OPCIONAL (input con_simulador): construye para simulador,
+  # arranca el primer iPhone disponible de la imagen del runner,
+  # instala y lanza la app y captura el Inicio. La app lee el menú
+  # de la API pública en vivo (solo lectura: no crea pedidos,
+  # cuentas ni pagos). Va separado y no bloquea el archive: el
+  # nombre/UDID de simuladores disponibles cambia entre imágenes
+  # del runner, así que se resuelve en tiempo de ejecución y un
+  # fallo aquí no invalida la prueba de compilación.
+  simulador-ios:
+    if: ${{ inputs.con_simulador }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Instalar dependencias
+        run: bun install
+
+      - name: Compilar el cliente web
+        run: bun run build:client
+
+      - name: Regenerar el proyecto nativo iOS
+        working-directory: client
+        run: ../node_modules/.bin/cap add ios
+
+      - name: Generar iconos y splash en el proyecto nativo
+        working-directory: client
+        run: ../node_modules/.bin/capacitor-assets generate --ios
+
+      - name: Sincronizar Capacitor (iOS)
+        working-directory: client
+        run: ../node_modules/.bin/cap sync ios
+
+      - name: Instalar pods
+        working-directory: client/ios/App
+        run: pod install
+
+      - name: Resolver y arrancar un simulador iPhone disponible
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available --json | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in data['devices'].items():
+              if 'iOS' not in runtime:
+                  continue
+              for d in devices:
+                  if d.get('isAvailable') and 'iPhone' in d['name']:
+                      print(d['udid'])
+                      sys.exit(0)
+          sys.exit(1)
+          ")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Compilar para el simulador (sin firma)
+        run: >
+          xcodebuild
+          -workspace client/ios/App/App.xcworkspace
+          -scheme App
+          -configuration Debug
+          -destination "id=${{ steps.sim.outputs.udid }}"
+          -derivedDataPath "$RUNNER_TEMP/dd"
+          build
+          CODE_SIGNING_ALLOWED=NO
+          CODE_SIGNING_REQUIRED=NO
+          CODE_SIGN_IDENTITY=""
+
+      - name: Instalar, lanzar y capturar el Inicio
+        run: |
+          APP="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/App.app"
+          xcrun simctl install booted "$APP"
+          xcrun simctl launch booted ca.mariachidelivery.app
+          sleep 12
+          xcrun simctl io booted screenshot "$RUNNER_TEMP/inicio-simulador.png"
+
+      - name: Guardar la captura del Inicio
+        uses: actions/upload-artifact@v4
+        with:
+          name: mariachi-delivery-ios-simulador-inicio
+          path: ${{ runner.temp }}/inicio-simulador.png

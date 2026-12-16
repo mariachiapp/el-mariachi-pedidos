@@ -1,0 +1,56 @@
+# Compilación de PRUEBA de la app Android (Mariachi Delivery).
+# Solo se lanza a mano (workflow_dispatch). La rama NO lleva las
+# carpetas nativas: este flujo las regenera desde la configuración
+# (build web → cap add android → iconos/splash → cap sync), igual
+# que hará cualquier clon limpio. Genera el APK release SIN firma
+# (app-release-unsigned.apk), suficiente para comprobar que el
+# paquete — con la interfaz compilada dentro — construye. La firma
+# de subida (upload key) se crea cuando la cuenta de Google Play
+# esté abierta (ver APP-TIENDA.md). Sin emulador. No publica nada.
+name: App Android (compilación sin firma)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Instalar dependencias
+        run: bun install
+
+      - name: Compilar el cliente web (la interfaz que va dentro del paquete)
+        run: bun run build:client
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Regenerar el proyecto nativo Android
+        working-directory: client
+        run: ../node_modules/.bin/cap add android
+
+      - name: Generar iconos y splash en el proyecto nativo
+        working-directory: client
+        run: ../node_modules/.bin/capacitor-assets generate --android
+
+      - name: Sincronizar Capacitor (Android)
+        working-directory: client
+        run: ../node_modules/.bin/cap sync android
+
+      - name: Compilar release sin firma (solo prueba de compilación)
+        working-directory: client/android
+        run: ./gradlew assembleRelease
+
+      - name: Guardar el APK sin firma
+        uses: actions/upload-artifact@v4
+        with:
+          name: mariachi-delivery-android-apk-sin-firma
+          path: client/android/app/build/outputs/apk/release/app-release-unsigned.apk
