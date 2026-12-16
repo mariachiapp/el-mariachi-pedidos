@@ -4010,13 +4010,16 @@ export function CreditCoin({ size = 40 }: { size?: number }) {
 }
 
 // Un monto que CUENTA de su valor anterior al nuevo cuando cambia
-// (el total del resumen y el del botón «Ordenar ahora» al aplicar
-// crédito): el cliente VE cómo el crédito le resta a su cuenta en
-// vez de que el número salte. Con movimiento reducido el cambio es
-// instantáneo. Nunca bloquea: es rAF puro y dura ~650 ms.
+// (Pieza 3 de motion design: todos los renglones del resumen del
+// checkout y el total del botón «Ordenar ahora»): el cliente VE
+// cómo se mueve su cuenta en vez de que el número salte. Con
+// movimiento reducido el cambio es instantáneo. Nunca bloquea:
+// es rAF puro y dura ~550 ms con ease-out cúbico; lo pintado a
+// mitad de camino es solo visual — el estado real cobra exacto
+// y el valor final pintado es el exacto.
 export function AnimatedMoney({
   value,
-  duration = 650,
+  duration = 550,
 }: {
   value: number;
   duration?: number;
@@ -4151,6 +4154,7 @@ export function ReceiptBreakdown({
   creditUsed = 0,
   creditEarned = 0,
   print = false,
+  animate = false,
 }: {
   subtotal: number;
   discount?: number;
@@ -4191,6 +4195,12 @@ export function ReceiptBreakdown({
   creditUsed?: number;
   creditEarned?: number;
   print?: boolean;
+  // Pieza 3 de motion design: SOLO el checkout lo activa. Cada
+  // renglón numérico cuenta de su valor anterior al nuevo con
+  // AnimatedMoney (dígitos tabulares para que el ancho no vibre).
+  // Las demás vistas (detalle de pedido, personal, impresión)
+  // pintan el texto exacto de siempre, sin animación.
+  animate?: boolean;
 }) {
   const { t } = useLang();
   const creditOnProducts = Math.min(
@@ -4199,9 +4209,16 @@ export function ReceiptBreakdown({
   );
   const taxable =
     subtotal - discount - creditOnProducts + (expressPassThrough ? 0 : deliveryFee);
-  const rows: { label: string; value: ReactNode; strong?: boolean; isTotal?: boolean }[] = [
-    { label: t("Subtotal"), value: money(subtotal) },
-  ];
+  const rows: {
+    label: string;
+    value: ReactNode;
+    strong?: boolean;
+    isTotal?: boolean;
+    // Monto numérico del renglón (centavos) y su prefijo («−» en
+    // los negativos): solo se usan cuando `animate` está activo.
+    cents?: number;
+    prefix?: string;
+  }[] = [{ label: t("Subtotal"), value: money(subtotal), cents: subtotal }];
   if (discount > 0) {
     rows.push({
       label:
@@ -4210,26 +4227,30 @@ export function ReceiptBreakdown({
           : t("Descuento") +
             (couponCode ? t(" (cupón {code})", { code: couponCode }) : ""),
       value: "−" + money(discount),
+      cents: discount,
+      prefix: "−",
     });
   }
   if (creditUsed > 0) {
     rows.push({
       label: t("Crédito Mariachi"),
       value: "−" + money(creditUsed),
+      cents: creditUsed,
+      prefix: "−",
     });
   }
   if (showDelivery) {
+    const deliveryCents = expressPassThrough
+      ? deliveryFee + deliveryTaxPassThroughCents(deliveryFee)
+      : deliveryFee;
     rows.push({
       label:
         t("Envío a domicilio") +
         (deliveryKm != null ? " (" + deliveryKm.toFixed(1) + " km)" : ""),
-      value:
-        deliveryFeeNode ??
-        money(
-          expressPassThrough
-            ? deliveryFee + deliveryTaxPassThroughCents(deliveryFee)
-            : deliveryFee,
-        ),
+      value: deliveryFeeNode ?? money(deliveryCents),
+      // Con nodo («Calculando…» / «Por calcular») no hay número que
+      // contar: el renglón queda como texto, igual que hoy.
+      cents: deliveryFeeNode == null ? deliveryCents : undefined,
     });
   }
   if (deliveryFee > 0 || discount > 0 || creditUsed > 0) {
@@ -4240,13 +4261,15 @@ export function ReceiptBreakdown({
         e: deliveryFee > 0 && !expressPassThrough ? t(" + envío") : "",
       }),
       value: money(taxable),
+      cents: taxable,
     });
   }
-  rows.push({ label: t("TPS (5%)"), value: money(tps) });
-  rows.push({ label: t("TVQ (9.975%)"), value: money(tvq) });
+  rows.push({ label: t("TPS (5%)"), value: money(tps), cents: tps });
+  rows.push({ label: t("TVQ (9.975%)"), value: money(tvq), cents: tvq });
   rows.push({
     label: t("Total de impuestos (TPS + TVQ)"),
     value: money(tps + tvq),
+    cents: tps + tvq,
     strong: true,
   });
   if (tip > 0) {
@@ -4257,17 +4280,21 @@ export function ReceiptBreakdown({
           ? t(" ({percent}% del subtotal)", { percent: tipPercent })
           : ""),
       value: money(tip),
+      cents: tip,
     });
   }
   if (itemRemovals > 0) {
     rows.push({
       label: t("Artículo no disponible (no se cobra)"),
       value: "−" + money(itemRemovals),
+      cents: itemRemovals,
+      prefix: "−",
     });
   }
   rows.push({
     label: t("Total"),
     value: money(total - itemRemovals),
+    cents: total - itemRemovals,
     isTotal: true,
   });
   const taxNote = t(
@@ -4327,8 +4354,21 @@ export function ReceiptBreakdown({
             <dt className={row.isTotal || row.strong ? "" : "text-[var(--dim)]"}>
               {row.label}
             </dt>
-            <dd className="shrink-0 text-right">
-              {row.isTotal && totalValue != null ? totalValue : row.value}
+            <dd
+              className={
+                "shrink-0 text-right" + (animate ? " tabular-nums" : "")
+              }
+            >
+              {row.isTotal && totalValue != null
+                ? totalValue
+                : animate && row.cents != null
+                  ? (
+                      <>
+                        {row.prefix ?? ""}
+                        <AnimatedMoney value={row.cents} />
+                      </>
+                    )
+                  : row.value}
             </dd>
           </div>
         ))}
@@ -10412,7 +10452,7 @@ function CartMenuPanel({
   groups: { category: string; rows: CartMenuRow[] }[];
   branchLine: string;
   cartCount: number;
-  cartTotalText: string;
+  cartTotalText: ReactNode;
   onClose: () => void;
 }) {
   const { t, tx } = useLang();
@@ -11732,6 +11772,7 @@ function CartPanel({
                 ) : null}
                 <div className="mt-3">
                   <ReceiptBreakdown
+                  animate
                   subtotal={totals.subtotal}
                   discount={totals.discount}
                   couponCode={discountIsWelcome ? null : (appliedPromo?.code ?? null)}
@@ -12668,7 +12709,11 @@ function CartPanel({
           groups={panelGroups}
           branchLine={"El Mariachi · " + branch}
           cartCount={cartCount}
-          cartTotalText={money(totals.total)}
+          cartTotalText={
+            <span className="tabular-nums">
+              <AnimatedMoney value={totals.total} />
+            </span>
+          }
           onClose={() => setMenuPanelOpen(false)}
         />
       ) : null}
