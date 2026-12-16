@@ -194,6 +194,87 @@ export function installAuditSettleProbe(
 installAuditSettleProbe();
 
 // ---------------------------------------------------------------------------
+// Base de la API según el entorno (web vs. app de tienda)
+// ---------------------------------------------------------------------------
+//
+// En la web, la interfaz y la API viven en el mismo origen y las
+// llamadas van relativas ("./actions"), como siempre: esta sección
+// no cambia NADA del comportamiento en producción web.
+//
+// En la app de tienda (Capacitor) la interfaz React viaja compilada
+// DENTRO del paquete y se sirve desde el origen propio de la
+// cáscara — capacitor://localhost en iOS, https://localhost en
+// Android — así que ahí las llamadas van a la base absoluta de
+// producción y las direcciones de fotos que el servidor devuelve
+// relativas ("./files/<clave>", ver blobs.getUrl en el servidor) se
+// resuelven contra esa misma base. La detección es por plataforma/
+// protocolo nativo (el puente de Capacitor o el protocolo del
+// documento), nunca por user-agent.
+//
+// Gancho de pruebas: el arnés puede fijar la base con
+// window.__MARIACHI_API_ORIGIN__ antes de cargar la app (así la
+// verificación «en modo compilado» apunta al servidor sandbox sin
+// tocar producción). En producción nadie lo fija.
+export const PRODUCTION_API_ORIGIN = "https://mariachidelivery.ca";
+
+export function isNativeShell(): boolean {
+  if (typeof window === "undefined") return false;
+  const cap = (
+    window as unknown as {
+      Capacitor?: { isNativePlatform?: () => boolean };
+    }
+  ).Capacitor;
+  if (cap && typeof cap.isNativePlatform === "function") {
+    try {
+      if (cap.isNativePlatform()) return true;
+    } catch {
+      // Puente a medias: se sigue con la sonda por protocolo.
+    }
+  }
+  const { protocol, hostname } = window.location;
+  if (protocol === "capacitor:") return true;
+  // La cáscara de Android sirve el paquete desde https://localhost.
+  if (protocol === "https:" && hostname === "localhost") return true;
+  return false;
+}
+
+// Origen absoluto de la API bajo la cáscara, o null en la web
+// (donde todo sigue relativo).
+export function apiBaseOrigin(): string | null {
+  if (typeof window === "undefined") return null;
+  const override = (
+    window as unknown as { __MARIACHI_API_ORIGIN__?: unknown }
+  ).__MARIACHI_API_ORIGIN__;
+  if (typeof override === "string" && override.length > 0) {
+    return override.replace(/\/+$/, "");
+  }
+  return isNativeShell() ? PRODUCTION_API_ORIGIN : null;
+}
+
+// Las fotos del servidor viajan como "./files/<clave>": bajo la
+// cáscara se resuelven contra la base absoluta; en la web el valor
+// pasa intacto. Se recorre la respuesta completa porque las
+// direcciones vienen anidadas (menú, portadas, historias…).
+function absolutizeFileUrls(value: unknown, origin: string): unknown {
+  if (typeof value === "string") {
+    return value.startsWith("./files/")
+      ? origin + value.slice(1)
+      : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => absolutizeFileUrls(item, origin));
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      out[key] = absolutizeFileUrls(item, origin);
+    }
+    return out;
+  }
+  return value;
+}
+
+// ---------------------------------------------------------------------------
 // Cliente de acciones
 // ---------------------------------------------------------------------------
 
@@ -390,7 +471,10 @@ function failedActionError(
 export function createActionClient<
   A extends Record<string, ClientActionShape>,
 >(options: { endpoint?: string; fetch?: typeof fetch } = {}): ActionClient<A> {
-  const endpoint = options.endpoint ?? "./actions";
+  const baseOrigin = apiBaseOrigin();
+  const endpoint =
+    options.endpoint ??
+    (baseOrigin ? `${baseOrigin}/actions` : "./actions");
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const callAction = (action: string, args: unknown, actionCallId: string) =>
     fetchImpl(endpoint, {
@@ -416,7 +500,10 @@ export function createActionClient<
         `action ${name} error: ${String((body as Record<string, unknown>).error)}`,
       );
     }
-    return (body as { data: unknown }).data;
+    const data = (body as { data: unknown }).data;
+    // Bajo la cáscara, las direcciones de fotos relativas se
+    // resuelven contra la base absoluta (ver apiBaseOrigin).
+    return baseOrigin ? absolutizeFileUrls(data, baseOrigin) : data;
   };
   return new Proxy(
     {},
