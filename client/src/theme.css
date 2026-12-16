@@ -582,6 +582,49 @@
   }
 }
 
+/* ---- Tarjeta de seguimiento con barra por segmentos (motion
+   design, pieza 2) ----
+   Los tramos se llenan con transform scaleX desde la izquierda
+   (nunca width: sin layout ni paint, fluido en el iPhone), con
+   la curva ease-out fuerte de la skill de Emil Kowalski y una
+   cascada corta de 70 ms por tramo (el retraso va inline por
+   tramo en tracking-progress.tsx). Es una transición, no
+   keyframes: si el estado real cambia a mitad del llenado, el
+   tramo retoma desde donde iba. El llenado sigue SOLO al
+   estado real del servidor; ningún temporizador lo avanza.
+   Todo el movimiento vive bajo
+   `prefers-reduced-motion: no-preference`: con movimiento
+   reducido el tramo alcanzado aparece lleno al instante y la
+   tarjeta entra sin desplazamiento. */
+.tracking-seg-fill {
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+.tracking-seg-fill[data-filled="1"] {
+  transform: scaleX(1);
+}
+@keyframes tracking-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tracking-seg-fill {
+    transition: transform 520ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  .tracking-step-label {
+    transition: color 240ms ease;
+  }
+  .tracking-card-in {
+    animation: tracking-card-in 320ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  }
+}
+
 /* ---- Animación de la mascota en el seguimiento ----
    La mascota es una imagen 3D (client/src/assets/mascot-*.webp)
    sobre el blanco de la tarjeta; el movimiento lo ponen estas clases
