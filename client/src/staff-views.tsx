@@ -12075,6 +12075,7 @@ function AdminMarketing({
           <MarketingSlidesSection items={items} onNotice={onNotice} />
           <MarketingStoriesSection items={items} onNotice={onNotice} />
           <MarketingOrderScreenSection content={content} onNotice={onNotice} />
+          <MarketingMarketSection content={content} onNotice={onNotice} />
           <MarketingCoverForm
             key={JSON.stringify([
               content.heroTitle,
@@ -12091,6 +12092,187 @@ function AdminMarketing({
         </>
       )}
     </div>
+  );
+}
+
+// Mariachi Market (Etapa 2): el interruptor maestro de la nueva
+// unidad y el panel del respaldo automático. El interruptor solo
+// cambia el dato en el servidor (con el Market apagado, ninguna
+// acción market* responde y nada se muestra al cliente); la
+// interfaz pública del Market llega en etapas posteriores. El
+// panel de respaldo muestra la última corrida registrada y el
+// botón «Respaldar ahora»; sin destino configurado en el
+// servidor (variables de entorno) se muestra «no configurado» y
+// el botón queda deshabilitado: el respaldo duerme.
+
+function formatBackupBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024)
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function MarketingMarketSection({
+  content,
+  onNotice,
+}: {
+  content: SiteContentData;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const showError = (err: unknown, fallback: string) =>
+    setError(err instanceof Error ? err.message : fallback);
+
+  const toggleMarket = useMutation({
+    mutationFn: (enabled: boolean) =>
+      api.setMarketEnabled({ staffToken, enabled }),
+    onSuccess: (data) => {
+      void queryClient.invalidateQueries({ queryKey: ["site-content"] });
+      setError("");
+      onNotice(
+        data.content.marketEnabled
+          ? t("Mariachi Market encendido: el servidor ya acepta su operación (su cara al cliente llega en las siguientes etapas).")
+          : t("Mariachi Market apagado: para el cliente y para el servidor es como si no existiera."),
+      );
+    },
+    onError: (err) => showError(err, t("No se pudo cambiar el interruptor del Market.")),
+  });
+
+  const backupQuery = useQuery({
+    queryKey: ["backup-status"],
+    queryFn: () => api.getBackupStatus({ staffToken }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const backup = backupQuery.data?.status ?? null;
+
+  const runBackup = useMutation({
+    mutationFn: () => api.runBackupNow({ staffToken }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["backup-status"], { status: data.status });
+      setError("");
+      if (!data.result.ran) {
+        onNotice(t("El respaldo no corrió: el destino externo aún no está configurado en el servidor."));
+      } else if (data.result.status === "ok") {
+        onNotice(t("Respaldo completado y guardado fuera del servidor."));
+      } else {
+        onNotice(t("El respaldo falló: revisa el error en el panel de respaldo."));
+      }
+    },
+    onError: (err) => showError(err, t("No se pudo correr el respaldo.")),
+  });
+
+  const lastRun = backup?.lastRun ?? null;
+
+  return (
+    <section aria-label={t("Mariachi Market")} className="space-y-8">
+      <div>
+        <h3 className="text-lg font-bold">{t("Mariachi Market")}</h3>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          {t("La nueva tienda dentro de tu app. Este es su interruptor maestro: apagado, el Market no existe para el cliente ni para el servidor; encendido, el servidor acepta su operación. Su cara al cliente (la pestaña «Market») llega en las siguientes etapas del proyecto.")}
+        </p>
+        <div className="mt-3">
+          <AdminSwitchRow
+            label={t("Mariachi Market")}
+            sub={
+              content.marketEnabled
+                ? t("Encendido: el servidor acepta la operación del Market")
+                : t("Apagado: el restaurante funciona como siempre")
+            }
+            checked={content.marketEnabled}
+            disabled={toggleMarket.isPending}
+            onToggle={() => toggleMarket.mutate(!content.marketEnabled)}
+          />
+        </div>
+      </div>
+
+      <div>
+        <h4 className="font-bold">{t("Respaldo automático")}</h4>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          {t("Copia diaria de la base de datos y de los archivos (fotos y documentos) guardada FUERA de este servidor, por si el disco falla. Se conservan los últimos 14 días. Sin destino configurado, el respaldo duerme y no afecta en nada al restaurante.")}
+        </p>
+        {backupQuery.isPending ? (
+          <div aria-hidden="true" className="mt-3">
+            <SkeletonBar className="h-24 w-full rounded-2xl" />
+          </div>
+        ) : backupQuery.isError || !backup ? (
+          <p className="mt-3 text-sm text-[var(--dim)]">
+            {t("No se pudo cargar el estado del respaldo.")}{" "}
+            <button
+              type="button"
+              className="font-bold underline"
+              onClick={() => void backupQuery.refetch()}
+            >
+              {t("Reintentar")}
+            </button>
+          </p>
+        ) : (
+          <div className="mt-3 rounded-2xl border border-[var(--border)] bg-white px-4 py-4">
+            {!backup.configured ? (
+              <p className="text-sm font-semibold">
+                {t("Respaldo no configurado")}
+                <span className="mt-0.5 block text-sm font-normal text-[var(--dim)]">
+                  {t("Falta conectar el destino externo en el servidor (lo configura tu técnico con las variables de entorno del respaldo). Mientras tanto, el respaldo automático está dormido.")}
+                </span>
+              </p>
+            ) : lastRun ? (
+              <div className="text-sm">
+                <p className="font-semibold">
+                  {lastRun.status === "ok"
+                    ? t("Último respaldo: completado")
+                    : lastRun.status === "error"
+                      ? t("Último respaldo: falló")
+                      : t("Último respaldo: en curso")}
+                </p>
+                <p className="mt-0.5 text-[var(--dim)]">
+                  {new Date(lastRun.startedAt).toLocaleString()} ·{" "}
+                  {lastRun.kind === "manual"
+                    ? t("manual")
+                    : t("programado")}{" "}
+                  · {formatBackupBytes(lastRun.totalBytes)} ·{" "}
+                  {t("destino")}: {lastRun.destination}
+                </p>
+                {lastRun.status === "error" && lastRun.error ? (
+                  <p className="mt-1 font-semibold text-[#a31621]">
+                    {lastRun.error}
+                  </p>
+                ) : null}
+              </div>
+            ) : (
+              <p className="text-sm font-semibold">
+                {t("Destino configurado: aún no hay respaldos")}
+                <span className="mt-0.5 block text-sm font-normal text-[var(--dim)]">
+                  {t("El primero corre solo en la madrugada, o puedes correrlo ahora con el botón.")}
+                </span>
+              </p>
+            )}
+            <div className="mt-3">
+              <button
+                type="button"
+                disabled={!backup.configured || runBackup.isPending}
+                onClick={() => runBackup.mutate()}
+                className="min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40"
+              >
+                {runBackup.isPending ? t("Respaldando…") : t("Respaldar ahora")}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {error ? (
+        <p
+          role="alert"
+          className="rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+    </section>
   );
 }
 

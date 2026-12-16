@@ -115,6 +115,26 @@ export const FIELDS = {
       "name": "offerItemKey"
     }
   },
+  "setMarketEnabled": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "enabled": {
+      "name": "enabled",
+      "required": true,
+      "type": "checkbox"
+    }
+  },
+  "getBackupStatus": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "runBackupNow": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
   "setHeroImage": {
     "staffToken": {
       "name": "staffToken"

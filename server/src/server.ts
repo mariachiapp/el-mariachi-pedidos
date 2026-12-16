@@ -23,6 +23,7 @@ import {
   runAutoAnnulSweep,
   runPrepWindowPushSweep,
   runMenuScheduledPublishSweep,
+  runBackupSweep,
   claimUniquePromoCode,
   ensureExpressDelivery,
   notifyOrderSms,
@@ -690,6 +691,12 @@ const runStatementSweep = () => {
   // barrido la aplica solo. La función nunca lanza y sin
   // programación pendiente no hace nada.
   void runMenuScheduledPublishSweep(ctx).catch(() => undefined);
+  // Respaldo automático externo (Mariachi Market, Etapa 2): el
+  // mismo pase por horas lo intenta y el módulo decide — sin
+  // destino configurado por variables de entorno no hace nada
+  // (duerme en silencio); con destino, corre una sola vez por
+  // día de Toronto a partir de la hora baja (03:00).
+  void runBackupSweep(ctx).catch(() => undefined);
 };
 setTimeout(runStatementSweep, 5 * 60 * 1000);
 setInterval(runStatementSweep, 60 * 60 * 1000);

@@ -39,6 +39,11 @@ import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, like, lt, l
 import * as schema from "./schema";
 import { getSqlite } from "./db";
 import {
+  getBackupStatusInfo,
+  maybeRunScheduledBackup,
+  runBackup,
+} from "./backup";
+import {
 MONTH_NAMES_I18N,
 dishNamesTextI18n,
 isLang,
@@ -2224,6 +2229,17 @@ export async function runAutoAnnulSweep(ctx: Ctx): Promise<number> {
     }
   }
   return annulled;
+}
+
+// Barrido del respaldo automático (Mariachi Market, Etapa 2): lo
+// llama el pase por horas del servidor. Sin destino configurado
+// por variables de entorno no hace absolutamente nada (el
+// respaldo duerme y el restaurante ni se entera); con destino,
+// corre una sola corrida programada por día de Toronto a partir
+// de la hora baja. La lógica vive en server/src/backup.ts y
+// nunca lanza.
+export async function runBackupSweep(ctx: Ctx): Promise<boolean> {
+  return maybeRunScheduledBackup(ctx.db<typeof schema>());
 }
 
 // ---------- Aviso push al entrar un programado a su ventana ----------
@@ -8332,6 +8348,12 @@ const siteContentSchema = z.object({
       itemKey: z.string().nullable(),
     })
     .nullable(),
+  // Mariachi Market (Etapa 2): el interruptor de la nueva
+  // unidad, como DATO. Ninguna interfaz pública lo pinta
+  // todavía; el cliente solo lo recibe para que, cuando el
+  // dueño lo encienda, la entrada al Market pueda aparecer sin
+  // desplegar. Con el flag apagado vale false, como hoy.
+  marketEnabled: z.boolean(),
   promotions: z.array(publicPromotionSchema),
   // Promedio real de las opiniones de los clientes (order_feedback):
   // se muestra junto a «Los favoritos». Sin opiniones, count = 0.
@@ -8408,6 +8430,7 @@ async function buildSiteContent(
         : null,
     },
     popularKeys: parsePopularKeys(settings.popularKeysJson),
+    marketEnabled: settings.marketEnabled === 1,
     offer: settings.offerTitle.trim()
       ? {
           badge: settings.offerBadge,
@@ -8418,6 +8441,56 @@ async function buildSiteContent(
       : null,
     promotions,
     rating: { average: ratingAverage, count: ratingCount },
+  };
+}
+
+// Estado del respaldo automático (Etapa 2) tal como lo ve el
+// Portal: sin direcciones ni credenciales del destino, solo la
+// etiqueta («S3» / «archivo local»), la retención y la última
+// corrida del libro backup_runs.
+const backupStatusSchema = z.object({
+  configured: z.boolean(),
+  destination: z.string().nullable(),
+  retentionDays: z.number(),
+  lastRun: z
+    .object({
+      id: z.number(),
+      kind: z.string(),
+      status: z.string(),
+      startedAt: z.string(),
+      finishedAt: z.string().nullable(),
+      dbBytes: z.number(),
+      blobsBytes: z.number(),
+      totalBytes: z.number(),
+      destination: z.string(),
+      error: z.string(),
+    })
+    .nullable(),
+});
+
+function toBackupStatusView(
+  info: Awaited<ReturnType<typeof getBackupStatusInfo>>,
+): z.infer<typeof backupStatusSchema> {
+  return {
+    configured: info.configured,
+    destination: info.destination,
+    retentionDays: info.retentionDays,
+    lastRun: info.lastRun
+      ? {
+          id: info.lastRun.id,
+          kind: info.lastRun.kind,
+          status: info.lastRun.status,
+          startedAt: info.lastRun.startedAt.toISOString(),
+          finishedAt: info.lastRun.finishedAt
+            ? info.lastRun.finishedAt.toISOString()
+            : null,
+          dbBytes: info.lastRun.dbBytes,
+          blobsBytes: info.lastRun.blobsBytes,
+          totalBytes: info.lastRun.dbBytes + info.lastRun.blobsBytes,
+          destination: info.lastRun.destination,
+          error: info.lastRun.error,
+        }
+      : null,
   };
 }
 
@@ -17954,6 +18027,73 @@ export const Actions = {
       });
       ctx.invalidateQueries();
       return { content: await buildSiteContent(ctx) };
+    },
+  }),
+
+  setMarketEnabled: defineAction({
+    description:
+      "Enciende o apaga Mariachi Market desde Portal → Marketing (solo administrador). Es el interruptor maestro de la nueva unidad: con el Market apagado ninguna interfaz pública lo muestra y TODAS las acciones market* del servidor responden «no disponible». Encenderlo en esta etapa solo cambia el dato: la interfaz pública del Market llega en etapas posteriores.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      enabled: z.boolean(),
+    }),
+    response: z.object({ content: siteContentSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await loadSiteSettings(ctx);
+      const db = ctx.db<typeof schema>();
+      await db.update(schema.siteSettings).set({
+        marketEnabled: args.enabled ? 1 : 0,
+        updatedAt: new Date(),
+      });
+      ctx.invalidateQueries();
+      return { content: await buildSiteContent(ctx) };
+    },
+  }),
+
+  getBackupStatus: defineAction({
+    description:
+      "Estado del respaldo automático para el Portal (solo administrador): si hay un destino externo configurado por variables de entorno, la regla de retención (14 días) y la última corrida registrada (cuándo, tipo, resultado y tamaño). Sin destino configurado responde configured=false y el Portal muestra «respaldo no configurado». Nunca expone direcciones ni credenciales del destino.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ status: backupStatusSchema }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const info = await getBackupStatusInfo(ctx.db<typeof schema>());
+      return { status: toBackupStatusView(info) };
+    },
+  }),
+
+  runBackupNow: defineAction({
+    description:
+      "Corre el respaldo ahora mismo (solo administrador): snapshot consistente de la base de datos (VACUUM INTO) y archivo tar del directorio de archivos, subidos al destino externo configurado, con la retención de 14 días aplicada y la corrida registrada. Sin destino configurado no hace nada y lo dice (ran=false): el respaldo queda dormido hasta que el dueño configure las variables de entorno en Render.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      result: z.object({
+        ran: z.boolean(),
+        status: z.string(),
+        runId: z.number().nullable(),
+        error: z.string(),
+      }),
+      status: backupStatusSchema,
+    }),
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const outcome = await runBackup(db, "manual");
+      const info = await getBackupStatusInfo(db);
+      return {
+        result: {
+          ran: outcome.ran,
+          status: outcome.status,
+          runId: outcome.runId,
+          error: outcome.error,
+        },
+        status: toBackupStatusView(info),
+      };
     },
   }),
 
