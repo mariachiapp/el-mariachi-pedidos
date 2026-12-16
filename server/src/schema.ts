@@ -688,6 +688,27 @@ export const menus = sqliteTable("menus", {
     .$defaultFn(() => new Date()),
 });
 
+// Libro de respaldos automáticos (Mariachi Market, Etapa 2;
+// migración 0068): una fila por corrida del respaldo de la base de
+// datos y del directorio de archivos hacia un destino externo
+// S3-compatible (configurado SOLO por variables de entorno; ver
+// server/src/backup.ts). `kind`: programado | manual. `status`:
+// en_curso | ok | error. Sin destino configurado el respaldo
+// duerme: no se crea ninguna fila y el restaurante ni se entera.
+export const backupRuns = sqliteTable("backup_runs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+  finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+  kind: text("kind").notNull().default("programado"),
+  status: text("status").notNull().default("en_curso"),
+  dbBytes: integer("db_bytes").notNull().default(0),
+  blobsBytes: integer("blobs_bytes").notNull().default(0),
+  // Etiqueta del destino («S3» o «archivo local»): jamás la
+  // dirección ni las credenciales.
+  destination: text("destination").notNull().default(""),
+  error: text("error").notNull().default(""),
+});
+
 // Platillos elegidos a mano dentro de un menú programado: la
 // fila liga un menú con un platillo por su CLAVE estable
 // (`item_key`, la misma que usan la disponibilidad y las fotos),
@@ -819,6 +840,13 @@ export const siteSettings = sqliteTable("site_settings", {
   // la app (fondo crema y la mascota de siempre).
   orderScreenBgBlobKey: text("order_screen_bg_blob_key"),
   orderScreenMascotBlobKey: text("order_screen_mascot_blob_key"),
+  // Mariachi Market (Etapa 2): el interruptor de la nueva unidad.
+  // 1 = el Market está encendido; 0 (defecto) = apagado y el
+  // restaurante queda idéntico a siempre. Lo cambia solo el
+  // administrador desde Portal → Marketing (acción setMarketEnabled)
+  // y TODAS las acciones market* lo verifican en el servidor: el
+  // flag es el mecanismo de reversión primario del proyecto.
+  marketEnabled: integer("market_enabled").notNull().default(0),
   // Claves de platillos destacados en Inicio, en JSON. "[]" = la app
   // elige los favoritos de siempre (tacos, quesabirrias, pozole…).
   popularKeysJson: text("popular_keys_json").notNull().default("[]"),
