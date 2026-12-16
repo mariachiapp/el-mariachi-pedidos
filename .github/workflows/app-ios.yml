@@ -1,3 +1,4 @@
+# Reintento de compilación iOS
 # Compilación de PRUEBA de la app iOS (Mariachi Delivery).
 # Se lanza a mano (workflow_dispatch, requiere que el flujo exista
 # en la rama por defecto) o automáticamente con un push a la rama
