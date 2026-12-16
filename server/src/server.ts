@@ -2,7 +2,10 @@
 // POST /actions (las acciones de server/src/actions.ts, con validación
 // zod de petición y respuesta), sirve los archivos subidos como
 // /files/<clave> y recibe el webhook de Stripe (POST /webhooks/stripe,
-// que marca el pedido pagado y manda el SMS de «recibido»).
+// que marca el pedido pagado y manda el SMS de «recibido»). Para la
+// app de tienda (interfaz compilada dentro del paquete Capacitor)
+// abre CORS solo a los orígenes de la cáscara y solo en /actions y
+// /files/ (ver shellCorsOrigin más abajo).
 //
 // Arranque: aplica las migraciones (server/src/migrate.ts) y luego
 // escucha en PORT (3000 por defecto). La BD vive en DATABASE_PATH y
@@ -36,6 +39,7 @@ import { migrate } from "./migrate";
 import { createCtx, type PrivilegedHandlers } from "./sdk";
 import { privilegedHandlers } from "./privileged";
 import { getStripeOrNull } from "./stripe";
+import { shellPreflight, withShellCors } from "./shell-cors";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const DIST_DIR = join(
@@ -564,14 +568,25 @@ const server = Bun.serve({
     if (url.pathname === "/healthz") {
       return new Response("ok", { status: 200 });
     }
+    // Preflight de la cáscara (app de tienda): solo /actions y
+    // /files/, solo orígenes de la cáscara (ver shellCorsOrigin).
+    if (
+      request.method === "OPTIONS" &&
+      (url.pathname === "/actions" || url.pathname.startsWith("/files/"))
+    ) {
+      return shellPreflight(request, url.pathname);
+    }
     if (url.pathname === "/actions" && request.method === "POST") {
       // Freno por IP antes de ejecutar nada (ver rateLimitHit):
       // primero la cubeta general y, según la acción, la suya.
       const ip = clientIp(request, server);
       if (rateLimitHit("general", ip, RATE_GENERAL_PER_MIN)) {
-        return jsonResponse(
-          { error: "Demasiadas peticiones. Espera un momento e inténtalo de nuevo." },
-          429,
+        return withShellCors(
+          request,
+          jsonResponse(
+            { error: "Demasiadas peticiones. Espera un momento e inténtalo de nuevo." },
+            429,
+          ),
         );
       }
       let actionName = "";
@@ -587,21 +602,27 @@ const server = Bun.serve({
         SENSITIVE_ACTIONS.has(actionName) &&
         rateLimitHit("sensible", ip, RATE_SENSITIVE_PER_MIN)
       ) {
-        return jsonResponse(
-          { error: "Demasiados intentos. Espera un minuto e inténtalo de nuevo." },
-          429,
+        return withShellCors(
+          request,
+          jsonResponse(
+            { error: "Demasiados intentos. Espera un minuto e inténtalo de nuevo." },
+            429,
+          ),
         );
       }
       if (
         ORDER_ACTIONS.has(actionName) &&
         rateLimitHit("pedidos", ip, RATE_ORDER_PER_MIN)
       ) {
-        return jsonResponse(
-          { error: "Demasiados pedidos seguidos. Espera un minuto e inténtalo de nuevo." },
-          429,
+        return withShellCors(
+          request,
+          jsonResponse(
+            { error: "Demasiados pedidos seguidos. Espera un minuto e inténtalo de nuevo." },
+            429,
+          ),
         );
       }
-      return handleAction(request);
+      return withShellCors(request, await handleAction(request));
     }
     if (url.pathname === "/webhooks/stripe" && request.method === "POST") {
       return handleStripeWebhook(request);
@@ -610,7 +631,7 @@ const server = Bun.serve({
       return handleUberWebhook(request);
     }
     if (url.pathname.startsWith("/files/") && request.method === "GET") {
-      return handleFiles(url.pathname);
+      return withShellCors(request, await handleFiles(url.pathname));
     }
     if (request.method === "GET" || request.method === "HEAD") {
       if (url.pathname === "/favicon.ico") {
