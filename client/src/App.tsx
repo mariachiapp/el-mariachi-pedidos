@@ -66,6 +66,7 @@ const ServingBoardArea = lazy(
 import { api, type ApiResponse } from "./api";
 import type { CourierSharingState } from "./staff-views";
 import { MascotMini, MascotTracking } from "./mascot";
+import { SegmentedTrackingBar } from "./tracking-progress";
 import { PhoneInput, isValidPhoneValue } from "./phone-input";
 import {
   EmbeddedPaymentSection,
@@ -13335,7 +13336,13 @@ function deliveryHeadline(
         : L.t("Tu pedido ya fue entregado"),
     };
   }
-  if (order.courierStatus === COURIER_STATUS.PICKED_UP) {
+  if (
+    order.courierStatus === COURIER_STATUS.PICKED_UP ||
+    // En exprés no hay repartidor propio: la recogida del socio
+    // se reconoce por courierPickedUpAt (mismo criterio que la
+    // mascota y la barra por segmentos), sin nombrarlo.
+    (order.deliveryMode === "expres" && order.courierPickedUpAt != null)
+  ) {
     return {
       title: L.t("En camino"),
       detail: order.courierName
@@ -16665,23 +16672,10 @@ export function App() {
     trackedOrder != null &&
     trackedOrder.cancelledAt == null &&
     (trackedIsDelivery ? !trackedDelivered : trackedOrder.stage < 2);
-  // Barra de progreso de la entrega: cuatro pasos; el tercero («En
-  // camino») cubre listo, repartidor asignado y en camino.
-  const deliveryProgressIndex = !trackedOrder
-    ? 0
-    : trackedDelivered
-      ? 3
-      : trackedOrder.stage === 0
-        ? 0
-        : trackedOrder.stage === 1
-          ? 1
-          : 2;
-  const DELIVERY_PROGRESS_STEPS = [
-    t("Recibido"),
-    t("En preparación"),
-    t("En camino"),
-    t("Entregado"),
-  ];
+  // La barra por segmentos (pieza 2 de motion design) vive en
+  // client/src/tracking-progress.tsx: 5 tramos en entrega
+  // (Recibido → Preparación → Listo → En camino → Entregado) y
+  // 4 en recogida, llenados solo según el estado real.
 
   const stripeStatus = useQuery({
     queryKey: ["stripe-status"],
@@ -19815,6 +19809,21 @@ export function App() {
                         " · " +
                         money(trackedOrder.total)}
                   </span>
+                  {/* Barra por segmentos en miniatura (pieza 2):
+                      la misma barra del seguimiento, sin
+                      etiquetas, llenada solo por el estado real. */}
+                  <span className="mt-2 block">
+                    <SegmentedTrackingBar
+                      order={trackedOrder}
+                      compact
+                      ariaLabel={t("Estado: {state}", {
+                        state: trackedIsDelivery
+                          ? (trackedHeadline?.title ?? t("Recibido"))
+                          : (trackedStages[trackedOrder.stage] ??
+                            t("Recibido")),
+                      })}
+                    />
+                  </span>
                 </span>
                 <MascotMini order={trackedOrder} />
                 <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 shrink-0 text-[var(--accent)]" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
@@ -20487,82 +20496,99 @@ export function App() {
                 </div>
               </section>
             ) : null}
+            {trackedOrder && trackedFinished && !trackedOrder.cancelledAt ? (
+              <section className="mt-4">
+                <div
+                  data-tracking-card="1"
+                  className="tracking-card-in rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-5 py-5 shadow-[0_8px_32px_rgba(0,0,0,0.08)]"
+                >
+                  <p className="text-sm font-medium text-[var(--dim)]">
+                    {trackedIsDelivery
+                      ? (trackedHeadline?.detail ??
+                        t("¡Tu pedido fue entregado!"))
+                      : trackedOrder.stage >= 3
+                        ? t("¡Buen provecho! Gracias por pedir en El Mariachi")
+                        : t("¡Tu pedido está listo!")}
+                  </p>
+                  <h3 className="mt-1 text-3xl font-bold tracking-tight">
+                    {trackedIsDelivery
+                      ? (trackedHeadline?.title ?? t("Entregado"))
+                      : (trackedStages[trackedOrder.stage] ?? t("Recibido"))}
+                  </h3>
+                  <div className="mt-4">
+                    <SegmentedTrackingBar
+                      order={trackedOrder}
+                      ariaLabel={t("Estado: {state}", {
+                        state: trackedIsDelivery
+                          ? (trackedHeadline?.title ?? t("Entregado"))
+                          : (trackedStages[trackedOrder.stage] ??
+                            t("Recibido")),
+                      })}
+                    />
+                  </div>
+                </div>
+              </section>
+            ) : null}
             {trackedOrder && !trackedFinished && !trackedOrder.cancelledAt ? (
               <section className="mt-4">
-                <p className="text-sm font-medium text-[var(--dim)]">
-                  {trackedIsDelivery
-                    ? trackedDelivered
-                      ? t("¡Tu pedido fue entregado!")
-                      : (trackedHeadline?.detail ?? t("Recibimos tu pedido"))
-                    : trackedOrder.stage === 2
-                      ? t("¡Tu pedido está listo!")
-                      : trackedOrder.stage === 1
-                        ? t("Estamos preparando tu pedido")
-                        : t("Recibimos tu pedido")}
-                </p>
-                <h3 className="mt-1 text-3xl font-bold">
-                  {trackedIsDelivery
-                    ? (trackedHeadline?.title ?? t("Recibido"))
-                    : (trackedStages[trackedOrder.stage] ?? t("Recibido"))}
-                </h3>
-                {trackedIsDelivery ? (
-                  <div
-                    className="mt-4 flex gap-1.5"
-                    role="img"
-                    aria-label={t("Estado: {state}", {
-                      state: trackedHeadline?.title ?? t("Recibido"),
-                    })}
-                  >
-                    {DELIVERY_PROGRESS_STEPS.map((stageName, i) => (
-                      <span
-                        key={stageName}
-                        className={
-                          "h-1.5 flex-1 rounded-full " +
-                          (i <= deliveryProgressIndex
-                            ? "bg-[var(--accent)]"
-                            : "bg-[var(--border)]")
-                        }
-                      />
-                    ))}
+                {/* Tarjeta de seguimiento (motion design, pieza 2):
+                    titular del estado real, barra por segmentos
+                    animada y la hora estimada, en una sola tarjeta
+                    blanca flotante estilo Uber Eats con identidad
+                    El Mariachi. La barra se llena solo con el
+                    estado real del servidor
+                    (client/src/tracking-progress.tsx). */}
+                <div
+                  data-tracking-card="1"
+                  className="tracking-card-in rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-5 py-5 shadow-[0_8px_32px_rgba(0,0,0,0.08)]"
+                >
+                  <p className="text-sm font-medium text-[var(--dim)]">
+                    {trackedIsDelivery
+                      ? trackedDelivered
+                        ? t("¡Tu pedido fue entregado!")
+                        : (trackedHeadline?.detail ?? t("Recibimos tu pedido"))
+                      : trackedOrder.stage === 2
+                        ? t("¡Tu pedido está listo!")
+                        : trackedOrder.stage === 1
+                          ? t("Estamos preparando tu pedido")
+                          : t("Recibimos tu pedido")}
+                  </p>
+                  <h3 className="mt-1 text-3xl font-bold tracking-tight">
+                    {trackedIsDelivery
+                      ? (trackedHeadline?.title ?? t("Recibido"))
+                      : (trackedStages[trackedOrder.stage] ?? t("Recibido"))}
+                  </h3>
+                  <div className="mt-4">
+                    <SegmentedTrackingBar
+                      order={trackedOrder}
+                      ariaLabel={t("Estado: {state}", {
+                        state: trackedIsDelivery
+                          ? (trackedHeadline?.title ?? t("Recibido"))
+                          : (trackedStages[trackedOrder.stage] ??
+                            t("Recibido")),
+                      })}
+                    />
                   </div>
-                ) : (
-                  <div
-                    className="mt-4 flex gap-1.5"
-                    role="img"
-                    aria-label={t("Estado: {state}", {
-                      state: trackedStages[trackedOrder.stage] ?? t("Recibido"),
-                    })}
-                  >
-                    {trackedStages.map((stageName, i) => (
-                      <span
-                        key={stageName}
-                        className={
-                          "h-1.5 flex-1 rounded-full " +
-                          (i <= trackedOrder.stage ? "bg-[var(--accent)]" : "bg-[var(--border)]")
-                        }
-                      />
-                    ))}
-                  </div>
-                )}
-                {/* La hora del pedido, bien visible: la promesa de
-                    la cocina o, mientras la fija, la estimación viva
-                    de su sucursal. Es el ÚNICO lugar donde el
-                    cliente ve un tiempo de cocina: antes de pedir no
-                    aparece en ninguna parte. */}
-                {trackedTimeText ? (
-                  <div
-                    data-tracking-time="1"
-                    className="mt-4 flex items-center gap-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3.5 shadow-[0_2px_16px_rgba(0,0,0,0.06)]"
-                  >
-                    <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6 shrink-0 text-[#a31621]" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <circle cx="12" cy="12" r="8.5" />
-                      <path d="M12 7.5V12l3 2" />
-                    </svg>
-                    <p className="text-xl font-bold leading-snug">
-                      {trackedTimeText}
-                    </p>
-                  </div>
-                ) : null}
+                  {/* La hora del pedido, bien visible: la promesa de
+                      la cocina o, mientras la fija, la estimación viva
+                      de su sucursal. Es el ÚNICO lugar donde el
+                      cliente ve un tiempo de cocina: antes de pedir no
+                      aparece en ninguna parte. */}
+                  {trackedTimeText ? (
+                    <div
+                      data-tracking-time="1"
+                      className="mt-4 flex items-center gap-3 rounded-2xl bg-[var(--space-surface-alt)] px-4 py-3.5"
+                    >
+                      <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6 shrink-0 text-[#a31621]" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="12" cy="12" r="8.5" />
+                        <path d="M12 7.5V12l3 2" />
+                      </svg>
+                      <p className="text-xl font-bold leading-snug">
+                        {trackedTimeText}
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
                 {/* Cambio de artículo ofrecido por la cocina: la
                     tarjeta para responder va aquí, bien visible,
                     antes del detalle del pedido. */}
