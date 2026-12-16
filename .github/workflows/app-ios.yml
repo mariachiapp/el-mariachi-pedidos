@@ -72,7 +72,9 @@ jobs:
           name: mariachi-delivery-ios-xcarchive-sin-firma
           path: ${{ runner.temp }}/MariachiDelivery.xcarchive
 
-  # Job OPCIONAL (input con_simulador): construye para simulador,
+  # Job OPCIONAL: se activa con el input con_simulador (dispatch
+  # manual) o automáticamente en los push a la rama app-tienda.
+  # Construye para simulador,
   # arranca el primer iPhone disponible de la imagen del runner,
   # instala y lanza la app y captura el Inicio. La app lee el menú
   # de la API pública en vivo (solo lectura: no crea pedidos,
@@ -81,7 +83,7 @@ jobs:
   # del runner, así que se resuelve en tiempo de ejecución y un
   # fallo aquí no invalida la prueba de compilación.
   simulador-ios:
-    if: ${{ inputs.con_simulador }}
+    if: ${{ inputs.con_simulador || github.event_name == 'push' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
