@@ -1,4 +1,3 @@
-# Reintento de compilación iOS
 # Compilación de PRUEBA de la app iOS (Mariachi Delivery).
 # Se lanza a mano (workflow_dispatch, requiere que el flujo exista
 # en la rama por defecto) o automáticamente con un push a la rama
@@ -26,7 +25,7 @@ on:
 
 jobs:
   build-ios:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -85,7 +84,7 @@ jobs:
   # fallo aquí no invalida la prueba de compilación.
   simulador-ios:
     if: ${{ inputs.con_simulador || github.event_name == 'push' }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
