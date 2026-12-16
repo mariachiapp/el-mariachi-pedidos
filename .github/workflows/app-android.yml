@@ -33,11 +33,11 @@ jobs:
       - name: Compilar el cliente web (la interfaz que va dentro del paquete)
         run: bun run build:client
 
-      - name: Instalar Java 17
+      - name: Instalar Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Regenerar el proyecto nativo Android
         working-directory: client
