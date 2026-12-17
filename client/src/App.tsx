@@ -132,7 +132,9 @@ orderTotals,
 pickupSlotsForHours,
 priceLine,
 priceModeForFulfillment,
-promoDiscountCents,
+NO_BENEFIT_DISCOUNT,
+unifiedOrderTotals,
+unifiedPromoDiscount,
 resolveEntryPrices,
 scheduledMenuActiveAt,
 selectionsForLine,
@@ -11020,7 +11022,7 @@ function CartPanel({
   const [couponInput, setCouponInput] = useState("");
   const [couponMessage, setCouponMessage] = useState("");
   const validateCoupon = useMutation({
-    mutationFn: (code: string) => api.validateCoupon({ code, subtotal, lang }),
+    mutationFn: (code: string) => api.validateCoupon({ code, subtotal: subtotal + marketTotals.subtotal, lang }),
     onSuccess: (data) => {
       if (data.promotion) {
         onApplyPromo(data.promotion);
@@ -11062,7 +11064,7 @@ function CartPanel({
             )
           : 0;
   const promoBelowMinimum =
-    appliedPromo != null && appliedPromo.minSubtotal > subtotal;
+    appliedPromo != null && appliedPromo.minSubtotal > subtotal + marketTotals.subtotal;
   // Líneas válidas ya cotizadas, compartidas por el cálculo del
   // cupón y el de la bienvenida.
   const validLines: { label: string; count: number; cents: number }[] = [];
@@ -11072,17 +11074,18 @@ function CartPanel({
     validLines.push(line);
     validKeys.push(menu[cart[index]?.product ?? -1]?.key ?? null);
   });
-  const couponDiscount =
+  const couponAllocation =
     !appliedPromo || promoBelowMinimum
-      ? 0
-      : promoDiscountCents(appliedPromo, validLines, validKeys);
+      ? NO_BENEFIT_DISCOUNT
+      : unifiedPromoDiscount(appliedPromo, validLines, validKeys, marketTotals.gravada, marketTotals.subtotal - marketTotals.gravada);
+  const couponDiscount = couponAllocation.discount;
   // Descuento de bienvenida: 30% del subtotal en el primer pedido
   // de una cuenta recién registrada (el servidor decide la
   // elegibilidad y lo recalcula igual al crear el pedido). Si el
   // cliente también trae un cupón, se muestra y se cobra SOLO el
   // mayor de los dos, como hace el servidor.
-  const welcomeDiscount = checkoutAccount?.welcomeEligible
-    ? promoDiscountCents(
+  const welcomeAllocation = checkoutAccount?.welcomeEligible
+    ? unifiedPromoDiscount(
         {
           kind: PROMO_KIND_PERCENT,
           percent: 30,
@@ -11093,9 +11096,13 @@ function CartPanel({
         },
         validLines,
         validKeys,
+        marketTotals.gravada,
+        marketTotals.subtotal - marketTotals.gravada,
       )
-    : 0;
-  const discount = Math.max(couponDiscount, welcomeDiscount);
+    : NO_BENEFIT_DISCOUNT;
+  const welcomeDiscount = welcomeAllocation.discount;
+  const discountAllocation = welcomeDiscount > couponDiscount ? welcomeAllocation : couponAllocation;
+  const discount = discountAllocation.discount;
   const discountIsWelcome = welcomeDiscount > couponDiscount;
   // Descuento de UNA línea con el cupón aplicado, para mostrar el
   // precio rebajado en la línea misma y no solo en el total: en
@@ -11137,20 +11144,8 @@ function CartPanel({
     }
     return 0;
   };
-  const totals = orderTotals(subtotal, tip, deliveryFee, discount, creditRequested, expressSelected);
-  // Los totales UNIFICADOS que el cliente paga (fusión): el
-  // motor del restaurante (arriba, con el crédito y el descuento
-  // recortados SOLO contra su parte, como manda el servidor) más
-  // la parte Market con sus impuestos por línea. Sin líneas del
-  // Market, totalsAll ES totals.
-  const totalsAll = {
-    ...totals,
-    subtotal: subtotal + marketTotals.subtotal,
-    tps: totals.tps + marketTotals.tps,
-    tvq: totals.tvq + marketTotals.tvq,
-    total:
-      totals.total + marketTotals.subtotal + marketTotals.tps + marketTotals.tvq,
-  };
+  const totals = unifiedOrderTotals({ restaurantSubtotal: subtotal, marketGravada: marketTotals.gravada, marketCero: marketTotals.subtotal - marketTotals.gravada, tip, deliveryFee, discount: discountAllocation, creditUsed: creditRequested, expressDelivery: expressSelected });
+  const totalsAll = totals;
   // Crédito que de verdad se aplica en este resumen (orderTotals lo
   // recorta a lo útil del pedido) y lo que el pedido va a ganar al
   // completarse: 3% de los productos ya con descuentos y con el
@@ -11199,7 +11194,7 @@ function CartPanel({
   }, [creditApplied]);
   const creditEarnEstimate = checkoutAccount
     ? Math.round(
-        (Math.max(0, subtotal - discount - totals.creditOnProducts) * 3) /
+        (Math.max(0, totals.subtotal - discount - totals.creditOnProducts) * 3) /
           100,
       )
     : 0;
@@ -11218,8 +11213,8 @@ function CartPanel({
   // socio: en ambos casos con la misma regla de orderTotals que
   // usa el servidor, así el precio mostrado es el cobro exacto).
   const shippingAllIn = (fee: number, express = false): number =>
-    orderTotals(subtotal, tip, fee, discount, 0, express).total -
-    orderTotals(subtotal, tip, 0, discount).total;
+    unifiedOrderTotals({ restaurantSubtotal: subtotal, marketGravada: marketTotals.gravada, marketCero: marketTotals.subtotal - marketTotals.gravada, tip, deliveryFee: fee, discount: discountAllocation, expressDelivery: express }).total -
+    unifiedOrderTotals({ restaurantSubtotal: subtotal, marketGravada: marketTotals.gravada, marketCero: marketTotals.subtotal - marketTotals.gravada, tip, discount: discountAllocation }).total;
   // La tarjeta guardada elegida para pagar sin salir de la app (si
   // eligió una en la sección de pago).
   const selectedCard =
@@ -11927,9 +11922,9 @@ function CartPanel({
                 </div>
                 {checkoutAccount && creditEarnEstimate > 0 ? (
                   <p className="mt-2 text-sm font-semibold text-[#0a6b38]">
-                    {t("Con este pedido ganarás {amount} CAD de Crédito Mariachi", {
-                      amount: money(creditEarnEstimate),
-                    })}
+                    {marketTotals.subtotal > 0
+                      ? t("Con este pedido ganarás {amount} CAD de Crédito Mariachi — tu compra de Mariachi Market también cuenta para tu 3%", { amount: money(creditEarnEstimate) })
+                      : t("Con este pedido ganarás {amount} CAD de Crédito Mariachi", { amount: money(creditEarnEstimate) })}
                   </p>
                 ) : null}
               </div>
