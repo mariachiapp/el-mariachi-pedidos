@@ -9183,8 +9183,11 @@ async function buildMarketPublicViews(
         ? availability
         : new Map();
   const nowMs = Date.now();
-  const products: z.infer<typeof marketProductPublicViewSchema>[] = [];
-  for (const row of rows) {
+  // Las direcciones de foto se resuelven EN PARALELO: cada una
+  // comprueba en disco que la variante exista, y hacerlo producto
+  // por producto (48 comprobaciones seguidas en una página de 24)
+  // era trabajo en serie que la página pagaba entera.
+  const products = await Promise.all(rows.map(async (row) => {
     const entries = stock.get(row.id) ?? [];
     const vendible = (name: string) => {
       const entry = entries.find((candidate) => candidate.branch === name);
@@ -9199,7 +9202,11 @@ async function buildMarketPublicViews(
         marketIsSoldOutManual(centralAvailability.get(row.id), nowMs)
       : marketIsSoldOutManual(availability.get(row.id), nowMs);
     const offerPriceCents = marketOfferPriceCents(row);
-    products.push({
+    const [photoUrl, cardPhotoUrl] = await Promise.all([
+      customerPhotoUrl(ctx, row.photoBlobKey),
+      customerCardPhotoUrl(ctx, row.photoBlobKey),
+    ]);
+    return {
       id: row.id,
       sku: row.sku,
       brand: row.brand,
@@ -9211,15 +9218,15 @@ async function buildMarketPublicViews(
       offerPriceCents,
       effectivePriceCents: offerPriceCents ?? row.priceCents,
       taxClass: row.taxClass,
-      photoUrl: await customerPhotoUrl(ctx, row.photoBlobKey),
-      cardPhotoUrl: await customerCardPhotoUrl(ctx, row.photoBlobKey),
+      photoUrl,
+      cardPhotoUrl,
       categoryId: row.categoryId,
       orderLimit: row.orderLimit,
       stockQty,
       sellable: !soldOutManual && stockQty > 0,
       soldOutManual,
-    });
-  }
+    };
+  }));
   return products;
 }
 
@@ -9272,13 +9279,14 @@ async function marketPublicPage(
     pool?: boolean;
     featuredOnly?: boolean;
     offersOnly?: boolean;
+    categories?: MarketCategoryRow[];
   },
 ): Promise<{
   products: z.infer<typeof marketProductPublicViewSchema>[];
   total: number;
 }> {
   const db = ctx.db<typeof schema>();
-  const categories = await listMarketCategories(db);
+  const categories = args.categories ?? (await listMarketCategories(db));
   const visibleIds = marketVisibleCategoryIds(categories);
   const conditions = [eq(schema.marketProducts.active, 1)];
   if (args.categoryIds) {
@@ -20100,6 +20108,11 @@ export const Actions = {
       query: z.string().trim().max(120).default(""),
       page: z.number().int().min(1).default(1),
       pageSize: z.number().int().min(1).max(100).default(40),
+      // La vitrina ya trae las categorías en marketHome; con
+      // false, la respuesta de cada búsqueda o página no las
+      // repite (medido: ~700 bytes de una respuesta de búsqueda
+      // de 1.2 KB eran categorías que nadie leía).
+      includeCategories: z.boolean().default(true),
     }),
     response: z.object({
       preview: z.boolean(),
@@ -20137,18 +20150,21 @@ export const Actions = {
         page: args.page,
         pageSize: args.pageSize,
         pool: true,
+        categories,
       });
       return {
         preview,
-        categories: categories
-          .filter((category) => visibleIds.has(category.id))
-          .map((category) => ({
-            id: category.id,
-            parentId: category.parentId,
-            name: category.name,
-            sortOrder: category.sortOrder,
-            icon: category.icon,
-          })),
+        categories: args.includeCategories
+          ? categories
+              .filter((category) => visibleIds.has(category.id))
+              .map((category) => ({
+                id: category.id,
+                parentId: category.parentId,
+                name: category.name,
+                sortOrder: category.sortOrder,
+                icon: category.icon,
+              }))
+          : [],
         products: page.products,
         total: page.total,
         page: args.page,
@@ -20201,42 +20217,43 @@ export const Actions = {
           asc(schema.marketSlides.sortOrder),
           asc(schema.marketSlides.id),
         );
-      const slides: {
-        id: number;
-        title: string;
-        imageUrl: string | null;
-        linkType: string | null;
-        linkId: number | null;
-      }[] = [];
-      for (const slide of slideRows) {
-        slides.push({
-          id: slide.id,
-          title: slide.title,
-          imageUrl: slide.imageBlobKey
-            ? await customerPhotoUrl(ctx, slide.imageBlobKey)
-            : null,
-          linkType: slide.linkType,
-          linkId: slide.linkId,
-        });
-      }
-      const featured = await marketPublicPage(ctx, {
+      // Láminas, destacados y ofertas se arman EN PARALELO y
+      // comparten las categorías ya leídas: antes la portada
+      // pagaba las tres lecturas una detrás de otra, con las
+      // categorías releídas en cada página.
+      const [slides, featured, offers] = await Promise.all([
+        Promise.all(
+          slideRows.map(async (slide) => ({
+            id: slide.id,
+            title: slide.title,
+            imageUrl: slide.imageBlobKey
+              ? await customerPhotoUrl(ctx, slide.imageBlobKey)
+              : null,
+            linkType: slide.linkType,
+            linkId: slide.linkId,
+          })),
+        ),
+        marketPublicPage(ctx, {
         branch: args.branch,
         categoryIds: null,
         query: "",
         page: 1,
         pageSize: 10,
-        pool: true,
-        featuredOnly: true,
-      });
-      const offers = await marketPublicPage(ctx, {
+          pool: true,
+          featuredOnly: true,
+          categories,
+        }),
+        marketPublicPage(ctx, {
         branch: args.branch,
         categoryIds: null,
         query: "",
         page: 1,
         pageSize: 10,
-        pool: true,
-        offersOnly: true,
-      });
+          pool: true,
+          offersOnly: true,
+          categories,
+        }),
+      ]);
       return {
         preview,
         categories: categories

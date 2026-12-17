@@ -64,9 +64,10 @@ const ServingBoardArea = lazy(
   () => import("./serving-board").then((m) => ({ default: m.ServingBoardView })),
 );
 // Mariachi Market (Etapa 7): la vista del cliente del supermercado
-// también va en su propio trozo; la sección del carrito Market es
-// ligera y se importa normal porque el panel del carrito ya se
-// monta bajo demanda.
+// va en su propio trozo de verdad. Las piezas ligeras del carrito
+// viven en ./market-cart; si se importaran desde ./market-view, el
+// empaquetador volvería a meter toda la vitrina en la carga inicial
+// (medido: el trozo perezoso había quedado en 115 bytes).
 const MarketView = lazy(
   () => import("./market-view").then((m) => ({ default: m.MarketView })),
 );
@@ -76,7 +77,7 @@ import {
   type MarketAddFlight,
   type MarketCartLine,
   type MarketProduct,
-} from "./market-view";
+} from "./market-cart";
 import { api, type ApiResponse } from "./api";
 import type { CourierSharingState } from "./staff-views";
 import { MascotMini, MascotTracking } from "./mascot";
@@ -17471,6 +17472,51 @@ export function App() {
     staleTime: 30000,
   });
   const content = siteContent.data?.content ?? null;
+  // Precarga del Market en tiempo ocioso: la vitrina vive en su
+  // propio trozo (fuera de la carga inicial), así que sin esto el
+  // primer toque en la pestaña pagaría el trozo MÁS sus dos
+  // lecturas en serie con la red. Un respiro después de que Inicio
+  // ya pintó, se piden el trozo y los datos de la portada de la
+  // sucursal elegida — las mismas claves de React Query que usa la
+  // vista — y entrar al Market sale de la caché. Solo cuando la
+  // pestaña existe (flag encendido o sesión del personal).
+  const marketAvailable =
+    content?.marketEnabled === true || staffRoles.size > 0;
+  useEffect(() => {
+    if (!marketAvailable) return;
+    const timer = window.setTimeout(() => {
+      void import("./market-view");
+      const tokenArg = marketStaffToken
+        ? { staffToken: marketStaffToken }
+        : {};
+      void queryClient.prefetchQuery({
+        queryKey: ["market-home", branch, marketStaffToken ?? ""],
+        queryFn: () => api.marketHome({ branch, ...tokenArg }),
+        staleTime: 30000,
+      });
+      void queryClient.prefetchQuery({
+        queryKey: [
+          "market-storefront",
+          branch,
+          marketStaffToken ?? "",
+          "home",
+          0,
+          "",
+          1,
+        ],
+        queryFn: () =>
+          api.marketStorefront({
+            branch,
+            page: 1,
+            pageSize: 24,
+            includeCategories: false,
+            ...tokenArg,
+          }),
+        staleTime: 30000,
+      });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [marketAvailable, branch, marketStaffToken, queryClient]);
   // Portadas del carrusel de Inicio: la lista guardada en el
   // dispositivo sale en la primera pintura y la fresca la reemplaza
   // al llegar, así la portada no tarda ni parpadea.
