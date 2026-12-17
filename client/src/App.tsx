@@ -79,6 +79,7 @@ import {
   type MarketProduct,
 } from "./market-cart";
 import { api, type ApiResponse } from "./api";
+import { MarketSliderBar, useMarketSlider } from "./market-slider";
 import type { CourierSharingState } from "./staff-views";
 import { MascotMini, MascotTracking } from "./mascot";
 import { SegmentedTrackingBar } from "./tracking-progress";
@@ -17477,6 +17478,17 @@ export function App() {
   // pestaña existe (flag encendido o sesión del personal).
   const marketAvailable =
     content?.marketEnabled === true || staffRoles.size > 0;
+  // Deslizamiento premium Inicio ↔ Market (v4): el controlador de
+  // capas vive aquí porque es quien puede montar la vista entrante
+  // durante el gesto y cambiar `view` al asentarse. La barra usa el
+  // MISMO candado que la pestaña (marketAvailable: flag encendido o
+  // vista previa del personal), así que sin Market no existe.
+  const slider = useMarketSlider({
+    view,
+    onNavigate: (target) => setView(target),
+  });
+  const menuIncoming = slider.transition?.to === "menu";
+  const marketIncoming = slider.transition?.to === "market";
   useEffect(() => {
     if (!marketAvailable) return;
     const timer = window.setTimeout(() => {
@@ -19723,7 +19735,10 @@ export function App() {
 
   return (
     <LangContext.Provider value={L}>
-    <div className="min-h-screen bg-[var(--bg)] font-[family-name:var(--font-sans)] text-[var(--text)]">
+    <div
+      data-slider-settled={slider.settled ? "" : undefined}
+      className="min-h-screen bg-[var(--bg)] font-[family-name:var(--font-sans)] text-[var(--text)]"
+    >
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       <div
         className={
@@ -19731,7 +19746,7 @@ export function App() {
           (view === "cocina" ? "max-w-6xl" : "max-w-3xl")
         }
       >
-        <header className="pt-4">
+        <header ref={slider.headerRef} className="pt-4">
           <div className="flex items-center gap-1.5 sm:gap-2">
             {/* Selector real de recogida o entrega: antes era solo una
                 etiqueta que parecía botón y al tocarla no pasaba nada;
@@ -20040,7 +20055,28 @@ export function App() {
           </button>
         </header>
 
-        {view === "menu" ? (
+        {view === "menu" || menuIncoming ? (
+          <div
+            data-slider-view="menu"
+            data-slider-incoming={menuIncoming ? "" : undefined}
+            data-screen-progress={menuIncoming ? "0.000" : undefined}
+            aria-hidden={menuIncoming || undefined}
+            inert={menuIncoming || undefined}
+            style={
+              menuIncoming
+                ? { transform: "translate3d(-100%, 0, 0)" }
+                : undefined
+            }
+          >
+            {menuIncoming && slider.transition ? (
+              <div
+                className="market-slider-layer-inner"
+                style={{ marginTop: -slider.transition.targetScroll }}
+                dangerouslySetInnerHTML={{
+                  __html: slider.transition.headerHtml,
+                }}
+              />
+            ) : null}
           <main className="customer-main">
             {/* Encabezado de marca estilo app internacional: el
                 saludo, el logotipo grande de la empresa (el que el
@@ -20059,6 +20095,17 @@ export function App() {
                 Livraison • Delivery
               </p>
             </div>
+            {/* Deslizamiento a la tienda (v4): justo debajo del
+                logotipo, antes de los avisos y del buscador. Solo
+                existe con el Market habilitado para quien mira. */}
+            {marketAvailable ? (
+              <MarketSliderBar
+                direction="to-market"
+                label={t("Visita nuestra tienda")}
+                interactive={!menuIncoming}
+                callbacks={slider.callbacksFor("to-market")}
+              />
+            ) : null}
             {menuNotice ? (
               <p
                 role="status"
@@ -20776,6 +20823,7 @@ export function App() {
               </section>
             ) : null}
           </main>
+          </div>
         ) : null}
 
         {view === "pedido" ? (
@@ -21885,17 +21933,49 @@ export function App() {
           </Suspense>
         ) : null}
 
-        {view === "market" ? (
-          <Suspense fallback={null}>
-            <MarketView
-              branch={branch}
-              staffToken={marketStaffToken}
-              preview={!(content?.marketEnabled) && staffRoles.size > 0}
-              cartLines={marketCart}
-              onAddLine={addMarketLine}
-              onSetQty={setMarketQty}
-            />
-          </Suspense>
+        {view === "market" || marketIncoming ? (
+          <div
+            data-slider-view="market"
+            data-slider-incoming={marketIncoming ? "" : undefined}
+            data-screen-progress={marketIncoming ? "0.000" : undefined}
+            aria-hidden={marketIncoming || undefined}
+            inert={marketIncoming || undefined}
+            style={
+              marketIncoming
+                ? { transform: "translate3d(100%, 0, 0)" }
+                : undefined
+            }
+          >
+            {marketIncoming && slider.transition ? (
+              <div
+                className="market-slider-layer-inner"
+                style={{ marginTop: -slider.transition.targetScroll }}
+                dangerouslySetInnerHTML={{
+                  __html: slider.transition.headerHtml,
+                }}
+              />
+            ) : null}
+            <Suspense fallback={null}>
+              <MarketView
+                branch={branch}
+                staffToken={marketStaffToken}
+                preview={!(content?.marketEnabled) && staffRoles.size > 0}
+                cartLines={marketCart}
+                onAddLine={addMarketLine}
+                onSetQty={setMarketQty}
+                sliderBar={
+                  marketAvailable ? (
+                    <MarketSliderBar
+                      direction="to-menu"
+                      label={t("Volver al restaurante")}
+                      interactive={!marketIncoming}
+                      callbacks={slider.callbacksFor("to-menu")}
+                    />
+                  ) : null
+                }
+              />
+            </Suspense>
+          </div>
         ) : null}
         {view === "perfil" ? (
           <ProfileView
@@ -22043,6 +22123,18 @@ export function App() {
           key={locationNoticeSeq}
           text={locationNotice}
           onClose={() => setLocationNotice("")}
+        />
+      ) : null}
+
+      {/* Velo leve sobre la pantalla que sale durante el
+          deslizamiento: su opacidad la pinta el controlador por
+          fotograma y solo existe mientras dura el gesto. */}
+      {slider.transition ? (
+        <div
+          data-slider-veil=""
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-[15] bg-black"
+          style={{ opacity: 0 }}
         />
       ) : null}
 

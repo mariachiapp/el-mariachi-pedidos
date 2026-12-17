@@ -862,3 +862,75 @@
     0 0 0 6px rgba(163, 22, 33, 0.16) !important;
   border-radius: 12px;
 }
+
+/* ---- Deslizamiento Inicio ↔ Mariachi Market (v4) ----
+   La píldora de 62 px con presencia que aprobó Brian: gris muy
+   claro con sombra interna sutil y caída apenas perceptible (se
+   distingue del buscador sin competir con el logotipo), botón
+   circular rojo corporativo con anillo blanco fino y sombra roja
+   suave, y relleno rojo progresivo. La física vive en
+   market-slider.tsx; aquí solo va la pintura y las capas. */
+.market-slider-pill {
+  background: linear-gradient(180deg, #f7f5f4 0%, #f1eeed 100%);
+  border: 1px solid #e8e2e0;
+  box-shadow:
+    inset 0 1px 2px rgba(60, 35, 30, 0.06),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.8),
+    0 6px 18px rgba(60, 30, 20, 0.06);
+  -webkit-user-select: none;
+}
+/* Sin el encogido global de los botones: durante el arrastre la
+   píldora debe quedarse quieta bajo el dedo. */
+.market-slider-pill:active {
+  scale: 1;
+}
+.market-slider-pill:focus-visible {
+  outline: 2px solid #a31621;
+  outline-offset: 2px;
+}
+.market-slider-fill {
+  background: linear-gradient(180deg, #b01a27 0%, #a31621 55%, #8f1220 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  will-change: transform;
+}
+.market-slider-knob {
+  background:
+    radial-gradient(120% 120% at 32% 24%, #c22333 0%, #a31621 58%, #8a101d 100%);
+  border: 2px solid #ffffff;
+  box-shadow:
+    0 6px 16px rgba(163, 22, 33, 0.38),
+    0 1px 4px rgba(90, 10, 18, 0.3);
+  will-change: transform;
+}
+
+/* La vista entrante durante el gesto: pantalla completa sobre la
+   saliente, con su clon del encabezado, sin puntero y sin la
+   animación de entrada de siempre (su entrada ES el
+   deslizamiento). Su contenido conserva las medidas del contenedor
+   de la página (max-w-3xl, px-4) para que al asentarse no se mueva
+   ni un píxel. La navegación flotante (z-30) queda por encima y no
+   viaja: solo se actualiza su pestaña al llegar. */
+[data-slider-incoming] {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  overflow: hidden;
+  background: var(--bg);
+  pointer-events: none;
+  will-change: transform;
+}
+[data-slider-incoming] .market-slider-layer-inner,
+[data-slider-incoming] .customer-main {
+  margin-inline: auto;
+  width: 100%;
+  max-width: 48rem;
+  padding-inline: 1rem;
+}
+[data-slider-incoming] .customer-main {
+  animation: none;
+}
+/* Recién asentada la transición, la vista destino no repite su
+   fundido de entrada: ya entró deslizándose. */
+[data-slider-settled] .customer-main {
+  animation: none;
+}

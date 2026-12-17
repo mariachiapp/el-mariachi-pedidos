@@ -578,6 +578,10 @@ export function MarketView(props: {
   cartLines: MarketCartLine[];
   onAddLine: MarketOnAdd;
   onSetQty: (productId: number, qty: number) => void;
+  // La barra de deslizamiento de regreso (v4), armada en la App
+  // porque el controlador de capas vive ahí. Va debajo del
+  // logotipo y antes del buscador, espejo de Inicio.
+  sliderBar?: ReactNode;
 }) {
   const { t } = useLang();
   const { branch, staffToken } = props;
@@ -622,6 +626,10 @@ export function MarketView(props: {
   const home = useQuery({
     queryKey: ["market-home", branch, staffToken ?? ""],
     queryFn: () => marketApi.marketHome({ branch, ...tokenArg }),
+    // La misma ventana de la precarga de Inicio: montar la vista
+    // (pestaña o capa del deslizamiento) dentro de ella sale de la
+    // caché sin disparar lecturas nuevas al tocar.
+    staleTime: 30000,
   });
   const categories = useMemo(
     () => home.data?.categories ?? [],
@@ -672,6 +680,7 @@ export function MarketView(props: {
         includeCategories: false,
         ...tokenArg,
       }, { signal }),
+    staleTime: 30000,
   });
 
   // Acumulado paginado: la página 1 reemplaza; las siguientes se
@@ -780,6 +789,8 @@ export function MarketView(props: {
           M A R K E T
         </p>
       </div>
+
+      {props.sliderBar}
 
       {/* Buscador propio del Market. */}
       <form
