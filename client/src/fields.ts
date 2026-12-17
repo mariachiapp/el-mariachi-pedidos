@@ -517,6 +517,113 @@ export const FIELDS = {
       "name": "image"
     }
   },
+  "marketCreateTransfer": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "fromBranch": {
+      "name": "fromBranch",
+      "required": true
+    },
+    "toBranch": {
+      "name": "toBranch",
+      "required": true
+    },
+    "lines": {
+      "productId": {
+        "name": "productId",
+        "required": true,
+        "type": "number",
+        "step": "any"
+      },
+      "qty": {
+        "name": "qty",
+        "required": true,
+        "type": "number",
+        "step": "any"
+      }
+    },
+    "note": {
+      "name": "note"
+    }
+  },
+  "marketListTransfers": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "branch": {
+      "name": "branch"
+    },
+    "status": {
+      "name": "status"
+    },
+    "limit": {
+      "name": "limit",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketGetTransfer": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "transferId": {
+      "name": "transferId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketSendTransfer": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "transferId": {
+      "name": "transferId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketReceiveTransfer": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "transferId": {
+      "name": "transferId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "lines": {
+      "lineId": {
+        "name": "lineId",
+        "required": true,
+        "type": "number",
+        "step": "any"
+      },
+      "receivedQty": {
+        "name": "receivedQty",
+        "required": true,
+        "type": "number",
+        "step": "any"
+      },
+      "diffReason": {
+        "name": "diffReason"
+      }
+    }
+  },
+  "marketCancelTransfer": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "transferId": {
+      "name": "transferId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
   "setHeroImage": {
     "staffToken": {
       "name": "staffToken"

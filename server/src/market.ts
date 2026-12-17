@@ -52,14 +52,17 @@ export type MarketAvailabilityRow = typeof schema.marketAvailability.$inferSelec
 
 export const MARKET_UNITS = ["pieza", "peso"] as const;
 export const MARKET_TAX_CLASSES = ["gravada", "tasa_cero"] as const;
-// Tipos de movimiento que ESTA entrega escribe desde el Portal.
-// Los demás (venta, reserva, liberacion, transferencia_*) quedan
-// definidos en el libro para la Fase C y la Etapa 6.
+// Tipos de movimiento que el Portal escribe: los de captura de
+// inventario (Etapas 3 a 5) y las transferencias entre sucursales
+// (Etapa 6). Los demás (venta, reserva, liberacion) quedan
+// definidos en el libro para la Fase C.
 export const MARKET_MOVEMENT_KINDS_WRITTEN = [
   "recepcion",
   "ajuste",
   "merma",
   "conteo",
+  "transferencia_salida",
+  "transferencia_entrada",
 ] as const;
 export type MarketMovementKindWritten =
   (typeof MARKET_MOVEMENT_KINDS_WRITTEN)[number];
@@ -226,6 +229,9 @@ export function marketVisibleCategoryIds(
 export interface MarketStockView {
   branch: string;
   qty: number;
+  // Apartado por transferencias pendientes/en tránsito en esa
+  // sucursal (Etapa 6): lo disponible es qty − reserved.
+  reserved: number;
 }
 
 export interface MarketProductAdminView {
@@ -306,7 +312,7 @@ export async function marketStockByProduct(
     .where(inArray(schema.marketStock.productId, productIds));
   for (const row of rows) {
     const list = result.get(row.productId) ?? [];
-    list.push({ branch: row.branch, qty: row.qty });
+    list.push({ branch: row.branch, qty: row.qty, reserved: row.reserved });
     result.set(row.productId, list);
   }
   // Cada producto conoce sus tres sucursales, aunque nunca haya
@@ -315,7 +321,7 @@ export async function marketStockByProduct(
     const list = result.get(id) ?? [];
     for (const branch of BRANCHES) {
       if (!list.some((entry) => entry.branch === branch)) {
-        list.push({ branch, qty: 0 });
+        list.push({ branch, qty: 0, reserved: 0 });
       }
     }
     list.sort(
@@ -554,5 +560,537 @@ export function quickCreateMarketProduct(
     result = { product, balance };
   });
   if (!result) throw new Error("No se pudo crear el producto.");
+  return result;
+}
+
+
+// ---------- Etapa 6: órdenes de transferencia entre sucursales ----------
+//
+// Bélanger es el ÚNICO almacén físico del Market: las demás
+// sucursales venden usando las existencias centrales, sin
+// duplicar inventario. Transferir es una herramienta OPCIONAL
+// de crecimiento, con ciclo de vida completo:
+//
+//   pendiente → en_transito → recibido
+//   cancelado (SOLO desde pendiente)
+//
+// Una orden en tránsito ya salió físicamente y NO se puede
+// cancelar: se resuelve recibiéndola en el destino, con
+// diferencias si falta mercancía. Cada transición relee el
+// estado DENTRO de su transacción y solo avanza desde el estado
+// esperado: imposible recibir dos veces, imposible duplicar
+// movimientos, imposible operar sobre una orden cerrada.
+//
+// Al crearla (pendiente), cada línea APARTA su cantidad en el
+// origen (market_stock.reserved): lo disponible es siempre
+// qty − reserved y ninguna línea puede apartar más que eso
+// (prevención de inventario negativo). La reserva NO es un
+// movimiento del libro físico: vive en la columna `reserved` y
+// en las líneas de la orden. Al recibirse, por línea: el origen
+// libera la reserva y baja su saldo con la salida (lo recibido)
+// y la merma (la diferencia, con su motivo); el destino sube su
+// saldo con la entrada. Salida, entrada y merma llevan el folio
+// de la orden en su nota: el libro y la orden se enlazan solos.
+// Cancelar desde pendiente solo libera reservas, sin escribir
+// ningún movimiento.
+
+export type MarketTransferRow = typeof schema.marketTransfers.$inferSelect;
+export type MarketTransferLineRow =
+  typeof schema.marketTransferLines.$inferSelect;
+
+export const MARKET_TRANSFER_STATUSES = [
+  "pendiente",
+  "en_transito",
+  "recibido",
+  "cancelado",
+] as const;
+
+// El folio de una orden: «TR-0001», «TR-0002», … secuencial
+// sobre los folios que ya existen en market_transfers.
+export function nextMarketTransferFolio(existingFolios: string[]): string {
+  let max = 0;
+  for (const folio of existingFolios) {
+    const match = /^TR-(\d+)$/.exec(folio);
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  return "TR-" + String(max + 1).padStart(4, "0");
+}
+
+// El valor económico de una orden, valuado al COSTO privado
+// (la foto del costo guardada en cada línea al crearla): lo
+// pedido y, tras la recepción, lo efectivamente recibido. Un
+// producto sin costo capturado vale 0 en la suma.
+export function marketTransferOrderedValueCents(
+  lines: MarketTransferLineRow[],
+): number {
+  return lines.reduce(
+    (sum, line) => sum + line.qty * (line.unitCostCents ?? 0),
+    0,
+  );
+}
+
+export function marketTransferReceivedValueCents(
+  lines: MarketTransferLineRow[],
+): number {
+  return lines.reduce(
+    (sum, line) => sum + (line.receivedQty ?? 0) * (line.unitCostCents ?? 0),
+    0,
+  );
+}
+
+type MarketTx = Parameters<Parameters<AppDatabase["transaction"]>[0]>[0];
+
+// Aplica un delta al saldo de (producto, sucursal) DENTRO de la
+// transacción abierta del llamador y devuelve el saldo
+// resultante. Es la mitad «saldo» del patrón del libro (la mitad
+// «movimiento» la escribe cada operación con su kind y su nota).
+function txApplyMarketStockDelta(
+  tx: MarketTx,
+  productId: number,
+  branch: string,
+  delta: number,
+): number {
+  tx.insert(schema.marketStock)
+    .values({ productId, branch, qty: delta, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: [schema.marketStock.productId, schema.marketStock.branch],
+      set: {
+        qty: sql`${schema.marketStock.qty} + ${delta}`,
+        updatedAt: new Date(),
+      },
+    })
+    .run();
+  const rows = tx
+    .select({ qty: schema.marketStock.qty })
+    .from(schema.marketStock)
+    .where(
+      and(
+        eq(schema.marketStock.productId, productId),
+        eq(schema.marketStock.branch, branch),
+      ),
+    )
+    .all();
+  return rows[0]?.qty ?? 0;
+}
+
+// Ajusta lo APARTADO (reserved) de (producto, sucursal) dentro
+// de la transacción: nace la fila de stock si aún no existe.
+function txAdjustMarketReserved(
+  tx: MarketTx,
+  productId: number,
+  branch: string,
+  delta: number,
+): void {
+  tx.insert(schema.marketStock)
+    .values({ productId, branch, qty: 0, reserved: delta, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: [schema.marketStock.productId, schema.marketStock.branch],
+      set: {
+        reserved: sql`${schema.marketStock.reserved} + ${delta}`,
+        updatedAt: new Date(),
+      },
+    })
+    .run();
+}
+
+function txMarketStockPosition(
+  tx: MarketTx,
+  productId: number,
+  branch: string,
+): { qty: number; reserved: number } {
+  const rows = tx
+    .select({
+      qty: schema.marketStock.qty,
+      reserved: schema.marketStock.reserved,
+    })
+    .from(schema.marketStock)
+    .where(
+      and(
+        eq(schema.marketStock.productId, productId),
+        eq(schema.marketStock.branch, branch),
+      ),
+    )
+    .all();
+  return { qty: rows[0]?.qty ?? 0, reserved: rows[0]?.reserved ?? 0 };
+}
+
+function txInsertMarketMovement(
+  tx: MarketTx,
+  input: {
+    productId: number;
+    branch: string;
+    kind: string;
+    delta: number;
+    staffUserId?: number | null;
+    note?: string;
+  },
+): void {
+  tx.insert(schema.marketStockMovements)
+    .values({
+      productId: input.productId,
+      branch: input.branch,
+      kind: input.kind,
+      qty: input.delta,
+      unitCostCents: null,
+      orderId: null,
+      staffUserId: input.staffUserId ?? null,
+      note: input.note ?? "",
+    })
+    .run();
+}
+
+function txLoadMarketTransfer(
+  tx: MarketTx,
+  transferId: number,
+): MarketTransferRow {
+  const rows = tx
+    .select()
+    .from(schema.marketTransfers)
+    .where(eq(schema.marketTransfers.id, transferId))
+    .all();
+  const transfer = rows[0];
+  if (!transfer) throw new Error("Esa transferencia ya no existe.");
+  return transfer;
+}
+
+function txLoadMarketTransferLines(
+  tx: MarketTx,
+  transferId: number,
+): MarketTransferLineRow[] {
+  return tx
+    .select()
+    .from(schema.marketTransferLines)
+    .where(eq(schema.marketTransferLines.transferId, transferId))
+    .orderBy(asc(schema.marketTransferLines.id))
+    .all();
+}
+
+// Crea la orden en UNA transacción: encabezado (folio
+// secuencial, estado pendiente), sus líneas con la foto del
+// costo vigente de cada producto y el apartado de cada cantidad
+// en el origen. Si alguna línea pide más que lo disponible
+// (saldo − apartado), TODO se deshace: no nace media orden ni
+// queda medio apartado. Las líneas repetidas del mismo producto
+// se fusionan sumando (una línea por producto, como manda el
+// índice único).
+export function createMarketTransfer(
+  db: AppDatabase,
+  input: {
+    fromBranch: string;
+    toBranch: string;
+    lines: { productId: number; qty: number }[];
+    note?: string;
+    staffUserId?: number | null;
+  },
+): MarketTransferRow {
+  let result: MarketTransferRow | null = null;
+  db.transaction((tx) => {
+    assertMarketBranch(input.fromBranch);
+    assertMarketBranch(input.toBranch);
+    if (input.fromBranch === input.toBranch) {
+      throw new Error(
+        "El origen y el destino deben ser sucursales distintas.",
+      );
+    }
+    const merged = new Map<number, number>();
+    for (const line of input.lines) {
+      if (!Number.isInteger(line.qty) || line.qty <= 0) {
+        throw new Error(
+          "Cada línea debe pedir una cantidad mayor que cero.",
+        );
+      }
+      merged.set(
+        line.productId,
+        (merged.get(line.productId) ?? 0) + line.qty,
+      );
+    }
+    if (merged.size === 0) {
+      throw new Error("La transferencia necesita al menos un producto.");
+    }
+    const folioRows = tx
+      .select({ folio: schema.marketTransfers.folio })
+      .from(schema.marketTransfers)
+      .all();
+    const folio = nextMarketTransferFolio(folioRows.map((row) => row.folio));
+    tx.insert(schema.marketTransfers)
+      .values({
+        folio,
+        fromBranch: input.fromBranch,
+        toBranch: input.toBranch,
+        status: "pendiente",
+        note: input.note ?? "",
+        createdBy: input.staffUserId ?? null,
+      })
+      .run();
+    const transfer = txLoadMarketTransferByFolio(tx, folio);
+    for (const [productId, qty] of merged) {
+      const products = tx
+        .select()
+        .from(schema.marketProducts)
+        .where(eq(schema.marketProducts.id, productId))
+        .all();
+      const product = products[0];
+      if (!product) throw new Error("Uno de los productos ya no existe.");
+      if (product.active !== 1) {
+        throw new Error(
+          `«${product.name}» está inactivo: actívalo en el catálogo para transferirlo.`,
+        );
+      }
+      const position = txMarketStockPosition(
+        tx,
+        productId,
+        input.fromBranch,
+      );
+      const available = position.qty - position.reserved;
+      if (qty > available) {
+        throw new Error(
+          `No hay disponible suficiente de «${product.name}» en el origen: quedan ${available} libres (saldo ${position.qty}, apartado ${position.reserved}) y se pidieron ${qty}.`,
+        );
+      }
+      tx.insert(schema.marketTransferLines)
+        .values({
+          transferId: transfer.id,
+          productId,
+          qty,
+          receivedQty: null,
+          diffReason: "",
+          unitCostCents: product.costCents,
+        })
+        .run();
+      txAdjustMarketReserved(tx, productId, input.fromBranch, qty);
+    }
+    result = transfer;
+  });
+  if (!result) throw new Error("No se pudo crear la transferencia.");
+  return result;
+}
+
+function txLoadMarketTransferByFolio(
+  tx: MarketTx,
+  folio: string,
+): MarketTransferRow {
+  const rows = tx
+    .select()
+    .from(schema.marketTransfers)
+    .where(eq(schema.marketTransfers.folio, folio))
+    .all();
+  const transfer = rows[0];
+  if (!transfer) throw new Error("No se pudo crear la transferencia.");
+  return transfer;
+}
+
+// Envío: pendiente → en_transito, con responsable y fecha. La
+// mercancía sigue apartada en el origen (su saldo aún no baja:
+// baja al recibirse).
+export function sendMarketTransfer(
+  db: AppDatabase,
+  input: { transferId: number; staffUserId?: number | null },
+): MarketTransferRow {
+  let result: MarketTransferRow | null = null;
+  db.transaction((tx) => {
+    const transfer = txLoadMarketTransfer(tx, input.transferId);
+    if (transfer.status === "en_transito") {
+      throw new Error("Esa transferencia ya está en tránsito.");
+    }
+    if (transfer.status === "recibido") {
+      throw new Error("Esa transferencia ya fue recibida.");
+    }
+    if (transfer.status === "cancelado") {
+      throw new Error("Esa transferencia está cancelada.");
+    }
+    tx.update(schema.marketTransfers)
+      .set({
+        status: "en_transito",
+        sentBy: input.staffUserId ?? null,
+        sentAt: new Date(),
+      })
+      .where(eq(schema.marketTransfers.id, transfer.id))
+      .run();
+    result = txLoadMarketTransfer(tx, transfer.id);
+  });
+  if (!result) throw new Error("No se pudo enviar la transferencia.");
+  return result;
+}
+
+// Recepción: en_transito → recibido, confirmando POR LÍNEA lo
+// que llegó. Todo en una transacción y validado completo antes
+// de escribir: la confirmación debe cubrir TODAS las líneas,
+// ninguna recibida puede superar lo pedido, y toda diferencia
+// (recibido < pedido) exige su motivo. Por línea: el origen
+// libera la reserva completa y baja su saldo por lo pedido
+// entero — asentado como salida por lo recibido y merma por la
+// diferencia, con el folio en ambas notas — y el destino sube
+// su saldo con la entrada por lo recibido. Si la orden ya no
+// está en tránsito, no se escribe nada: recibir dos veces es
+// imposible.
+export function receiveMarketTransfer(
+  db: AppDatabase,
+  input: {
+    transferId: number;
+    lines: { lineId: number; receivedQty: number; diffReason?: string }[];
+    staffUserId?: number | null;
+  },
+): MarketTransferRow {
+  let result: MarketTransferRow | null = null;
+  db.transaction((tx) => {
+    const transfer = txLoadMarketTransfer(tx, input.transferId);
+    if (transfer.status === "recibido") {
+      throw new Error("Esa transferencia ya fue recibida.");
+    }
+    if (transfer.status === "cancelado") {
+      throw new Error("Esa transferencia está cancelada.");
+    }
+    if (transfer.status !== "en_transito") {
+      throw new Error(
+        "Solo se puede recibir una transferencia en tránsito: primero hay que enviarla.",
+      );
+    }
+    const lines = txLoadMarketTransferLines(tx, transfer.id);
+    const provided = new Map(
+      input.lines.map((entry) => [entry.lineId, entry]),
+    );
+    if (
+      provided.size !== lines.length ||
+      lines.some((line) => !provided.has(line.id))
+    ) {
+      throw new Error(
+        "Confirma todas las líneas de la transferencia, sin repetir ninguna.",
+      );
+    }
+    // Validación completa ANTES de escribir un solo movimiento.
+    for (const line of lines) {
+      const entry = provided.get(line.id);
+      if (!entry) continue;
+      if (
+        !Number.isInteger(entry.receivedQty) ||
+        entry.receivedQty < 0 ||
+        entry.receivedQty > line.qty
+      ) {
+        throw new Error(
+          "Lo recibido en cada línea debe estar entre 0 y lo pedido.",
+        );
+      }
+      const diff = line.qty - entry.receivedQty;
+      if (diff > 0 && !(entry.diffReason ?? "").trim()) {
+        throw new Error(
+          "Cada diferencia pide su motivo: escribe qué pasó con lo que falta.",
+        );
+      }
+    }
+    for (const line of lines) {
+      const entry = provided.get(line.id);
+      if (!entry) continue;
+      const received = entry.receivedQty;
+      const diff = line.qty - received;
+      const reason = diff > 0 ? (entry.diffReason ?? "").trim() : "";
+      if (received > 0) {
+        txInsertMarketMovement(tx, {
+          productId: line.productId,
+          branch: transfer.fromBranch,
+          kind: "transferencia_salida",
+          delta: -received,
+          staffUserId: input.staffUserId,
+          note: `Transferencia ${transfer.folio} · a ${transfer.toBranch}`,
+        });
+        txInsertMarketMovement(tx, {
+          productId: line.productId,
+          branch: transfer.toBranch,
+          kind: "transferencia_entrada",
+          delta: received,
+          staffUserId: input.staffUserId,
+          note: `Transferencia ${transfer.folio} · desde ${transfer.fromBranch}`,
+        });
+        txApplyMarketStockDelta(
+          tx,
+          line.productId,
+          transfer.toBranch,
+          received,
+        );
+      }
+      if (diff > 0) {
+        txInsertMarketMovement(tx, {
+          productId: line.productId,
+          branch: transfer.fromBranch,
+          kind: "merma",
+          delta: -diff,
+          staffUserId: input.staffUserId,
+          note: `Transferencia ${transfer.folio} · diferencia: ${reason}`,
+        });
+      }
+      // El origen baja por lo PEDIDO entero (salida + merma) y
+      // libera la reserva completa de la línea.
+      txApplyMarketStockDelta(
+        tx,
+        line.productId,
+        transfer.fromBranch,
+        -line.qty,
+      );
+      txAdjustMarketReserved(
+        tx,
+        line.productId,
+        transfer.fromBranch,
+        -line.qty,
+      );
+      tx.update(schema.marketTransferLines)
+        .set({ receivedQty: received, diffReason: reason })
+        .where(eq(schema.marketTransferLines.id, line.id))
+        .run();
+    }
+    tx.update(schema.marketTransfers)
+      .set({
+        status: "recibido",
+        receivedBy: input.staffUserId ?? null,
+        receivedAt: new Date(),
+      })
+      .where(eq(schema.marketTransfers.id, transfer.id))
+      .run();
+    result = txLoadMarketTransfer(tx, transfer.id);
+  });
+  if (!result) throw new Error("No se pudo recibir la transferencia.");
+  return result;
+}
+
+// Cancelación: SOLO desde pendiente. Libera las reservas de
+// todas las líneas y no escribe ningún movimiento (la mercancía
+// nunca se movió). Desde en_transito NO se cancela: la orden se
+// resuelve recibiéndola, con diferencias si falta mercancía.
+export function cancelMarketTransfer(
+  db: AppDatabase,
+  input: { transferId: number; staffUserId?: number | null },
+): MarketTransferRow {
+  let result: MarketTransferRow | null = null;
+  db.transaction((tx) => {
+    const transfer = txLoadMarketTransfer(tx, input.transferId);
+    if (transfer.status === "en_transito") {
+      throw new Error(
+        "Una transferencia en tránsito no se puede cancelar: se resuelve recibiéndola en el destino, con diferencias si falta mercancía.",
+      );
+    }
+    if (transfer.status === "recibido") {
+      throw new Error("Esa transferencia ya fue recibida.");
+    }
+    if (transfer.status === "cancelado") {
+      throw new Error("Esa transferencia ya está cancelada.");
+    }
+    const lines = txLoadMarketTransferLines(tx, transfer.id);
+    for (const line of lines) {
+      txAdjustMarketReserved(
+        tx,
+        line.productId,
+        transfer.fromBranch,
+        -line.qty,
+      );
+    }
+    tx.update(schema.marketTransfers)
+      .set({
+        status: "cancelado",
+        cancelledBy: input.staffUserId ?? null,
+        cancelledAt: new Date(),
+      })
+      .where(eq(schema.marketTransfers.id, transfer.id))
+      .run();
+    result = txLoadMarketTransfer(tx, transfer.id);
+  });
+  if (!result) throw new Error("No se pudo cancelar la transferencia.");
   return result;
 }

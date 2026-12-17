@@ -785,7 +785,13 @@ export const marketProducts = sqliteTable(
 // unidades para unit='pieza' y en gramos para unit='peso'.
 // El saldo SOLO cambia dentro de la misma operación que asienta
 // su movimiento en market_stock_movements (ver market.ts): el
-// libro y el saldo nunca quedan en desacuerdo.
+// libro y el saldo nunca quedan en desacuerdo. `reserved`
+// (migración 0070) es lo apartado por órdenes de transferencia
+// PENDIENTES o EN TRÁNSITO en esa sucursal: lo disponible para
+// vender o volver a apartar es siempre `qty - reserved`, y la
+// reserva solo se mueve dentro de la transacción que crea,
+// cancela o recibe la transferencia — nunca toca el libro de
+// movimientos físicos.
 export const marketStock = sqliteTable(
   "market_stock",
   {
@@ -794,6 +800,7 @@ export const marketStock = sqliteTable(
       .references(() => marketProducts.id),
     branch: text("branch").notNull(),
     qty: integer("qty").notNull().default(0),
+    reserved: integer("reserved").notNull().default(0),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -874,6 +881,82 @@ export const marketAvailability = sqliteTable(
       table.productId,
       table.branch,
     ),
+  ],
+);
+
+// Órdenes de transferencia entre sucursales (Etapa 6, migración
+// 0070): la herramienta OPCIONAL de crecimiento para mover
+// mercancía fuera de la bodega central. Bélanger es el único
+// almacén físico del Market: las demás sucursales venden del
+// stock central, así que transferir es la excepción deliberada,
+// no la operación diaria. Ciclo de vida blindado:
+// pendiente → en_transito → recibido, y cancelado SOLO desde
+// pendiente (una orden en tránsito ya salió físicamente: se
+// resuelve recibiéndola, con diferencias si falta mercancía).
+// Al crearla (pendiente) cada línea APARTA su cantidad en el
+// origen (market_stock.reserved); al recibirse, el origen libera
+// la reserva y baja su saldo (salida + merma por la diferencia)
+// y el destino sube el suyo (entrada), todo en una transacción
+// con los movimientos enlazados por el folio. Cancelar desde
+// pendiente solo libera reservas: no escribe movimientos.
+// `folio` es único y secuencial («TR-0001», «TR-0002», …).
+export const marketTransfers = sqliteTable(
+  "market_transfers",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    folio: text("folio").notNull(),
+    fromBranch: text("from_branch").notNull(),
+    toBranch: text("to_branch").notNull(),
+    // pendiente | en_transito | recibido | cancelado
+    status: text("status").notNull().default("pendiente"),
+    note: text("note").notNull().default(""),
+    createdBy: integer("created_by").references(() => staffUsers.id),
+    sentBy: integer("sent_by").references(() => staffUsers.id),
+    receivedBy: integer("received_by").references(() => staffUsers.id),
+    cancelledBy: integer("cancelled_by").references(() => staffUsers.id),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    sentAt: integer("sent_at", { mode: "timestamp_ms" }),
+    receivedAt: integer("received_at", { mode: "timestamp_ms" }),
+    cancelledAt: integer("cancelled_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [
+    uniqueIndex("market_transfers_folio").on(table.folio),
+    index("market_transfers_status").on(table.status),
+  ],
+);
+
+// Líneas de una orden de transferencia: un renglón por producto
+// (índice único transfer+producto). `qty` es lo pedido/apartado;
+// `received_qty` queda NULL hasta la recepción y guarda lo que
+// el destino confirmó; la diferencia (qty - received_qty) es la
+// pérdida, con su motivo obligatorio en `diff_reason`.
+// `unit_cost_cents` es la FOTO del costo privado del producto al
+// crear la orden: el valor económico de la transferencia se
+// valúa a costo y no cambia si el costo se edita después. El
+// costo jamás sale en vistas públicas (solo administración).
+export const marketTransferLines = sqliteTable(
+  "market_transfer_lines",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    transferId: integer("transfer_id")
+      .notNull()
+      .references(() => marketTransfers.id),
+    productId: integer("product_id")
+      .notNull()
+      .references(() => marketProducts.id),
+    qty: integer("qty").notNull(),
+    receivedQty: integer("received_qty"),
+    diffReason: text("diff_reason").notNull().default(""),
+    unitCostCents: integer("unit_cost_cents"),
+  },
+  (table) => [
+    uniqueIndex("market_transfer_lines_transfer_product").on(
+      table.transferId,
+      table.productId,
+    ),
+    index("market_transfer_lines_transfer").on(table.transferId),
   ],
 );
 
