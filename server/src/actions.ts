@@ -47,6 +47,8 @@ import {
   applyMarketStockMovement,
   assertMarketBranch,
   assertMarketEnabled,
+  cancelMarketTransfer,
+  createMarketTransfer,
   listMarketCategories,
   marketAvailabilityByProduct,
   marketCategoryIsDescendant,
@@ -54,13 +56,19 @@ import {
   marketCurrentStock,
   marketIsSoldOutManual,
   marketStockByProduct,
+  marketTransferOrderedValueCents,
+  marketTransferReceivedValueCents,
   marketVisibleCategoryIds,
   nextTorontoMidnight,
   normalizeMarketText,
   quickCreateMarketProduct,
+  receiveMarketTransfer,
+  sendMarketTransfer,
   toMarketProductAdmin,
   type MarketCategoryRow,
   type MarketProductRow,
+  type MarketTransferLineRow,
+  type MarketTransferRow,
 } from "./market";
 import {
 MONTH_NAMES_I18N,
@@ -8550,7 +8558,13 @@ const marketProductAdminViewSchema = z.object({
   active: z.boolean(),
   orderLimit: z.number().nullable(),
   createdAt: z.string(),
-  stock: z.array(z.object({ branch: z.string(), qty: z.number() })),
+  stock: z.array(
+    z.object({
+      branch: z.string(),
+      qty: z.number(),
+      reserved: z.number(),
+    }),
+  ),
 });
 
 const marketProductPublicViewSchema = z.object({
@@ -8582,6 +8596,217 @@ const marketMovementViewSchema = z.object({
   staffUsername: z.string().nullable(),
   createdAt: z.string(),
 });
+
+// Órdenes de transferencia (Etapa 6): línea, resumen del
+// historial y detalle. El costo (unitCostCents) y los valores
+// SOLO viajan en estas vistas de administración — jamás en las
+// públicas del catálogo.
+const marketTransferLineViewSchema = z.object({
+  id: z.number(),
+  productId: z.number(),
+  productName: z.string(),
+  productSku: z.string(),
+  productUnit: z.string(),
+  qty: z.number(),
+  receivedQty: z.number().nullable(),
+  // Diferencia = pedido − recibido; 0 mientras no se recibe.
+  diffQty: z.number(),
+  diffReason: z.string(),
+  unitCostCents: z.number().nullable(),
+  lineValueCents: z.number(),
+  receivedValueCents: z.number(),
+});
+
+const marketTransferSummaryViewSchema = z.object({
+  id: z.number(),
+  folio: z.string(),
+  fromBranch: z.string(),
+  toBranch: z.string(),
+  status: z.string(),
+  note: z.string(),
+  lineCount: z.number(),
+  totalQty: z.number(),
+  totalValueCents: z.number(),
+  receivedValueCents: z.number(),
+  createdByUsername: z.string().nullable(),
+  sentByUsername: z.string().nullable(),
+  receivedByUsername: z.string().nullable(),
+  cancelledByUsername: z.string().nullable(),
+  createdAt: z.string(),
+  sentAt: z.string().nullable(),
+  receivedAt: z.string().nullable(),
+  cancelledAt: z.string().nullable(),
+});
+
+const marketTransferDetailViewSchema =
+  marketTransferSummaryViewSchema.extend({
+    lines: z.array(marketTransferLineViewSchema),
+  });
+
+async function marketStaffUsernamesById(
+  ctx: Ctx,
+  ids: Array<number | null>,
+): Promise<Map<number, string>> {
+  const db = ctx.db<typeof schema>();
+  const unique = [...new Set(ids.filter((id): id is number => id != null))];
+  const byId = new Map<number, string>();
+  if (unique.length) {
+    const users = await db
+      .select({
+        id: schema.staffUsers.id,
+        username: schema.staffUsers.username,
+      })
+      .from(schema.staffUsers)
+      .where(inArray(schema.staffUsers.id, unique));
+    for (const user of users) byId.set(user.id, user.username);
+  }
+  return byId;
+}
+
+async function marketTransferLinesByTransfer(
+  ctx: Ctx,
+  transferIds: number[],
+): Promise<Map<number, MarketTransferLineRow[]>> {
+  const db = ctx.db<typeof schema>();
+  const grouped = new Map<number, MarketTransferLineRow[]>();
+  if (transferIds.length === 0) return grouped;
+  const rows = await db
+    .select()
+    .from(schema.marketTransferLines)
+    .where(inArray(schema.marketTransferLines.transferId, transferIds))
+    .orderBy(asc(schema.marketTransferLines.id));
+  for (const row of rows) {
+    const list = grouped.get(row.transferId) ?? [];
+    list.push(row);
+    grouped.set(row.transferId, list);
+  }
+  return grouped;
+}
+
+function toMarketTransferSummary(
+  row: MarketTransferRow,
+  lines: MarketTransferLineRow[],
+  staffById: Map<number, string>,
+): z.infer<typeof marketTransferSummaryViewSchema> {
+  const username = (id: number | null) =>
+    id != null ? (staffById.get(id) ?? null) : null;
+  return {
+    id: row.id,
+    folio: row.folio,
+    fromBranch: row.fromBranch,
+    toBranch: row.toBranch,
+    status: row.status,
+    note: row.note,
+    lineCount: lines.length,
+    totalQty: lines.reduce((sum, line) => sum + line.qty, 0),
+    totalValueCents: marketTransferOrderedValueCents(lines),
+    receivedValueCents: marketTransferReceivedValueCents(lines),
+    createdByUsername: username(row.createdBy),
+    sentByUsername: username(row.sentBy),
+    receivedByUsername: username(row.receivedBy),
+    cancelledByUsername: username(row.cancelledBy),
+    createdAt: row.createdAt.toISOString(),
+    sentAt: row.sentAt?.toISOString() ?? null,
+    receivedAt: row.receivedAt?.toISOString() ?? null,
+    cancelledAt: row.cancelledAt?.toISOString() ?? null,
+  };
+}
+
+async function marketTransferSummaries(
+  ctx: Ctx,
+  rows: MarketTransferRow[],
+): Promise<z.infer<typeof marketTransferSummaryViewSchema>[]> {
+  const linesByTransfer = await marketTransferLinesByTransfer(
+    ctx,
+    rows.map((row) => row.id),
+  );
+  const staffById = await marketStaffUsernamesById(
+    ctx,
+    rows.flatMap((row) => [
+      row.createdBy,
+      row.sentBy,
+      row.receivedBy,
+      row.cancelledBy,
+    ]),
+  );
+  return rows.map((row) =>
+    toMarketTransferSummary(row, linesByTransfer.get(row.id) ?? [], staffById),
+  );
+}
+
+async function marketTransferDetail(
+  ctx: Ctx,
+  row: MarketTransferRow,
+): Promise<z.infer<typeof marketTransferDetailViewSchema>> {
+  const db = ctx.db<typeof schema>();
+  const linesByTransfer = await marketTransferLinesByTransfer(ctx, [row.id]);
+  const lines = linesByTransfer.get(row.id) ?? [];
+  const staffById = await marketStaffUsernamesById(ctx, [
+    row.createdBy,
+    row.sentBy,
+    row.receivedBy,
+    row.cancelledBy,
+  ]);
+  const summary = toMarketTransferSummary(row, lines, staffById);
+  const productIds = [...new Set(lines.map((line) => line.productId))];
+  const productsById = new Map<
+    number,
+    { name: string; sku: string; unit: string }
+  >();
+  if (productIds.length) {
+    const products = await db
+      .select({
+        id: schema.marketProducts.id,
+        name: schema.marketProducts.name,
+        sku: schema.marketProducts.sku,
+        unit: schema.marketProducts.unit,
+      })
+      .from(schema.marketProducts)
+      .where(inArray(schema.marketProducts.id, productIds));
+    for (const product of products) {
+      productsById.set(product.id, {
+        name: product.name,
+        sku: product.sku,
+        unit: product.unit,
+      });
+    }
+  }
+  return {
+    ...summary,
+    lines: lines.map((line) => {
+      const product = productsById.get(line.productId);
+      const cost = line.unitCostCents ?? 0;
+      return {
+        id: line.id,
+        productId: line.productId,
+        productName: product?.name ?? "",
+        productSku: product?.sku ?? "",
+        productUnit: product?.unit ?? "pieza",
+        qty: line.qty,
+        receivedQty: line.receivedQty,
+        diffQty:
+          line.receivedQty != null ? line.qty - line.receivedQty : 0,
+        diffReason: line.diffReason,
+        unitCostCents: line.unitCostCents,
+        lineValueCents: line.qty * cost,
+        receivedValueCents: (line.receivedQty ?? 0) * cost,
+      };
+    }),
+  };
+}
+
+async function loadMarketTransfer(
+  ctx: Ctx,
+  id: number,
+): Promise<MarketTransferRow | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.marketTransfers)
+    .where(eq(schema.marketTransfers.id, id))
+    .limit(1);
+  return rows[0] ?? null;
+}
 
 function marketCategoryDepth(
   categories: MarketCategoryRow[],
@@ -8755,9 +8980,12 @@ async function marketPublicPage(
   const nowMs = Date.now();
   const products: z.infer<typeof marketProductPublicViewSchema>[] = [];
   for (const row of rows) {
-    const stockQty =
-      stock.get(row.id)?.find((entry) => entry.branch === args.branch)?.qty ??
-      0;
+    // Lo vendible descuenta lo apartado por transferencias
+    // pendientes/en tránsito (Etapa 6): apartado no se vende.
+    const entry = stock
+      .get(row.id)
+      ?.find((candidate) => candidate.branch === args.branch);
+    const stockQty = Math.max(0, (entry?.qty ?? 0) - (entry?.reserved ?? 0));
     const soldOutManual = marketIsSoldOutManual(
       availability.get(row.id),
       nowMs,
@@ -19251,6 +19479,187 @@ export const Actions = {
       });
       ctx.invalidateQueries();
       return { product: await marketAdminView(ctx, product), balance };
+    },
+  }),
+
+  marketCreateTransfer: defineAction({
+    description:
+      "Crea una ORDEN de transferencia de Mariachi Market entre sucursales (solo administrador, Etapa 6): encabezado con folio único secuencial (TR-0001, TR-0002, …), sucursal origen (la bodega central Bélanger por defecto) y destino, y varias líneas de producto. Nace en estado «pendiente» y APARTA cada cantidad en el origen (lo disponible es saldo menos apartado): ninguna línea puede pedir más que lo disponible y todo se escribe en una transacción. Cada línea guarda la foto del costo privado vigente del producto para valuar la orden a costo (solo administración).",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      fromBranch: z.string().min(1).max(120),
+      toBranch: z.string().min(1).max(120),
+      lines: z
+        .array(
+          z.object({
+            productId: z.number().int().positive(),
+            qty: z.number().int().min(1).max(100_000_000),
+          }),
+        )
+        .min(1)
+        .max(100),
+      note: z.string().trim().max(300).default(""),
+    }),
+    response: z.object({ transfer: marketTransferDetailViewSchema }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const staff = args.staffToken
+        ? await findStaffBySession(ctx, args.staffToken)
+        : null;
+      const transfer = createMarketTransfer(db, {
+        fromBranch: args.fromBranch,
+        toBranch: args.toBranch,
+        lines: args.lines,
+        note: args.note,
+        staffUserId: staff?.id ?? null,
+      });
+      ctx.invalidateQueries();
+      return { transfer: await marketTransferDetail(ctx, transfer) };
+    },
+  }),
+
+  marketListTransfers: defineAction({
+    description:
+      "Historial de órdenes de transferencia de Mariachi Market (solo administrador, Etapa 6): folio, origen → destino, estado (pendiente, en tránsito, recibido, cancelado), fechas, responsables (quién creó, envió, recibió o canceló) y el valor total de la mercancía valuado al costo privado. Filtros opcionales por sucursal (origen o destino) y por estado.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      branch: z.string().min(1).max(120).nullable().default(null),
+      status: z
+        .enum(["pendiente", "en_transito", "recibido", "cancelado"])
+        .nullable()
+        .default(null),
+      limit: z.number().int().min(1).max(200).default(50),
+    }),
+    response: z.object({
+      transfers: z.array(marketTransferSummaryViewSchema),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      if (args.branch) assertMarketBranch(args.branch);
+      const conditions = [];
+      if (args.branch) {
+        conditions.push(
+          or(
+            eq(schema.marketTransfers.fromBranch, args.branch),
+            eq(schema.marketTransfers.toBranch, args.branch),
+          ) as never,
+        );
+      }
+      if (args.status) {
+        conditions.push(eq(schema.marketTransfers.status, args.status));
+      }
+      const rows = await db
+        .select()
+        .from(schema.marketTransfers)
+        .where(conditions.length ? and(...conditions) : undefined)
+        .orderBy(desc(schema.marketTransfers.id))
+        .limit(args.limit);
+      return { transfers: await marketTransferSummaries(ctx, rows) };
+    },
+  }),
+
+  marketGetTransfer: defineAction({
+    description:
+      "Detalle de una orden de transferencia de Mariachi Market (solo administrador, Etapa 6): encabezado completo (folio, ruta, estado, fechas, responsables, valor a costo) y sus líneas con cantidades pedidas, recibidas, diferencias con su motivo y el valor de cada línea.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      transferId: z.number().int().positive(),
+    }),
+    response: z.object({ transfer: marketTransferDetailViewSchema }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const row = await loadMarketTransfer(ctx, args.transferId);
+      if (!row) throw new Error("Esa transferencia ya no existe.");
+      return { transfer: await marketTransferDetail(ctx, row) };
+    },
+  }),
+
+  marketSendTransfer: defineAction({
+    description:
+      "Envía una orden de transferencia de Mariachi Market (solo administrador, Etapa 6): pasa de «pendiente» a «en tránsito» y registra responsable y fecha del envío. La mercancía sigue apartada en el origen; su saldo baja recién al recibirse. Una orden en tránsito ya no se puede cancelar: se resuelve recibiéndola.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      transferId: z.number().int().positive(),
+    }),
+    response: z.object({ transfer: marketTransferDetailViewSchema }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const staff = args.staffToken
+        ? await findStaffBySession(ctx, args.staffToken)
+        : null;
+      const transfer = sendMarketTransfer(db, {
+        transferId: args.transferId,
+        staffUserId: staff?.id ?? null,
+      });
+      ctx.invalidateQueries();
+      return { transfer: await marketTransferDetail(ctx, transfer) };
+    },
+  }),
+
+  marketReceiveTransfer: defineAction({
+    description:
+      "Confirma la recepción de una orden de transferencia de Mariachi Market en el destino (solo administrador, Etapa 6): por cada línea se confirma la cantidad RECIBIDA (puede ser menor que lo pedido; la diferencia exige su motivo y se asienta como merma en el origen). Al recibirse, en una sola transacción: el origen libera la reserva y baja su saldo (salida por lo recibido + merma por la diferencia) y el destino sube el suyo (entrada), con los movimientos enlazados por el folio de la orden. La orden pasa a «recibido» y no puede recibirse dos veces.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      transferId: z.number().int().positive(),
+      lines: z
+        .array(
+          z.object({
+            lineId: z.number().int().positive(),
+            receivedQty: z.number().int().min(0).max(100_000_000),
+            diffReason: z.string().trim().max(300).default(""),
+          }),
+        )
+        .min(1)
+        .max(100),
+    }),
+    response: z.object({ transfer: marketTransferDetailViewSchema }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const staff = args.staffToken
+        ? await findStaffBySession(ctx, args.staffToken)
+        : null;
+      const transfer = receiveMarketTransfer(db, {
+        transferId: args.transferId,
+        lines: args.lines,
+        staffUserId: staff?.id ?? null,
+      });
+      ctx.invalidateQueries();
+      return { transfer: await marketTransferDetail(ctx, transfer) };
+    },
+  }),
+
+  marketCancelTransfer: defineAction({
+    description:
+      "Cancela una orden de transferencia de Mariachi Market (solo administrador, Etapa 6): SOLO desde «pendiente». Libera las reservas de todas sus líneas en el origen y no escribe ningún movimiento de stock (la mercancía nunca se movió). Una orden en tránsito no se puede cancelar: se resuelve recibiéndola, con diferencias si falta mercancía.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      transferId: z.number().int().positive(),
+    }),
+    response: z.object({ transfer: marketTransferDetailViewSchema }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const staff = args.staffToken
+        ? await findStaffBySession(ctx, args.staffToken)
+        : null;
+      const transfer = cancelMarketTransfer(db, {
+        transferId: args.transferId,
+        staffUserId: staff?.id ?? null,
+      });
+      ctx.invalidateQueries();
+      return { transfer: await marketTransferDetail(ctx, transfer) };
     },
   }),
 
