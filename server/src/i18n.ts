@@ -10999,6 +10999,15 @@ Object.assign(STRINGS, {
     fr: "Rechercher dans Mariachi Market",
     en: "Search Mariachi Market",
   },
+  // Deslizamiento Inicio ↔ Market (v4, textos aprobados por Brian).
+  "Visita nuestra tienda": {
+    fr: "Visitez notre boutique",
+    en: "Visit our store",
+  },
+  "Volver al restaurante": {
+    fr: "Retour au restaurant",
+    en: "Back to the restaurant",
+  },
   "Los más vendidos": { fr: "Les plus vendus", en: "Best sellers" },
   "Ofertas de la semana": {
     fr: "Offres de la semaine",
