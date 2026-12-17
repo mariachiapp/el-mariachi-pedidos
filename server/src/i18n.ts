@@ -9321,6 +9321,132 @@ Object.assign(STRINGS, {
     fr: "Annulée · Chargée (Express)",
     en: "Cancelled · Charged (Express)",
   },
+  // Bloque del Market y desglose mixto: faltaban en francés e inglés
+  "Mariachi Market · Surtido": {
+    fr: "Mariachi Market · Préparation",
+    en: "Mariachi Market · Picking",
+  },
+  "Sin impuesto": {
+    fr: "Sans taxe",
+    en: "No tax",
+  },
+  "Surtido confirmado · {time}": {
+    fr: "Préparation confirmée · {time}",
+    en: "Picking confirmed · {time}",
+  },
+  "Surtido pendiente": {
+    fr: "Préparation en attente",
+    en: "Picking pending",
+  },
+  "Surtido ✓ · {time}": {
+    fr: "Préparé ✓ · {time}",
+    en: "Picked ✓ · {time}",
+  },
+  "Subtotal restaurante": {
+    fr: "Sous-total restaurant",
+    en: "Restaurant subtotal",
+  },
+  "Impuestos: el restaurante sobre su base de siempre; en Mariachi Market cada producto paga según su clase fiscal (los de tasa cero no llevan impuesto). La propina no lleva impuestos.": {
+    fr: "Taxes : le restaurant sur sa base habituelle; chez Mariachi Market, chaque produit paie selon sa classe fiscale (ceux à taux zéro n'ont pas de taxe). Le pourboire n'est pas taxé.",
+    en: "Taxes: the restaurant on its usual base; at Mariachi Market each product is taxed by its tax class (zero-rated ones carry no tax). The tip isn't taxed.",
+  },
+  // Cocina e Historial: detalle completo de cancelados (2026-12-17)
+  "Reembolsado completo": {
+    fr: "Remboursée en entier",
+    en: "Refunded in full",
+  },
+  "Cobrado sin reembolso (Exprés)": {
+    fr: "Chargée sans remboursement (Express)",
+    en: "Charged, no refund (Express)",
+  },
+  "Modalidad": {
+    fr: "Mode",
+    en: "How",
+  },
+  "Programado para las {time}": {
+    fr: "Programmée pour {time}",
+    en: "Scheduled for {time}",
+  },
+  "Pedido creado": {
+    fr: "Commande créée",
+    en: "Order created",
+  },
+  "Aceptado por la cocina": {
+    fr: "Acceptée par la cuisine",
+    en: "Accepted by the kitchen",
+  },
+  "Nunca aceptado": {
+    fr: "Jamais acceptée",
+    en: "Never accepted",
+  },
+  "Comanda impresa": {
+    fr: "Bon imprimé",
+    en: "Ticket printed",
+  },
+  "Surtido del Market confirmado": {
+    fr: "Préparation du Market confirmée",
+    en: "Market picking confirmed",
+  },
+  "Marcado listo": {
+    fr: "Marquée prête",
+    en: "Marked ready",
+  },
+  "Anulado automáticamente: la cocina no lo aceptó en 2 horas": {
+    fr: "Annulée automatiquement : la cuisine ne l'a pas acceptée en 2 heures",
+    en: "Cancelled automatically: the kitchen didn't accept it within 2 hours",
+  },
+  "Cancelado por el cliente": {
+    fr: "Annulée par le client",
+    en: "Cancelled by the customer",
+  },
+  "Pedido anulado automáticamente · Solo lectura": {
+    fr: "Commande annulée automatiquement · Lecture seule",
+    en: "Automatically cancelled order · Read only",
+  },
+  "Pedido cancelado · Solo lectura": {
+    fr: "Commande annulée · Lecture seule",
+    en: "Cancelled order · Read only",
+  },
+  "No hay que prepararlo: desde aquí no se acepta, no se reimprime como comanda y no se revive.": {
+    fr: "Il ne faut pas la préparer : d'ici, on ne l'accepte pas, on ne la réimprime pas comme bon et on ne la ranime pas.",
+    en: "Don't prepare it: from here it can't be accepted, reprinted as a ticket or brought back.",
+  },
+  "Automático, por no aceptación": {
+    fr: "Automatique, faute d'acceptation",
+    en: "Automatic, never accepted",
+  },
+  "Por el cliente": {
+    fr: "Par le client",
+    en: "By the customer",
+  },
+  "El surtido no se confirmó antes de la cancelación": {
+    fr: "La préparation du Market n'a pas été confirmée avant l'annulation",
+    en: "Market picking wasn't confirmed before the cancellation",
+  },
+  "Línea de tiempo": {
+    fr: "Historique",
+    en: "Timeline",
+  },
+  "La app no guarda el motivo de la cancelación: al cliente no se le pide ninguno.": {
+    fr: "L'app ne garde pas la raison de l'annulation : on n'en demande aucune au client.",
+    en: "The app doesn't keep a reason for the cancellation: the customer isn't asked for one.",
+  },
+  "Cancelados por el cliente": {
+    fr: "Annulées par le client",
+    en: "Cancelled by the customer",
+  },
+  "Pedidos que el cliente canceló y que no fueron venta (sin pago o reembolsados): no cuentan en el resumen, pero al tocarlos se ve todo el detalle. Los cobrados Exprés ya van arriba como venta.": {
+    fr: "Commandes que le client a annulées et qui n'ont pas été des ventes (sans paiement ou remboursées) : elles ne comptent pas dans le résumé, mais en les touchant on voit tout le détail. Les Express chargées sont déjà plus haut comme ventes.",
+    en: "Orders the customer cancelled that weren't sales (not paid or refunded): they don't count in the summary, but tapping one shows the full detail. Charged Express orders are already above as sales.",
+  },
+  "Toca uno para ver todo su detalle.": {
+    fr: "Touche-en une pour voir tout son détail.",
+    en: "Tap one to see its full detail.",
+  },
+  "Ver el detalle del pedido cancelado {code} de {name}": {
+    fr: "Voir le détail de la commande annulée {code} de {name}",
+    en: "See the detail of cancelled order {code} from {name}",
+  },
 });
 Object.assign(STRINGS, {
   // Perfil del cliente: estado invitado, entrada y foto de perfil

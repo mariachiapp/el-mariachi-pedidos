@@ -24888,7 +24888,7 @@ export const Actions = {
 
   listKitchenHistory: defineAction({
     description:
-      "Historial de pedidos para la sección «Historial» de Cocina: los pedidos de UN rango libre de días de Montréal (desde/hasta) en la sucursal del tablero, con las MISMAS reglas de venta del reporte del Portal — fuera los reembolsados y los pagos en línea nunca confirmados ni completados; los cancelados con el cobro en firme quedan dentro y marcados — y el resumen del periodo (cuántos pedidos y cuánto se vendió). Aparte, en `annulled`, los pedidos del rango anulados AUTOMÁTICAMENTE por no aceptación que NO son venta (sin pagar o reembolsados): no cuentan en el resumen, pero quedan visibles y marcados «Anulado automático» (desde la decisión del dueño de 2026-12-07, todo anulado automático pagado se reembolsa, también el exprés, así que ninguno va en `orders`). Una cuenta de cocina con sucursal fija solo ve su sucursal; sin sucursal fija manda la pedida. El rango va acotado en el servidor (un año como máximo) para que la consulta nunca recorra todo el historial.",
+      "Historial de pedidos para la sección «Historial» de Cocina: los pedidos de UN rango libre de días de Montréal (desde/hasta) en la sucursal del tablero, con las MISMAS reglas de venta del reporte del Portal — fuera los reembolsados y los pagos en línea nunca confirmados ni completados; los cancelados con el cobro en firme quedan dentro y marcados — y el resumen del periodo (cuántos pedidos y cuánto se vendió). Aparte, en `annulled`, los pedidos del rango anulados AUTOMÁTICAMENTE por no aceptación que NO son venta (sin pagar o reembolsados): no cuentan en el resumen, pero quedan visibles y marcados «Anulado automático» (desde la decisión del dueño de 2026-12-07, todo anulado automático pagado se reembolsa, también el exprés, así que ninguno va en `orders`). Y aparte también, en `customerCancelled`, los cancelados POR EL CLIENTE del rango que NO son venta (sin pago o reembolsados): hasta el 2026-12-17 no salían en ninguna parte del Historial y el dueño no podía ver qué había perdido; los cobrados (exprés) ya van en `orders` como venta y aquí no se repiten. Una cuenta de cocina con sucursal fija solo ve su sucursal; sin sucursal fija manda la pedida. El rango va acotado en el servidor (un año como máximo) para que la consulta nunca recorra todo el historial.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.string().min(1).max(120).optional(),
@@ -24905,6 +24905,11 @@ export const Actions = {
       // descripción): visibles en su propia sección del
       // Historial, fuera del resumen del periodo.
       annulled: z.array(reportOrderRowSchema),
+      // Cancelados por el cliente que no son venta (ver la
+      // descripción): su propia sección del Historial, fuera del
+      // resumen del periodo y sin repetir los cobrados, que ya
+      // van en `orders`.
+      customerCancelled: z.array(reportOrderRowSchema),
       totalOrders: z.number(),
       totalSold: z.number(),
       branch: z.string().nullable(),
@@ -24982,6 +24987,27 @@ export const Actions = {
         .from(schema.orders)
         .where(and(...annulledFilters))
         .orderBy(asc(schema.orders.createdAt), asc(schema.orders.id));
+      // Cancelados por el cliente que NO entraron en las filas
+      // de venta. La regla es el complemento exacto del filtro
+      // de venta de arriba: de un cancelado, la venta solo
+      // conserva el «pagado» (el cobrado exprés), así que aquí
+      // van los cancelados con cualquier otro estado de pago —
+      // sin pago, reembolsados y pagos en línea que nunca se
+      // confirmaron — y ninguno puede salir en las dos listas.
+      // Los automáticos quedan fuera: ya tienen su sección.
+      const customerCancelledFilters = [
+        gte(schema.orders.createdAt, startUtc),
+        lt(schema.orders.createdAt, endUtc),
+        isNotNull(schema.orders.cancelledAt),
+        isNull(schema.orders.autoCancelledAt),
+        ne(schema.orders.paymentStatus, "pagado"),
+      ];
+      if (branch) customerCancelledFilters.push(eq(schema.orders.branch, branch));
+      const customerCancelledRows = await db
+        .select()
+        .from(schema.orders)
+        .where(and(...customerCancelledFilters))
+        .orderBy(asc(schema.orders.createdAt), asc(schema.orders.id));
       // El resumen del periodo cuadra con los encabezados por día
       // de la lista agrupada (el mismo componente del Portal, que
       // suma TODAS las filas listadas): un cancelado cobrado SÍ
@@ -24989,6 +25015,7 @@ export const Actions = {
       return {
         orders,
         annulled: annulledRows.map(toReportOrderRow),
+        customerCancelled: customerCancelledRows.map(toReportOrderRow),
         totalOrders: orders.length,
         totalSold: orders.reduce((sum, order) => sum + order.total, 0),
         branch,
@@ -24998,12 +25025,20 @@ export const Actions = {
 
   getAdminOrderDetail: defineAction({
     description:
-      "El pedido completo de un id para el detalle del Portal (líneas con sus opciones, totales con TPS/TVQ, pagos, reembolsos, cambios, crédito y entrega): lo abre el dueño al tocar una fila del historial o un resultado de la búsqueda por código. Una cuenta de cocina con sucursal fija solo abre pedidos de su sucursal.",
+      "El pedido completo de un id para el detalle de personal (líneas con sus opciones, totales con TPS/TVQ, pagos, reembolsos, cambios, crédito y entrega): lo abre el dueño al tocar una fila del historial del Portal o un resultado de la búsqueda por código, y la cocina al tocar un cancelado de hoy o una fila de su Historial — un cancelado conserva TODO su pedido, porque cancelar solo pone la fecha. Trae aparte `customerEmail`, el correo del perfil o la cuenta enlazada cuando existe (null en invitados sin correo): el correo viaja SOLO en esta respuesta de personal, nunca dentro del pedido público que ven las superficies del cliente. Una cuenta de cocina con sucursal fija solo abre pedidos de su sucursal.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       id: z.number().int().positive(),
     }),
-    response: z.object({ order: orderSchema }),
+    response: z.object({
+      order: orderSchema,
+      // El correo NO vive en el pedido: sale del perfil o la
+      // cuenta enlazada (orders.customer_id → customers.email)
+      // y viaja solo aquí, en la respuesta de personal. Null
+      // cuando el pedido es de invitado o el perfil no dejó
+      // correo.
+      customerEmail: z.string().nullable(),
+    }),
     async handler(ctx, args) {
       await requireKitchenAccess(ctx, args.staffToken);
       await ensureOrderCodesBackfilled(ctx);
@@ -25016,7 +25051,17 @@ export const Actions = {
       const row = rows[0];
       if (!row) throw new Error("El pedido ya no existe.");
       await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
-      return { order: await toOrderPublic(ctx, row) };
+      let customerEmail: string | null = null;
+      if (row.customerId != null) {
+        const profiles = await db
+          .select({ email: schema.customers.email })
+          .from(schema.customers)
+          .where(eq(schema.customers.id, row.customerId))
+          .limit(1);
+        const email = profiles[0]?.email?.trim() ?? "";
+        customerEmail = email ? email : null;
+      }
+      return { order: await toOrderPublic(ctx, row), customerEmail };
     },
   }),
 

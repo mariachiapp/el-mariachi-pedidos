@@ -107,6 +107,7 @@ import {
   money,
   optionGroupsForItem,
   orderCodeLabel,
+  orderExpressPassThrough,
   playCourierChime,
   playExpressImminentChime,
   playKitchenAlertSound,
@@ -4376,12 +4377,14 @@ function KitchenHistory({
   // del periodo COMPLETO, no de lo visible.
   const visibleOrders = orders.slice(-200);
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
+  const [detailEmail, setDetailEmail] = useState<string | null>(null);
   const [detailError, setDetailError] = useState("");
   const detailMutation = useMutation({
     mutationFn: (id: number) =>
       api.getAdminOrderDetail({ staffToken, id }),
     onSuccess: (data) => {
       setDetailOrder(data.order);
+      setDetailEmail(data.customerEmail);
       setDetailError("");
     },
     onError: (err) =>
@@ -4531,7 +4534,8 @@ function KitchenHistory({
           </button>
         </p>
       ) : orders.length === 0 &&
-        (history.data?.annulled.length ?? 0) === 0 ? (
+        (history.data?.annulled.length ?? 0) === 0 &&
+        (history.data?.customerCancelled.length ?? 0) === 0 ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("Sin pedidos en este periodo.")}
         </p>
@@ -4551,6 +4555,31 @@ function KitchenHistory({
                 n: orders.length - visibleOrders.length,
               })}
             </p>
+          ) : null}
+          {history.data && history.data.customerCancelled.length > 0 ? (
+            <div className="mt-5" data-testid="kitchen-history-customer-cancelled">
+              <h4 className="flex items-center gap-2 text-base font-extrabold">
+                {t("Cancelados por el cliente")}
+                <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold tabular-nums text-[var(--text)]">
+                  {history.data.customerCancelled.length}
+                </span>
+              </h4>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                {t(
+                  "Pedidos que el cliente canceló y que no fueron venta (sin pago o reembolsados): no cuentan en el resumen, pero al tocarlos se ve todo el detalle. Los cobrados Exprés ya van arriba como venta.",
+                )}
+              </p>
+              <ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)]">
+                {history.data.customerCancelled.map((order) => (
+                  <li key={order.id}>
+                    <ReportOrderCompactRow
+                      order={order}
+                      onOpen={() => detailMutation.mutate(order.id)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </div>
           ) : null}
           {history.data && history.data.annulled.length > 0 ? (
             <div className="mt-5">
@@ -4590,6 +4619,8 @@ function KitchenHistory({
       {detailOrder ? (
         <AdminOrderDetailModal
           order={detailOrder}
+          customerEmail={detailEmail}
+          readOnly
           onClose={() => setDetailOrder(null)}
         />
       ) : null}
@@ -5985,6 +6016,35 @@ function KitchenDisplay({
     detailOrderId != null
       ? (orders.find((order) => order.id === detailOrderId) ?? null)
       : null;
+  // Detalle de un CANCELADO de hoy (2026-12-17): la tarjeta de
+  // «Cancelados» no abría nada y el dueño perdió un pedido sin
+  // poder ver ni de quién era. Al tocarla se pide el detalle de
+  // personal (getAdminOrderDetail: exige cocina y respeta la
+  // sucursal fija, y es la única respuesta que trae el correo)
+  // y se abre el modal de siempre en solo lectura. No se reusa
+  // la comanda del tablero a propósito: esa trae botones de
+  // aceptar, imprimir y repartidor, que en un cancelado no
+  // deben existir.
+  const [cancelledDetail, setCancelledDetail] = useState<{
+    order: Order;
+    customerEmail: string | null;
+  } | null>(null);
+  const [cancelledDetailError, setCancelledDetailError] = useState("");
+  const cancelledDetailMutation = useMutation({
+    mutationFn: (id: number) =>
+      api.getAdminOrderDetail({ staffToken, id }),
+    onSuccess: (data) => {
+      setCancelledDetail({
+        order: data.order,
+        customerEmail: data.customerEmail,
+      });
+      setCancelledDetailError("");
+    },
+    onError: (err) =>
+      setCancelledDetailError(
+        err instanceof Error ? terr(err.message) : terr(""),
+      ),
+  });
   // La tecla Escape cierra la vista de detalle, como en el Portal.
   useEffect(() => {
     if (detailOrderId == null) return;
@@ -6023,6 +6083,7 @@ function KitchenDisplay({
     // sección se cierra, para que no quede flotando sobre la
     // disponibilidad o los ajustes (rediseño 2026-12-02).
     setDetailOrderId(null);
+    setCancelledDetail(null);
   };
   const sectionTitle =
     section === "pedidos"
@@ -6890,7 +6951,11 @@ function KitchenDisplay({
       )}
 
       {kitchen.data && kitchen.data.cancelled.length > 0 ? (
-        <section className="mt-8" aria-label={t("Cancelados")}>
+        <section
+          className="mt-8"
+          aria-label={t("Cancelados")}
+          data-testid="kitchen-cancelled-section"
+        >
           <h3 className="flex items-center gap-2 text-xl font-extrabold">
             {t("Cancelados")}
             <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold tabular-nums text-[var(--text)]">
@@ -6898,40 +6963,85 @@ function KitchenDisplay({
             </span>
           </h3>
           <p className="mt-1 text-sm text-[var(--dim)]">
-            {t("Pedidos que los clientes cancelaron hoy: no hay que prepararlos.")}
+            {t("Pedidos que los clientes cancelaron hoy: no hay que prepararlos.")}{" "}
+            {t("Toca uno para ver todo su detalle.")}
           </p>
           <ul className="mt-3 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)]">
             {kitchen.data.cancelled.map((order) => (
-              <li
-                key={order.id}
-                className="flex flex-wrap items-center gap-2 px-4 py-3"
-              >
-                <span className="font-extrabold">{orderCodeLabel(order)}</span>
-                <span className="text-sm text-[var(--dim)]">
-                  {order.branch}
-                  {" · "}
-                  {t("Cancelado a las {time}", {
-                    time: clockTime(
-                      order.cancelledAt ?? order.createdAt,
-                      lang,
-                    ),
+              <li key={order.id}>
+                <button
+                  type="button"
+                  data-testid={"kitchen-cancelled-" + order.id}
+                  aria-label={t("Ver el detalle del pedido cancelado {code} de {name}", {
+                    code: orderCodeLabel(order),
+                    name: order.name,
                   })}
-                </span>
-                {order.autoCancelledAt ? (
-                  <span className="rounded-full bg-[#fdecea] px-2.5 py-1 text-xs font-bold text-[#a31621]">
-                    {t("Anulado automático")}
+                  onClick={() => cancelledDetailMutation.mutate(order.id)}
+                  className="pressable flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline gap-2">
+                      <span className="shrink-0 font-extrabold tracking-wide">
+                        {orderCodeLabel(order)}
+                      </span>
+                      <span className="min-w-0 truncate font-bold">
+                        {order.name}
+                      </span>
+                    </span>
+                    <span className="mt-0.5 block text-xs font-medium text-[var(--dim)]">
+                      {order.branch}
+                      {" · "}
+                      <span className="whitespace-nowrap">
+                        {t("Cancelado a las {time}", {
+                          time: clockTime(
+                            order.cancelledAt ?? order.createdAt,
+                            lang,
+                          ),
+                        })}
+                      </span>
+                    </span>
+                    <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      {order.autoCancelledAt ? (
+                        <span className="rounded-full bg-[#fdecea] px-2 py-0.5 text-xs font-bold text-[#a31621]">
+                          {t("Anulado automático")}
+                        </span>
+                      ) : null}
+                      <span className="rounded-full bg-[var(--space-surface-alt)] px-2 py-0.5 text-xs font-bold text-[var(--text)]">
+                        {order.cancellationRefund === "full"
+                          ? t("Reembolsado")
+                          : order.cancellationRefund === "none"
+                            ? t("Cobrado (Exprés)")
+                            : t("Sin pago")}
+                      </span>
+                    </span>
                   </span>
-                ) : null}
-                <span className="ml-auto rounded-full bg-[var(--space-surface-alt)] px-2.5 py-1 text-xs font-bold">
-                  {order.cancellationRefund === "full"
-                    ? t("Reembolsado")
-                    : order.cancellationRefund === "none"
-                      ? t("Cobrado (Exprés)")
-                      : t("Sin pago")}
-                </span>
+                  <span className="shrink-0 font-extrabold tabular-nums">
+                    {money(order.total)}
+                  </span>
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    className="h-5 w-5 shrink-0 text-[var(--dim)]"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M9 6l6 6-6 6" />
+                  </svg>
+                </button>
               </li>
             ))}
           </ul>
+          {cancelledDetailError ? (
+            <p
+              role="alert"
+              className="mt-2 text-sm font-semibold text-[#a31621]"
+            >
+              {cancelledDetailError}
+            </p>
+          ) : null}
         </section>
       ) : null}
         </>
@@ -6986,7 +7096,16 @@ function KitchenDisplay({
         </div>
       ) : null}
 
-      {alertActive && alertHeadline && detailOrderId == null && section === "pedidos" ? (
+      {cancelledDetail ? (
+        <AdminOrderDetailModal
+          order={cancelledDetail.order}
+          customerEmail={cancelledDetail.customerEmail}
+          readOnly
+          onClose={() => setCancelledDetail(null)}
+        />
+      ) : null}
+
+      {alertActive && alertHeadline && detailOrderId == null && cancelledDetail == null && section === "pedidos" ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#a31621] p-5"
           role="alertdialog"
@@ -9335,18 +9454,52 @@ function paymentStatusText(paymentStatus: string, t: TFunction): string {
       : t("Pagar al recoger");
 }
 
+// Cómo quedó el dinero de un cancelado, en preciso. Antes todo
+// cancelado que no era exprés decía solo «Cancelado», y eso no
+// responde lo que el personal necesita saber al abrirlo: si se
+// cobró, si se devolvió o si nunca hubo pago. La fuente es
+// `cancellationRefund` del servidor («full» / «none» /
+// «not-paid»); sin él se lee del estado de pago con la misma
+// regla, para que ninguna pantalla quede sin sello.
+function cancelledMoneyText(
+  order: {
+    paymentStatus: string;
+    cancellationRefund?: "full" | "none" | "not-paid" | null;
+  },
+  t: TFunction,
+): string {
+  const refund =
+    order.cancellationRefund ??
+    (order.paymentStatus === "reembolsado"
+      ? "full"
+      : order.paymentStatus === "pagado"
+        ? "none"
+        : "not-paid");
+  return refund === "full"
+    ? t("Reembolsado completo")
+    : refund === "none"
+      ? t("Cobrado sin reembolso (Exprés)")
+      : t("Sin pago");
+}
+
 function fullOrderPaymentText(
   order: {
     cancelledAt: string | null;
     deliveryMode: string | null;
     paymentStatus: string;
+    cancellationRefund?: "full" | "none" | "not-paid" | null;
+    autoCancelledAt?: string | null;
   },
   t: TFunction,
 ): string {
   if (order.cancelledAt != null) {
-    return order.deliveryMode === "expres"
-      ? t("Cancelado · Cobrado (Exprés)")
-      : t("Cancelado");
+    return (
+      (order.autoCancelledAt != null
+        ? t("Anulado automático")
+        : t("Cancelado")) +
+      " · " +
+      cancelledMoneyText(order, t)
+    );
   }
   return paymentStatusText(order.paymentStatus, t);
 }
@@ -9390,7 +9543,7 @@ function ReportOrderCompactRow({
                   ? " · " + t("Reembolsado")
                   : " · " + t("Sin pago"))
             : order.cancelled
-              ? t("Cancelado · Cobrado (Exprés)")
+              ? t("Cancelado") + " · " + cancelledMoneyText(order, t)
               : paymentStatusText(order.paymentStatus, t)}
         </span>
       </span>
@@ -9561,11 +9714,29 @@ function GroupedReportOrders({
 // queda como referencia secundaria pequeña («#62») para
 // resolver referencias viejas; el identificador principal es
 // el código.
+//
+// El mismo modal abre los CANCELADOS (la tarjeta de Cocina y el
+// Historial): un cancelado conserva todo su pedido, así que no
+// hace falta un detalle clonado que se desincronice de este.
+// `readOnly` es explícito y lo decide quien abre: la cocina lo
+// abre siempre de solo lectura — sin aceptar, sin reembolsar,
+// sin reimprimir como comanda activa, sin revivir y sin los
+// checkboxes del cierre mensual, que son de administración y
+// con el token de cocina el servidor ya los rechazaba (se veían
+// y no guardaban) — mientras el Portal conserva sus marcas tal
+// cual, también en un cancelado que el dueño busque por código.
 function AdminOrderDetailModal({
   order,
+  customerEmail = null,
+  readOnly = false,
   onClose,
 }: {
   order: Order;
+  // El correo del perfil o la cuenta enlazada, resuelto por
+  // getAdminOrderDetail solo para el personal. Null en
+  // invitados y en perfiles sin correo: la fila no se pinta.
+  customerEmail?: string | null;
+  readOnly?: boolean;
   onClose: () => void;
 }) {
   const { t, lang } = useLang();
@@ -9599,6 +9770,80 @@ function AdminOrderDetailModal({
           : order.stage === 2
             ? t("Listo")
             : t("Completado");
+  // Fecha y hora de Montréal en corto («17 dic 2026, 3:48 p.m.»):
+  // la línea de tiempo de un cancelado puede cruzar de día, así
+  // que la hora sola no basta para contar qué pasó.
+  const dateTimeLabel = (iso: string): string =>
+    new Date(iso).toLocaleString(
+      lang === "fr" ? "fr-CA" : lang === "en" ? "en-CA" : "es-MX",
+      {
+        timeZone: "America/Toronto",
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      },
+    );
+  // El teléfono como enlace tocable: se conserva el «+» inicial
+  // si lo hay y se quita todo lo que no sea dígito.
+  const phoneHref =
+    "tel:" +
+    (order.phone.trim().startsWith("+") ? "+" : "") +
+    order.phone.replace(/\D/g, "");
+  const whenText =
+    order.pickupTime && order.pickupTime !== PICKUP_ASAP
+      ? t("Programado para las {time}", { time: order.pickupTime })
+      : t("Lo antes posible");
+  const modalityText = isDelivery
+    ? t("A domicilio")
+    : order.fulfillment === "sala"
+      ? t("Comer aquí")
+      : t("Para recoger");
+  // La historia del cancelado con lo que la base SÍ guarda. No
+  // hay motivo de cancelación (el cliente no escribe ninguno y
+  // no existe la columna) ni cancelación por el personal: o lo
+  // canceló el cliente, o se anuló solo por no aceptación en 2
+  // horas. La línea de tiempo dice exactamente eso y nada que
+  // parezca un motivo inventado.
+  const timeline: { label: string; at: string | null }[] =
+    order.cancelledAt == null
+      ? []
+      : [
+          { label: t("Pedido creado"), at: order.createdAt },
+          order.acceptedAt
+            ? { label: t("Aceptado por la cocina"), at: order.acceptedAt }
+            : { label: t("Nunca aceptado"), at: null },
+          ...(order.printedAt
+            ? [{ label: t("Comanda impresa"), at: order.printedAt }]
+            : []),
+          ...(order.marketPickedAt
+            ? [
+                {
+                  label: t("Surtido del Market confirmado"),
+                  at: order.marketPickedAt,
+                },
+              ]
+            : []),
+          ...(order.readyAt
+            ? [{ label: t("Marcado listo"), at: order.readyAt }]
+            : []),
+          ...(order.pickedUpAt
+            ? [{ label: t("Recogido"), at: order.pickedUpAt }]
+            : []),
+          ...(order.deliveredAt
+            ? [{ label: t("Entregado"), at: order.deliveredAt }]
+            : []),
+          {
+            label:
+              order.autoCancelledAt != null
+                ? t(
+                    "Anulado automáticamente: la cocina no lo aceptó en 2 horas",
+                  )
+                : t("Cancelado por el cliente"),
+            at: order.cancelledAt,
+          },
+        ];
   return (
     <div
       className="fixed inset-0 z-[70] flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
@@ -9628,39 +9873,86 @@ function AdminOrderDetailModal({
             ×
           </button>
         </div>
+        {readOnly && order.cancelledAt != null ? (
+          <p
+            data-testid="order-detail-readonly"
+            className="mt-3 rounded-xl bg-[#fdecea] px-3 py-2 text-sm font-bold text-[#a31621]"
+          >
+            {order.autoCancelledAt != null
+              ? t("Pedido anulado automáticamente · Solo lectura")
+              : t("Pedido cancelado · Solo lectura")}
+            <span className="block text-xs font-semibold">
+              {t(
+                "No hay que prepararlo: desde aquí no se acepta, no se reimprime como comanda y no se revive.",
+              )}
+            </span>
+          </p>
+        ) : null}
         <dl className="mt-4 space-y-1.5 text-sm">
           <div className="flex gap-2">
             <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
               {t("Cliente")}
             </dt>
-            <dd className="font-bold">
-              {order.name} · {order.phone}
+            <dd className="font-bold">{order.name}</dd>
+          </div>
+          <div className="flex gap-2">
+            <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+              {t("Teléfono")}
+            </dt>
+            <dd>
+              <a
+                href={phoneHref}
+                data-testid="order-detail-phone"
+                className="font-bold text-[#a31621] underline underline-offset-2"
+              >
+                {order.phone}
+              </a>
             </dd>
           </div>
+          {customerEmail ? (
+            <div className="flex gap-2">
+              <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+                {t("Correo")}
+              </dt>
+              <dd className="min-w-0 break-all">
+                <a
+                  href={"mailto:" + customerEmail}
+                  data-testid="order-detail-email"
+                  className="font-semibold underline underline-offset-2"
+                >
+                  {customerEmail}
+                </a>
+              </dd>
+            </div>
+          ) : null}
           <div className="flex gap-2">
             <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
               {t("Fecha y hora")}
             </dt>
-            <dd>
-              {new Date(order.createdAt).toLocaleString(
-                lang === "fr"
-                  ? "fr-CA"
-                  : lang === "en"
-                    ? "en-CA"
-                    : "es-MX",
-                { timeZone: "America/Toronto" },
-              )}
-            </dd>
+            <dd>{dateTimeLabel(order.createdAt)}</dd>
           </div>
           <div className="flex gap-2">
             <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
               {t("Estado")}
             </dt>
+            <dd>{stageText}</dd>
+          </div>
+          <div className="flex gap-2">
+            <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+              {t("Modalidad")}
+            </dt>
             <dd>
-              {stageText}
-              {order.pickupTime
+              {modalityText} · {whenText}
+              {order.dineIn
                 ? " · " +
-                  t("Hora elegida: {time}", { time: order.pickupTime })
+                  [
+                    order.dineIn.tableNo
+                      ? t("Mesa {table}", { table: order.dineIn.tableNo })
+                      : null,
+                    order.dineIn.reservationCode,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
                 : ""}
             </dd>
           </div>
@@ -9686,6 +9978,31 @@ function AdminOrderDetailModal({
                     : " · " + t("Delivery básico")}
                 </dd>
               </div>
+              <div className="flex gap-2">
+                <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+                  {t("Entrega")}
+                </dt>
+                <dd>
+                  {order.deliveryHandoff
+                    ? (HANDOFF_LABELS_I18N[lang][order.deliveryHandoff] ??
+                      order.deliveryHandoff)
+                    : HANDOFF_LABELS_I18N[lang][HANDOFF_DOOR]}
+                  {order.deliveryAccessCode
+                    ? " · " +
+                      t("Clave de acceso") +
+                      ": " +
+                      order.deliveryAccessCode
+                    : ""}
+                  {order.deliveryKm != null ? (
+                    <span className="block text-xs font-medium text-[var(--dim)]">
+                      {t("{km} km desde la sucursal · envío {fee}", {
+                        km: order.deliveryKm.toFixed(1),
+                        fee: money(order.deliveryFee),
+                      })}
+                    </span>
+                  ) : null}
+                </dd>
+              </div>
               {order.deliveryNotes ? (
                 <div className="flex gap-2">
                   <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
@@ -9709,7 +10026,13 @@ function AdminOrderDetailModal({
               <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
                 {t("Cancelado")}
               </dt>
-              <dd>{clockTime(order.cancelledAt, lang)}</dd>
+              <dd>
+                {dateTimeLabel(order.cancelledAt)}
+                {" · "}
+                {order.autoCancelledAt != null
+                  ? t("Automático, por no aceptación")
+                  : t("Por el cliente")}
+              </dd>
             </div>
           ) : null}
         </dl>
@@ -9804,7 +10127,9 @@ function AdminOrderDetailModal({
                 ? t("Surtido confirmado · {time}", {
                     time: clockTime(order.marketPickedAt, lang),
                   })
-                : t("Surtido pendiente")}
+                : order.cancelledAt != null
+                  ? t("El surtido no se confirmó antes de la cancelación")
+                  : t("Surtido pendiente")}
             </p>
           </section>
         ) : null}
@@ -9816,6 +10141,7 @@ function AdminOrderDetailModal({
             couponCode={order.couponCode}
             discountSource={order.discountSource}
             deliveryFee={order.deliveryFee}
+            expressPassThrough={orderExpressPassThrough(order)}
             deliveryKm={order.deliveryKm}
             showDelivery={order.deliveryFee > 0}
             tps={order.tps}
@@ -9827,6 +10153,65 @@ function AdminOrderDetailModal({
             creditEarned={order.creditEarned}
           />
         </div>
+        {timeline.length > 0 ? (
+          <section
+            data-testid="order-detail-timeline"
+            className="mt-4 border-t border-[var(--border)] pt-3"
+          >
+            <h4 className="text-sm font-bold">{t("Línea de tiempo")}</h4>
+            <ol className="mt-2 space-y-0">
+              {timeline.map((entry, index) => (
+                <li key={index} className="flex gap-3 text-sm">
+                  <span
+                    aria-hidden="true"
+                    className="flex w-3 shrink-0 flex-col items-center"
+                  >
+                    <span
+                      className={
+                        "mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full " +
+                        (index === timeline.length - 1
+                          ? "bg-[#a31621]"
+                          : entry.at
+                            ? "bg-black"
+                            : "border-2 border-[var(--dim)] bg-transparent")
+                      }
+                    />
+                    {index < timeline.length - 1 ? (
+                      <span className="w-px flex-1 bg-[var(--border)]" />
+                    ) : null}
+                  </span>
+                  <span className="min-w-0 flex-1 pb-3">
+                    <span
+                      className={
+                        "block font-bold " +
+                        (index === timeline.length - 1
+                          ? "text-[#a31621]"
+                          : entry.at
+                            ? ""
+                            : "text-[var(--dim)]")
+                      }
+                    >
+                      {entry.label}
+                    </span>
+                    {entry.at ? (
+                      <span className="block text-xs font-semibold text-[var(--dim)]">
+                        {dateTimeLabel(entry.at)}
+                      </span>
+                    ) : null}
+                  </span>
+                </li>
+              ))}
+            </ol>
+            {order.autoCancelledAt == null ? (
+              <p className="text-xs font-medium text-[var(--dim)]">
+                {t(
+                  "La app no guarda el motivo de la cancelación: al cliente no se le pide ninguno.",
+                )}
+              </p>
+            ) : null}
+          </section>
+        ) : null}
+        {!readOnly ? (
         <div className="mt-4 border-t border-[var(--border)] pt-3">
           <p className="text-sm font-bold">{t("Cierre mensual")}</p>
           <label className="mt-2 flex items-center justify-between gap-3 text-sm">
@@ -9875,6 +10260,7 @@ function AdminOrderDetailModal({
             </p>
           ) : null}
         </div>
+        ) : null}
       </div>
     </div>
   );
@@ -9898,6 +10284,7 @@ function AdminReports() {
   const [searchResults, setSearchResults] = useState<Order[] | null>(null);
   const [searchError, setSearchError] = useState("");
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
+  const [detailEmail, setDetailEmail] = useState<string | null>(null);
   const [detailError, setDetailError] = useState("");
   const searchMutation = useMutation({
     mutationFn: (query: string) =>
@@ -9916,6 +10303,7 @@ function AdminReports() {
       api.getAdminOrderDetail({ staffToken, id }),
     onSuccess: (data) => {
       setDetailOrder(data.order);
+      setDetailEmail(data.customerEmail);
       setDetailError("");
     },
     onError: (err) => setDetailError(terr(err.message)),
@@ -10413,7 +10801,10 @@ function AdminReports() {
                         <li key={order.id}>
                           <FullOrderCompactRow
                             order={order}
-                            onOpen={() => setDetailOrder(order)}
+                            // Por el detalle de personal, no con el
+                            // pedido de la fila: el correo del
+                            // cliente solo viaja en esa respuesta.
+                            onOpen={() => detailMutation.mutate(order.id)}
                           />
                         </li>
                       ))}
@@ -10465,6 +10856,7 @@ function AdminReports() {
               {detailOrder ? (
                 <AdminOrderDetailModal
                   order={detailOrder}
+                  customerEmail={detailEmail}
                   onClose={() => setDetailOrder(null)}
                 />
               ) : null}
