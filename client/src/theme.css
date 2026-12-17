@@ -902,9 +902,57 @@
   padding-inline: 1rem;
   background: var(--bg);
 }
-/* Durante el gesto la hoja viaja con transform y conviene su
-   propia capa; en reposo no se paga esa memoria. */
-[data-sheet-transition] {
+/* La superficie estacionada: montada y decodificada en tiempo
+   ocioso, pero fuera del flujo y a un ancho exacto del lado que le
+   toca en la hoja — Inicio a la izquierda, Market a la derecha —,
+   con los bordes pegados al píxel. Fuera del flujo es lo que hace
+   que en reposo no cambie nada de lo que el cliente ve: el alto de
+   la página, el scroll y los sticky los sigue mandando la
+   superficie activa sola, en vez de que la página mida lo que mide
+   la más alta de las dos. Ojo, que salir del flujo no basta para eso:
+   un absoluto alto sigue estirando el área desplazable de la página
+   (medido: Inicio pasaba de 2.272 a 6.123 px), así que en reposo el
+   panel mide lo que la hoja y recorta lo que le sobra, y solo
+   durante el gesto — cuando nadie puede desplazar la página — se le
+   suelta el recorte para que su contenido llene la pantalla entera
+   aunque la superficie activa sea la corta. La ventana lo recorta a
+   lo ancho y va inerte y fuera de los lectores. Sus animaciones no
+   se pausan con un selector universal a propósito: ese `*` invalidaba
+   el estilo de los dos subárboles enteros en cada asentamiento y
+   costaba más que las animaciones recortadas que ahorraba (los
+   temporizadores de verdad, el carrusel de portadas, sí se pausan en
+   su sitio). Deliberadamente sin
+   content-visibility ni contain de tamaño: los dos devuelven el
+   layout justo al revelar el panel, que es exactamente el tirón que
+   se está quitando. */
+.surface-panel-parked {
+  position: absolute;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: clip;
+}
+[data-sheet-transition] .surface-panel-parked {
+  overflow: visible;
+}
+.surface-panel-parked[data-surface="market"] {
+  left: 100%;
+}
+.surface-panel-parked[data-surface="menu"] {
+  right: 100%;
+}
+/* La ficha de producto es fija a la ventana: estacionada, no puede
+   seguir flotando sobre la otra superficie. */
+.surface-panel-parked .fixed {
+  display: none !important;
+}
+/* La hoja viaja con transform y conviene su propia capa, que se
+   arma al apoyar el dedo (data-sheet-armed) para no pagar su
+   rasterizado a mitad del primer movimiento; en reposo no se paga
+   esa memoria, que en una hoja de dos superficies largas no es poca
+   en Safari. */
+[data-sheet-transition],
+[data-sheet-armed] {
   will-change: transform;
 }
 /* La entrada de la superficie que llega ES el gesto: ni ella ni la

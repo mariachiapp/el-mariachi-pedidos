@@ -28,15 +28,37 @@
 //   dos puntos de página. Sin fondo ni borde, no compite con el
 //   logotipo ni con el buscador.
 // - useSurfaceSwipe vive en la App, porque es quien puede montar
-//   la superficie entrante junto a la activa y cambiar `view` al
-//   asentarse. En reposo solo existe la superficie activa: montar
-//   las dos para siempre pagaría el menú entero más la vitrina en
-//   cada teléfono, duplicaría controles para los lectores de
-//   pantalla y no compraría nada, porque la precarga de la PR #98
-//   ya deja código y datos en la caché. La entrante se monta cuando
-//   el gesto ya se bloqueó en horizontal, inerte y aria-hidden
-//   mientras dura, y se queda montada como superficie activa si el
-//   gesto llega — no hay segundo montaje ni lecturas de red nuevas.
+//   la otra superficie junto a la activa y cambiar `view` al
+//   asentarse.
+//
+// LA FLUIDEZ (Brian, 2026-12-17: «se traba al deslizar muy feo»).
+// La primera versión montaba la superficie entrante cuando el gesto
+// ya se había bloqueado en horizontal, con el dedo ya jalando, y la
+// medición lo dejó sin discusión: a 390 px con la CPU frenada 6x, el
+// peor fotograma del arranque costaba 79–208 ms yendo al Market y
+// 89–133 ms de regreso (el panel aparecía a los ~80 ms del bloqueo),
+// la primera ida sumaba otro fotograma de 105 ms a mitad de arrastre
+// con las fotos de la vitrina decodificando al asomar, y el
+// asentamiento — desmontar la saliente y repintar la App — otros
+// 33–55 ms. El arrastre sostenido y el cierre, en cambio, ya iban a
+// 17 ms por fotograma: el transform directo nunca fue el problema.
+// La precarga de la PR #98 dejaba código y JSON, no píxeles, y el
+// razonamiento de entonces («montar las dos no compraría nada») era
+// justo el error.
+//
+// Ahora el gesto no paga ningún montaje. La otra superficie se
+// calienta en tiempo ocioso tras la precarga y queda estacionada
+// fuera del flujo, en su sitio exacto de la hoja: inerte, fuera de
+// los lectores, con las animaciones pausadas, sus fotos visibles ya
+// decodificadas y sin estirar el alto de la página (el alto lo manda
+// solo la superficie activa, como antes). El gesto entero — arranque,
+// arrastre y cierre — va por DOM imperativo y no pasa por React; la
+// App se entera una sola vez, al asentarse, y ahí tampoco se desmonta
+// nada: las dos superficies intercambian su sitio y la que sale se
+// queda caliente para el regreso. Si el cliente jala antes de que el
+// tiempo ocioso alcance, el montaje de entonces sigue existiendo como
+// respaldo. Y el candado cubre también el calentamiento: sin Market
+// no hay gesto, ni pista, ni superficie escondida.
 //
 // El arbitraje, sin maquillaje: «en cualquier píxel, sin
 // excepción» no existe en una pantalla con gestos horizontales
@@ -50,12 +72,15 @@
 // que jalar sobre una tarjeta no abra el platillo.
 
 import {
+  startTransition,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { flushSync } from "react-dom";
 
 export type SurfaceView = "menu" | "market";
 export type SurfaceDirection = "to-market" | "to-menu";
@@ -179,27 +204,41 @@ export function SurfaceHint({
 // El controlador de la hoja (vive en la App)
 // ----------------------------------------------------------------
 
-export interface SurfaceTransition {
+interface SurfaceTransition {
   from: SurfaceView;
   to: SurfaceView;
-  // translateX de la hoja en el fotograma en que se monta la
-  // entrante: 0 yendo al Market (Inicio ya está en su sitio) y
-  // -ancho de regreso, porque la hoja siempre ordena Inicio a la
-  // izquierda y Market a la derecha. Se pinta en el DOM antes del
-  // render que monta la entrante, así nunca hay un fotograma con
-  // la superficie equivocada en pantalla; después el gesto pinta
-  // directo, sin re-render por fotograma.
-  initialOffset: number;
-  // Desplazamiento vertical del CONTENIDO entrante (no de su
-  // panel, que conserva el mismo origen que el activo): es la
-  // diferencia de scroll entre las dos superficies, para que la
-  // entrante aparezca exactamente donde el cliente la dejó y al
-  // asentarse no se mueva ni un píxel. Va como margen y no como
-  // transform a propósito: con transform, el buscador sticky de la
-  // entrante dejaría de pegarse durante el gesto.
-  incomingShift: number;
+  width: number;
   targetScroll: number;
   fromScroll: number;
+}
+
+// Tiempo ocioso de verdad donde existe, y un temporizador tranquilo
+// donde no: Safari en iPhone, que es justo el teléfono que manda
+// aquí, no tiene requestIdleCallback. El respaldo espera lo bastante
+// para no competir con la primera pintura y con la precarga de la
+// PR #98 (900 ms), y aun así llega mucho antes de que nadie lea
+// Inicio y decida jalar.
+function scheduleIdle(callback: () => void, delayMs: number) {
+  let idle: number | null = null;
+  const timer = window.setTimeout(() => {
+    const ric = (
+      window as unknown as {
+        requestIdleCallback?: (
+          cb: () => void,
+          opts?: { timeout: number },
+        ) => number;
+      }
+    ).requestIdleCallback;
+    if (ric) idle = ric(callback, { timeout: 2500 });
+    else callback();
+  }, delayMs);
+  return () => {
+    window.clearTimeout(timer);
+    if (idle != null)
+      (
+        window as unknown as { cancelIdleCallback?: (id: number) => void }
+      ).cancelIdleCallback?.(idle);
+  };
 }
 
 // ¿El toque nació en un control con gesto propio? Se pregunta al
@@ -232,7 +271,14 @@ export function useSurfaceSwipe({
   enabled: boolean;
   onNavigate: (view: SurfaceView) => void;
 }) {
-  const [transition, setTransition] = useState<SurfaceTransition | null>(null);
+  // `warmed` es el ÚNICO estado de React que toca la hoja además de
+  // `view`: si la otra superficie ya está montada y estacionada. La
+  // transición misma vive en una ref y se pinta en el DOM, así que
+  // jalar no repinta la App ni una vez (antes, el setTransition del
+  // bloqueo de eje repintaba la App entera, menú en línea incluido).
+  const [warmed, setWarmed] = useState(false);
+  const warmedRef = useRef(false);
+  warmedRef.current = warmed;
   const [settled, setSettled] = useState(false);
   const transitionRef = useRef<SurfaceTransition | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -245,7 +291,21 @@ export function useSurfaceSwipe({
   const navigateRef = useRef(onNavigate);
   navigateRef.current = onNavigate;
   const animation = useRef<number | null>(null);
+  // El dedo, coalescido a un transform por fotograma: el iPhone de
+  // Brian entrega toques a 120 Hz y escribir el transform en cada
+  // pointermove paga recálculos de estilo que nadie llega a ver.
+  const fingerFrame = useRef<number | null>(null);
+  const fingerOffset = useRef(0);
+  const paintedOffset = useRef(0);
   const busy = useRef(false);
+  // El asentamiento en curso, entre que la hoja llega y que React
+  // termina de cambiar la vista (ver finish).
+  const pendingSettle = useRef<{
+    from: SurfaceView;
+    to: SurfaceView;
+    targetScroll: number;
+    fromScroll: number;
+  } | null>(null);
   const gesture = useRef<{
     pointerId: number;
     startX: number;
@@ -262,87 +322,280 @@ export function useSurfaceSwipe({
   // la tarjeta que quedó bajo el dedo ni navegar por la pista.
   const suppressClick = useRef(false);
 
+  const panelOf = useCallback(
+    (which: SurfaceView) =>
+      sheetRef.current?.querySelector<HTMLElement>(
+        `[data-surface="${which}"]`,
+      ) ?? null,
+    [],
+  );
+  // El contenido de cada panel va en un envoltorio propio: es el que
+  // lleva el desplazamiento vertical entre profundidades (ver
+  // syncParked), para que el panel conserve el mismo origen que el
+  // activo y la costura no se mueva.
+  const innerOf = useCallback(
+    (which: SurfaceView) =>
+      (panelOf(which)?.firstElementChild as HTMLElement | null) ?? null,
+    [panelOf],
+  );
+  const setShift = useCallback((el: HTMLElement | null, px: number) => {
+    if (!el) return;
+    const next = px ? `${Math.round(px)}px` : "";
+    if (el.style.marginTop !== next) el.style.marginTop = next;
+  }, []);
+
+  // La superficie estacionada, siempre en el sitio exacto donde
+  // aparecería si el cliente jalara ahora mismo. Su contenido se
+  // desplaza por la diferencia de scroll entre las dos — como margen
+  // y no como transform, para que su buscador sticky se siga pegando
+  // durante el gesto — y eso se hace cuando el scroll se aquieta, no
+  // al arrancar el gesto: cambiar un margen de un subárbol largo
+  // cuesta layout, y pagarlo con el dedo ya en marcha era parte del
+  // tirón. En el caso común (las dos arriba) el margen es cero y aquí
+  // no se toca nada.
+  const syncParked = useCallback(() => {
+    const current = viewRef.current;
+    if (current !== "menu" && current !== "market") return;
+    if (transitionRef.current) return;
+    const other: SurfaceView = current === "menu" ? "market" : "menu";
+    setShift(innerOf(current), 0);
+    setShift(
+      innerOf(other),
+      scrolls.current[current] - scrolls.current[other],
+    );
+  }, [innerOf, setShift]);
+
+  // Las fotos de la superficie estacionada que se verían al jalar, ya
+  // cargadas y decodificadas antes de que hagan falta. Esto es la
+  // otra mitad del tirón medido: la precarga de la PR #98 deja código
+  // y JSON, pero una superficie que no existía no tiene píxeles, y
+  // las fotos perezosas recortadas fuera de pantalla tampoco se
+  // cargan solas en Safari — decodificaban justo al asomar por la
+  // costura. Solo se pide lo que está cerca de la ventana en vertical
+  // (el margen de arriba ya pone el contenido donde aparecería); el
+  // resto del catálogo sigue perezoso, que en datos móviles también
+  // importa.
+  const decodeParkedImages = useCallback(() => {
+    const sheet = sheetRef.current;
+    const parked = sheet?.querySelector<HTMLElement>(".surface-panel-parked");
+    if (!parked) return;
+    parked.querySelectorAll("img").forEach((img) => {
+      if (img.complete && img.naturalWidth > 0) return;
+      const rect = img.getBoundingClientRect();
+      if (rect.bottom < -500 || rect.top > window.innerHeight + 1300) return;
+      img.loading = "eager";
+      void img.decode().catch(() => {
+        // Una foto que no llega se queda perezosa, como hoy.
+      });
+    });
+  }, []);
+
   // Posición de cada superficie, al día mientras el cliente se
-  // mueve por ella (venga del gesto o de la pestaña inferior).
+  // mueve por ella (venga del gesto o de la pestaña inferior). Al
+  // aquietarse el scroll se recoloca la estacionada, para que el
+  // gesto que venga no pague ni ese layout.
   useEffect(() => {
+    let quiet: number | null = null;
     const onScroll = () => {
       const current = viewRef.current;
       if (!transitionRef.current && (current === "menu" || current === "market"))
         scrolls.current[current] = window.scrollY;
+      if (quiet != null) window.clearTimeout(quiet);
+      quiet = window.setTimeout(syncParked, 180);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (quiet != null) window.clearTimeout(quiet);
+    };
+  }, [syncParked]);
 
+  // El calentamiento. Mismo candado que la pestaña y la pista: sin
+  // Market no se calienta nada, y en vista previa del personal
+  // funciona igual. Al salir de las dos superficies (Pedidos, el
+  // Portal) la hoja se desmonta de todos modos, así que el estado se
+  // limpia y al volver se calienta otra vez en ocioso, en vez de
+  // pagar las dos superficies en el toque que regresa a Inicio.
   useEffect(() => {
-    if (view !== "menu" && view !== "market") setSettled(false);
-  }, [view]);
+    if (view !== "menu" && view !== "market") {
+      setSettled(false);
+      setWarmed(false);
+      return;
+    }
+    if (!enabled) {
+      setWarmed(false);
+      return;
+    }
+    if (warmed) return;
+    return scheduleIdle(() => setWarmed(true), 1200);
+  }, [view, enabled, warmed]);
+
+  // Recién estacionada, su contenido todavía puede estar llegando
+  // (el trozo de la vitrina, sus dos lecturas, la rejilla que se
+  // llena en un efecto). Tres pasadas tranquilas de decodificación
+  // cubren eso sin vigilar el DOM para siempre.
+  useEffect(() => {
+    if (!warmed) return;
+    syncParked();
+    const cancels = [0, 700, 2200].map((delay) =>
+      scheduleIdle(decodeParkedImages, delay),
+    );
+    return () => cancels.forEach((cancel) => cancel());
+  }, [warmed, syncParked, decodeParkedImages]);
 
   const paint = useCallback((offset: number) => {
+    paintedOffset.current = offset;
     const sheet = sheetRef.current;
-    if (sheet) {
-      sheet.style.transform = offset
-        ? `translate3d(${offset}px, 0, 0)`
-        : "";
-      sheet.dataset.sheetOffset = String(Math.round(offset));
-    }
+    if (sheet)
+      sheet.style.transform = offset ? `translate3d(${offset}px, 0, 0)` : "";
+  }, []);
+  // Un transform por fotograma, con la última posición del dedo. El
+  // dataset que la versión anterior escribía en cada pointermove se
+  // fue: no pintaba nada y la suite ahora lee el transform real.
+  const queuePaint = useCallback(
+    (offset: number) => {
+      fingerOffset.current = offset;
+      if (fingerFrame.current != null) return;
+      fingerFrame.current = requestAnimationFrame(() => {
+        fingerFrame.current = null;
+        paint(fingerOffset.current);
+      });
+    },
+    [paint],
+  );
+  const cancelQueuedPaint = useCallback(() => {
+    if (fingerFrame.current != null) cancelAnimationFrame(fingerFrame.current);
+    fingerFrame.current = null;
   }, []);
 
-  // Monta la superficie entrante pegada a la activa (idempotente).
-  // El scroll de la página no se toca: el encabezado se queda donde
-  // estaba y la hoja nace debajo de él, así que en el fotograma del
-  // montaje no se mueve nada de lo que el cliente está viendo.
-  const mountIncoming = useCallback(
+  // Arranca la transición (idempotente). En el camino normal esto no
+  // monta ni repinta nada: la entrante ya estaba estacionada en su
+  // sitio, así que solo se marca la hoja — su propia capa mientras
+  // dura el gesto — y la entrante. La hoja siempre parte de cero,
+  // porque la superficie activa es la que vive en el flujo y la otra
+  // espera fuera, a un ancho exacto del lado que le toca.
+  const beginTransition = useCallback(
     (from: SurfaceView, to: SurfaceView, width: number) => {
       if (transitionRef.current) return transitionRef.current;
       scrolls.current[from] = window.scrollY;
+      if (!warmedRef.current) {
+        // Respaldo: el cliente jaló antes de que el tiempo ocioso
+        // alcanzara (o la vista acaba de volver de Pedidos). Se
+        // monta ahora, como antes, y en síncrono para que el resto
+        // del gesto la encuentre ya en el DOM.
+        flushSync(() => setWarmed(true));
+      }
       const next: SurfaceTransition = {
         from,
         to,
-        initialOffset: from === "market" ? -width : 0,
-        incomingShift: scrolls.current[from] - scrolls.current[to],
+        width,
         targetScroll: scrolls.current[to],
         fromScroll: scrolls.current[from],
       };
       transitionRef.current = next;
-      paint(next.initialOffset);
-      setTransition(next);
+      // Normalmente el margen ya quedó puesto cuando el scroll se
+      // aquietó y esto no toca el DOM; solo corrige el caso de jalar
+      // justo después de un scroll todavía vivo.
+      setShift(innerOf(to), next.fromScroll - next.targetScroll);
+      const sheet = sheetRef.current;
+      if (sheet) sheet.dataset.sheetTransition = "";
+      const incoming = panelOf(to);
+      if (incoming) incoming.dataset.surfaceIncoming = "";
       return next;
     },
-    [paint],
+    [innerOf, panelOf, setShift],
   );
+
+  const clearTransitionMarks = useCallback(() => {
+    const sheet = sheetRef.current;
+    if (!sheet) return;
+    delete sheet.dataset.sheetTransition;
+    delete sheet.dataset.sheetArmed;
+    sheet
+      .querySelectorAll<HTMLElement>("[data-surface-incoming]")
+      .forEach((panel) => delete panel.dataset.surfaceIncoming);
+  }, []);
 
   const finish = useCallback(
     (commit: boolean, to: SurfaceView, targetScroll: number) => {
+      const current = transitionRef.current;
       transitionRef.current = null;
       busy.current = false;
-      if (headerRef.current) headerRef.current.style.transform = "";
+      cancelQueuedPaint();
       if (!commit) {
-        setTransition(null);
+        if (headerRef.current) headerRef.current.style.transform = "";
         paint(0);
+        clearTransitionMarks();
         return;
       }
-      // La hoja ya dejó la superficie destino cubriendo la
-      // pantalla: se cambia la vista, se retira la saliente y se
-      // fija el scroll de destino en el mismo paso, así no hay
-      // salto ni blanco. La pestaña inferior lee `view`, o sea que
-      // se actualiza sola; carrito, sucursal, idioma, dirección y
-      // sesión son el mismo estado y no se tocan.
-      setSettled(true);
-      setTransition(null);
-      navigateRef.current(to);
-      paint(0);
-      window.scrollTo(0, targetScroll);
-      requestAnimationFrame(() => window.scrollTo(0, targetScroll));
+      // La hoja ya dejó la superficie destino cubriendo la pantalla,
+      // y eso es lo que permite que el cambio de vista no se sienta:
+      // va como transición de React, con la hoja todavía en su sitio
+      // final, así que repintar la App puede ceder fotogramas en vez
+      // de comerse uno entero (medido: en síncrono eran 67–83 ms de
+      // fotograma con la CPU frenada, peor que el asentamiento de
+      // antes). Lo que el cliente ve mientras tanto es ya la
+      // superficie destino, quieta. Cuando React confirma, el efecto
+      // de layout de abajo intercambia márgenes, pone el transform a
+      // cero y fija el scroll antes de la pintura, así que no hay
+      // fotograma intermedio con la superficie equivocada ni salto.
+      // La que sale no se desmonta — se estaciona caliente, ya
+      // recolocada para el regreso — y la pestaña inferior lee
+      // `view`, o sea que se actualiza sola; carrito, sucursal,
+      // idioma, dirección y sesión son el mismo estado y no se tocan.
+      const from: SurfaceView =
+        current?.from ?? (to === "market" ? "menu" : "market");
+      if (!current) {
+        // Movimiento reducido: no hay viaje que tape el cambio, así
+        // que se hace directo y en síncrono, como siempre.
+        flushSync(() => {
+          setSettled(true);
+          navigateRef.current(to);
+        });
+        setShift(innerOf(to), 0);
+        setShift(innerOf(from), targetScroll - scrolls.current[from]);
+        paint(0);
+        clearTransitionMarks();
+        window.scrollTo(0, targetScroll);
+        requestAnimationFrame(() => window.scrollTo(0, targetScroll));
+        return;
+      }
+      busy.current = true;
+      pendingSettle.current = {
+        from,
+        to,
+        targetScroll,
+        fromScroll: current.fromScroll,
+      };
+      startTransition(() => {
+        setSettled(true);
+        navigateRef.current(to);
+      });
       // `settled` NO se apaga con un temporizador: al quitar el
       // atributo, el fundido de entrada del <main> se reactivaba
       // solo y la superficie daba un saltito de 8 px medio segundo
       // después de asentarse (lo cachó la suite midiendo el
-      // buscador sticky). Se limpia al salir de las dos
-      // superficies, en el efecto de abajo.
+      // buscador sticky). Se limpia al salir de las dos superficies.
     },
-    [paint],
+    [cancelQueuedPaint, clearTransitionMarks, innerOf, paint, setShift],
   );
+
+  // La otra mitad del asentamiento: React ya intercambió los sitios
+  // de las dos superficies y esto corre antes de que el navegador
+  // pinte ese cambio.
+  useLayoutEffect(() => {
+    const pending = pendingSettle.current;
+    if (!pending || view !== pending.to) return;
+    pendingSettle.current = null;
+    busy.current = false;
+    if (headerRef.current) headerRef.current.style.transform = "";
+    setShift(innerOf(pending.to), 0);
+    setShift(innerOf(pending.from), pending.targetScroll - pending.fromScroll);
+    paint(0);
+    clearTransitionMarks();
+    window.scrollTo(0, pending.targetScroll);
+    requestAnimationFrame(() => window.scrollTo(0, pending.targetScroll));
+  }, [view, clearTransitionMarks, innerOf, paint, setShift]);
 
   // Cierre rápido y sin rebote: la hoja termina su viaje en ~330 ms
   // desde un flick corto (menos si el dedo ya la dejó cerca o si el
@@ -365,13 +618,8 @@ export function useSurfaceSwipe({
     ) => {
       if (animation.current != null) cancelAnimationFrame(animation.current);
       busy.current = true;
-      const width = Math.abs(current.initialOffset) ||
-        sheetRef.current?.clientWidth || window.innerWidth;
-      const target = commit
-        ? current.to === "market"
-          ? -width
-          : 0
-        : current.initialOffset;
+      const width = current.width || window.innerWidth;
+      const target = commit ? (current.to === "market" ? -width : width) : 0;
       const remaining = Math.abs(target - fromOffset);
       const duration = commit
         ? clamp(remaining / (0.95 + Math.max(0, velocity) * 0.9), 190, 340)
@@ -420,18 +668,14 @@ export function useSurfaceSwipe({
         return;
       }
       const width = sheetRef.current?.clientWidth || window.innerWidth;
-      const current = mountIncoming(from, to, width);
-      // Un fotograma para que la entrante exista en el DOM antes de
-      // que la hoja se mueva; sale de la caché de la precarga, así
-      // que no hay espera de red que esconder.
+      const current = beginTransition(from, to, width);
+      // Un fotograma para que la capa de la hoja exista antes de
+      // moverla; la entrante ya estaba montada y decodificada, así
+      // que no hay montaje ni espera de red que esconder.
       busy.current = true;
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() =>
-          animateTo(current, current.initialOffset, true),
-        ),
-      );
+      requestAnimationFrame(() => animateTo(current, 0, true));
     },
-    [animateTo, finish, mountIncoming],
+    [animateTo, beginTransition, finish],
   );
 
   // ---------- El gesto sobre la superficie ----------
@@ -451,6 +695,19 @@ export function useSurfaceSwipe({
       return;
     const sheet = sheetRef.current;
     if (!sheet || hasOwnGesture(event.target, sheet)) return;
+    // Con una ficha abierta (la del producto vive dentro de la
+    // vitrina) el fondo atenuado no es superficie: jalar sobre él
+    // dejaría la ficha flotando sobre la otra pantalla ahora que la
+    // vitrina ya no se desmonta al salir.
+    if (sheet.querySelector('[role="dialog"]')) return;
+    fingerOffset.current = 0;
+    // La capa de la hoja se arma al APOYAR el dedo, no al bloquearse
+    // el eje: promover una hoja de dos superficies largas cuesta su
+    // rasterizado, y con el dedo quieto ese costo no se ve, mientras
+    // que a mitad del primer movimiento era el fotograma más largo
+    // que quedaba en el arranque (41–51 ms frenados, contra 25–29
+    // armándola aquí). Un toque o un scroll la desarman al soltar.
+    sheet.dataset.sheetArmed = "";
     gesture.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -498,16 +755,15 @@ export function useSurfaceSwipe({
     g.distance = sign * dx;
     if (g.reduced) return; // sin viaje: solo se mide la intención
     if (g.distance > 0 && !transitionRef.current)
-      mountIncoming(from, from === "menu" ? "market" : "menu", g.width);
-    const base = transitionRef.current?.initialOffset ?? 0;
+      beginTransition(from, from === "menu" ? "market" : "menu", g.width);
     if (g.distance >= 0) {
       // 1:1 con el dedo, sin pasarse de la otra superficie.
-      paint(base + sign * Math.min(g.distance, g.width));
+      queuePaint(sign * Math.min(g.distance, g.width));
     } else {
       // Contra la pared no hay superficie: una goma corta y con
       // resistencia, para que se sienta el tope sin abrir un hueco.
       const pull = -g.distance;
-      paint(base - sign * (pull * 28) / (pull + 28));
+      queuePaint(-sign * (pull * 28) / (pull + 28));
     }
   };
 
@@ -518,7 +774,10 @@ export function useSurfaceSwipe({
     const g = gesture.current;
     if (!g || g.pointerId !== event.pointerId) return;
     gesture.current = null;
-    if (g.axis !== "horizontal") return;
+    if (g.axis !== "horizontal") {
+      if (sheetRef.current) delete sheetRef.current.dataset.sheetArmed;
+      return;
+    }
     const from = viewRef.current as SurfaceView;
     const to: SurfaceView = from === "menu" ? "market" : "menu";
     const sign = from === "menu" ? -1 : 1;
@@ -546,15 +805,20 @@ export function useSurfaceSwipe({
     if (g.reduced) {
       scrolls.current[from] = window.scrollY;
       if (commit) finish(true, to, scrolls.current[to]);
+      else if (sheetRef.current)
+        delete sheetRef.current.dataset.sheetArmed;
       return;
     }
+    cancelQueuedPaint();
     const current = transitionRef.current;
     if (!current) {
-      // Solo fue la goma contra la pared: regreso corto sin montar
-      // nada.
-      const sheet = sheetRef.current;
-      const offset = Number(sheet?.dataset.sheetOffset ?? 0);
-      if (!offset) return;
+      // Solo fue la goma contra la pared: regreso corto, sin que la
+      // otra superficie se entere de nada.
+      const offset = fingerOffset.current;
+      if (!offset) {
+        if (sheetRef.current) delete sheetRef.current.dataset.sheetArmed;
+        return;
+      }
       busy.current = true;
       const start = performance.now();
       const step = (at: number) => {
@@ -565,6 +829,7 @@ export function useSurfaceSwipe({
           animation.current = null;
           busy.current = false;
           paint(0);
+          if (sheetRef.current) delete sheetRef.current.dataset.sheetArmed;
         }
       };
       animation.current = requestAnimationFrame(step);
@@ -576,11 +841,10 @@ export function useSurfaceSwipe({
       // navigator.vibrate y no se finge con sustitutos.
       navigator.vibrate?.(8);
     }
-    const base = current.initialOffset;
     const offset =
       g.distance >= 0
-        ? base + sign * Math.min(g.distance, g.width)
-        : base - sign * ((-g.distance * 28) / (-g.distance + 28));
+        ? sign * Math.min(g.distance, g.width)
+        : -sign * ((-g.distance * 28) / (-g.distance + 28));
     animateTo(current, offset, commit, velocity);
   };
 
@@ -609,12 +873,14 @@ export function useSurfaceSwipe({
   useEffect(
     () => () => {
       if (animation.current != null) cancelAnimationFrame(animation.current);
+      if (fingerFrame.current != null)
+        cancelAnimationFrame(fingerFrame.current);
     },
     [],
   );
 
   return {
-    transition,
+    warmed,
     settled,
     sheetRef,
     headerRef,
