@@ -10983,3 +10983,50 @@ Object.assign(STRINGS, {
     en: "That section is no longer in the draft.",
   },
 });
+
+// Mariachi Market (Etapa 7): textos de la vista del cliente del
+// supermercado (portada, categorías, fichas, carrito Market). Las
+// claves que ya existían («Agotado», «Sin resultados para
+// «{query}»», «Gana 3%», «Agregar uno», «Quitar uno», «Cerrar»,
+// «Quitar») se reutilizan y no se duplican aquí.
+Object.assign(STRINGS, {
+  "Vista previa": { fr: "Aperçu", en: "Preview" },
+  "Buscar en Mariachi Market": {
+    fr: "Rechercher dans Mariachi Market",
+    en: "Search Mariachi Market",
+  },
+  "Los más vendidos": { fr: "Les plus vendus", en: "Best sellers" },
+  "Ofertas de la semana": {
+    fr: "Offres de la semaine",
+    en: "Deals of the week",
+  },
+  "Oferta": { fr: "Offre", en: "Deal" },
+  "Agregar al carrito": {
+    fr: "Ajouter au panier",
+    en: "Add to cart",
+  },
+  "Todo el Market": { fr: "Tout le Market", en: "All of the Market" },
+  "Todo": { fr: "Tout", en: "All" },
+  "Cargar más": { fr: "Charger plus", en: "Load more" },
+  "Resultados para «{query}»": {
+    fr: "Résultats pour « {query} »",
+    en: "Results for “{query}”",
+  },
+  "Solo quedan {n}": {
+    fr: "Plus que {n} en stock",
+    en: "Only {n} left",
+  },
+  "Subtotal Market": { fr: "Sous-total Market", en: "Market subtotal" },
+  "Entrega en {branch}": {
+    fr: "Livraison au {branch}",
+    en: "Delivery from {branch}",
+  },
+  "Recoger en {branch}": {
+    fr: "À récupérer au {branch}",
+    en: "Pickup at {branch}",
+  },
+  "Los productos de Mariachi Market aún no se pueden pedir: estarán disponibles muy pronto. No se incluyen en este pedido ni en su total.": {
+    fr: "Les produits de Mariachi Market ne peuvent pas encore être commandés : ils seront offerts très bientôt. Ils ne sont pas inclus dans cette commande ni dans son total.",
+    en: "Mariachi Market products can't be ordered yet: they'll be available very soon. They are not included in this order or its total.",
+  },
+});

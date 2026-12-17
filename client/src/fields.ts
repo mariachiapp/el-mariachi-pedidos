@@ -166,6 +166,9 @@ export const FIELDS = {
     "visible": {
       "name": "visible",
       "type": "checkbox"
+    },
+    "icon": {
+      "name": "icon"
     }
   },
   "marketDeleteCategory": {
@@ -256,6 +259,15 @@ export const FIELDS = {
     },
     "orderLimit": {
       "name": "orderLimit",
+      "type": "number",
+      "step": "any"
+    },
+    "featured": {
+      "name": "featured",
+      "type": "checkbox"
+    },
+    "offerPriceCents": {
+      "name": "offerPriceCents",
       "type": "number",
       "step": "any"
     }
@@ -445,6 +457,9 @@ export const FIELDS = {
     }
   },
   "marketCatalog": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "branch": {
       "name": "branch",
       "required": true
@@ -469,6 +484,9 @@ export const FIELDS = {
     }
   },
   "marketSearch": {
+    "staffToken": {
+      "name": "staffToken"
+    },
     "branch": {
       "name": "branch",
       "required": true
@@ -484,6 +502,106 @@ export const FIELDS = {
     },
     "pageSize": {
       "name": "pageSize",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketStorefront": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "categoryId": {
+      "name": "categoryId",
+      "type": "number",
+      "step": "any"
+    },
+    "query": {
+      "name": "query"
+    },
+    "page": {
+      "name": "page",
+      "type": "number",
+      "step": "any"
+    },
+    "pageSize": {
+      "name": "pageSize",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketHome": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    }
+  },
+  "marketGetProduct": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "productId": {
+      "name": "productId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketListSlides": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "marketSaveSlide": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "type": "number",
+      "step": "any"
+    },
+    "title": {
+      "name": "title"
+    },
+    "linkType": {
+      "name": "linkType"
+    },
+    "linkId": {
+      "name": "linkId",
+      "type": "number",
+      "step": "any"
+    },
+    "sortOrder": {
+      "name": "sortOrder",
+      "type": "number",
+      "step": "any"
+    },
+    "active": {
+      "name": "active",
+      "type": "checkbox"
+    },
+    "image": {
+      "name": "image"
+    }
+  },
+  "marketDeleteSlide": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
       "type": "number",
       "step": "any"
     }

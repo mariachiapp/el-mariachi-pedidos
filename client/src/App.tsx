@@ -63,6 +63,18 @@ const EquipoArea = lazy(
 const ServingBoardArea = lazy(
   () => import("./serving-board").then((m) => ({ default: m.ServingBoardView })),
 );
+// Mariachi Market (Etapa 7): la vista del cliente del supermercado
+// también va en su propio trozo; la sección del carrito Market es
+// ligera y se importa normal porque el panel del carrito ya se
+// monta bajo demanda.
+const MarketView = lazy(
+  () => import("./market-view").then((m) => ({ default: m.MarketView })),
+);
+import {
+  MarketCartSection,
+  type MarketCartLine,
+  type MarketProduct,
+} from "./market-view";
 import { api, type ApiResponse } from "./api";
 import type { CourierSharingState } from "./staff-views";
 import { MascotMini, MascotTracking } from "./mascot";
@@ -201,7 +213,7 @@ export type AdminPromotionData = ApiResponse<
   typeof api,
   "listPromotions"
 >["promotions"][number];
-type View = "menu" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "regalar" | "regalo" | "invita" | "pantalla" | "equipo" | "registro";
+type View = "menu" | "market" | "pedido" | "cocina" | "portal" | "repartidor" | "perfil" | "credito" | "regalar" | "regalo" | "invita" | "pantalla" | "equipo" | "registro";
 
 
 export const money = (cents: number) => "$" + (cents / 100).toFixed(2);
@@ -10643,6 +10655,9 @@ function CartPanel({
   setGuestEmail,
   fieldErrors,
   clearFieldError,
+  marketLines,
+  onMarketQty,
+  onMarketRemove,
 }: {
   cart: LineInput[];
   setCart: (cart: LineInput[]) => void;
@@ -10754,6 +10769,11 @@ function CartPanel({
   setGuestEmail: (value: string) => void;
   fieldErrors: { name?: string; phone?: string; address?: string };
   clearFieldError: (field: "name" | "phone" | "address") => void;
+  // Carrito de Mariachi Market (Etapa 7): sección informativa
+  // aparte; NO suma al total del pedido ni entra a su payload.
+  marketLines: MarketCartLine[];
+  onMarketQty: (productId: number, qty: number) => void;
+  onMarketRemove: (productId: number) => void;
 }) {
   const { t, lang, tx, terr } = useLang();
   // Horas programadas de hoy según el horario de la sucursal (las
@@ -11199,7 +11219,18 @@ function CartPanel({
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-6">
           {cart.length === 0 ? (
-            <div className="mt-16 text-center">
+            <>
+              {/* Con el carrito del restaurante vacío, la sección
+                  del Market SÍ se ve si trae líneas: es un apartado
+                  aparte que no depende del pedido. */}
+              <div className="mt-4">
+                <MarketCartSection
+                  lines={marketLines}
+                  onSetQty={onMarketQty}
+                  onRemove={onMarketRemove}
+                />
+              </div>
+              <div className="mt-16 text-center">
               <p className="text-lg font-semibold">{t("Tu carrito está vacío")}</p>
               <p className="mt-1 text-sm text-[var(--dim)]">
                 {t("Cuando agregues platillos, aparecerán aquí.")}
@@ -11211,9 +11242,15 @@ function CartPanel({
               >
                 {t("Ver el menú")}
               </button>
-            </div>
+              </div>
+            </>
           ) : (
             <>
+              <MarketCartSection
+                lines={marketLines}
+                onSetQty={onMarketQty}
+                onRemove={onMarketRemove}
+              />
               <div className="divide-y divide-[var(--border)]">
                 {cart.map((line, index) => {
                   const pricedLine = priced[index];
@@ -15982,6 +16019,12 @@ export function App() {
     ].filter((role): role is string => role != null),
   );
   const canCocina = staffRoles.has("admin") || staffRoles.has("cocina");
+  // Token del personal para la VISTA PREVIA del Market (Etapa 7):
+  // con el flag apagado, las acciones públicas del Market solo
+  // responden a una sesión del personal vigente; se usa la primera
+  // que haya en el dispositivo.
+  const marketStaffToken =
+    staffTokens.admin ?? staffTokens.cocina ?? staffTokens.repartidor ?? undefined;
   const canPortal = staffRoles.has("admin");
   const canRepartidor =
     staffRoles.has("admin") || staffRoles.has("repartidor");
@@ -16225,6 +16268,89 @@ export function App() {
   const [category, setCategory] = useState("Tacos");
   const [query, setQuery] = useState("");
   const [cart, setCart] = useState<LineInput[]>([]);
+  // Carrito de Mariachi Market (Etapa 7): líneas APARTE del carrito
+  // del restaurante — no entran al pedido ni a su total; solo se
+  // guardan en el dispositivo para que el cliente vaya apartando
+  // sus productos mientras el Market abre al público.
+  const [marketCart, setMarketCart] = useState<MarketCartLine[]>(() => {
+    try {
+      const raw = window.localStorage.getItem("mariachi.marketCart.v1");
+      if (!raw) return [];
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (line): line is MarketCartLine =>
+          typeof line === "object" &&
+          line != null &&
+          typeof (line as MarketCartLine).productId === "number" &&
+          typeof (line as MarketCartLine).qty === "number" &&
+          typeof (line as MarketCartLine).priceCents === "number" &&
+          typeof (line as MarketCartLine).maxQty === "number",
+      );
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "mariachi.marketCart.v1",
+        JSON.stringify(marketCart),
+      );
+    } catch {
+      // Sin almacenamiento disponible: el carrito Market vive solo
+      // en esta sesión.
+    }
+  }, [marketCart]);
+  const addMarketLine = (product: MarketProduct, qty: number) => {
+    const maxQty = Math.max(
+      0,
+      Math.min(product.stockQty, product.orderLimit ?? product.stockQty),
+    );
+    if (maxQty <= 0 || qty <= 0) return;
+    setMarketCart((prev) => {
+      const existing = prev.find((line) => line.productId === product.id);
+      if (existing) {
+        return prev.map((line) =>
+          line.productId === product.id
+            ? {
+                ...line,
+                maxQty,
+                qty: Math.min(maxQty, line.qty + qty),
+              }
+            : line,
+        );
+      }
+      return [
+        ...prev,
+        {
+          productId: product.id,
+          name: product.name,
+          presentation: product.presentation,
+          priceCents: product.effectivePriceCents,
+          photoUrl: product.cardPhotoUrl ?? product.photoUrl,
+          qty: Math.min(maxQty, qty),
+          maxQty,
+        },
+      ];
+    });
+  };
+  const setMarketQty = (productId: number, qty: number) => {
+    setMarketCart((prev) =>
+      qty <= 0
+        ? prev.filter((line) => line.productId !== productId)
+        : prev.map((line) =>
+            line.productId === productId
+              ? { ...line, qty: Math.min(qty, line.maxQty) }
+              : line,
+          ),
+    );
+  };
+  const removeMarketLine = (productId: number) => {
+    setMarketCart((prev) =>
+      prev.filter((line) => line.productId !== productId),
+    );
+  };
   const [cartOpen, setCartOpen] = useState(false);
   // Pantalla «Haciendo tu pedido…»: cubre el tramo entre el toque en
   // «Ordenar ahora» y la llegada al seguimiento. Es SOLO presentación:
@@ -19275,6 +19401,17 @@ export function App() {
       ),
     },
     {
+      value: "market",
+      label: "Market",
+      icon: (
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 7l1.2-3.5h13.6L20 7a2.8 2.8 0 0 1-5.3 1.2A2.9 2.9 0 0 1 12 9.5a2.9 2.9 0 0 1-2.7-1.3A2.8 2.8 0 0 1 4 7z" />
+          <path d="M5.5 10.5V20h13v-9.5" />
+          <path d="M8.5 15.5h7" />
+        </svg>
+      ),
+    },
+    {
       value: "pedido",
       label: "Pedidos",
       icon: (
@@ -19326,6 +19463,11 @@ export function App() {
   // (ver la presencia calculada arriba): para cualquier cliente o
   // invitado, esas pestañas sencillamente no existen.
   const navItems = allNavItems.filter((item) => {
+    // Mariachi Market (Etapa 7): la pestaña existe para el cliente
+    // solo con el flag encendido; el personal la ve siempre (entra
+    // en vista previa con su sesión).
+    if (item.value === "market")
+      return content?.marketEnabled === true || staffRoles.size > 0;
     if (item.value === "cocina") return canCocina;
     if (item.value === "portal") return canPortal;
     if (item.value === "repartidor") return canRepartidor;
@@ -21521,6 +21663,32 @@ export function App() {
           </Suspense>
         ) : null}
 
+        {view === "market" ? (
+          <Suspense fallback={null}>
+            <MarketView
+              branch={branch}
+              staffToken={marketStaffToken}
+              preview={!(content?.marketEnabled) && staffRoles.size > 0}
+              locationLabel={
+                fulfillment === "entrega"
+                  ? t("Entrega en {branch}", { branch })
+                  : t("Recoger en {branch}", { branch })
+              }
+              onOpenLocation={() => setLocationOpen(true)}
+              creditLabel={
+                headerCredit
+                  ? headerCreditEarnedTotal === 0
+                    ? t("Gana 3%")
+                    : money(Math.max(0, headerCredit.available))
+                  : t("Gana 3%")
+              }
+              onOpenCredit={() => openCredit("market")}
+              cartLines={marketCart}
+              onAddLine={addMarketLine}
+              onSetQty={setMarketQty}
+            />
+          </Suspense>
+        ) : null}
         {view === "perfil" ? (
           <ProfileView
             profileKey={profileKey}
@@ -21723,6 +21891,13 @@ export function App() {
               // etiquetas: quedan solo los iconos y la etiqueta de
               // la sección activa (su nombre accesible no cambia).
               const itemShowLabel = !compactNavLabels || itemActive;
+              // Market en vista previa (flag apagado, sesión del
+              // personal): un punto ámbar discreto sobre la pestaña
+              // avisa que el cliente todavía no la ve.
+              const itemMarketPreview =
+                item.value === "market" &&
+                !(content?.marketEnabled) &&
+                staffRoles.size > 0;
               return (
                 <button
                   key={item.value}
@@ -21743,11 +21918,18 @@ export function App() {
                   onClick={() => setView(item.value)}
                   className={
                     "flex min-w-0 flex-1 flex-col items-center justify-center gap-0 rounded-full px-1 " +
+                    (item.value === "market" ? "relative " : "") +
                     (itemActive
                       ? "bg-black font-bold text-white"
                       : "font-medium text-[var(--dim)]")
                   }
                 >
+                  {itemMarketPreview ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-white"
+                    />
+                  ) : null}
                   {item.icon}
                   {itemShowLabel ? (
                     <span className={navLabelSizeClass + " leading-none"}>
@@ -21990,6 +22172,9 @@ export function App() {
           setGuestEmail={setGuestEmail}
           fieldErrors={cartFieldErrors}
           clearFieldError={clearCartFieldError}
+          marketLines={marketCart}
+          onMarketQty={setMarketQty}
+          onMarketRemove={removeMarketLine}
         />
       ) : null}
       {draft ? (

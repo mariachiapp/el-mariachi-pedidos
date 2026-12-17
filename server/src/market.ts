@@ -49,6 +49,20 @@ export type MarketProductRow = typeof schema.marketProducts.$inferSelect;
 export type MarketStockRow = typeof schema.marketStock.$inferSelect;
 export type MarketMovementRow = typeof schema.marketStockMovements.$inferSelect;
 export type MarketAvailabilityRow = typeof schema.marketAvailability.$inferSelect;
+export type MarketSlideRow = typeof schema.marketSlides.$inferSelect;
+
+export const MARKET_CATEGORY_ICONS = [
+  "despensa",
+  "salsas",
+  "bebidas",
+  "botanas",
+  "lacteos",
+  "frutas",
+  "congelados",
+  "limpieza",
+  "personal",
+  "tienda",
+] as const;
 
 export const MARKET_UNITS = ["pieza", "peso"] as const;
 export const MARKET_TAX_CLASSES = ["gravada", "tasa_cero"] as const;
@@ -243,6 +257,8 @@ export interface MarketProductAdminView {
   presentation: string;
   unit: string;
   priceCents: number;
+  featured: boolean;
+  offerPriceCents: number | null;
   taxClass: string;
   // SOLO administración: el costo jamás viaja en la vista pública.
   costCents: number | null;
@@ -262,6 +278,9 @@ export interface MarketProductPublicView {
   presentation: string;
   unit: string;
   priceCents: number;
+  featured: boolean;
+  offerPriceCents: number | null;
+  effectivePriceCents: number;
   taxClass: string;
   photoUrl: string | null;
   cardPhotoUrl: string | null;
@@ -274,10 +293,23 @@ export interface MarketProductPublicView {
   soldOutManual: boolean;
 }
 
+// Oferta real: hay precio de oferta guardado y es menor que el
+// precio normal. Una oferta inválida (>= precio) se expone como
+// null y no cambia el precio efectivo.
+export function marketOfferPriceCents(row: {
+  priceCents: number;
+  offerPriceCents: number | null;
+}): number | null {
+  return row.offerPriceCents != null && row.offerPriceCents < row.priceCents
+    ? row.offerPriceCents
+    : null;
+}
+
 export function toMarketProductAdmin(
   row: MarketProductRow,
   stock: MarketStockView[],
 ): MarketProductAdminView {
+  const offerPriceCents = marketOfferPriceCents(row);
   return {
     id: row.id,
     sku: row.sku,
@@ -287,6 +319,8 @@ export function toMarketProductAdmin(
     presentation: row.presentation,
     unit: row.unit,
     priceCents: row.priceCents,
+    featured: row.featured === 1,
+    offerPriceCents,
     taxClass: row.taxClass,
     costCents: row.costCents,
     photoBlobKey: row.photoBlobKey,
