@@ -12292,6 +12292,10 @@ type MarketCategoryData =
   ApiResponse<typeof api, "marketListCategories">["categories"][number];
 type MarketProductData =
   ApiResponse<typeof api, "marketListProducts">["products"][number];
+type MarketTransferData =
+  ApiResponse<typeof api, "marketListTransfers">["transfers"][number];
+type MarketTransferDetailData =
+  ApiResponse<typeof api, "marketGetTransfer">["transfer"];
 
 const MARKET_BELANGER = "4565 rue Bélanger";
 
@@ -12340,9 +12344,9 @@ function AdminMarketCatalog({
   onNotice: (message: string) => void;
 }) {
   const { t, lang } = useLang();
-  const [tab, setTab] = useState<"productos" | "categorias" | "inventario">(
-    "productos",
-  );
+  const [tab, setTab] = useState<
+    "productos" | "categorias" | "inventario" | "transferencias"
+  >("productos");
   const contentQuery = useQuery({
     queryKey: ["site-content", lang],
     queryFn: () => api.getSiteContent({ lang }),
@@ -12351,7 +12355,7 @@ function AdminMarketCatalog({
   const marketEnabled = contentQuery.data?.content?.marketEnabled ?? false;
 
   const tabButton = (
-    key: "productos" | "categorias" | "inventario",
+    key: "productos" | "categorias" | "inventario" | "transferencias",
     label: string,
   ) => (
     <button
@@ -12382,14 +12386,17 @@ function AdminMarketCatalog({
         {tabButton("productos", t("Productos"))}
         {tabButton("categorias", t("Categorías"))}
         {tabButton("inventario", t("Inventario"))}
+        {tabButton("transferencias", t("Transferencias"))}
       </div>
       <div className="mt-5">
         {tab === "productos" ? (
           <MarketProductsTab onNotice={onNotice} />
         ) : tab === "categorias" ? (
           <MarketCategoriesTab onNotice={onNotice} />
-        ) : (
+        ) : tab === "inventario" ? (
           <MarketInventoryTab onNotice={onNotice} />
+        ) : (
+          <MarketTransfersTab onNotice={onNotice} />
         )}
       </div>
     </div>
@@ -13811,7 +13818,11 @@ function MarketInventoryTab({
                               ? t("Merma")
                               : movement.kind === "conteo"
                                 ? t("Conteo")
-                                : movement.kind}
+                                : movement.kind === "transferencia_salida"
+                                  ? t("Transferencia · salida")
+                                  : movement.kind === "transferencia_entrada"
+                                    ? t("Transferencia · entrada")
+                                    : movement.kind}
                       </span>
                       {movement.note ? (
                         <span className="text-[var(--dim)]">
@@ -13839,6 +13850,849 @@ function MarketInventoryTab({
         <p className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-6 text-center text-sm text-[var(--dim)]">
           {t("Busca un producto y tócalo para ver y mover su inventario.")}
         </p>
+      )}
+    </section>
+  );
+}
+
+function marketTransferStatusLabel(status: string): string {
+  switch (status) {
+    case "en_transito":
+      return "En tránsito";
+    case "recibido":
+      return "Recibido";
+    case "cancelado":
+      return "Cancelado";
+    default:
+      return "Pendiente";
+  }
+}
+
+function MarketTransferStatusChip({ status }: { status: string }) {
+  const { t } = useLang();
+  const classes =
+    status === "recibido"
+      ? "bg-[#e6f4ea] text-[#0d6e35]"
+      : status === "en_transito"
+        ? "bg-[#e8f0fe] text-[#1a56db]"
+        : status === "cancelado"
+          ? "bg-[#fdecea] text-[#a31621]"
+          : "bg-[#fdf6e3] text-[#7a5b00]";
+  return (
+    <span
+      className={
+        "inline-block rounded-full px-2.5 py-0.5 text-xs font-bold " + classes
+      }
+    >
+      {t(marketTransferStatusLabel(status))}
+    </span>
+  );
+}
+
+function MarketTransfersTab({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t } = useLang();
+  const [view, setView] = useState<
+    { mode: "list" } | { mode: "new" } | { mode: "detail"; id: number }
+  >({ mode: "list" });
+  const [statusFilter, setStatusFilter] = useState<string>("");
+  const [branchFilter, setBranchFilter] = useState<string>("");
+
+  const transfersQuery = useQuery({
+    queryKey: ["market-transfers", statusFilter, branchFilter],
+    queryFn: () =>
+      api.marketListTransfers({
+        staffToken,
+        status:
+          statusFilter === ""
+            ? null
+            : (statusFilter as
+                | "pendiente"
+                | "en_transito"
+                | "recibido"
+                | "cancelado"),
+        branch: branchFilter === "" ? null : branchFilter,
+        limit: 50,
+      }),
+    ...STAFF_CACHE,
+  });
+  const transfers: MarketTransferData[] = transfersQuery.data?.transfers ?? [];
+
+  if (view.mode === "new") {
+    return (
+      <MarketTransferCreate
+        onNotice={onNotice}
+        onDone={(id) => setView({ mode: "detail", id })}
+        onCancel={() => setView({ mode: "list" })}
+      />
+    );
+  }
+  if (view.mode === "detail") {
+    return (
+      <MarketTransferDetail
+        transferId={view.id}
+        onNotice={onNotice}
+        onBack={() => setView({ mode: "list" })}
+      />
+    );
+  }
+
+  return (
+    <section aria-label={t("Transferencias del Market")}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-lg font-bold">{t("Transferencias")}</h3>
+        <button
+          type="button"
+          className={MARKET_PRIMARY_BUTTON}
+          onClick={() => setView({ mode: "new" })}
+        >
+          {t("+ Nueva transferencia")}
+        </button>
+      </div>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">
+        {t(
+          "Bélanger es la bodega central: las sucursales venden de su stock. Transferir es opcional — una orden aparta la mercancía al crearla, viaja «en tránsito» y se cierra cuando el destino confirma lo recibido, con diferencias si falta algo.",
+        )}
+      </p>
+
+      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+        <select
+          aria-label={t("Filtrar por estado")}
+          className={MARKET_INPUT_CLASS}
+          value={statusFilter}
+          onChange={(event) => setStatusFilter(event.target.value)}
+        >
+          <option value="">{t("Todos los estados")}</option>
+          <option value="pendiente">{t("Pendiente")}</option>
+          <option value="en_transito">{t("En tránsito")}</option>
+          <option value="recibido">{t("Recibido")}</option>
+          <option value="cancelado">{t("Cancelado")}</option>
+        </select>
+        <select
+          aria-label={t("Filtrar por sucursal")}
+          className={MARKET_INPUT_CLASS}
+          value={branchFilter}
+          onChange={(event) => setBranchFilter(event.target.value)}
+        >
+          <option value="">{t("Todas las sucursales")}</option>
+          {BRANCHES.map((candidate) => (
+            <option key={candidate} value={candidate}>
+              {marketShortBranch(candidate)}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="mt-4">
+        {transfersQuery.isPending ? (
+          <SkeletonRows count={3} />
+        ) : transfers.length === 0 ? (
+          <p className="rounded-2xl border border-[var(--border)] bg-white px-4 py-6 text-center text-sm text-[var(--dim)]">
+            {t("Todavía no hay transferencias con ese filtro.")}
+          </p>
+        ) : (
+          <ul className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-white">
+            {transfers.map((transferRow) => (
+              <li key={transferRow.id}>
+                <button
+                  type="button"
+                  className="w-full px-4 py-3 text-left"
+                  onClick={() =>
+                    setView({ mode: "detail", id: transferRow.id })
+                  }
+                >
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold">{transferRow.folio}</span>
+                    <MarketTransferStatusChip status={transferRow.status} />
+                    <span className="ml-auto text-sm font-bold">
+                      {money(transferRow.totalValueCents)}
+                    </span>
+                  </span>
+                  <span className="mt-0.5 block text-sm">
+                    {marketShortBranch(transferRow.fromBranch)} →{" "}
+                    {marketShortBranch(transferRow.toBranch)} ·{" "}
+                    {transferRow.lineCount}{" "}
+                    {transferRow.lineCount === 1
+                      ? t("producto")
+                      : t("productos")}
+                  </span>
+                  <span className="block text-xs text-[var(--dim)]">
+                    {new Date(transferRow.createdAt).toLocaleString()}
+                    {transferRow.createdByUsername
+                      ? ` · ${t("creó")} ${transferRow.createdByUsername}`
+                      : ""}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function MarketTransferCreate({
+  onNotice,
+  onDone,
+  onCancel,
+}: {
+  onNotice: (message: string) => void;
+  onDone: (id: number) => void;
+  onCancel: () => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [fromBranch, setFromBranch] = useState<string>(MARKET_BELANGER);
+  const [toBranch, setToBranch] = useState<string>("2021 rue Frontenac");
+  const [note, setNote] = useState("");
+  const [search, setSearch] = useState("");
+  const [lines, setLines] = useState<
+    { product: MarketProductData; qty: string }[]
+  >([]);
+  const [error, setError] = useState("");
+
+  const searchQuery = useQuery({
+    queryKey: ["market-products", search, "", 1],
+    queryFn: () =>
+      api.marketListProducts({
+        staffToken,
+        query: search,
+        categoryId: null,
+        page: 1,
+        pageSize: 40,
+      }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const results = searchQuery.data?.products ?? [];
+
+  const availableOf = (product: MarketProductData): number => {
+    const entry = product.stock.find((stock) => stock.branch === fromBranch);
+    return (entry?.qty ?? 0) - (entry?.reserved ?? 0);
+  };
+
+  const parsedLines = lines.map((line) => {
+    const qty = Number.parseInt(line.qty, 10);
+    const available = availableOf(line.product);
+    return {
+      ...line,
+      qtyNumber: qty,
+      available,
+      valid:
+        Number.isInteger(qty) && qty > 0 && qty <= available,
+    };
+  });
+  const totalValue = parsedLines.reduce(
+    (sum, line) =>
+      sum +
+      (Number.isInteger(line.qtyNumber) ? line.qtyNumber : 0) *
+        (line.product.costCents ?? 0),
+    0,
+  );
+  const formValid =
+    parsedLines.length > 0 && parsedLines.every((line) => line.valid);
+
+  const create = useMutation({
+    mutationFn: () =>
+      api.marketCreateTransfer({
+        staffToken,
+        fromBranch,
+        toBranch,
+        note: note.trim(),
+        lines: parsedLines.map((line) => ({
+          productId: line.product.id,
+          qty: line.qtyNumber,
+        })),
+      }),
+    onSuccess: (res) => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["market-transfers"] });
+      void queryClient.invalidateQueries({ queryKey: ["market-products"] });
+      onNotice(
+        `${t("Transferencia")} ${res.transfer.folio} ${t("creada: quedó pendiente y apartada en el origen.")}`,
+      );
+      onDone(res.transfer.id);
+    },
+    onError: (err) =>
+      setError(err instanceof Error ? err.message : t("No se pudo guardar.")),
+  });
+
+  const changeFrom = (branch: string) => {
+    setFromBranch(branch);
+    if (branch === toBranch) {
+      setToBranch(
+        BRANCHES.find((candidate) => candidate !== branch) ?? branch,
+      );
+    }
+  };
+
+  const addProduct = (product: MarketProductData) => {
+    setSearch("");
+    setLines((current) =>
+      current.some((line) => line.product.id === product.id)
+        ? current
+        : [...current, { product, qty: "1" }],
+    );
+  };
+
+  return (
+    <section aria-label={t("Nueva transferencia")}>
+      <h3 className="text-lg font-bold">{t("Nueva transferencia")}</h3>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">
+        {t(
+          "Al crearla, las cantidades quedan APARTADAS en el origen: ya no se pueden vender ni volver a apartar hasta que la orden se reciba o se cancele.",
+        )}
+      </p>
+
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-transfer-from">
+            {t("Sucursal origen")}
+          </label>
+          <select
+            id="mk-transfer-from"
+            className={MARKET_INPUT_CLASS + " mt-1"}
+            value={fromBranch}
+            onChange={(event) => changeFrom(event.target.value)}
+          >
+            {BRANCHES.map((candidate) => (
+              <option key={candidate} value={candidate}>
+                {marketShortBranch(candidate)}
+                {candidate === MARKET_BELANGER
+                  ? ` · ${t("bodega central")}`
+                  : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-transfer-to">
+            {t("Sucursal destino")}
+          </label>
+          <select
+            id="mk-transfer-to"
+            className={MARKET_INPUT_CLASS + " mt-1"}
+            value={toBranch}
+            onChange={(event) => setToBranch(event.target.value)}
+          >
+            {BRANCHES.filter((candidate) => candidate !== fromBranch).map(
+              (candidate) => (
+                <option key={candidate} value={candidate}>
+                  {marketShortBranch(candidate)}
+                </option>
+              ),
+            )}
+          </select>
+        </div>
+      </div>
+
+      <div className="mt-4">
+        <label className={MARKET_LABEL_CLASS} htmlFor="mk-transfer-search">
+          {t("Agregar productos")}
+        </label>
+        <input
+          id="mk-transfer-search"
+          className={MARKET_INPUT_CLASS + " mt-1"}
+          placeholder={t("Busca el producto por nombre, SKU o código de barras")}
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        {search.trim() !== "" ? (
+          <ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-white">
+            {results.map((entry) => (
+              <li key={entry.id}>
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left"
+                  onClick={() => addProduct(entry)}
+                >
+                  <span className="min-w-0 flex-1 truncate font-semibold">
+                    {entry.brand ? `${entry.brand} · ` : ""}
+                    {entry.name}
+                  </span>
+                  <span className="text-xs text-[var(--dim)]">
+                    {t("Disponible")}:{" "}
+                    {marketQtyLabel(entry.unit, availableOf(entry))}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+
+      {parsedLines.length === 0 ? (
+        <p className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-6 text-center text-sm text-[var(--dim)]">
+          {t("Busca y toca productos para agregarlos a la orden.")}
+        </p>
+      ) : (
+        <ul className="mt-4 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-white">
+          {parsedLines.map((line) => (
+            <li key={line.product.id} className="px-4 py-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-semibold">
+                    {line.product.brand ? `${line.product.brand} · ` : ""}
+                    {line.product.name}
+                  </p>
+                  <p className="text-xs text-[var(--dim)]">
+                    SKU {line.product.sku} · {t("Disponible en")}{" "}
+                    {marketShortBranch(fromBranch)}:{" "}
+                    {marketQtyLabel(line.product.unit, line.available)} ·{" "}
+                    {t("Costo")}{" "}
+                    {line.product.costCents != null
+                      ? money(line.product.costCents)
+                      : "—"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="text-sm font-semibold text-[#a31621]"
+                  onClick={() =>
+                    setLines((current) =>
+                      current.filter(
+                        (candidate) =>
+                          candidate.product.id !== line.product.id,
+                      ),
+                    )
+                  }
+                >
+                  {t("Quitar")}
+                </button>
+              </div>
+              <div className="mt-2 grid grid-cols-[1fr_auto] items-end gap-3">
+                <div>
+                  <label
+                    className={MARKET_LABEL_CLASS}
+                    htmlFor={`mk-transfer-line-qty-${line.product.id}`}
+                  >
+                    {t("Cantidad")}
+                  </label>
+                  <input
+                    id={`mk-transfer-line-qty-${line.product.id}`}
+                    className={MARKET_INPUT_CLASS + " mt-1"}
+                    inputMode="numeric"
+                    value={line.qty}
+                    onChange={(event) =>
+                      setLines((current) =>
+                        current.map((candidate) =>
+                          candidate.product.id === line.product.id
+                            ? { ...candidate, qty: event.target.value }
+                            : candidate,
+                        ),
+                      )
+                    }
+                  />
+                </div>
+                <p className="text-sm font-bold">
+                  {money(
+                    (Number.isInteger(line.qtyNumber) ? line.qtyNumber : 0) *
+                      (line.product.costCents ?? 0),
+                  )}
+                </p>
+              </div>
+              {!line.valid && line.qty.trim() !== "" ? (
+                <p className="mt-1 text-sm font-semibold text-[#a31621]">
+                  {Number.isInteger(line.qtyNumber) &&
+                  line.qtyNumber > line.available
+                    ? `${t("Solo hay")} ${marketQtyLabel(line.product.unit, line.available)} ${t("disponibles.")}`
+                    : t("Escribe una cantidad mayor que cero.")}
+                </p>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="mt-4">
+        <label className={MARKET_LABEL_CLASS} htmlFor="mk-transfer-note">
+          {t("Nota (opcional)")}
+        </label>
+        <input
+          id="mk-transfer-note"
+          className={MARKET_INPUT_CLASS + " mt-1"}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+        />
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className={MARKET_PRIMARY_BUTTON}
+          disabled={!formValid || create.isPending}
+          onClick={() => create.mutate()}
+        >
+          {t("Crear transferencia")}
+        </button>
+        <button
+          type="button"
+          className={MARKET_GHOST_BUTTON}
+          onClick={onCancel}
+        >
+          {t("Cancelar")}
+        </button>
+        <span className="ml-auto text-sm">
+          {t("Valor de la mercancía (al costo)")}:{" "}
+          <strong>{money(totalValue)}</strong>
+        </span>
+      </div>
+    </section>
+  );
+}
+
+function MarketTransferDetail({
+  transferId,
+  onNotice,
+  onBack,
+}: {
+  transferId: number;
+  onNotice: (message: string) => void;
+  onBack: () => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const [received, setReceived] = useState<Record<number, string>>({});
+  const [reasons, setReasons] = useState<Record<number, string>>({});
+
+  const detailQuery = useQuery({
+    queryKey: ["market-transfer", transferId],
+    queryFn: () => api.marketGetTransfer({ staffToken, transferId }),
+    ...STAFF_CACHE,
+  });
+  const transfer: MarketTransferDetailData | undefined =
+    detailQuery.data?.transfer;
+
+  // Al abrir una orden en tránsito, cada línea nace confirmando
+  // lo pedido completo: solo se toca lo que llegó diferente.
+  useEffect(() => {
+    if (transfer && transfer.status === "en_transito") {
+      setReceived((current) => {
+        if (Object.keys(current).length > 0) return current;
+        const initial: Record<number, string> = {};
+        for (const line of transfer.lines) initial[line.id] = String(line.qty);
+        return initial;
+      });
+    }
+  }, [transfer]);
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["market-transfer"] });
+    void queryClient.invalidateQueries({ queryKey: ["market-transfers"] });
+    void queryClient.invalidateQueries({ queryKey: ["market-products"] });
+    void queryClient.invalidateQueries({ queryKey: ["market-movements"] });
+  };
+  const onError = (err: unknown) =>
+    setError(err instanceof Error ? err.message : t("No se pudo guardar."));
+
+  const send = useMutation({
+    mutationFn: () => api.marketSendTransfer({ staffToken, transferId }),
+    onSuccess: (res) => {
+      setError("");
+      invalidate();
+      onNotice(
+        `${t("Transferencia")} ${res.transfer.folio} ${t("en tránsito.")}`,
+      );
+    },
+    onError,
+  });
+  const cancel = useMutation({
+    mutationFn: () => api.marketCancelTransfer({ staffToken, transferId }),
+    onSuccess: (res) => {
+      setError("");
+      setConfirmingCancel(false);
+      invalidate();
+      onNotice(
+        `${t("Transferencia")} ${res.transfer.folio} ${t("cancelada: las reservas quedaron liberadas.")}`,
+      );
+    },
+    onError,
+  });
+
+  const receiveLines = (transfer?.lines ?? []).map((line) => {
+    const raw = received[line.id] ?? String(line.qty);
+    const qty = Number.parseInt(raw, 10);
+    const diff =
+      Number.isInteger(qty) && qty <= line.qty ? line.qty - qty : 0;
+    const reason = reasons[line.id] ?? "";
+    return {
+      line,
+      raw,
+      qty,
+      diff,
+      reason,
+      valid:
+        Number.isInteger(qty) &&
+        qty >= 0 &&
+        qty <= line.qty &&
+        (diff === 0 || reason.trim() !== ""),
+    };
+  });
+  const receiveValid =
+    transfer?.status === "en_transito" &&
+    receiveLines.length > 0 &&
+    receiveLines.every((entry) => entry.valid);
+
+  const receive = useMutation({
+    mutationFn: () =>
+      api.marketReceiveTransfer({
+        staffToken,
+        transferId,
+        lines: receiveLines.map((entry) => ({
+          lineId: entry.line.id,
+          receivedQty: entry.qty,
+          diffReason: entry.diff > 0 ? entry.reason.trim() : "",
+        })),
+      }),
+    onSuccess: (res) => {
+      setError("");
+      invalidate();
+      onNotice(
+        `${t("Transferencia")} ${res.transfer.folio} ${t("recibida en el destino.")}`,
+      );
+    },
+    onError,
+  });
+
+  return (
+    <section aria-label={t("Detalle de la transferencia")}>
+      <button
+        type="button"
+        className={MARKET_GHOST_BUTTON}
+        onClick={onBack}
+      >
+        ← {t("Volver al historial")}
+      </button>
+      {detailQuery.isPending || !transfer ? (
+        <SkeletonRows className="mt-4" count={4} />
+      ) : (
+        <>
+          <div className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xl font-bold">{transfer.folio}</p>
+              <MarketTransferStatusChip status={transfer.status} />
+              <span className="ml-auto text-right">
+                <span className="block text-xs text-[var(--dim)]">
+                  {t("Valor al costo")}
+                </span>
+                <span className="text-lg font-bold">
+                  {money(transfer.totalValueCents)}
+                </span>
+              </span>
+            </div>
+            <p className="mt-1 font-semibold">
+              {marketShortBranch(transfer.fromBranch)} →{" "}
+              {marketShortBranch(transfer.toBranch)}
+            </p>
+            <div className="mt-2 space-y-0.5 text-sm text-[var(--dim)]">
+              <p>
+                {t("Creó")} {transfer.createdByUsername ?? "—"} ·{" "}
+                {new Date(transfer.createdAt).toLocaleString()}
+              </p>
+              {transfer.sentAt ? (
+                <p>
+                  {t("Envió")} {transfer.sentByUsername ?? "—"} ·{" "}
+                  {new Date(transfer.sentAt).toLocaleString()}
+                </p>
+              ) : null}
+              {transfer.receivedAt ? (
+                <p>
+                  {t("Recibió")} {transfer.receivedByUsername ?? "—"} ·{" "}
+                  {new Date(transfer.receivedAt).toLocaleString()} ·{" "}
+                  {t("Valor recibido")} {money(transfer.receivedValueCents)}
+                </p>
+              ) : null}
+              {transfer.cancelledAt ? (
+                <p>
+                  {t("Canceló")} {transfer.cancelledByUsername ?? "—"} ·{" "}
+                  {new Date(transfer.cancelledAt).toLocaleString()}
+                </p>
+              ) : null}
+              {transfer.note ? <p>{t("Nota")}: {transfer.note}</p> : null}
+            </div>
+          </div>
+
+          {error ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+            >
+              {terr(error)}
+            </p>
+          ) : null}
+
+          <ul className="mt-4 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-white">
+            {transfer.lines.map((line) => (
+              <li key={line.id} className="px-4 py-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-semibold">{line.productName}</p>
+                    <p className="text-xs text-[var(--dim)]">
+                      SKU {line.productSku} · {t("Costo")}{" "}
+                      {line.unitCostCents != null
+                        ? money(line.unitCostCents)
+                        : "—"}
+                    </p>
+                  </div>
+                  <p className="text-sm font-bold">
+                    {money(line.lineValueCents)}
+                  </p>
+                </div>
+                <p className="mt-1 text-sm">
+                  {t("Pedida")}:{" "}
+                  {marketQtyLabel(line.productUnit, line.qty)}
+                  {line.receivedQty != null ? (
+                    <>
+                      {" · "}
+                      {t("Recibida")}:{" "}
+                      {marketQtyLabel(line.productUnit, line.receivedQty)}
+                      {line.diffQty > 0 ? (
+                        <span className="font-semibold text-[#a31621]">
+                          {" · "}
+                          {t("Diferencia")}:{" "}
+                          {marketQtyLabel(line.productUnit, line.diffQty)}
+                          {line.diffReason
+                            ? ` — ${line.diffReason}`
+                            : ""}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : null}
+                </p>
+                {transfer.status === "en_transito" ? (
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    <div>
+                      <label
+                        className={MARKET_LABEL_CLASS}
+                        htmlFor={`mk-receive-qty-${line.id}`}
+                      >
+                        {t("Cantidad recibida")}
+                      </label>
+                      <input
+                        id={`mk-receive-qty-${line.id}`}
+                        className={MARKET_INPUT_CLASS + " mt-1"}
+                        inputMode="numeric"
+                        value={received[line.id] ?? String(line.qty)}
+                        onChange={(event) =>
+                          setReceived((current) => ({
+                            ...current,
+                            [line.id]: event.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                    {(() => {
+                      const entry = receiveLines.find(
+                        (candidate) => candidate.line.id === line.id,
+                      );
+                      return entry && entry.diff > 0 ? (
+                        <div>
+                          <label
+                            className={MARKET_LABEL_CLASS}
+                            htmlFor={`mk-receive-reason-${line.id}`}
+                          >
+                            {t("Motivo de la diferencia")}
+                          </label>
+                          <input
+                            id={`mk-receive-reason-${line.id}`}
+                            className={MARKET_INPUT_CLASS + " mt-1"}
+                            placeholder={t("Ej.: caja dañada en el camino")}
+                            value={reasons[line.id] ?? ""}
+                            onChange={(event) =>
+                              setReasons((current) => ({
+                                ...current,
+                                [line.id]: event.target.value,
+                              }))
+                            }
+                          />
+                        </div>
+                      ) : null;
+                    })()}
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+
+          {transfer.status === "pendiente" ? (
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className={MARKET_PRIMARY_BUTTON}
+                disabled={send.isPending}
+                onClick={() => send.mutate()}
+              >
+                {t("Enviar")}
+              </button>
+              {confirmingCancel ? (
+                <>
+                  <span className="self-center text-sm font-semibold">
+                    {t("¿Cancelar y liberar lo apartado?")}
+                  </span>
+                  <button
+                    type="button"
+                    className="min-h-11 rounded-full bg-[#a31621] px-5 font-semibold text-white disabled:opacity-40"
+                    disabled={cancel.isPending}
+                    onClick={() => cancel.mutate()}
+                  >
+                    {t("Sí, cancelar")}
+                  </button>
+                  <button
+                    type="button"
+                    className={MARKET_GHOST_BUTTON}
+                    onClick={() => setConfirmingCancel(false)}
+                  >
+                    {t("Volver")}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className={MARKET_GHOST_BUTTON}
+                  onClick={() => setConfirmingCancel(true)}
+                >
+                  {t("Cancelar")}
+                </button>
+              )}
+            </div>
+          ) : null}
+
+          {transfer.status === "en_transito" ? (
+            <div className="mt-4">
+              <p className="text-sm text-[var(--dim)]">
+                {t(
+                  "El destino confirma cuánto llegó de cada línea. Si llegó menos, escribe el motivo: la diferencia se asienta como merma en el origen. Una orden en tránsito no se cancela: se resuelve recibiéndola.",
+                )}
+              </p>
+              <button
+                type="button"
+                className={MARKET_PRIMARY_BUTTON + " mt-2"}
+                disabled={!receiveValid || receive.isPending}
+                onClick={() => receive.mutate()}
+              >
+                {t("Confirmar recepción")}
+              </button>
+            </div>
+          ) : null}
+        </>
       )}
     </section>
   );
