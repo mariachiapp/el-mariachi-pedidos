@@ -12296,6 +12296,8 @@ type MarketTransferData =
   ApiResponse<typeof api, "marketListTransfers">["transfers"][number];
 type MarketTransferDetailData =
   ApiResponse<typeof api, "marketGetTransfer">["transfer"];
+type MarketSlideData =
+  ApiResponse<typeof api, "marketListSlides">["slides"][number];
 
 const MARKET_BELANGER = "4565 rue Bélanger";
 
@@ -12345,7 +12347,7 @@ function AdminMarketCatalog({
 }) {
   const { t, lang } = useLang();
   const [tab, setTab] = useState<
-    "productos" | "categorias" | "inventario" | "transferencias"
+    "productos" | "categorias" | "inventario" | "transferencias" | "carrusel"
   >("productos");
   const contentQuery = useQuery({
     queryKey: ["site-content", lang],
@@ -12355,7 +12357,12 @@ function AdminMarketCatalog({
   const marketEnabled = contentQuery.data?.content?.marketEnabled ?? false;
 
   const tabButton = (
-    key: "productos" | "categorias" | "inventario" | "transferencias",
+    key:
+      | "productos"
+      | "categorias"
+      | "inventario"
+      | "transferencias"
+      | "carrusel",
     label: string,
   ) => (
     <button
@@ -12387,6 +12394,7 @@ function AdminMarketCatalog({
         {tabButton("categorias", t("Categorías"))}
         {tabButton("inventario", t("Inventario"))}
         {tabButton("transferencias", t("Transferencias"))}
+        {tabButton("carrusel", t("Carrusel"))}
       </div>
       <div className="mt-5">
         {tab === "productos" ? (
@@ -12395,6 +12403,8 @@ function AdminMarketCatalog({
           <MarketCategoriesTab onNotice={onNotice} />
         ) : tab === "inventario" ? (
           <MarketInventoryTab onNotice={onNotice} />
+        ) : tab === "carrusel" ? (
+          <MarketSlidesTab onNotice={onNotice} />
         ) : (
           <MarketTransfersTab onNotice={onNotice} />
         )}
@@ -12441,6 +12451,7 @@ function MarketCategoriesTab({
         name: category.name,
         sortOrder: category.sortOrder,
         visible: !category.visible,
+        icon: category.icon ?? "",
       }),
     onSuccess: () => {
       setError("");
@@ -12591,6 +12602,7 @@ function MarketCategoryForm({
     initial ? String(initial.sortOrder) : "0",
   );
   const [visible, setVisible] = useState(initial?.visible ?? true);
+  const [icon, setIcon] = useState(initial?.icon ?? "");
   const [error, setError] = useState("");
 
   const save = useMutation({
@@ -12602,6 +12614,7 @@ function MarketCategoryForm({
         name: name.trim(),
         sortOrder: Number(sortOrder) || 0,
         visible,
+        icon,
       }),
     onSuccess: () => onSaved(),
     onError: (err) =>
@@ -12663,6 +12676,29 @@ function MarketCategoryForm({
             value={sortOrder}
             onChange={(event) => setSortOrder(event.target.value)}
           />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-cat-icon">
+            {t("Icono")}
+          </label>
+          <select
+            id="mk-cat-icon"
+            className={MARKET_INPUT_CLASS}
+            value={icon}
+            onChange={(event) => setIcon(event.target.value)}
+          >
+            <option value="">{t("Genérico")}</option>
+            <option value="despensa">{t("Despensa (frasco)")}</option>
+            <option value="salsas">{t("Salsas (botella)")}</option>
+            <option value="bebidas">{t("Bebidas (refresco)")}</option>
+            <option value="botanas">{t("Botanas (bolsa)")}</option>
+            <option value="lacteos">{t("Lácteos (huevo)")}</option>
+            <option value="frutas">{t("Frutas (manzana)")}</option>
+            <option value="congelados">{t("Congelados (copo)")}</option>
+            <option value="limpieza">{t("Limpieza (atomizador)")}</option>
+            <option value="personal">{t("Cuidado personal")}</option>
+            <option value="tienda">{t("Tienda")}</option>
+          </select>
         </div>
         <AdminSwitchRow
           label={t("Visible en la tienda")}
@@ -12753,6 +12789,8 @@ function MarketProductsTab({
         categoryId: product.categoryId,
         active: !product.active,
         orderLimit: product.orderLimit,
+        featured: product.featured ?? false,
+        offerPriceCents: product.offerPriceCents ?? null,
       }),
     onSuccess: () => {
       setError("");
@@ -12871,9 +12909,23 @@ function MarketProductsTab({
                   </p>
                   <p className="text-xs text-[var(--dim)]">
                     {marketTaxLabel(product.taxClass)}
+                    {product.featured ? ` · ${t("Destacado")}` : ""}
                   </p>
                 </div>
-                <p className="shrink-0 font-bold">{money(product.priceCents)}</p>
+                <p className="shrink-0 text-right font-bold">
+                  {product.offerPriceCents != null ? (
+                    <>
+                      <span className="text-[#a31621]">
+                        {money(product.offerPriceCents)}
+                      </span>{" "}
+                      <span className="text-sm font-medium text-[var(--dim)] line-through">
+                        {money(product.priceCents)}
+                      </span>
+                    </>
+                  ) : (
+                    money(product.priceCents)
+                  )}
+                </p>
               </div>
               <div className="mt-2 flex items-center justify-between gap-2">
                 <p className="text-xs text-[var(--dim)]">
@@ -13236,6 +13288,10 @@ function MarketProductForm({
     initial?.categoryId != null ? String(initial.categoryId) : "",
   );
   const [active, setActive] = useState(initial?.active ?? true);
+  const [featured, setFeatured] = useState(initial?.featured ?? false);
+  const [offerPrice, setOfferPrice] = useState(
+    marketCentsToInput(initial?.offerPriceCents ?? null),
+  );
   const [orderLimit, setOrderLimit] = useState(
     initial?.orderLimit != null ? String(initial.orderLimit) : "",
   );
@@ -13254,6 +13310,11 @@ function MarketProductForm({
       if (cost.trim() !== "" && costCents == null) {
         throw new Error(t("El costo no es válido."));
       }
+      const offerPriceCents =
+        offerPrice.trim() === "" ? null : marketDollarsToCents(offerPrice);
+      if (offerPrice.trim() !== "" && offerPriceCents == null) {
+        throw new Error(t("El precio de oferta no es válido."));
+      }
       return api.marketSaveProduct({
         staffToken,
         id: initial?.id ?? null,
@@ -13269,6 +13330,8 @@ function MarketProductForm({
         categoryId: categoryId ? Number(categoryId) : null,
         active,
         orderLimit: orderLimit.trim() === "" ? null : Number(orderLimit),
+        featured,
+        offerPriceCents,
       });
     },
     onSuccess: () => onSaved(),
@@ -13418,6 +13481,22 @@ function MarketProductForm({
           />
         </div>
         <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-offer-price">
+            {t("Precio de oferta (opcional)")}
+          </label>
+          <input
+            id="mk-prod-offer-price"
+            className={MARKET_INPUT_CLASS}
+            value={offerPrice}
+            onChange={(event) => setOfferPrice(event.target.value)}
+            inputMode="decimal"
+            placeholder="0.00"
+          />
+          <p className="mt-1 text-xs text-[var(--dim)]">
+            {t("Vacío = sin oferta. Debe ser menor que el precio normal.")}
+          </p>
+        </div>
+        <div>
           <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-cost">
             {t("Costo ($) — solo lo ves tú")}
           </label>
@@ -13492,6 +13571,14 @@ function MarketProductForm({
             onToggle={() => setActive(!active)}
           />
         </div>
+        <div className="flex items-end">
+          <AdminSwitchRow
+            label={t("Destacado (Más vendidos)")}
+            sub={t("Aparece en la sección «Más vendidos» del Market")}
+            checked={featured}
+            onToggle={() => setFeatured(!featured)}
+          />
+        </div>
       </div>
 
       <div className="mt-4">
@@ -13559,6 +13646,423 @@ function MarketProductForm({
           onClick={() => save.mutate()}
         >
           {save.isPending ? t("Guardando…") : t("Guardar producto")}
+        </button>
+        <button type="button" className={MARKET_GHOST_BUTTON} onClick={onClose}>
+          {t("Cancelar")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Carrusel del Market (Etapa 7): las láminas de la portada del
+// Market. Cada lámina lleva una imagen (obligatoria al crear), un
+// título opcional y un destino opcional (una categoría o un
+// producto); el orden y el estado activo los manda el Portal.
+function MarketSlidesTab({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState<MarketSlideData | "new" | null>(
+    null,
+  );
+  const [error, setError] = useState("");
+
+  const slidesQuery = useQuery({
+    queryKey: ["market-slides"],
+    queryFn: () => api.marketListSlides({ staffToken }),
+    ...STAFF_CACHE,
+  });
+  const slides = slidesQuery.data?.slides ?? [];
+  const categoriesQuery = useMarketCategories();
+  const categories = categoriesQuery.data?.categories ?? [];
+  const productsQuery = useQuery({
+    queryKey: ["market-products", "", "", 1],
+    queryFn: () =>
+      api.marketListProducts({
+        staffToken,
+        query: "",
+        categoryId: null,
+        page: 1,
+        pageSize: 40,
+      }),
+    ...STAFF_CACHE,
+  });
+  const products = productsQuery.data?.products ?? [];
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["market-slides"] });
+  };
+
+  const remove = useMutation({
+    mutationFn: (id: number) => api.marketDeleteSlide({ staffToken, id }),
+    onSuccess: () => {
+      setError("");
+      invalidate();
+      onNotice(t("Lámina eliminada."));
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo eliminar."),
+      ),
+  });
+
+  const destinationLabel = (slide: MarketSlideData): string => {
+    if (slide.linkType === "categoria" && slide.linkId != null) {
+      const category = categories.find((entry) => entry.id === slide.linkId);
+      return `${t("Categoría")}: ${category?.name ?? slide.linkId}`;
+    }
+    if (slide.linkType === "producto" && slide.linkId != null) {
+      const product = products.find((entry) => entry.id === slide.linkId);
+      return `${t("Producto")}: ${product?.name ?? slide.linkId}`;
+    }
+    return t("Sin destino");
+  };
+
+  return (
+    <section aria-label={t("Carrusel del Market")}>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-lg font-bold">{t("Carrusel del Market")}</h3>
+        <button
+          type="button"
+          className={MARKET_PRIMARY_BUTTON}
+          onClick={() => setEditing("new")}
+        >
+          {t("Nueva lámina")}
+        </button>
+      </div>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">
+        {t(
+          "Las láminas activas aparecen en el carrusel de la portada del Market, en este orden.",
+        )}
+      </p>
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      {slidesQuery.isPending ? (
+        <SkeletonRows className="mt-4" count={3} />
+      ) : slidesQuery.isError ? (
+        <p className="mt-4 text-sm text-[var(--dim)]">
+          {t("No se pudieron cargar las láminas.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void slidesQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : slides.length === 0 ? (
+        <p className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-6 text-center text-sm text-[var(--dim)]">
+          {t("Aún no hay láminas. Agrega la primera con «Nueva lámina».")}
+        </p>
+      ) : (
+        <ul className="mt-4 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-white">
+          {slides.map((slide) => (
+            <li key={slide.id} className="flex items-center gap-3 px-4 py-3">
+              {slide.imageUrl ? (
+                <img
+                  src={slide.imageUrl}
+                  alt=""
+                  className="h-14 w-20 shrink-0 rounded-lg object-cover"
+                />
+              ) : (
+                <div
+                  aria-hidden="true"
+                  className="flex h-14 w-20 shrink-0 items-center justify-center rounded-lg bg-[var(--space-surface-alt)] text-xs text-[var(--dim)]"
+                >
+                  {t("Sin imagen")}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-semibold">
+                  {slide.title ? slide.title : t("(Sin título)")}
+                </p>
+                <p className="text-xs text-[var(--dim)]">
+                  {destinationLabel(slide)} · {t("orden")} {slide.sortOrder}{" "}
+                  · {slide.active ? t("Activa") : t("Inactiva")}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="min-h-11 rounded-full border border-[var(--border)] px-3 text-sm font-semibold"
+                onClick={() => setEditing(slide)}
+              >
+                {t("Editar")}
+              </button>
+              <button
+                type="button"
+                className="min-h-11 rounded-full border border-[var(--border)] px-3 text-sm font-semibold text-[#a31621]"
+                onClick={() => {
+                  if (window.confirm(t("¿Eliminar esta lámina?"))) {
+                    remove.mutate(slide.id);
+                  }
+                }}
+                disabled={remove.isPending}
+              >
+                {t("Eliminar")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {editing ? (
+        <MarketSlideForm
+          initial={editing === "new" ? null : editing}
+          categories={categories}
+          products={products}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            invalidate();
+            onNotice(t("Lámina guardada."));
+          }}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function MarketSlideForm({
+  initial,
+  categories,
+  products,
+  onClose,
+  onSaved,
+}: {
+  initial: MarketSlideData | null;
+  categories: MarketCategoryData[];
+  products: MarketProductData[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const [title, setTitle] = useState(initial?.title ?? "");
+  const [linkType, setLinkType] = useState<"none" | "category" | "product">(
+    initial?.linkType === "categoria"
+      ? "category"
+      : initial?.linkType === "producto"
+        ? "product"
+        : "none",
+  );
+  const [linkId, setLinkId] = useState<string>(
+    initial?.linkId != null ? String(initial.linkId) : "",
+  );
+  const [sortOrder, setSortOrder] = useState(
+    initial ? String(initial.sortOrder) : "0",
+  );
+  const [active, setActive] = useState(initial?.active ?? true);
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(
+    initial?.imageUrl ?? null,
+  );
+  const [error, setError] = useState("");
+
+  const valid =
+    (initial != null || imageFile != null) &&
+    (linkType === "none" || linkId !== "");
+
+  const save = useMutation({
+    mutationFn: async () => {
+      const image = imageFile ? await fileToBase64(imageFile) : null;
+      return api.marketSaveSlide({
+        staffToken,
+        id: initial?.id ?? null,
+        title: title.trim(),
+        linkType:
+          linkType === "none"
+            ? null
+            : linkType === "category"
+              ? "categoria"
+              : "producto",
+        linkId: linkType === "none" ? null : Number(linkId),
+        sortOrder: Number(sortOrder) || 0,
+        active,
+        image,
+      });
+    },
+    onSuccess: () => onSaved(),
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo guardar."),
+      ),
+  });
+
+  return (
+    <div className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-4">
+      <h4 className="font-bold">
+        {initial ? t("Editar lámina") : t("Nueva lámina")}
+      </h4>
+      <div className="mt-3">
+        <span className={MARKET_LABEL_CLASS}>{t("Imagen")}</span>
+        <div className="mt-2 flex items-center gap-3">
+          {imagePreview ? (
+            <img
+              src={imagePreview}
+              alt=""
+              className="h-16 w-24 rounded-lg object-cover"
+            />
+          ) : (
+            <div
+              aria-hidden="true"
+              className="flex h-16 w-24 items-center justify-center rounded-lg bg-[var(--space-surface-alt)] text-xs text-[var(--dim)]"
+            >
+              {t("Sin imagen")}
+            </div>
+          )}
+          <label
+            className={
+              MARKET_GHOST_BUTTON + " inline-flex cursor-pointer items-center"
+            }
+          >
+            {t("Subir imagen")}
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) {
+                  setImageFile(file);
+                  setImagePreview(URL.createObjectURL(file));
+                }
+                event.target.value = "";
+              }}
+            />
+          </label>
+        </div>
+        <p className="mt-1 text-xs text-[var(--dim)]">
+          {initial
+            ? t("Si no eliges una imagen nueva, se conserva la actual.")
+            : t("La imagen es obligatoria para crear la lámina.")}
+        </p>
+      </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-slide-title">
+            {t("Título (opcional)")}
+          </label>
+          <input
+            id="mk-slide-title"
+            className={MARKET_INPUT_CLASS}
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            maxLength={120}
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-slide-sort">
+            {t("Orden")}
+          </label>
+          <input
+            id="mk-slide-sort"
+            className={MARKET_INPUT_CLASS}
+            type="number"
+            inputMode="numeric"
+            value={sortOrder}
+            onChange={(event) => setSortOrder(event.target.value)}
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-slide-link-type">
+            {t("Destino")}
+          </label>
+          <select
+            id="mk-slide-link-type"
+            className={MARKET_INPUT_CLASS}
+            value={linkType}
+            onChange={(event) => {
+              setLinkType(
+                event.target.value === "category"
+                  ? "category"
+                  : event.target.value === "product"
+                    ? "product"
+                    : "none",
+              );
+              setLinkId("");
+            }}
+          >
+            <option value="none">{t("Sin destino")}</option>
+            <option value="category">{t("Categoría")}</option>
+            <option value="product">{t("Producto")}</option>
+          </select>
+        </div>
+        {linkType === "category" ? (
+          <div>
+            <label className={MARKET_LABEL_CLASS} htmlFor="mk-slide-link-id">
+              {t("Categoría")}
+            </label>
+            <select
+              id="mk-slide-link-id"
+              className={MARKET_INPUT_CLASS}
+              value={linkId}
+              onChange={(event) => setLinkId(event.target.value)}
+            >
+              <option value="">{t("Elige una categoría")}</option>
+              {categories.map((category) => (
+                <option key={category.id} value={category.id}>
+                  {"— ".repeat(category.depth)}
+                  {category.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : linkType === "product" ? (
+          <div>
+            <label className={MARKET_LABEL_CLASS} htmlFor="mk-slide-link-id">
+              {t("Producto")}
+            </label>
+            <select
+              id="mk-slide-link-id"
+              className={MARKET_INPUT_CLASS}
+              value={linkId}
+              onChange={(event) => setLinkId(event.target.value)}
+            >
+              <option value="">{t("Elige un producto")}</option>
+              {products.map((product) => (
+                <option key={product.id} value={product.id}>
+                  {product.brand ? `${product.brand} · ` : ""}
+                  {product.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+        <div className="flex items-end">
+          <AdminSwitchRow
+            label={t("Activa")}
+            sub={t("Inactiva no se muestra en el carrusel")}
+            checked={active}
+            onToggle={() => setActive(!active)}
+          />
+        </div>
+      </div>
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      <div className="mt-4 flex gap-2">
+        <button
+          type="button"
+          className={MARKET_PRIMARY_BUTTON}
+          disabled={!valid || save.isPending}
+          onClick={() => save.mutate()}
+        >
+          {save.isPending ? t("Guardando…") : t("Guardar")}
         </button>
         <button type="button" className={MARKET_GHOST_BUTTON} onClick={onClose}>
           {t("Cancelar")}
