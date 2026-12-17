@@ -12276,6 +12276,1501 @@ function MarketingMarketSection({
   );
 }
 
+// =====================================================================
+// Mariachi Market, Etapas 3 a 5: «Market · Catálogo» del Portal.
+// Tres pestañas con los patrones visuales del administrador de
+// menús: Categorías (el árbol), Productos (lista con búsqueda en
+// servidor y editor completo) e Inventario (recepción, ajuste,
+// merma y conteo por sucursal, con el libro de movimientos y el
+// agotado manual). Todo pasa por las acciones market* del
+// servidor: con el Market apagado el servidor responde «no
+// disponible» y aquí se muestra el aviso de encenderlo en
+// Marketing. El costo solo se ve en esta área de administración.
+// =====================================================================
+
+type MarketCategoryData =
+  ApiResponse<typeof api, "marketListCategories">["categories"][number];
+type MarketProductData =
+  ApiResponse<typeof api, "marketListProducts">["products"][number];
+
+const MARKET_BELANGER = "4565 rue Bélanger";
+
+function marketShortBranch(branch: string): string {
+  if (branch.includes("Bélanger")) return "Bélanger";
+  if (branch.includes("Frontenac")) return "Frontenac";
+  if (branch.includes("Michel")) return "St-Michel";
+  return branch;
+}
+
+function marketTaxLabel(taxClass: string): string {
+  return taxClass === "tasa_cero"
+    ? "Tasa cero — abarrotes básicos"
+    : "Gravada (TPS + TVQ)";
+}
+
+function marketQtyLabel(unit: string, qty: number): string {
+  if (unit === "peso") {
+    const kg = qty / 1000;
+    return `${Number.isInteger(kg) ? kg : kg.toFixed(2)} kg`;
+  }
+  return `${qty} pz`;
+}
+
+function marketDollarsToCents(value: string): number | null {
+  const parsed = Number.parseFloat(value.replace(",", "."));
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  return Math.round(parsed * 100);
+}
+
+function marketCentsToInput(cents: number | null): string {
+  return cents == null ? "" : (cents / 100).toFixed(2);
+}
+
+const MARKET_INPUT_CLASS =
+  "min-h-11 w-full rounded-lg border border-[var(--border)] bg-white px-3 text-[15px]";
+const MARKET_LABEL_CLASS = "block text-sm font-semibold";
+const MARKET_PRIMARY_BUTTON =
+  "min-h-11 rounded-full bg-black px-5 font-semibold text-white disabled:opacity-40";
+const MARKET_GHOST_BUTTON =
+  "min-h-11 rounded-full border border-[var(--border)] bg-white px-4 font-semibold disabled:opacity-40";
+
+function AdminMarketCatalog({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const { t, lang } = useLang();
+  const [tab, setTab] = useState<"productos" | "categorias" | "inventario">(
+    "productos",
+  );
+  const contentQuery = useQuery({
+    queryKey: ["site-content", lang],
+    queryFn: () => api.getSiteContent({ lang }),
+    ...STAFF_CACHE,
+  });
+  const marketEnabled = contentQuery.data?.content?.marketEnabled ?? false;
+
+  const tabButton = (
+    key: "productos" | "categorias" | "inventario",
+    label: string,
+  ) => (
+    <button
+      type="button"
+      onClick={() => setTab(key)}
+      aria-current={tab === key ? "page" : undefined}
+      className={
+        "min-h-11 rounded-full px-4 font-semibold " +
+        (tab === key
+          ? "bg-black text-white"
+          : "border border-[var(--border)] bg-white")
+      }
+    >
+      {label}
+    </button>
+  );
+
+  return (
+    <div>
+      {!marketEnabled ? (
+        <p className="rounded-lg bg-[#fdf6e3] px-4 py-3 text-sm font-semibold text-[#7a5b00]">
+          {t(
+            "El Market está APAGADO: el servidor no acepta operaciones del catálogo. Enciéndelo en Marketing → «Mariachi Market» para capturar productos e inventario.",
+          )}
+        </p>
+      ) : null}
+      <div className="mt-4 flex flex-wrap gap-2">
+        {tabButton("productos", t("Productos"))}
+        {tabButton("categorias", t("Categorías"))}
+        {tabButton("inventario", t("Inventario"))}
+      </div>
+      <div className="mt-5">
+        {tab === "productos" ? (
+          <MarketProductsTab onNotice={onNotice} />
+        ) : tab === "categorias" ? (
+          <MarketCategoriesTab onNotice={onNotice} />
+        ) : (
+          <MarketInventoryTab onNotice={onNotice} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function useMarketCategories() {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  return useQuery({
+    queryKey: ["market-categories"],
+    queryFn: () => api.marketListCategories({ staffToken }),
+    ...STAFF_CACHE,
+  });
+}
+
+function MarketCategoriesTab({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const categoriesQuery = useMarketCategories();
+  const categories = categoriesQuery.data?.categories ?? [];
+  const [editing, setEditing] = useState<MarketCategoryData | "new" | null>(
+    null,
+  );
+  const [error, setError] = useState("");
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["market-categories"] });
+    void queryClient.invalidateQueries({ queryKey: ["market-products"] });
+  };
+
+  const toggleVisible = useMutation({
+    mutationFn: (category: MarketCategoryData) =>
+      api.marketSaveCategory({
+        staffToken,
+        id: category.id,
+        parentId: category.parentId,
+        name: category.name,
+        sortOrder: category.sortOrder,
+        visible: !category.visible,
+      }),
+    onSuccess: () => {
+      setError("");
+      invalidate();
+    },
+    onError: (err) =>
+      setError(err instanceof Error ? err.message : t("No se pudo guardar.")),
+  });
+
+  const remove = useMutation({
+    mutationFn: (id: number) => api.marketDeleteCategory({ staffToken, id }),
+    onSuccess: () => {
+      setError("");
+      invalidate();
+      onNotice(t("Categoría eliminada."));
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo eliminar."),
+      ),
+  });
+
+  return (
+    <section aria-label={t("Categorías del Market")}>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-lg font-bold">{t("Categorías")}</h3>
+        <button
+          type="button"
+          className={MARKET_PRIMARY_BUTTON}
+          onClick={() => setEditing("new")}
+        >
+          {t("Nueva categoría")}
+        </button>
+      </div>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">
+        {t(
+          "El árbol de la tienda: las de arriba son las raíces (Despensa, Salsas, Bebidas…) y cada una puede tener subcategorías. El nombre se muestra al cliente tal cual, sin traducir.",
+        )}
+      </p>
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      {categoriesQuery.isPending ? (
+        <SkeletonRows className="mt-4" count={4} />
+      ) : categoriesQuery.isError ? (
+        <p className="mt-4 text-sm text-[var(--dim)]">
+          {t("No se pudieron cargar las categorías.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void categoriesQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <ul className="mt-4 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-white">
+          {categories.map((category) => (
+            <li
+              key={category.id}
+              className="flex items-center gap-3 px-4 py-3"
+              style={{ paddingLeft: `${1 + category.depth * 1.5}rem` }}
+            >
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-semibold">{category.name}</p>
+                <p className="text-xs text-[var(--dim)]">
+                  {category.productCount}{" "}
+                  {t("productos")} · {t("orden")} {category.sortOrder}
+                  {category.visible ? "" : ` · ${t("oculta")}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="min-h-11 rounded-full border border-[var(--border)] px-3 text-sm font-semibold"
+                onClick={() => toggleVisible.mutate(category)}
+                disabled={toggleVisible.isPending}
+              >
+                {category.visible ? t("Ocultar") : t("Mostrar")}
+              </button>
+              <button
+                type="button"
+                className="min-h-11 rounded-full border border-[var(--border)] px-3 text-sm font-semibold"
+                onClick={() => setEditing(category)}
+              >
+                {t("Editar")}
+              </button>
+              <button
+                type="button"
+                className="min-h-11 rounded-full border border-[var(--border)] px-3 text-sm font-semibold text-[#a31621]"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      t("¿Eliminar la categoría «{name}»?", {
+                        name: category.name,
+                      }),
+                    )
+                  ) {
+                    remove.mutate(category.id);
+                  }
+                }}
+                disabled={remove.isPending}
+              >
+                {t("Eliminar")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {editing ? (
+        <MarketCategoryForm
+          initial={editing === "new" ? null : editing}
+          categories={categories}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            invalidate();
+            onNotice(t("Categoría guardada."));
+          }}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function MarketCategoryForm({
+  initial,
+  categories,
+  onClose,
+  onSaved,
+}: {
+  initial: MarketCategoryData | null;
+  categories: MarketCategoryData[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const [name, setName] = useState(initial?.name ?? "");
+  const [parentId, setParentId] = useState<string>(
+    initial?.parentId != null ? String(initial.parentId) : "",
+  );
+  const [sortOrder, setSortOrder] = useState(
+    initial ? String(initial.sortOrder) : "0",
+  );
+  const [visible, setVisible] = useState(initial?.visible ?? true);
+  const [error, setError] = useState("");
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.marketSaveCategory({
+        staffToken,
+        id: initial?.id ?? null,
+        parentId: parentId ? Number(parentId) : null,
+        name: name.trim(),
+        sortOrder: Number(sortOrder) || 0,
+        visible,
+      }),
+    onSuccess: () => onSaved(),
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo guardar."),
+      ),
+  });
+
+  const parentOptions = categories.filter(
+    (category) => initial == null || category.id !== initial.id,
+  );
+
+  return (
+    <div className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-4">
+      <h4 className="font-bold">
+        {initial ? t("Editar categoría") : t("Nueva categoría")}
+      </h4>
+      <div className="mt-3 grid gap-3">
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-cat-name">
+            {t("Nombre")}
+          </label>
+          <input
+            id="mk-cat-name"
+            className={MARKET_INPUT_CLASS}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            maxLength={80}
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-cat-parent">
+            {t("Categoría padre")}
+          </label>
+          <select
+            id="mk-cat-parent"
+            className={MARKET_INPUT_CLASS}
+            value={parentId}
+            onChange={(event) => setParentId(event.target.value)}
+          >
+            <option value="">{t("Ninguna (es raíz)")}</option>
+            {parentOptions.map((category) => (
+              <option key={category.id} value={category.id}>
+                {"— ".repeat(category.depth)}
+                {category.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-cat-sort">
+            {t("Orden")}
+          </label>
+          <input
+            id="mk-cat-sort"
+            className={MARKET_INPUT_CLASS}
+            type="number"
+            inputMode="numeric"
+            value={sortOrder}
+            onChange={(event) => setSortOrder(event.target.value)}
+          />
+        </div>
+        <AdminSwitchRow
+          label={t("Visible en la tienda")}
+          sub={t("Apagada, la categoría y sus productos no se muestran")}
+          checked={visible}
+          onToggle={() => setVisible(!visible)}
+        />
+      </div>
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      <div className="mt-4 flex gap-2">
+        <button
+          type="button"
+          className={MARKET_PRIMARY_BUTTON}
+          disabled={save.isPending || name.trim() === ""}
+          onClick={() => save.mutate()}
+        >
+          {save.isPending ? t("Guardando…") : t("Guardar")}
+        </button>
+        <button type="button" className={MARKET_GHOST_BUTTON} onClick={onClose}>
+          {t("Cancelar")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function MarketProductsTab({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [query, setQuery] = useState("");
+  const [categoryId, setCategoryId] = useState<string>("");
+  const [page, setPage] = useState(1);
+  const [editing, setEditing] = useState<MarketProductData | "new" | null>(
+    null,
+  );
+  const [error, setError] = useState("");
+  const categoriesQuery = useMarketCategories();
+  const categories = categoriesQuery.data?.categories ?? [];
+
+  const productsQuery = useQuery({
+    queryKey: ["market-products", query, categoryId, page],
+    queryFn: () =>
+      api.marketListProducts({
+        staffToken,
+        query,
+        categoryId: categoryId ? Number(categoryId) : null,
+        page,
+        pageSize: 40,
+      }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const products = productsQuery.data?.products ?? [];
+  const total = productsQuery.data?.total ?? 0;
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["market-products"] });
+    void queryClient.invalidateQueries({ queryKey: ["market-categories"] });
+  };
+
+  const toggleActive = useMutation({
+    mutationFn: (product: MarketProductData) =>
+      api.marketSaveProduct({
+        staffToken,
+        id: product.id,
+        sku: product.sku,
+        barcode: product.barcode,
+        brand: product.brand,
+        name: product.name,
+        presentation: product.presentation,
+        unit: product.unit === "peso" ? "peso" : "pieza",
+        priceCents: product.priceCents,
+        taxClass: product.taxClass === "tasa_cero" ? "tasa_cero" : "gravada",
+        costCents: product.costCents,
+        categoryId: product.categoryId,
+        active: !product.active,
+        orderLimit: product.orderLimit,
+      }),
+    onSuccess: () => {
+      setError("");
+      invalidate();
+    },
+    onError: (err) =>
+      setError(err instanceof Error ? err.message : t("No se pudo guardar.")),
+  });
+
+  return (
+    <section aria-label={t("Productos del Market")}>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-lg font-bold">{t("Productos")}</h3>
+        <button
+          type="button"
+          className={MARKET_PRIMARY_BUTTON}
+          onClick={() => setEditing("new")}
+        >
+          {t("Nuevo producto")}
+        </button>
+      </div>
+      <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_220px]">
+        <input
+          aria-label={t("Buscar productos")}
+          className={MARKET_INPUT_CLASS}
+          placeholder={t("Buscar por nombre, marca, SKU o código de barras")}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setPage(1);
+          }}
+        />
+        <select
+          aria-label={t("Filtrar por categoría")}
+          className={MARKET_INPUT_CLASS}
+          value={categoryId}
+          onChange={(event) => {
+            setCategoryId(event.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="">{t("Todas las categorías")}</option>
+          {categories.map((category) => (
+            <option key={category.id} value={category.id}>
+              {"— ".repeat(category.depth)}
+              {category.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      {productsQuery.isPending ? (
+        <SkeletonRows className="mt-4" count={4} />
+      ) : productsQuery.isError ? (
+        <p className="mt-4 text-sm text-[var(--dim)]">
+          {t("No se pudieron cargar los productos.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void productsQuery.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : products.length === 0 ? (
+        <p className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-6 text-center text-sm text-[var(--dim)]">
+          {t(
+            "Aún no hay productos con ese criterio. Captura el primero con «Nuevo producto».",
+          )}
+        </p>
+      ) : (
+        <ul className="mt-4 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-white">
+          {products.map((product) => (
+            <li key={product.id} className="px-4 py-3">
+              <div className="flex gap-3">
+                {product.photoBlobKey ? (
+                  <img
+                    src={`./files/${product.photoBlobKey}`}
+                    alt=""
+                    className="h-14 w-14 shrink-0 rounded-lg object-cover"
+                  />
+                ) : (
+                  <div
+                    aria-hidden="true"
+                    className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-[var(--space-surface-alt)] text-xs text-[var(--dim)]"
+                  >
+                    {t("Sin foto")}
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold">
+                    {product.brand ? `${product.brand} · ` : ""}
+                    {product.name}
+                    {product.active ? "" : ` · ${t("inactivo")}`}
+                  </p>
+                  <p className="text-xs text-[var(--dim)]">
+                    {product.presentation ? `${product.presentation} · ` : ""}
+                    SKU {product.sku}
+                    {product.barcode ? ` · ${product.barcode}` : ""}
+                  </p>
+                  <p className="text-xs text-[var(--dim)]">
+                    {marketTaxLabel(product.taxClass)}
+                  </p>
+                </div>
+                <p className="shrink-0 font-bold">{money(product.priceCents)}</p>
+              </div>
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <p className="text-xs text-[var(--dim)]">
+                  {product.stock
+                    .map(
+                      (entry) =>
+                        `${marketShortBranch(entry.branch)}: ${marketQtyLabel(product.unit, entry.qty)}`,
+                    )
+                    .join(" · ")}
+                </p>
+                <div className="flex shrink-0 gap-1">
+                  <button
+                    type="button"
+                    className="min-h-11 rounded-full border border-[var(--border)] px-3 text-sm font-semibold"
+                    onClick={() => setEditing(product)}
+                  >
+                    {t("Editar")}
+                  </button>
+                  <button
+                    type="button"
+                    className="min-h-11 rounded-full border border-[var(--border)] px-3 text-sm font-semibold"
+                    onClick={() => toggleActive.mutate(product)}
+                    disabled={toggleActive.isPending}
+                  >
+                    {product.active ? t("Desactivar") : t("Activar")}
+                  </button>
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {total > 40 ? (
+        <div className="mt-3 flex items-center justify-between">
+          <button
+            type="button"
+            className={MARKET_GHOST_BUTTON}
+            disabled={page <= 1}
+            onClick={() => setPage(page - 1)}
+          >
+            {t("Anterior")}
+          </button>
+          <span className="text-sm text-[var(--dim)]">
+            {t("Página")} {page} · {total} {t("productos")}
+          </span>
+          <button
+            type="button"
+            className={MARKET_GHOST_BUTTON}
+            disabled={page * 40 >= total}
+            onClick={() => setPage(page + 1)}
+          >
+            {t("Siguiente")}
+          </button>
+        </div>
+      ) : null}
+      {editing ? (
+        <MarketProductForm
+          initial={editing === "new" ? null : editing}
+          categories={categories}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            invalidate();
+            onNotice(t("Producto guardado."));
+          }}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function MarketProductForm({
+  initial,
+  categories,
+  onClose,
+  onSaved,
+}: {
+  initial: MarketProductData | null;
+  categories: MarketCategoryData[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [sku, setSku] = useState(initial?.sku ?? "");
+  const [barcode, setBarcode] = useState(initial?.barcode ?? "");
+  const [brand, setBrand] = useState(initial?.brand ?? "");
+  const [name, setName] = useState(initial?.name ?? "");
+  const [presentation, setPresentation] = useState(initial?.presentation ?? "");
+  const [unit, setUnit] = useState<"pieza" | "peso">(
+    initial?.unit === "peso" ? "peso" : "pieza",
+  );
+  const [price, setPrice] = useState(
+    initial ? marketCentsToInput(initial.priceCents) : "",
+  );
+  const [cost, setCost] = useState(marketCentsToInput(initial?.costCents ?? null));
+  const [taxClass, setTaxClass] = useState<"gravada" | "tasa_cero">(
+    initial?.taxClass === "tasa_cero" ? "tasa_cero" : "gravada",
+  );
+  const [categoryId, setCategoryId] = useState<string>(
+    initial?.categoryId != null ? String(initial.categoryId) : "",
+  );
+  const [active, setActive] = useState(initial?.active ?? true);
+  const [orderLimit, setOrderLimit] = useState(
+    initial?.orderLimit != null ? String(initial.orderLimit) : "",
+  );
+  const [photoKey, setPhotoKey] = useState<string | null>(
+    initial?.photoBlobKey ?? null,
+  );
+  const [error, setError] = useState("");
+
+  const save = useMutation({
+    mutationFn: () => {
+      const priceCents = marketDollarsToCents(price);
+      if (priceCents == null) {
+        throw new Error(t("El precio no es válido."));
+      }
+      const costCents = cost.trim() === "" ? null : marketDollarsToCents(cost);
+      if (cost.trim() !== "" && costCents == null) {
+        throw new Error(t("El costo no es válido."));
+      }
+      return api.marketSaveProduct({
+        staffToken,
+        id: initial?.id ?? null,
+        sku: sku.trim(),
+        barcode: barcode.trim() === "" ? null : barcode.trim(),
+        brand: brand.trim(),
+        name: name.trim(),
+        presentation: presentation.trim(),
+        unit,
+        priceCents,
+        taxClass,
+        costCents,
+        categoryId: categoryId ? Number(categoryId) : null,
+        active,
+        orderLimit: orderLimit.trim() === "" ? null : Number(orderLimit),
+      });
+    },
+    onSuccess: () => onSaved(),
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo guardar."),
+      ),
+  });
+
+  const uploadPhoto = useMutation({
+    mutationFn: async (file: File) => {
+      if (!initial) throw new Error(t("Guarda primero el producto."));
+      const { dataBase64, mimeType } = await fileToBase64(file);
+      return api.marketSetProductPhoto({
+        staffToken,
+        id: initial.id,
+        image: { dataBase64, mimeType },
+      });
+    },
+    onSuccess: (data) => {
+      setPhotoKey(data.product.photoBlobKey);
+      void queryClient.invalidateQueries({ queryKey: ["market-products"] });
+      setError("");
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo subir la foto."),
+      ),
+  });
+
+  const removePhoto = useMutation({
+    mutationFn: () => {
+      if (!initial) throw new Error(t("Guarda primero el producto."));
+      return api.marketRemoveProductPhoto({ staffToken, id: initial.id });
+    },
+    onSuccess: (data) => {
+      setPhotoKey(data.product.photoBlobKey);
+      void queryClient.invalidateQueries({ queryKey: ["market-products"] });
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo quitar la foto."),
+      ),
+  });
+
+  return (
+    <div className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-4">
+      <h4 className="font-bold">
+        {initial ? t("Editar producto") : t("Nuevo producto")}
+      </h4>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-name">
+            {t("Nombre")}
+          </label>
+          <input
+            id="mk-prod-name"
+            className={MARKET_INPUT_CLASS}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            maxLength={120}
+            placeholder={t("Ej.: Jalapeños en escabeche")}
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-brand">
+            {t("Marca")}
+          </label>
+          <input
+            id="mk-prod-brand"
+            className={MARKET_INPUT_CLASS}
+            value={brand}
+            onChange={(event) => setBrand(event.target.value)}
+            maxLength={80}
+            placeholder={t("Ej.: La Costeña")}
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-sku">
+            {t("SKU (código interno)")}
+          </label>
+          <input
+            id="mk-prod-sku"
+            className={MARKET_INPUT_CLASS}
+            value={sku}
+            onChange={(event) => setSku(event.target.value)}
+            maxLength={60}
+            placeholder={t("Ej.: LC-JAL-220")}
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-barcode">
+            {t("Código de barras")}
+          </label>
+          <input
+            id="mk-prod-barcode"
+            className={MARKET_INPUT_CLASS}
+            value={barcode}
+            onChange={(event) => setBarcode(event.target.value)}
+            maxLength={60}
+            inputMode="numeric"
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-presentation">
+            {t("Presentación")}
+          </label>
+          <input
+            id="mk-prod-presentation"
+            className={MARKET_INPUT_CLASS}
+            value={presentation}
+            onChange={(event) => setPresentation(event.target.value)}
+            maxLength={60}
+            placeholder={t("Ej.: 220 g, 1 L, 12 pz")}
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-category">
+            {t("Categoría")}
+          </label>
+          <select
+            id="mk-prod-category"
+            className={MARKET_INPUT_CLASS}
+            value={categoryId}
+            onChange={(event) => setCategoryId(event.target.value)}
+          >
+            <option value="">{t("Sin categoría")}</option>
+            {categories.map((category) => (
+              <option key={category.id} value={category.id}>
+                {"— ".repeat(category.depth)}
+                {category.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-price">
+            {t("Precio de venta ($)")}
+          </label>
+          <input
+            id="mk-prod-price"
+            className={MARKET_INPUT_CLASS}
+            value={price}
+            onChange={(event) => setPrice(event.target.value)}
+            inputMode="decimal"
+            placeholder="0.00"
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-cost">
+            {t("Costo ($) — solo lo ves tú")}
+          </label>
+          <input
+            id="mk-prod-cost"
+            className={MARKET_INPUT_CLASS}
+            value={cost}
+            onChange={(event) => setCost(event.target.value)}
+            inputMode="decimal"
+            placeholder="0.00"
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-unit">
+            {t("Se vende por")}
+          </label>
+          <select
+            id="mk-prod-unit"
+            className={MARKET_INPUT_CLASS}
+            value={unit}
+            onChange={(event) =>
+              setUnit(event.target.value === "peso" ? "peso" : "pieza")
+            }
+          >
+            <option value="pieza">{t("Pieza / empaque")}</option>
+            <option value="peso">{t("Peso (el precio es por kilo)")}</option>
+          </select>
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-tax">
+            {t("Impuestos")}
+          </label>
+          <select
+            id="mk-prod-tax"
+            className={MARKET_INPUT_CLASS}
+            value={taxClass}
+            onChange={(event) =>
+              setTaxClass(
+                event.target.value === "tasa_cero" ? "tasa_cero" : "gravada",
+              )
+            }
+          >
+            <option value="gravada">{t("Gravada (TPS + TVQ)")}</option>
+            <option value="tasa_cero">
+              {t("Tasa cero — abarrotes básicos")}
+            </option>
+          </select>
+          <p className="mt-1 text-xs text-[var(--dim)]">
+            {t(
+              "La clase se puede corregir cuando sea; debe quedar validada con tu contador antes de la primera venta.",
+            )}
+          </p>
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-prod-limit">
+            {t("Límite por pedido (opcional)")}
+          </label>
+          <input
+            id="mk-prod-limit"
+            className={MARKET_INPUT_CLASS}
+            type="number"
+            inputMode="numeric"
+            value={orderLimit}
+            onChange={(event) => setOrderLimit(event.target.value)}
+          />
+        </div>
+        <div className="flex items-end">
+          <AdminSwitchRow
+            label={t("Activo")}
+            sub={t("Inactivo no se muestra en la tienda")}
+            checked={active}
+            onToggle={() => setActive(!active)}
+          />
+        </div>
+      </div>
+
+      <div className="mt-4">
+        <span className={MARKET_LABEL_CLASS}>{t("Foto")}</span>
+        {initial ? (
+          <div className="mt-2 flex items-center gap-3">
+            {photoKey ? (
+              <img
+                src={`./files/${photoKey}`}
+                alt=""
+                className="h-16 w-16 rounded-lg object-cover"
+              />
+            ) : (
+              <div
+                aria-hidden="true"
+                className="flex h-16 w-16 items-center justify-center rounded-lg bg-[var(--space-surface-alt)] text-xs text-[var(--dim)]"
+              >
+                {t("Sin foto")}
+              </div>
+            )}
+            <label className={MARKET_GHOST_BUTTON + " inline-flex cursor-pointer items-center"}>
+              {uploadPhoto.isPending ? t("Subiendo…") : t("Subir foto")}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) uploadPhoto.mutate(file);
+                  event.target.value = "";
+                }}
+              />
+            </label>
+            {photoKey ? (
+              <button
+                type="button"
+                className={MARKET_GHOST_BUTTON}
+                onClick={() => removePhoto.mutate()}
+                disabled={removePhoto.isPending}
+              >
+                {t("Quitar")}
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {t("Guarda primero el producto y después súbele la foto.")}
+          </p>
+        )}
+      </div>
+
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      <div className="mt-4 flex gap-2">
+        <button
+          type="button"
+          className={MARKET_PRIMARY_BUTTON}
+          disabled={save.isPending || name.trim() === "" || sku.trim() === ""}
+          onClick={() => save.mutate()}
+        >
+          {save.isPending ? t("Guardando…") : t("Guardar producto")}
+        </button>
+        <button type="button" className={MARKET_GHOST_BUTTON} onClick={onClose}>
+          {t("Cancelar")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function MarketInventoryTab({
+  onNotice,
+}: {
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const queryClient = useQueryClient();
+  const [search, setSearch] = useState("");
+  const [productId, setProductId] = useState<number | null>(null);
+  const [branch, setBranch] = useState<string>(MARKET_BELANGER);
+  const [error, setError] = useState("");
+
+  const searchQuery = useQuery({
+    queryKey: ["market-products", search, "", 1],
+    queryFn: () =>
+      api.marketListProducts({
+        staffToken,
+        query: search,
+        categoryId: null,
+        page: 1,
+        pageSize: 40,
+      }),
+    ...STAFF_CACHE,
+    placeholderData: keepPreviousData,
+  });
+  const results = searchQuery.data?.products ?? [];
+  const product = results.find((entry) => entry.id === productId) ?? null;
+  const balance =
+    product?.stock.find((entry) => entry.branch === branch)?.qty ?? 0;
+
+  const availabilityQuery = useQuery({
+    queryKey: ["market-availability", productId],
+    queryFn: () =>
+      api.marketGetAvailability({ staffToken, productId: productId ?? 0 }),
+    enabled: productId != null,
+    ...STAFF_CACHE,
+  });
+  const branchAvailability = availabilityQuery.data?.states.find(
+    (state) => state.branch === branch,
+  );
+
+  const movementsQuery = useQuery({
+    queryKey: ["market-movements", productId, branch],
+    queryFn: () =>
+      api.marketListMovements({
+        staffToken,
+        productId: productId ?? 0,
+        branch,
+        limit: 50,
+      }),
+    enabled: productId != null,
+    ...STAFF_CACHE,
+  });
+  const movements = movementsQuery.data?.movements ?? [];
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["market-products"] });
+    void queryClient.invalidateQueries({ queryKey: ["market-movements"] });
+    void queryClient.invalidateQueries({ queryKey: ["market-availability"] });
+  };
+
+  const setAvailability = useMutation({
+    mutationFn: (state: "available" | "today" | "until") =>
+      api.marketSetAvailability({
+        staffToken,
+        productId: productId ?? 0,
+        branch,
+        state,
+      }),
+    onSuccess: () => {
+      setError("");
+      invalidate();
+      onNotice(t("Disponibilidad actualizada."));
+    },
+    onError: (err) =>
+      setError(err instanceof Error ? err.message : t("No se pudo guardar.")),
+  });
+
+  return (
+    <section aria-label={t("Inventario del Market")}>
+      <h3 className="text-lg font-bold">{t("Inventario")}</h3>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">
+        {t(
+          "Bélanger es la bodega central. Cada recepción, ajuste, merma y conteo queda asentado en el libro de movimientos: el saldo siempre es la suma de su historia.",
+        )}
+      </p>
+      <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_240px]">
+        <input
+          aria-label={t("Buscar producto para inventario")}
+          className={MARKET_INPUT_CLASS}
+          placeholder={t("Busca el producto por nombre, SKU o código de barras")}
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        <select
+          aria-label={t("Sucursal del inventario")}
+          className={MARKET_INPUT_CLASS}
+          value={branch}
+          onChange={(event) => setBranch(event.target.value)}
+        >
+          {BRANCHES.map((candidate) => (
+            <option key={candidate} value={candidate}>
+              {marketShortBranch(candidate)}
+              {candidate === MARKET_BELANGER ? ` · ${t("bodega central")}` : ""}
+            </option>
+          ))}
+        </select>
+      </div>
+      {search.trim() !== "" && productId == null ? (
+        <ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-white">
+          {results.map((entry) => (
+            <li key={entry.id}>
+              <button
+                type="button"
+                className="flex w-full items-center gap-3 px-4 py-3 text-left"
+                onClick={() => setProductId(entry.id)}
+              >
+                <span className="min-w-0 flex-1 truncate font-semibold">
+                  {entry.brand ? `${entry.brand} · ` : ""}
+                  {entry.name}
+                </span>
+                <span className="text-xs text-[var(--dim)]">
+                  SKU {entry.sku}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      {product ? (
+        <div className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="font-bold">
+                {product.brand ? `${product.brand} · ` : ""}
+                {product.name}
+              </p>
+              <p className="text-xs text-[var(--dim)]">
+                {product.presentation ? `${product.presentation} · ` : ""}
+                SKU {product.sku} ·{" "}
+                {product.stock
+                  .map(
+                    (entry) =>
+                      `${marketShortBranch(entry.branch)}: ${marketQtyLabel(product.unit, entry.qty)}`,
+                  )
+                  .join(" · ")}
+              </p>
+            </div>
+            <div className="text-right">
+              <p className="text-xs text-[var(--dim)]">
+                {t("Saldo en")} {marketShortBranch(branch)}
+              </p>
+              <p className="text-2xl font-bold">
+                {marketQtyLabel(product.unit, balance)}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 border-t border-[var(--border)] pt-4">
+            <p className="font-semibold">{t("Agotado manual")}</p>
+            <p className="mt-0.5 text-sm text-[var(--dim)]">
+              {branchAvailability?.soldOutManual
+                ? branchAvailability.mode === "today"
+                  ? t("Agotado por hoy en esta sucursal (se reactiva solo a medianoche).")
+                  : t("Agotado en esta sucursal hasta reactivarlo.")
+                : t("Sin marca: se vende según su saldo.")}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className={MARKET_GHOST_BUTTON}
+                disabled={setAvailability.isPending}
+                onClick={() => setAvailability.mutate("available")}
+              >
+                {t("Se vende")}
+              </button>
+              <button
+                type="button"
+                className={MARKET_GHOST_BUTTON}
+                disabled={setAvailability.isPending}
+                onClick={() => setAvailability.mutate("today")}
+              >
+                {t("Agotado hoy")}
+              </button>
+              <button
+                type="button"
+                className={MARKET_GHOST_BUTTON}
+                disabled={setAvailability.isPending}
+                onClick={() => setAvailability.mutate("until")}
+              >
+                {t("Agotado hasta reactivar")}
+              </button>
+            </div>
+          </div>
+
+          <MarketMovementForm
+            product={product}
+            branch={branch}
+            onDone={() => {
+              invalidate();
+            }}
+            onNotice={onNotice}
+          />
+
+          <div className="mt-5 border-t border-[var(--border)] pt-4">
+            <p className="font-semibold">
+              {t("Movimientos en")} {marketShortBranch(branch)}
+            </p>
+            {movementsQuery.isPending ? (
+              <SkeletonRows className="mt-3" count={3} />
+            ) : movements.length === 0 ? (
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                {t("Todavía no hay movimientos de este producto aquí.")}
+              </p>
+            ) : (
+              <ul className="mt-2 divide-y divide-[var(--border)]">
+                {movements.map((movement) => (
+                  <li key={movement.id} className="flex gap-3 py-2 text-sm">
+                    <span
+                      className={
+                        "w-20 shrink-0 font-bold " +
+                        (movement.qty > 0
+                          ? "text-[#0d6e35]"
+                          : movement.qty < 0
+                            ? "text-[#a31621]"
+                            : "text-[var(--dim)]")
+                      }
+                    >
+                      {movement.qty > 0 ? "+" : ""}
+                      {marketQtyLabel(product.unit, movement.qty)}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="font-semibold">
+                        {movement.kind === "recepcion"
+                          ? t("Recepción")
+                          : movement.kind === "ajuste"
+                            ? t("Ajuste")
+                            : movement.kind === "merma"
+                              ? t("Merma")
+                              : movement.kind === "conteo"
+                                ? t("Conteo")
+                                : movement.kind}
+                      </span>
+                      {movement.note ? (
+                        <span className="text-[var(--dim)]">
+                          {" "}
+                          · {movement.note}
+                        </span>
+                      ) : null}
+                      <span className="block text-xs text-[var(--dim)]">
+                        {new Date(movement.createdAt).toLocaleString()}
+                        {movement.staffUsername
+                          ? ` · ${movement.staffUsername}`
+                          : ""}
+                        {movement.unitCostCents != null
+                          ? ` · ${t("costo")} ${money(movement.unitCostCents)}`
+                          : ""}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      ) : (
+        <p className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-6 text-center text-sm text-[var(--dim)]">
+          {t("Busca un producto y tócalo para ver y mover su inventario.")}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function MarketMovementForm({
+  product,
+  branch,
+  onDone,
+  onNotice,
+}: {
+  product: MarketProductData;
+  branch: string;
+  onDone: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const [kind, setKind] = useState<"recepcion" | "ajuste" | "merma" | "conteo">(
+    "recepcion",
+  );
+  const [qty, setQty] = useState("");
+  const [cost, setCost] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+
+  const submit = useMutation({
+    mutationFn: () => {
+      // Para productos por peso el campo captura KILOS (con
+      // decimales) y el libro guarda gramos enteros; por pieza,
+      // unidades enteras.
+      const parsed = Number.parseFloat(qty.replace(",", "."));
+      if (!Number.isFinite(parsed)) {
+        throw new Error(t("La cantidad no es válida."));
+      }
+      const units =
+        product.unit === "peso" ? Math.round(parsed * 1000) : Math.round(parsed);
+      if (kind === "recepcion") {
+        if (units <= 0) throw new Error(t("La recepción debe ser mayor que cero."));
+        const unitCostCents =
+          cost.trim() === "" ? null : marketDollarsToCents(cost);
+        if (cost.trim() !== "" && unitCostCents == null) {
+          throw new Error(t("El costo no es válido."));
+        }
+        return api.marketReceiveStock({
+          staffToken,
+          productId: product.id,
+          branch,
+          qty: units,
+          unitCostCents,
+          note: note.trim(),
+        });
+      }
+      if (kind === "ajuste") {
+        if (units === 0) throw new Error(t("El ajuste no puede ser cero."));
+        if (note.trim() === "") throw new Error(t("El ajuste pide un motivo."));
+        return api.marketAdjustStock({
+          staffToken,
+          productId: product.id,
+          branch,
+          delta: units,
+          note: note.trim(),
+        });
+      }
+      if (kind === "merma") {
+        if (units <= 0) throw new Error(t("La merma debe ser mayor que cero."));
+        if (note.trim() === "") throw new Error(t("La merma pide un motivo."));
+        return api.marketWasteStock({
+          staffToken,
+          productId: product.id,
+          branch,
+          qty: units,
+          note: note.trim(),
+        });
+      }
+      if (units < 0) throw new Error(t("El conteo no puede ser negativo."));
+      return api.marketCountStock({
+        staffToken,
+        productId: product.id,
+        branch,
+        countedQty: units,
+        note: note.trim(),
+      });
+    },
+    onSuccess: (data) => {
+      setQty("");
+      setCost("");
+      setNote("");
+      setError("");
+      onDone();
+      onNotice(
+        t("Movimiento asentado. Saldo en {branch}: {balance}", {
+          branch: marketShortBranch(branch),
+          balance: marketQtyLabel(product.unit, data.balance),
+        }),
+      );
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo asentar."),
+      ),
+  });
+
+  return (
+    <div className="mt-4 border-t border-[var(--border)] pt-4">
+      <p className="font-semibold">{t("Registrar movimiento")}</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {(
+          [
+            ["recepcion", t("Recepción")],
+            ["ajuste", t("Ajuste")],
+            ["merma", t("Merma")],
+            ["conteo", t("Conteo")],
+          ] as const
+        ).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            onClick={() => setKind(value)}
+            className={
+              "min-h-11 rounded-full px-4 font-semibold " +
+              (kind === value
+                ? "bg-black text-white"
+                : "border border-[var(--border)] bg-white")
+            }
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-3">
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-mov-qty">
+            {kind === "conteo"
+              ? t("Cantidad contada")
+              : kind === "ajuste"
+                ? t("Cantidad (+ suma, − resta)")
+                : t("Cantidad")}
+            {product.unit === "peso" ? ` (${t("kilos")})` : ` (${t("piezas")})`}
+          </label>
+          <input
+            id="mk-mov-qty"
+            className={MARKET_INPUT_CLASS}
+            value={qty}
+            onChange={(event) => setQty(event.target.value)}
+            inputMode="decimal"
+          />
+        </div>
+        {kind === "recepcion" ? (
+          <div>
+            <label className={MARKET_LABEL_CLASS} htmlFor="mk-mov-cost">
+              {t("Costo por unidad ($)")}
+            </label>
+            <input
+              id="mk-mov-cost"
+              className={MARKET_INPUT_CLASS}
+              value={cost}
+              onChange={(event) => setCost(event.target.value)}
+              inputMode="decimal"
+              placeholder="0.00"
+            />
+          </div>
+        ) : null}
+        <div className={kind === "recepcion" ? "" : "sm:col-span-2"}>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-mov-note">
+            {kind === "ajuste" || kind === "merma"
+              ? t("Motivo (obligatorio)")
+              : t("Nota (opcional)")}
+          </label>
+          <input
+            id="mk-mov-note"
+            className={MARKET_INPUT_CLASS}
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            maxLength={300}
+          />
+        </div>
+      </div>
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      <div className="mt-3">
+        <button
+          type="button"
+          className={MARKET_PRIMARY_BUTTON}
+          disabled={submit.isPending || qty.trim() === ""}
+          onClick={() => submit.mutate()}
+        >
+          {submit.isPending ? t("Asentando…") : t("Asentar movimiento")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // Logotipo de la empresa y foto de la portada: se suben como las
 // fotos del menú y reemplazan a los incluidos en la app.
 function MarketingBrandCard({
@@ -16453,6 +17948,7 @@ type PortalSection =
   | "regalos"
   | "invitaciones"
   | "marketing"
+  | "market"
   | "sms"
   | "clientes"
   | "accesos";
@@ -16562,6 +18058,15 @@ const PORTAL_ICON_MEGAPHONE = (
     <path d="M6 10.5L18 5v14l-12-4.5" />
     <path d="M18 8.5a4 4 0 0 1 0 7" />
     <path d="M8.5 15.5V19a1.8 1.8 0 0 0 3.6 0v-2.6" />
+  </>
+);
+
+// La sección del Market: una tienda con su toldo.
+const PORTAL_ICON_MARKET = (
+  <>
+    <path d="M4 10v10h16V10" />
+    <path d="M2.5 6.5 4 3h16l1.5 3.5a2.6 2.6 0 0 1-5.2 0 2.6 2.6 0 0 1-5.1 0 2.6 2.6 0 0 1-5.2 0 2.6 2.6 0 0 1-3.5-.5Z" />
+    <path d="M9 20v-5h6v5" />
   </>
 );
 
@@ -18071,6 +19576,11 @@ function AdminPortal({
     setNotice("");
     setDrawerOpen(false);
   };
+  const goMarket = () => {
+    setSection("market");
+    setNotice("");
+    setDrawerOpen(false);
+  };
   const goPromotions = () => {
     setSection("promociones");
     setNotice("");
@@ -18129,7 +19639,9 @@ function AdminPortal({
                   ? "Invitaciones"
                 : section === "marketing"
                   ? "Marketing"
-                  : section === "sms"
+                  : section === "market"
+                    ? "Market · Catálogo"
+                    : section === "sms"
                     ? "Avisos SMS"
                     : section === "clientes"
                       ? "Base de datos de clientes"
@@ -18357,6 +19869,17 @@ function AdminPortal({
           >
             <PortalNavIcon>{PORTAL_ICON_MEGAPHONE}</PortalNavIcon>
             {t("Marketing")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goMarket}
+            aria-current={section === "market" ? "page" : undefined}
+            className={itemClass(section === "market")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_MARKET}</PortalNavIcon>
+            {t("Market · Catálogo")}
           </button>
         </li>
         <li>
@@ -18699,6 +20222,25 @@ function AdminPortal({
               <li>
                 <button
                   type="button"
+                  onClick={goMarket}
+                  aria-label={t("Abrir Market · Catálogo: categorías, productos e inventario del supermercado Mariachi Market")}
+                  className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span className="text-[#4d4d4d]">
+                    <PortalNavIcon>{PORTAL_ICON_MARKET}</PortalNavIcon>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold leading-snug">{t("Market · Catálogo")}</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {t("Categorías, productos e inventario del supermercado Mariachi Market")}
+                    </span>
+                  </span>
+                  {PORTAL_ICON_CHEVRON_RIGHT}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
                   onClick={goSms}
                   aria-label={t("Abrir Avisos SMS: mensajes de texto automáticos al cliente en cada momento de su pedido, con Twilio")}
                   className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
@@ -18898,6 +20440,24 @@ function AdminPortal({
               loading={loading}
               onNotice={setNotice}
             />
+          </div>
+        ) : null}
+
+        {section === "market" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Market · Catálogo")}
+              subtitle={t("Los productos del supermercado Mariachi Market: categorías, catálogo e inventario por sucursal")}
+            />
+            {notice ? (
+              <p
+                aria-live="polite"
+                className="mt-1 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35] md:mt-3"
+              >
+                {notice}
+              </p>
+            ) : null}
+            <AdminMarketCatalog onNotice={setNotice} />
           </div>
         ) : null}
 
