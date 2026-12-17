@@ -44,6 +44,24 @@ import {
   runBackup,
 } from "./backup";
 import {
+  applyMarketStockMovement,
+  assertMarketBranch,
+  assertMarketEnabled,
+  listMarketCategories,
+  marketAvailabilityByProduct,
+  marketCategoryIsDescendant,
+  marketCategoryProductCounts,
+  marketCurrentStock,
+  marketIsSoldOutManual,
+  marketStockByProduct,
+  marketVisibleCategoryIds,
+  nextTorontoMidnight,
+  normalizeMarketText,
+  toMarketProductAdmin,
+  type MarketCategoryRow,
+  type MarketProductRow,
+} from "./market";
+import {
 MONTH_NAMES_I18N,
 dishNamesTextI18n,
 isLang,
@@ -8492,6 +8510,276 @@ function toBackupStatusView(
         }
       : null,
   };
+}
+
+// =====================================================================
+// Mariachi Market, Etapas 3 a 5: esquemas y ayudantes del catálogo
+// e inventario. TODAS las acciones market* verifican primero el
+// candado del flag (assertMarketEnabled): con el Market apagado
+// responden «no disponible» — también las de administración, para
+// que apagar sea apagar de verdad (§7.3). Las de administración
+// exigen además requireAdminAccess. El costo (costCents) solo
+// existe en la vista de administración: la vista pública ni
+// siquiera declara el campo.
+// =====================================================================
+
+const marketCategoryViewSchema = z.object({
+  id: z.number(),
+  parentId: z.number().nullable(),
+  name: z.string(),
+  sortOrder: z.number(),
+  visible: z.boolean(),
+  productCount: z.number(),
+  depth: z.number(),
+});
+
+const marketProductAdminViewSchema = z.object({
+  id: z.number(),
+  sku: z.string(),
+  barcode: z.string().nullable(),
+  brand: z.string(),
+  name: z.string(),
+  presentation: z.string(),
+  unit: z.string(),
+  priceCents: z.number(),
+  taxClass: z.string(),
+  costCents: z.number().nullable(),
+  photoBlobKey: z.string().nullable(),
+  categoryId: z.number().nullable(),
+  active: z.boolean(),
+  orderLimit: z.number().nullable(),
+  createdAt: z.string(),
+  stock: z.array(z.object({ branch: z.string(), qty: z.number() })),
+});
+
+const marketProductPublicViewSchema = z.object({
+  id: z.number(),
+  sku: z.string(),
+  brand: z.string(),
+  name: z.string(),
+  presentation: z.string(),
+  unit: z.string(),
+  priceCents: z.number(),
+  taxClass: z.string(),
+  photoUrl: z.string().nullable(),
+  cardPhotoUrl: z.string().nullable(),
+  categoryId: z.number().nullable(),
+  orderLimit: z.number().nullable(),
+  stockQty: z.number(),
+  sellable: z.boolean(),
+  soldOutManual: z.boolean(),
+});
+
+const marketMovementViewSchema = z.object({
+  id: z.number(),
+  productId: z.number(),
+  branch: z.string(),
+  kind: z.string(),
+  qty: z.number(),
+  unitCostCents: z.number().nullable(),
+  note: z.string(),
+  staffUsername: z.string().nullable(),
+  createdAt: z.string(),
+});
+
+function marketCategoryDepth(
+  categories: MarketCategoryRow[],
+  category: MarketCategoryRow,
+): number {
+  let depth = 0;
+  let current: MarketCategoryRow | undefined = category;
+  const seen = new Set<number>();
+  while (current?.parentId != null && !seen.has(current.id)) {
+    seen.add(current.id);
+    depth += 1;
+    current = categories.find((c) => c.id === current?.parentId);
+  }
+  return depth;
+}
+
+function toMarketCategoryView(
+  category: MarketCategoryRow,
+  categories: MarketCategoryRow[],
+  counts: Map<number, number>,
+): z.infer<typeof marketCategoryViewSchema> {
+  return {
+    id: category.id,
+    parentId: category.parentId,
+    name: category.name,
+    sortOrder: category.sortOrder,
+    visible: category.visible === 1,
+    productCount: counts.get(category.id) ?? 0,
+    depth: marketCategoryDepth(categories, category),
+  };
+}
+
+async function loadMarketProduct(
+  ctx: Ctx,
+  id: number,
+): Promise<MarketProductRow | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.marketProducts)
+    .where(eq(schema.marketProducts.id, id))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+async function marketAdminViews(
+  ctx: Ctx,
+  rows: MarketProductRow[],
+): Promise<z.infer<typeof marketProductAdminViewSchema>[]> {
+  const db = ctx.db<typeof schema>();
+  const stock = await marketStockByProduct(
+    db,
+    rows.map((row) => row.id),
+  );
+  return rows.map((row) =>
+    toMarketProductAdmin(row, stock.get(row.id) ?? []),
+  );
+}
+
+async function marketAdminView(
+  ctx: Ctx,
+  row: MarketProductRow,
+): Promise<z.infer<typeof marketProductAdminViewSchema>> {
+  const views = await marketAdminViews(ctx, [row]);
+  const view = views[0];
+  if (!view) throw new Error("No se pudo leer el producto.");
+  return view;
+}
+
+// La condición de búsqueda del Market (administración y público
+// comparten criterio): nombre normalizado que CONTIENE el texto,
+// o SKU / código de barras exactos, o marca que contiene el
+// texto. El texto llega ya normalizado (sin acentos).
+function marketSearchCondition(query: string) {
+  const pattern = `%${query}%`;
+  return or(
+    like(schema.marketProducts.nameNormalized, pattern),
+    eq(sql`lower(${schema.marketProducts.sku})`, query),
+    eq(schema.marketProducts.barcode, query),
+    like(sql`lower(${schema.marketProducts.brand})`, pattern),
+  );
+}
+
+// Los ids de una categoría y todos sus descendientes (el filtro
+// por categoría del catálogo incluye las subcategorías).
+function marketCategorySubtreeIds(
+  categories: MarketCategoryRow[],
+  rootId: number,
+): number[] {
+  const ids = [rootId];
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const category of categories) {
+      if (
+        category.parentId != null &&
+        ids.includes(category.parentId) &&
+        !ids.includes(category.id)
+      ) {
+        ids.push(category.id);
+        grew = true;
+      }
+    }
+  }
+  return ids;
+}
+
+// Arma la página pública de productos (sin costo, con foto de
+// exhibición y de tarjeta, existencias y agotado manual de la
+// sucursal pedida). Solo productos activos de categorías
+// visibles; el llamador ya validó flag y sucursal.
+async function marketPublicPage(
+  ctx: Ctx,
+  args: {
+    branch: string;
+    categoryIds: number[] | null;
+    query: string;
+    page: number;
+    pageSize: number;
+  },
+): Promise<{
+  products: z.infer<typeof marketProductPublicViewSchema>[];
+  total: number;
+}> {
+  const db = ctx.db<typeof schema>();
+  const categories = await listMarketCategories(db);
+  const visibleIds = marketVisibleCategoryIds(categories);
+  const conditions = [eq(schema.marketProducts.active, 1)];
+  if (args.categoryIds) {
+    conditions.push(
+      inArray(
+        schema.marketProducts.categoryId,
+        args.categoryIds.filter((id) => visibleIds.has(id)),
+      ),
+    );
+  } else {
+    // Sin filtro: todo lo de categorías visibles (y lo que aún
+    // no tiene categoría, para que capturarlo no lo esconda).
+    conditions.push(
+      or(
+        isNull(schema.marketProducts.categoryId),
+        inArray(schema.marketProducts.categoryId, [...visibleIds]),
+      ) as never,
+    );
+  }
+  if (args.query) {
+    conditions.push(marketSearchCondition(args.query) as never);
+  }
+  const where = and(...conditions);
+  const totalRows = await db
+    .select({ n: count() })
+    .from(schema.marketProducts)
+    .where(where);
+  const total = totalRows[0]?.n ?? 0;
+  const rows = await db
+    .select()
+    .from(schema.marketProducts)
+    .where(where)
+    .orderBy(asc(schema.marketProducts.name))
+    .limit(args.pageSize)
+    .offset((args.page - 1) * args.pageSize);
+  const stock = await marketStockByProduct(
+    db,
+    rows.map((row) => row.id),
+  );
+  const availability = await marketAvailabilityByProduct(
+    db,
+    rows.map((row) => row.id),
+    args.branch,
+  );
+  const nowMs = Date.now();
+  const products: z.infer<typeof marketProductPublicViewSchema>[] = [];
+  for (const row of rows) {
+    const stockQty =
+      stock.get(row.id)?.find((entry) => entry.branch === args.branch)?.qty ??
+      0;
+    const soldOutManual = marketIsSoldOutManual(
+      availability.get(row.id),
+      nowMs,
+    );
+    products.push({
+      id: row.id,
+      sku: row.sku,
+      brand: row.brand,
+      name: row.name,
+      presentation: row.presentation,
+      unit: row.unit,
+      priceCents: row.priceCents,
+      taxClass: row.taxClass,
+      photoUrl: await customerPhotoUrl(ctx, row.photoBlobKey),
+      cardPhotoUrl: await customerCardPhotoUrl(ctx, row.photoBlobKey),
+      categoryId: row.categoryId,
+      orderLimit: row.orderLimit,
+      stockQty,
+      sellable: !soldOutManual && stockQty > 0,
+      soldOutManual,
+    });
+  }
+  return { products, total };
 }
 
 // Decodifica una imagen subida desde el Portal (portada o logotipo):
@@ -18093,6 +18381,812 @@ export const Actions = {
           error: outcome.error,
         },
         status: toBackupStatusView(info),
+      };
+    },
+  }),
+
+  // =====================================================================
+  // Mariachi Market, Etapas 3 a 5: catálogo, productos, inventario
+  // y la lectura pública oscura. Todas verifican el candado del
+  // flag al entrar (con el Market apagado responden «no
+  // disponible», también para el administrador); las de
+  // administración exigen además la sesión de administrador.
+  // =====================================================================
+
+  marketListCategories: defineAction({
+    description:
+      "Lista el árbol de categorías de Mariachi Market para el Portal (solo administrador, Market encendido): todas las categorías con su padre, orden, visibilidad y cuántos productos cuelgan de cada una. El nombre es un dato: se muestra tal cual, sin traducir.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({ categories: z.array(marketCategoryViewSchema) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const categories = await listMarketCategories(db);
+      const counts = await marketCategoryProductCounts(db);
+      return {
+        categories: categories.map((category) =>
+          toMarketCategoryView(category, categories, counts),
+        ),
+      };
+    },
+  }),
+
+  marketSaveCategory: defineAction({
+    description:
+      "Crea o edita una categoría de Mariachi Market desde el Portal (solo administrador): nombre, categoría padre (null = raíz), orden y visibilidad. No permite ciclos: una categoría no puede colgar de sí misma ni de una de sus descendientes.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive().nullable().default(null),
+      parentId: z.number().int().positive().nullable().default(null),
+      name: z.string().trim().min(1).max(80),
+      sortOrder: z.number().int().min(0).max(100000).default(0),
+      visible: z.boolean().default(true),
+    }),
+    response: z.object({ category: marketCategoryViewSchema }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const categories = await listMarketCategories(db);
+      if (args.parentId != null) {
+        const parent = categories.find((c) => c.id === args.parentId);
+        if (!parent) throw new Error("La categoría padre ya no existe.");
+        if (args.id != null) {
+          if (args.parentId === args.id) {
+            throw new Error("Una categoría no puede ser su propio padre.");
+          }
+          if (marketCategoryIsDescendant(categories, args.parentId, args.id)) {
+            throw new Error(
+              "Esa categoría padre cuelga de esta misma: se formaría un círculo.",
+            );
+          }
+        }
+      }
+      let row: MarketCategoryRow | undefined;
+      if (args.id == null) {
+        const inserted = await db
+          .insert(schema.marketCategories)
+          .values({
+            parentId: args.parentId,
+            name: args.name,
+            sortOrder: args.sortOrder,
+            visible: args.visible ? 1 : 0,
+          })
+          .returning();
+        row = inserted[0];
+      } else {
+        const existing = categories.find((c) => c.id === args.id);
+        if (!existing) throw new Error("Esa categoría ya no existe.");
+        const updated = await db
+          .update(schema.marketCategories)
+          .set({
+            parentId: args.parentId,
+            name: args.name,
+            sortOrder: args.sortOrder,
+            visible: args.visible ? 1 : 0,
+          })
+          .where(eq(schema.marketCategories.id, args.id))
+          .returning();
+        row = updated[0];
+      }
+      if (!row) throw new Error("No se pudo guardar la categoría.");
+      const fresh = await listMarketCategories(db);
+      const counts = await marketCategoryProductCounts(db);
+      const saved = fresh.find((c) => c.id === row.id) ?? row;
+      ctx.invalidateQueries();
+      return { category: toMarketCategoryView(saved, fresh, counts) };
+    },
+  }),
+
+  marketDeleteCategory: defineAction({
+    description:
+      "Elimina una categoría de Mariachi Market (solo administrador) SOLO si no tiene subcategorías ni productos: con contenido, el Portal debe mover o vaciar primero. Nada se borra en cascada.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const categories = await listMarketCategories(db);
+      const existing = categories.find((c) => c.id === args.id);
+      if (!existing) throw new Error("Esa categoría ya no existe.");
+      if (categories.some((c) => c.parentId === args.id)) {
+        throw new Error(
+          "Esta categoría tiene subcategorías: muévelas o elimínalas primero.",
+        );
+      }
+      const counts = await marketCategoryProductCounts(db);
+      if ((counts.get(args.id) ?? 0) > 0) {
+        throw new Error(
+          "Esta categoría tiene productos: muévelos a otra categoría primero.",
+        );
+      }
+      await db
+        .delete(schema.marketCategories)
+        .where(eq(schema.marketCategories.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true as const };
+    },
+  }),
+
+  marketListProducts: defineAction({
+    description:
+      "Lista los productos de Mariachi Market para el Portal (solo administrador): búsqueda en servidor por nombre, marca, SKU o código de barras, filtro por categoría (incluye subcategorías) y paginación. La vista de administración SÍ trae el costo y el saldo de stock por sucursal.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      query: z.string().trim().max(120).default(""),
+      categoryId: z.number().int().positive().nullable().default(null),
+      page: z.number().int().min(1).default(1),
+      pageSize: z.number().int().min(1).max(100).default(40),
+    }),
+    response: z.object({
+      products: z.array(marketProductAdminViewSchema),
+      total: z.number(),
+      page: z.number(),
+      pageSize: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const conditions = [];
+      const query = normalizeMarketText(args.query);
+      if (query) conditions.push(marketSearchCondition(query));
+      if (args.categoryId != null) {
+        const categories = await listMarketCategories(db);
+        if (!categories.some((c) => c.id === args.categoryId)) {
+          throw new Error("Esa categoría ya no existe.");
+        }
+        conditions.push(
+          inArray(
+            schema.marketProducts.categoryId,
+            marketCategorySubtreeIds(categories, args.categoryId),
+          ),
+        );
+      }
+      const where = conditions.length ? and(...conditions) : undefined;
+      const totalRows = await db
+        .select({ n: count() })
+        .from(schema.marketProducts)
+        .where(where);
+      const rows = await db
+        .select()
+        .from(schema.marketProducts)
+        .where(where)
+        .orderBy(asc(schema.marketProducts.name))
+        .limit(args.pageSize)
+        .offset((args.page - 1) * args.pageSize);
+      return {
+        products: await marketAdminViews(ctx, rows),
+        total: totalRows[0]?.n ?? 0,
+        page: args.page,
+        pageSize: args.pageSize,
+      };
+    },
+  }),
+
+  marketSaveProduct: defineAction({
+    description:
+      "Crea o edita un producto de Mariachi Market desde el Portal (solo administrador): SKU (único), código de barras (único cuando existe), marca, nombre, presentación, unidad (pieza o peso), precio, costo (privado: nunca sale en respuestas públicas), clase fiscal («Gravada (TPS + TVQ)» o «Tasa cero — abarrotes básicos», editable; debe validarse con el contador antes de la primera venta), categoría, activo y límite por pedido.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive().nullable().default(null),
+      sku: z.string().trim().min(1).max(60),
+      barcode: z.string().trim().max(60).nullable().default(null),
+      brand: z.string().trim().max(80).default(""),
+      name: z.string().trim().min(1).max(120),
+      presentation: z.string().trim().max(60).default(""),
+      unit: z.enum(["pieza", "peso"]).default("pieza"),
+      priceCents: z.number().int().min(0).max(100_000_000),
+      taxClass: z.enum(["gravada", "tasa_cero"]).default("gravada"),
+      costCents: z.number().int().min(0).max(100_000_000).nullable().default(null),
+      categoryId: z.number().int().positive().nullable().default(null),
+      active: z.boolean().default(true),
+      orderLimit: z.number().int().min(1).max(100000).nullable().default(null),
+    }),
+    response: z.object({ product: marketProductAdminViewSchema }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const barcode = args.barcode?.trim() ? args.barcode.trim() : null;
+      const skuTaken = await db
+        .select({ id: schema.marketProducts.id })
+        .from(schema.marketProducts)
+        .where(eq(schema.marketProducts.sku, args.sku))
+        .limit(1);
+      if (skuTaken[0] && skuTaken[0].id !== args.id) {
+        throw new Error(`Ya existe un producto con el SKU «${args.sku}».`);
+      }
+      if (barcode) {
+        const barcodeTaken = await db
+          .select({ id: schema.marketProducts.id })
+          .from(schema.marketProducts)
+          .where(eq(schema.marketProducts.barcode, barcode))
+          .limit(1);
+        if (barcodeTaken[0] && barcodeTaken[0].id !== args.id) {
+          throw new Error(
+            "Ya existe un producto con ese código de barras.",
+          );
+        }
+      }
+      if (args.categoryId != null) {
+        const categories = await listMarketCategories(db);
+        if (!categories.some((c) => c.id === args.categoryId)) {
+          throw new Error("Esa categoría ya no existe.");
+        }
+      }
+      const values = {
+        sku: args.sku,
+        barcode,
+        brand: args.brand,
+        name: args.name,
+        nameNormalized: normalizeMarketText(
+          `${args.brand} ${args.name} ${args.presentation}`,
+        ),
+        presentation: args.presentation,
+        unit: args.unit,
+        priceCents: args.priceCents,
+        taxClass: args.taxClass,
+        costCents: args.costCents,
+        categoryId: args.categoryId,
+        active: args.active ? 1 : 0,
+        orderLimit: args.orderLimit,
+      };
+      let row: MarketProductRow | undefined;
+      if (args.id == null) {
+        const inserted = await db
+          .insert(schema.marketProducts)
+          .values(values)
+          .returning();
+        row = inserted[0];
+      } else {
+        const existing = await loadMarketProduct(ctx, args.id);
+        if (!existing) throw new Error("Ese producto ya no existe.");
+        const updated = await db
+          .update(schema.marketProducts)
+          .set(values)
+          .where(eq(schema.marketProducts.id, args.id))
+          .returning();
+        row = updated[0];
+      }
+      if (!row) throw new Error("No se pudo guardar el producto.");
+      ctx.invalidateQueries();
+      return { product: await marketAdminView(ctx, row) };
+    },
+  }),
+
+  marketSetProductPhoto: defineAction({
+    description:
+      "Sube la foto de un producto de Mariachi Market desde el Portal (solo administrador): recibe la imagen en base64 (JPEG, PNG o WebP, hasta unos 4 MB), la guarda como archivo y genera sus versiones de exhibición y de tarjeta con la compresión de siempre, igual que las fotos del menú.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+      image: z.object({
+        dataBase64: z.string().min(1),
+        mimeType: z.string(),
+      }),
+    }),
+    response: z.object({ product: marketProductAdminViewSchema }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const row = await loadMarketProduct(ctx, args.id);
+      if (!row) throw new Error("Ese producto ya no existe.");
+      const { bytes, extension } = decodePortalImage(args.image);
+      const blobKey =
+        "market-photos/" +
+        row.id +
+        "-" +
+        Date.now().toString(36) +
+        "." +
+        extension;
+      await ctx.blobs.put(blobKey, bytes, {
+        contentType: args.image.mimeType,
+      });
+      await warmDisplayVersion(ctx, blobKey);
+      await db
+        .update(schema.marketProducts)
+        .set({ photoBlobKey: blobKey })
+        .where(eq(schema.marketProducts.id, args.id));
+      ctx.invalidateQueries();
+      const updated = await loadMarketProduct(ctx, args.id);
+      if (!updated) throw new Error("No se pudo guardar la foto.");
+      return { product: await marketAdminView(ctx, updated) };
+    },
+  }),
+
+  marketRemoveProductPhoto: defineAction({
+    description:
+      "Quita la foto de un producto de Mariachi Market desde el Portal (solo administrador): el producto vuelve a mostrarse sin foto.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ product: marketProductAdminViewSchema }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const row = await loadMarketProduct(ctx, args.id);
+      if (!row) throw new Error("Ese producto ya no existe.");
+      await db
+        .update(schema.marketProducts)
+        .set({ photoBlobKey: null })
+        .where(eq(schema.marketProducts.id, args.id));
+      ctx.invalidateQueries();
+      const updated = await loadMarketProduct(ctx, args.id);
+      if (!updated) throw new Error("No se pudo quitar la foto.");
+      return { product: await marketAdminView(ctx, updated) };
+    },
+  }),
+
+  marketSetAvailability: defineAction({
+    description:
+      "Marca el agotado MANUAL de un producto de Mariachi Market en una sucursal (solo administrador), con los modos de la cocina: «today» (agotado por hoy, se reactiva solo a la medianoche de Toronto), «until» (agotado hasta reactivarlo) o «available» (se vende). El agotado manual manda sobre el número de stock.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      productId: z.number().int().positive(),
+      branch: z.string().min(1).max(120),
+      state: z.enum(["available", "today", "until"]),
+    }),
+    response: z.object({
+      productId: z.number(),
+      branch: z.string(),
+      soldOutManual: z.boolean(),
+      mode: z.string().nullable(),
+      expiresAt: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      assertMarketBranch(args.branch);
+      const row = await loadMarketProduct(ctx, args.productId);
+      if (!row) throw new Error("Ese producto ya no existe.");
+      const values =
+        args.state === "available"
+          ? { available: 1, mode: null, expiresAt: null }
+          : args.state === "today"
+            ? {
+                available: 0,
+                mode: "today",
+                expiresAt: nextTorontoMidnight(new Date()),
+              }
+            : { available: 0, mode: "until", expiresAt: null };
+      await db
+        .insert(schema.marketAvailability)
+        .values({ productId: args.productId, branch: args.branch, ...values })
+        .onConflictDoUpdate({
+          target: [
+            schema.marketAvailability.productId,
+            schema.marketAvailability.branch,
+          ],
+          set: values,
+        });
+      ctx.invalidateQueries();
+      return {
+        productId: args.productId,
+        branch: args.branch,
+        soldOutManual: args.state !== "available",
+        mode: values.mode,
+        expiresAt: values.expiresAt
+          ? values.expiresAt.toISOString()
+          : null,
+      };
+    },
+  }),
+
+  marketGetAvailability: defineAction({
+    description:
+      "Lee el agotado MANUAL de un producto de Mariachi Market en las tres sucursales (solo administrador): por sucursal, si está en agotado vigente, con qué modo («today»/«until») y cuándo vence. Sin fila en una sucursal = sin marca (se vende según su stock).",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      productId: z.number().int().positive(),
+    }),
+    response: z.object({
+      states: z.array(
+        z.object({
+          branch: z.string(),
+          soldOutManual: z.boolean(),
+          mode: z.string().nullable(),
+          expiresAt: z.string().nullable(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const row = await loadMarketProduct(ctx, args.productId);
+      if (!row) throw new Error("Ese producto ya no existe.");
+      const byBranch = new Map<string, { mode: string | null; expiresAt: Date | null; soldOut: boolean }>();
+      const rows = await db
+        .select()
+        .from(schema.marketAvailability)
+        .where(eq(schema.marketAvailability.productId, args.productId));
+      const nowMs = Date.now();
+      for (const entry of rows) {
+        byBranch.set(entry.branch, {
+          mode: entry.mode,
+          expiresAt: entry.expiresAt,
+          soldOut: marketIsSoldOutManual(entry, nowMs),
+        });
+      }
+      return {
+        states: BRANCHES.map((branch) => {
+          const state = byBranch.get(branch);
+          return {
+            branch,
+            soldOutManual: state?.soldOut ?? false,
+            mode: state?.soldOut ? state.mode : null,
+            expiresAt:
+              state?.soldOut && state.expiresAt
+                ? state.expiresAt.toISOString()
+                : null,
+          };
+        }),
+      };
+    },
+  }),
+
+  marketReceiveStock: defineAction({
+    description:
+      "Recepción de mercancía de Mariachi Market (solo administrador): suma existencias de un producto en una sucursal y asienta el movimiento «recepcion» en el libro, con el costo unitario de la compra; si trae costo, ese queda como el costo vigente del producto. Saldo y movimiento se escriben en la misma operación.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      productId: z.number().int().positive(),
+      branch: z.string().min(1).max(120),
+      qty: z.number().int().min(1).max(100_000_000),
+      unitCostCents: z.number().int().min(0).max(100_000_000).nullable().default(null),
+      note: z.string().trim().max(300).default(""),
+    }),
+    response: z.object({
+      balance: z.number(),
+      product: marketProductAdminViewSchema,
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      assertMarketBranch(args.branch);
+      const row = await loadMarketProduct(ctx, args.productId);
+      if (!row) throw new Error("Ese producto ya no existe.");
+      const staff = args.staffToken
+        ? await findStaffBySession(ctx, args.staffToken)
+        : null;
+      const balance = applyMarketStockMovement(db, {
+        productId: args.productId,
+        branch: args.branch,
+        kind: "recepcion",
+        delta: args.qty,
+        unitCostCents: args.unitCostCents,
+        staffUserId: staff?.id ?? null,
+        note: args.note,
+      });
+      if (args.unitCostCents != null) {
+        await db
+          .update(schema.marketProducts)
+          .set({ costCents: args.unitCostCents })
+          .where(eq(schema.marketProducts.id, args.productId));
+      }
+      ctx.invalidateQueries();
+      const updated = await loadMarketProduct(ctx, args.productId);
+      if (!updated) throw new Error("No se pudo leer el producto.");
+      return { balance, product: await marketAdminView(ctx, updated) };
+    },
+  }),
+
+  marketAdjustStock: defineAction({
+    description:
+      "Ajuste manual de inventario de Mariachi Market (solo administrador): suma o resta existencias con un motivo OBLIGATORIO y asienta el movimiento «ajuste» con su signo. El saldo nunca puede quedar negativo.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      productId: z.number().int().positive(),
+      branch: z.string().min(1).max(120),
+      delta: z.number().int().min(-100_000_000).max(100_000_000),
+      note: z.string().trim().max(300),
+    }),
+    response: z.object({
+      balance: z.number(),
+      product: marketProductAdminViewSchema,
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      assertMarketBranch(args.branch);
+      if (args.delta === 0) {
+        throw new Error("El ajuste debe sumar o restar algo distinto de cero.");
+      }
+      if (!args.note) {
+        throw new Error(
+          "El ajuste pide un motivo: escríbelo para que el libro quede claro.",
+        );
+      }
+      const row = await loadMarketProduct(ctx, args.productId);
+      if (!row) throw new Error("Ese producto ya no existe.");
+      const current = await marketCurrentStock(db, args.productId, args.branch);
+      if (current + args.delta < 0) {
+        throw new Error(
+          "Ese ajuste dejaría el saldo en negativo: revisa la cantidad.",
+        );
+      }
+      const staff = args.staffToken
+        ? await findStaffBySession(ctx, args.staffToken)
+        : null;
+      const balance = applyMarketStockMovement(db, {
+        productId: args.productId,
+        branch: args.branch,
+        kind: "ajuste",
+        delta: args.delta,
+        staffUserId: staff?.id ?? null,
+        note: args.note,
+      });
+      ctx.invalidateQueries();
+      const updated = await loadMarketProduct(ctx, args.productId);
+      if (!updated) throw new Error("No se pudo leer el producto.");
+      return { balance, product: await marketAdminView(ctx, updated) };
+    },
+  }),
+
+  marketWasteStock: defineAction({
+    description:
+      "Merma de Mariachi Market (solo administrador): resta existencias por mercancía dañada, vencida o perdida, con su motivo, y asienta el movimiento «merma». El saldo nunca puede quedar negativo.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      productId: z.number().int().positive(),
+      branch: z.string().min(1).max(120),
+      qty: z.number().int().min(1).max(100_000_000),
+      note: z.string().trim().max(300),
+    }),
+    response: z.object({
+      balance: z.number(),
+      product: marketProductAdminViewSchema,
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      assertMarketBranch(args.branch);
+      if (!args.note) {
+        throw new Error(
+          "La merma pide un motivo: escríbelo para que el libro quede claro.",
+        );
+      }
+      const row = await loadMarketProduct(ctx, args.productId);
+      if (!row) throw new Error("Ese producto ya no existe.");
+      const current = await marketCurrentStock(db, args.productId, args.branch);
+      if (current - args.qty < 0) {
+        throw new Error(
+          "La merma es mayor que el saldo: revisa la cantidad.",
+        );
+      }
+      const staff = args.staffToken
+        ? await findStaffBySession(ctx, args.staffToken)
+        : null;
+      const balance = applyMarketStockMovement(db, {
+        productId: args.productId,
+        branch: args.branch,
+        kind: "merma",
+        delta: -args.qty,
+        staffUserId: staff?.id ?? null,
+        note: args.note,
+      });
+      ctx.invalidateQueries();
+      const updated = await loadMarketProduct(ctx, args.productId);
+      if (!updated) throw new Error("No se pudo leer el producto.");
+      return { balance, product: await marketAdminView(ctx, updated) };
+    },
+  }),
+
+  marketCountStock: defineAction({
+    description:
+      "Conteo físico de Mariachi Market (solo administrador): FIJA el saldo de un producto en una sucursal a la cantidad contada y asienta el movimiento «conteo» con la diferencia (con signo) contra el saldo anterior, para que el libro siempre cuadre sumando.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      productId: z.number().int().positive(),
+      branch: z.string().min(1).max(120),
+      countedQty: z.number().int().min(0).max(100_000_000),
+      note: z.string().trim().max(300).default(""),
+    }),
+    response: z.object({
+      balance: z.number(),
+      product: marketProductAdminViewSchema,
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      assertMarketBranch(args.branch);
+      const row = await loadMarketProduct(ctx, args.productId);
+      if (!row) throw new Error("Ese producto ya no existe.");
+      const current = await marketCurrentStock(db, args.productId, args.branch);
+      const staff = args.staffToken
+        ? await findStaffBySession(ctx, args.staffToken)
+        : null;
+      const balance = applyMarketStockMovement(db, {
+        productId: args.productId,
+        branch: args.branch,
+        kind: "conteo",
+        delta: args.countedQty - current,
+        staffUserId: staff?.id ?? null,
+        note: args.note,
+      });
+      ctx.invalidateQueries();
+      const updated = await loadMarketProduct(ctx, args.productId);
+      if (!updated) throw new Error("No se pudo leer el producto.");
+      return { balance, product: await marketAdminView(ctx, updated) };
+    },
+  }),
+
+  marketListMovements: defineAction({
+    description:
+      "Historial de movimientos de inventario de un producto de Mariachi Market (solo administrador): el libro completo o filtrado por sucursal, del más reciente al más viejo, con quién lo asentó. Sumando los movimientos de una sucursal se llega siempre a su saldo.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      productId: z.number().int().positive(),
+      branch: z.string().min(1).max(120).nullable().default(null),
+      limit: z.number().int().min(1).max(200).default(50),
+    }),
+    response: z.object({ movements: z.array(marketMovementViewSchema) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      if (args.branch) assertMarketBranch(args.branch);
+      const row = await loadMarketProduct(ctx, args.productId);
+      if (!row) throw new Error("Ese producto ya no existe.");
+      const conditions = [
+        eq(schema.marketStockMovements.productId, args.productId),
+      ];
+      if (args.branch) {
+        conditions.push(eq(schema.marketStockMovements.branch, args.branch));
+      }
+      const rows = await db
+        .select()
+        .from(schema.marketStockMovements)
+        .where(and(...conditions))
+        .orderBy(
+          desc(schema.marketStockMovements.id),
+        )
+        .limit(args.limit);
+      const staffIds = [
+        ...new Set(
+          rows
+            .map((movement) => movement.staffUserId)
+            .filter((id): id is number => id != null),
+        ),
+      ];
+      const staffById = new Map<number, string>();
+      if (staffIds.length) {
+        const users = await db
+          .select({
+            id: schema.staffUsers.id,
+            username: schema.staffUsers.username,
+          })
+          .from(schema.staffUsers)
+          .where(inArray(schema.staffUsers.id, staffIds));
+        for (const user of users) staffById.set(user.id, user.username);
+      }
+      return {
+        movements: rows.map((movement) => ({
+          id: movement.id,
+          productId: movement.productId,
+          branch: movement.branch,
+          kind: movement.kind,
+          qty: movement.qty,
+          unitCostCents: movement.unitCostCents,
+          note: movement.note,
+          staffUsername:
+            movement.staffUserId != null
+              ? (staffById.get(movement.staffUserId) ?? null)
+              : null,
+          createdAt: movement.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  marketCatalog: defineAction({
+    description:
+      "Lectura PÚBLICA oscura del catálogo de Mariachi Market (sin interfaz pública todavía): con el Market apagado responde «no disponible» por el candado del servidor. Encendido, devuelve las categorías visibles (árbol plano con su padre) y una página de productos de una sucursal — activos, de categorías visibles, con foto, existencias y agotado manual de esa sucursal — SIN costo jamás. Acepta filtro por categoría (incluye subcategorías) y búsqueda en servidor.",
+    request: z.object({
+      branch: z.string().min(1).max(120),
+      categoryId: z.number().int().positive().nullable().default(null),
+      query: z.string().trim().max(120).default(""),
+      page: z.number().int().min(1).default(1),
+      pageSize: z.number().int().min(1).max(100).default(40),
+    }),
+    response: z.object({
+      categories: z.array(
+        z.object({
+          id: z.number(),
+          parentId: z.number().nullable(),
+          name: z.string(),
+          sortOrder: z.number(),
+        }),
+      ),
+      products: z.array(marketProductPublicViewSchema),
+      total: z.number(),
+      page: z.number(),
+      pageSize: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      assertMarketBranch(args.branch);
+      const categories = await listMarketCategories(db);
+      const visibleIds = marketVisibleCategoryIds(categories);
+      let categoryIds: number[] | null = null;
+      if (args.categoryId != null) {
+        if (!visibleIds.has(args.categoryId)) {
+          throw new Error("Esa categoría no está disponible.");
+        }
+        categoryIds = marketCategorySubtreeIds(categories, args.categoryId);
+      }
+      const page = await marketPublicPage(ctx, {
+        branch: args.branch,
+        categoryIds,
+        query: normalizeMarketText(args.query),
+        page: args.page,
+        pageSize: args.pageSize,
+      });
+      return {
+        categories: categories
+          .filter((category) => visibleIds.has(category.id))
+          .map((category) => ({
+            id: category.id,
+            parentId: category.parentId,
+            name: category.name,
+            sortOrder: category.sortOrder,
+          })),
+        products: page.products,
+        total: page.total,
+        page: args.page,
+        pageSize: args.pageSize,
+      };
+    },
+  }),
+
+  marketSearch: defineAction({
+    description:
+      "Búsqueda PÚBLICA en servidor del catálogo de Mariachi Market (lectura oscura, tras el mismo candado del flag): busca por nombre, marca, SKU o código de barras con paginación y devuelve los productos de una sucursal con sus existencias y su agotado manual, sin costo jamás.",
+    request: z.object({
+      branch: z.string().min(1).max(120),
+      query: z.string().trim().min(1).max(120),
+      page: z.number().int().min(1).default(1),
+      pageSize: z.number().int().min(1).max(100).default(40),
+    }),
+    response: z.object({
+      products: z.array(marketProductPublicViewSchema),
+      total: z.number(),
+      page: z.number(),
+      pageSize: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      assertMarketBranch(args.branch);
+      const page = await marketPublicPage(ctx, {
+        branch: args.branch,
+        categoryIds: null,
+        query: normalizeMarketText(args.query),
+        page: args.page,
+        pageSize: args.pageSize,
+      });
+      return {
+        products: page.products,
+        total: page.total,
+        page: args.page,
+        pageSize: args.pageSize,
       };
     },
   }),

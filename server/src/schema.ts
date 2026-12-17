@@ -709,6 +709,174 @@ export const backupRuns = sqliteTable("backup_runs", {
   error: text("error").notNull().default(""),
 });
 
+// =====================================================================
+// Mariachi Market — Etapas 3 a 5 (migración 0069): el modelo de
+// datos del supermercado. Todo nace con el prefijo `market_` y sin
+// tocar ninguna tabla del restaurante (informe Etapa 1, §7.1).
+// Con el flag `market_enabled` apagado ninguna de estas tablas se
+// lee ni se escribe: las acciones market* pasan por el candado de
+// server/src/market.ts antes de tocar nada.
+// =====================================================================
+
+// Categorías del supermercado en ÁRBOL: `parentId` null = raíz.
+// `name` es un DATO (como las secciones del menú: se muestra tal
+// cual, sin traducir). `visible` = 0 la oculta del catálogo
+// público sin borrarla ni tocar sus productos.
+export const marketCategories = sqliteTable("market_categories", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  parentId: integer("parent_id").references(
+    (): AnySQLiteColumn => marketCategories.id,
+  ),
+  name: text("name").notNull(),
+  sortOrder: integer("sort_order").notNull().default(0),
+  visible: integer("visible").notNull().default(1),
+});
+
+// El producto del Market (el SKU). `sku` es el código interno
+// (único); `barcode` el código de barras del empaque (único
+// cuando existe; varios productos pueden no tenerlo: NULL).
+// `unit`: 'pieza' (se vende por unidad/empaque) o 'peso' (a
+// granel: las cantidades de stock van en GRAMOS y el precio es
+// por kilo). `taxClass`: 'gravada' (TPS + TVQ) o 'tasa_cero'
+// (abarrotes básicos, tasa cero de TPS/TVQ en Canadá/Québec) —
+// la clase es EDITABLE por producto y debe validarse con el
+// contador antes de la primera VENTA (Etapa 8), no antes de
+// catalogar. `costCents` es PRIVADO: jamás sale en respuestas
+// públicas (precedente menu_items.cost_cents).
+// `nameNormalized` (sin acentos, minúsculas) alimenta la
+// búsqueda en servidor (§7.5).
+export const marketProducts = sqliteTable(
+  "market_products",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    sku: text("sku").notNull(),
+    barcode: text("barcode"),
+    brand: text("brand").notNull().default(""),
+    name: text("name").notNull(),
+    nameNormalized: text("name_normalized").notNull().default(""),
+    // Presentación del empaque tal como la lee el cliente:
+    // «500 g», «1 L», «12 pz»…
+    presentation: text("presentation").notNull().default(""),
+    unit: text("unit").notNull().default("pieza"),
+    priceCents: integer("price_cents").notNull().default(0),
+    taxClass: text("tax_class").notNull().default("gravada"),
+    costCents: integer("cost_cents"),
+    photoBlobKey: text("photo_blob_key"),
+    categoryId: integer("category_id").references(() => marketCategories.id),
+    active: integer("active").notNull().default(1),
+    // Límite de unidades por pedido (null = sin límite).
+    orderLimit: integer("order_limit"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("market_products_sku").on(table.sku),
+    uniqueIndex("market_products_barcode").on(table.barcode),
+    index("market_products_category_active").on(table.categoryId, table.active),
+    index("market_products_name_normalized").on(table.nameNormalized),
+  ],
+);
+
+// Existencias por (producto, sucursal): PK compuesta. `branch`
+// es el mismo texto de BRANCHES que usa todo el sistema.
+// Bélanger es la bodega central: su fila es la de mayor volumen
+// y el origen de las transferencias (Etapa 6). `qty` va en
+// unidades para unit='pieza' y en gramos para unit='peso'.
+// El saldo SOLO cambia dentro de la misma operación que asienta
+// su movimiento en market_stock_movements (ver market.ts): el
+// libro y el saldo nunca quedan en desacuerdo.
+export const marketStock = sqliteTable(
+  "market_stock",
+  {
+    productId: integer("product_id")
+      .notNull()
+      .references(() => marketProducts.id),
+    branch: text("branch").notNull(),
+    qty: integer("qty").notNull().default(0),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    primaryKey({ columns: [table.productId, table.branch] }),
+  ],
+);
+
+// El libro de movimientos de inventario, espejo del patrón de
+// credit_movements. `kind`: recepcion | venta | reserva |
+// liberacion | ajuste | merma | conteo | transferencia_salida |
+// transferencia_entrada (en esta entrega solo se escriben
+// recepcion, ajuste, merma y conteo; los demás quedan definidos
+// para la Fase C y la Etapa 6). `qty` va CON SIGNO (la recepción
+// suma, la merma resta; en 'conteo' guarda la DIFERENCIA contra
+// el saldo anterior, para que el libro siempre cuadre sumando).
+// `unitCostCents`: el costo unitario de la recepción (los demás
+// tipos no lo llevan). El índice único (order_id, kind) hace
+// idempotentes la reserva y la venta ante webhooks repetidos
+// (Fase C): las filas con order_id NULL no chocan entre sí,
+// como manda SQLite con los NULL en índices únicos.
+export const marketStockMovements = sqliteTable(
+  "market_stock_movements",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    productId: integer("product_id")
+      .notNull()
+      .references(() => marketProducts.id),
+    branch: text("branch").notNull(),
+    kind: text("kind").notNull(),
+    qty: integer("qty").notNull(),
+    unitCostCents: integer("unit_cost_cents"),
+    orderId: integer("order_id").references(() => orders.id),
+    // Usuario del personal que asentó el movimiento; null en los
+    // automáticos del sistema (Fase C).
+    staffUserId: integer("staff_user_id").references(() => staffUsers.id),
+    note: text("note").notNull().default(""),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("market_stock_movements_order_kind").on(
+      table.orderId,
+      table.kind,
+    ),
+    index("market_stock_movements_product_branch").on(
+      table.productId,
+      table.branch,
+    ),
+  ],
+);
+
+// Agotado MANUAL por (producto, sucursal), espejo de
+// menu_item_availability: manda sobre el número de stock
+// (stock 10 pero agotado manual = no se vende), con los modos
+// que el personal ya entiende de Cocina: 'today' (agotado por
+// hoy, se reactiva solo a la medianoche de Toronto que guarda
+// `expiresAt`) o 'until' (hasta reactivarlo a mano). Sin fila
+// para un par, el producto sigue a su stock y a su interruptor
+// `active`.
+export const marketAvailability = sqliteTable(
+  "market_availability",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    productId: integer("product_id")
+      .notNull()
+      .references(() => marketProducts.id),
+    branch: text("branch").notNull(),
+    // 1 = se vende en esta sucursal; 0 = agotado manual aquí.
+    available: integer("available").notNull().default(1),
+    mode: text("mode"),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [
+    uniqueIndex("market_availability_product_branch").on(
+      table.productId,
+      table.branch,
+    ),
+  ],
+);
+
 // Platillos elegidos a mano dentro de un menú programado: la
 // fila liga un menú con un platillo por su CLAVE estable
 // (`item_key`, la misma que usan la disponibilidad y las fotos),
