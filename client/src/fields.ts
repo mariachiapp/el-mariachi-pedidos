@@ -488,6 +488,35 @@ export const FIELDS = {
       "step": "any"
     }
   },
+  "marketQuickCreateProduct": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "name": {
+      "name": "name",
+      "required": true
+    },
+    "categoryId": {
+      "name": "categoryId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "priceCents": {
+      "name": "priceCents",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "qtyBelanger": {
+      "name": "qtyBelanger",
+      "type": "number",
+      "step": "any"
+    },
+    "image": {
+      "name": "image"
+    }
+  },
   "setHeroImage": {
     "staffToken": {
       "name": "staffToken"

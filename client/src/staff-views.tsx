@@ -12703,6 +12703,7 @@ function MarketProductsTab({
   const [editing, setEditing] = useState<MarketProductData | "new" | null>(
     null,
   );
+  const [quickOpen, setQuickOpen] = useState(false);
   const [error, setError] = useState("");
   const categoriesQuery = useMarketCategories();
   const categories = categoriesQuery.data?.categories ?? [];
@@ -12756,15 +12757,24 @@ function MarketProductsTab({
 
   return (
     <section aria-label={t("Productos del Market")}>
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-lg font-bold">{t("Productos")}</h3>
-        <button
-          type="button"
-          className={MARKET_PRIMARY_BUTTON}
-          onClick={() => setEditing("new")}
-        >
-          {t("Nuevo producto")}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={MARKET_PRIMARY_BUTTON}
+            onClick={() => setQuickOpen(true)}
+          >
+            {t("+ Captura rápida")}
+          </button>
+          <button
+            type="button"
+            className={MARKET_GHOST_BUTTON}
+            onClick={() => setEditing("new")}
+          >
+            {t("Editor completo")}
+          </button>
+        </div>
       </div>
       <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_220px]">
         <input
@@ -12819,7 +12829,7 @@ function MarketProductsTab({
       ) : products.length === 0 ? (
         <p className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-6 text-center text-sm text-[var(--dim)]">
           {t(
-            "Aún no hay productos con ese criterio. Captura el primero con «Nuevo producto».",
+            "Aún no hay productos con ese criterio. Captura el primero con «+ Captura rápida».",
           )}
         </p>
       ) : (
@@ -12873,7 +12883,7 @@ function MarketProductsTab({
                     className="min-h-11 rounded-full border border-[var(--border)] px-3 text-sm font-semibold"
                     onClick={() => setEditing(product)}
                   >
-                    {t("Editar")}
+                    {t("Editar completo")}
                   </button>
                   <button
                     type="button"
@@ -12912,6 +12922,18 @@ function MarketProductsTab({
           </button>
         </div>
       ) : null}
+      {quickOpen ? (
+        <MarketQuickCaptureForm
+          categories={categories}
+          onClose={() => setQuickOpen(false)}
+          onSaved={(product) => {
+            invalidate();
+            onNotice(
+              `${t("Producto guardado")}: ${product.name} · SKU ${product.sku}`,
+            );
+          }}
+        />
+      ) : null}
       {editing ? (
         <MarketProductForm
           initial={editing === "new" ? null : editing}
@@ -12925,6 +12947,252 @@ function MarketProductsTab({
         />
       ) : null}
     </section>
+  );
+}
+
+// La CAPTURA RÁPIDA (lo que pidió Brian: «algo más simple como
+// subir el producto, la foto, la cantidad y elegir la categoría»):
+// solo cinco campos — foto, nombre, categoría, precio de venta y
+// cantidad en Bélanger. El servidor hace el resto en una sola
+// operación (marketQuickCreateProduct): asigna el SKU interno
+// automático y asienta la recepción inicial. Marca, código de
+// barras, costo, presentación y clase fiscal se ajustan después
+// en «Editar completo», si hacen falta.
+function MarketQuickCaptureForm({
+  categories,
+  onClose,
+  onSaved,
+}: {
+  categories: MarketCategoryData[];
+  onClose: () => void;
+  onSaved: (product: MarketProductData) => void;
+}) {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const { t, terr } = useLang();
+  const [name, setName] = useState("");
+  const [categoryId, setCategoryId] = useState<string>("");
+  const [price, setPrice] = useState("");
+  const [qty, setQty] = useState("");
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [lastSku, setLastSku] = useState<string | null>(null);
+
+  const priceCents = marketDollarsToCents(price);
+  const qtyValue = qty.trim() === "" ? 0 : Number(qty);
+  const qtyValid =
+    Number.isInteger(qtyValue) && qtyValue >= 0 && qtyValue <= 100_000_000;
+  const valid =
+    name.trim() !== "" &&
+    categoryId !== "" &&
+    priceCents != null &&
+    priceCents > 0 &&
+    qtyValid;
+
+  const save = useMutation({
+    mutationFn: async (again: boolean) => {
+      let image: { dataBase64: string; mimeType: string } | null = null;
+      if (photoFile) {
+        image = await fileToBase64(photoFile);
+      }
+      const res = await api.marketQuickCreateProduct({
+        staffToken,
+        name: name.trim(),
+        categoryId: Number(categoryId),
+        priceCents: priceCents ?? 0,
+        qtyBelanger: qtyValid ? qtyValue : 0,
+        image,
+      });
+      return { product: res.product, again };
+    },
+    onSuccess: ({ product, again }) => {
+      setError("");
+      onSaved(product);
+      if (again) {
+        setLastSku(product.sku);
+        setName("");
+        setPrice("");
+        setQty("");
+        setPhotoFile(null);
+        setPhotoPreview(null);
+      } else {
+        onClose();
+      }
+    },
+    onError: (err) =>
+      setError(
+        err instanceof Error ? err.message : t("No se pudo guardar."),
+      ),
+  });
+
+  return (
+    <div className="mt-4 rounded-2xl border border-[var(--border)] bg-white px-4 py-4">
+      <h4 className="font-bold">{t("Captura rápida")}</h4>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {t(
+          "Solo lo esencial: el servidor le pone su SKU interno y el producto queda activo. La cantidad que pongas queda asentada como recepción inicial en Bélanger.",
+        )}
+      </p>
+
+      <div className="mt-3">
+        <span className={MARKET_LABEL_CLASS}>{t("Foto")}</span>
+        <div className="mt-2 flex items-center gap-3">
+          {photoPreview ? (
+            <img
+              src={photoPreview}
+              alt=""
+              className="h-16 w-16 rounded-lg object-cover"
+            />
+          ) : (
+            <div
+              aria-hidden="true"
+              className="flex h-16 w-16 items-center justify-center rounded-lg bg-[var(--space-surface-alt)] text-xs text-[var(--dim)]"
+            >
+              {t("Sin foto")}
+            </div>
+          )}
+          <label
+            className={
+              MARKET_GHOST_BUTTON + " inline-flex cursor-pointer items-center"
+            }
+          >
+            {t("Subir foto")}
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) {
+                  setPhotoFile(file);
+                  setPhotoPreview(URL.createObjectURL(file));
+                }
+                event.target.value = "";
+              }}
+            />
+          </label>
+          {photoFile ? (
+            <button
+              type="button"
+              className={MARKET_GHOST_BUTTON}
+              onClick={() => {
+                setPhotoFile(null);
+                setPhotoPreview(null);
+              }}
+            >
+              {t("Quitar")}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-quick-name">
+            {t("Nombre")}
+          </label>
+          <input
+            id="mk-quick-name"
+            className={MARKET_INPUT_CLASS}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            maxLength={120}
+            placeholder={t("Ej.: Salsa Valentina 370 ml")}
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-quick-category">
+            {t("Categoría")}
+          </label>
+          <select
+            id="mk-quick-category"
+            className={MARKET_INPUT_CLASS}
+            value={categoryId}
+            onChange={(event) => setCategoryId(event.target.value)}
+          >
+            <option value="">{t("Elige una categoría")}</option>
+            {categories.map((category) => (
+              <option key={category.id} value={category.id}>
+                {"— ".repeat(category.depth)}
+                {category.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-quick-price">
+            {t("Precio de venta ($)")}
+          </label>
+          <input
+            id="mk-quick-price"
+            className={MARKET_INPUT_CLASS}
+            value={price}
+            onChange={(event) => setPrice(event.target.value)}
+            inputMode="decimal"
+            placeholder="0.00"
+          />
+        </div>
+        <div>
+          <label className={MARKET_LABEL_CLASS} htmlFor="mk-quick-qty">
+            {t("Cantidad en Bélanger")}
+          </label>
+          <input
+            id="mk-quick-qty"
+            className={MARKET_INPUT_CLASS}
+            type="number"
+            inputMode="numeric"
+            min={0}
+            value={qty}
+            onChange={(event) => setQty(event.target.value)}
+            placeholder="0"
+          />
+          <p className="mt-1 text-xs text-[var(--dim)]">
+            {t("Lo que hay hoy en la bodega. En 0, el producto nace sin existencias.")}
+          </p>
+        </div>
+      </div>
+
+      <p className="mt-3 text-xs text-[var(--dim)]">
+        {t(
+          "El producto nace con impuestos «Gravada (TPS + TVQ)». Si es un abarrote básico, cámbialo a «Tasa cero» en «Editar completo» antes de vender.",
+        )}
+      </p>
+      {lastSku ? (
+        <p className="mt-3 rounded-lg bg-[#eaf7ec] px-4 py-3 text-sm font-semibold text-[#1d6b2a]">
+          {t("Producto guardado")} · SKU {lastSku}.{" "}
+          {t("Puedes seguir capturando.")}
+        </p>
+      ) : null}
+      {error ? (
+        <p
+          role="alert"
+          className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {terr(error)}
+        </p>
+      ) : null}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={MARKET_PRIMARY_BUTTON}
+          disabled={!valid || save.isPending}
+          onClick={() => save.mutate(false)}
+        >
+          {save.isPending ? t("Guardando…") : t("Guardar")}
+        </button>
+        <button
+          type="button"
+          className={MARKET_GHOST_BUTTON}
+          disabled={!valid || save.isPending}
+          onClick={() => save.mutate(true)}
+        >
+          {t("Guardar y agregar otro")}
+        </button>
+        <button type="button" className={MARKET_GHOST_BUTTON} onClick={onClose}>
+          {t("Cancelar")}
+        </button>
+      </div>
+    </div>
   );
 }
 
