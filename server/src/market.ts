@@ -435,3 +435,124 @@ export async function marketCurrentStock(
     .limit(1);
   return rows[0]?.qty ?? 0;
 }
+
+// ---------- Captura rápida del Portal ----------
+
+// La bodega central del Market: Bélanger. La recepción inicial de
+// la captura rápida cae siempre aquí (el stock de las demás
+// sucursales nace con las transferencias, Etapa 6).
+export const MARKET_CENTRAL_BRANCH: string =
+  BRANCHES.find((branch) => branch.includes("Bélanger")) ?? BRANCHES[0];
+
+// El siguiente SKU automático de la captura rápida: «MM-0001»,
+// «MM-0002», … — secuencial sobre los SKU con ese patrón que ya
+// existan. Los SKU escritos a mano en el editor completo no
+// cuentan ni se pisan: la unicidad la sigue mandando el índice.
+export function nextMarketSku(existingSkus: string[]): string {
+  let max = 0;
+  for (const sku of existingSkus) {
+    const match = /^MM-(\d+)$/.exec(sku);
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  return "MM-" + String(max + 1).padStart(4, "0");
+}
+
+// La captura rápida en UNA operación atómica: crea el producto
+// con lo mínimo (nombre, categoría, precio y los defectos
+// sensatos: sin código de barras ni marca ni presentación,
+// unidad «pieza», clase fiscal «gravada» — editable después en
+// el editor completo —, activo y sin límite por pedido) y, si la
+// cantidad inicial es mayor que cero, asienta su recepción en
+// Bélanger con el mismo patrón del libro (movimiento y saldo en
+// la misma transacción). Con cantidad 0 no se escribe ningún
+// movimiento. La foto, si viene, ya quedó guardada como blob
+// antes de llamar aquí (su clave llega en `photoBlobKey`).
+export function quickCreateMarketProduct(
+  db: AppDatabase,
+  input: {
+    name: string;
+    categoryId: number;
+    priceCents: number;
+    qty: number;
+    photoBlobKey: string | null;
+    staffUserId: number | null;
+  },
+): { product: MarketProductRow; balance: number } {
+  let result: { product: MarketProductRow; balance: number } | null = null;
+  db.transaction((tx) => {
+    const skuRows = tx
+      .select({ sku: schema.marketProducts.sku })
+      .from(schema.marketProducts)
+      .all();
+    const sku = nextMarketSku(skuRows.map((row) => row.sku));
+    tx.insert(schema.marketProducts)
+      .values({
+        sku,
+        barcode: null,
+        brand: "",
+        name: input.name,
+        nameNormalized: normalizeMarketText(input.name),
+        presentation: "",
+        unit: "pieza",
+        priceCents: input.priceCents,
+        taxClass: "gravada",
+        costCents: null,
+        photoBlobKey: input.photoBlobKey,
+        categoryId: input.categoryId,
+        active: 1,
+        orderLimit: null,
+      })
+      .run();
+    const created = tx
+      .select()
+      .from(schema.marketProducts)
+      .where(eq(schema.marketProducts.sku, sku))
+      .all();
+    const product = created[0];
+    if (!product) throw new Error("No se pudo crear el producto.");
+    let balance = 0;
+    if (input.qty > 0) {
+      tx.insert(schema.marketStockMovements)
+        .values({
+          productId: product.id,
+          branch: MARKET_CENTRAL_BRANCH,
+          kind: "recepcion",
+          qty: input.qty,
+          unitCostCents: null,
+          orderId: null,
+          staffUserId: input.staffUserId,
+          note: "Recepción inicial (captura rápida)",
+        })
+        .run();
+      tx.insert(schema.marketStock)
+        .values({
+          productId: product.id,
+          branch: MARKET_CENTRAL_BRANCH,
+          qty: input.qty,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: [schema.marketStock.productId, schema.marketStock.branch],
+          set: {
+            qty: sql`${schema.marketStock.qty} + ${input.qty}`,
+            updatedAt: new Date(),
+          },
+        })
+        .run();
+      const stockRows = tx
+        .select({ qty: schema.marketStock.qty })
+        .from(schema.marketStock)
+        .where(
+          and(
+            eq(schema.marketStock.productId, product.id),
+            eq(schema.marketStock.branch, MARKET_CENTRAL_BRANCH),
+          ),
+        )
+        .all();
+      balance = stockRows[0]?.qty ?? 0;
+    }
+    result = { product, balance };
+  });
+  if (!result) throw new Error("No se pudo crear el producto.");
+  return result;
+}

@@ -57,6 +57,7 @@ import {
   marketVisibleCategoryIds,
   nextTorontoMidnight,
   normalizeMarketText,
+  quickCreateMarketProduct,
   toMarketProductAdmin,
   type MarketCategoryRow,
   type MarketProductRow,
@@ -19188,6 +19189,68 @@ export const Actions = {
         page: args.page,
         pageSize: args.pageSize,
       };
+    },
+  }),
+
+  marketQuickCreateProduct: defineAction({
+    description:
+      "Captura RÁPIDA de un producto de Mariachi Market desde el Portal (solo administrador): con solo nombre, categoría, precio de venta, cantidad inicial en Bélanger y foto opcional crea el producto en una sola operación — el servidor le asigna su SKU interno automático (MM-0001, MM-0002, …), lo deja activo con los defectos sensatos (sin código de barras ni marca ni presentación, unidad «pieza», clase fiscal «Gravada (TPS + TVQ)» — editable después en el editor completo — y sin límite por pedido) y asienta la recepción inicial en Bélanger; con cantidad 0 no se escribe ningún movimiento.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      name: z.string().trim().min(1).max(120),
+      categoryId: z.number().int().positive(),
+      priceCents: z.number().int().min(1).max(100_000_000),
+      qtyBelanger: z.number().int().min(0).max(100_000_000).default(0),
+      image: z
+        .object({
+          dataBase64: z.string().min(1),
+          mimeType: z.string(),
+        })
+        .nullable()
+        .default(null),
+    }),
+    response: z.object({
+      product: marketProductAdminViewSchema,
+      balance: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await assertMarketEnabled(db);
+      await requireAdminAccess(ctx, args.staffToken);
+      const categories = await listMarketCategories(db);
+      if (!categories.some((c) => c.id === args.categoryId)) {
+        throw new Error("Esa categoría ya no existe.");
+      }
+      // La foto se guarda como blob ANTES de crear: si la imagen
+      // no sirve, no nace ningún producto a medias.
+      let photoBlobKey: string | null = null;
+      if (args.image) {
+        const { bytes, extension } = decodePortalImage(args.image);
+        photoBlobKey =
+          "market-photos/rapida-" +
+          Date.now().toString(36) +
+          "-" +
+          Math.random().toString(36).slice(2, 8) +
+          "." +
+          extension;
+        await ctx.blobs.put(photoBlobKey, bytes, {
+          contentType: args.image.mimeType,
+        });
+        await warmDisplayVersion(ctx, photoBlobKey);
+      }
+      const staff = args.staffToken
+        ? await findStaffBySession(ctx, args.staffToken)
+        : null;
+      const { product, balance } = quickCreateMarketProduct(db, {
+        name: args.name,
+        categoryId: args.categoryId,
+        priceCents: args.priceCents,
+        qty: args.qtyBelanger,
+        photoBlobKey,
+        staffUserId: staff?.id ?? null,
+      });
+      ctx.invalidateQueries();
+      return { product: await marketAdminView(ctx, product), balance };
     },
   }),
 
