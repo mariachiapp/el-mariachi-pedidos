@@ -79,7 +79,7 @@ import {
   type MarketProduct,
 } from "./market-cart";
 import { api, type ApiResponse } from "./api";
-import { MarketSliderBar, useMarketSlider } from "./market-slider";
+import { SurfaceHint, useSurfaceSwipe } from "./market-gesto";
 import type { CourierSharingState } from "./staff-views";
 import { MascotMini, MascotTracking } from "./mascot";
 import { SegmentedTrackingBar } from "./tracking-progress";
@@ -15070,11 +15070,16 @@ function HeroCarousel({
   availableItems,
   menu,
   openDish,
+  paused = false,
 }: {
   slides: HeroSlideData[] | null;
   availableItems: MenuItemData[];
   menu: { variants: Record<string, number> }[];
   openDish: (product: number, variant?: string) => void;
+  // Mientras dura el gesto Inicio ↔ Market el avance automático se
+  // pausa: la superficie que no se ve (o que va de salida) no debe
+  // gastar batería ni meter tirones en la hoja que se mueve.
+  paused?: boolean;
 }) {
   const { t } = useLang();
   const trackRef = useRef<HTMLDivElement>(null);
@@ -15102,16 +15107,17 @@ function HeroCarousel({
   // Avance automático cada 6 s; se pausa al tocar/arrastrar y vuelve
   // a los 10 s sin tocar nada, y no avanza con la pestaña oculta.
   useEffect(() => {
-    if (count <= 1) return;
+    if (count <= 1 || paused) return;
     const timer = window.setInterval(() => {
       if (Date.now() - lastTouchRef.current < 10000) return;
       if (document.hidden) return;
       goTo(activeRef.current + 1);
     }, 6000);
     return () => window.clearInterval(timer);
-    // goTo lee el carrusel por ref; solo el número de portadas manda.
+    // goTo lee el carrusel por ref; mandan el número de portadas y
+    // la pausa del gesto entre superficies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [count]);
+  }, [count, paused]);
 
   const onScroll = () => {
     const track = trackRef.current;
@@ -17478,17 +17484,19 @@ export function App() {
   // pestaña existe (flag encendido o sesión del personal).
   const marketAvailable =
     content?.marketEnabled === true || staffRoles.size > 0;
-  // Deslizamiento premium Inicio ↔ Market (v4): el controlador de
-  // capas vive aquí porque es quien puede montar la vista entrante
-  // durante el gesto y cambiar `view` al asentarse. La barra usa el
-  // MISMO candado que la pestaña (marketAvailable: flag encendido o
-  // vista previa del personal), así que sin Market no existe.
-  const slider = useMarketSlider({
+  // Gesto casi invisible Inicio ↔ Market: el controlador de la hoja
+  // vive aquí porque es quien puede montar la superficie entrante
+  // pegada a la activa durante el gesto y cambiar `view` al
+  // asentarse. El gesto y la pista usan el MISMO candado que la
+  // pestaña (marketAvailable: flag encendido o vista previa del
+  // personal), así que sin Market no existen.
+  const swipe = useSurfaceSwipe({
     view,
+    enabled: marketAvailable,
     onNavigate: (target) => setView(target),
   });
-  const menuIncoming = slider.transition?.to === "menu";
-  const marketIncoming = slider.transition?.to === "market";
+  const menuIncoming = swipe.transition?.to === "menu";
+  const marketIncoming = swipe.transition?.to === "market";
   useEffect(() => {
     if (!marketAvailable) return;
     const timer = window.setTimeout(() => {
@@ -19736,7 +19744,7 @@ export function App() {
   return (
     <LangContext.Provider value={L}>
     <div
-      data-slider-settled={slider.settled ? "" : undefined}
+      data-sheet-settled={swipe.settled ? "" : undefined}
       className="min-h-screen bg-[var(--bg)] font-[family-name:var(--font-sans)] text-[var(--text)]"
     >
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
@@ -19746,7 +19754,16 @@ export function App() {
           (view === "cocina" ? "max-w-6xl" : "max-w-3xl")
         }
       >
-        <header ref={slider.headerRef} className="pt-4">
+        {/* El encabezado común de las dos superficies: no se clona ni
+            viaja con la hoja del gesto. Va opaco, a todo lo ancho y
+            por encima de ella, para que el contenido entrante que
+            asoma por arriba (cuando la otra superficie quedó a otra
+            profundidad) quede detrás y nunca se le encima. No es
+            una barra permanente: en scroll normal se va como hoy. */}
+        <header
+          ref={swipe.headerRef}
+          className="relative z-20 -mx-4 bg-[var(--bg)] px-4 pt-4"
+        >
           <div className="flex items-center gap-1.5 sm:gap-2">
             {/* Selector real de recogida o entrega: antes era solo una
                 etiqueta que parecía botón y al tocarla no pasaba nada;
@@ -20055,28 +20072,44 @@ export function App() {
           </button>
         </header>
 
+        {/* La hoja continua Inicio ↔ Market. La ventana recorta a lo
+            ancho con overflow-x: clip (en theme.css), que a
+            diferencia de hidden no crea contenedor de scroll y por
+            eso los buscadores sticky de cada superficie se siguen
+            pegando a la página. Dentro, los paneles van pegados por
+            su borde — mismo ancho, mismo origen vertical, Inicio a
+            la izquierda y Market a la derecha — y un único
+            translateX mueve la hoja 1:1 con el dedo. En reposo solo
+            existe el panel activo; el entrante se monta cuando el
+            gesto ya se bloqueó en horizontal. */}
+        {view === "menu" || view === "market" || swipe.transition ? (
+          <div className="surface-viewport -mx-4">
+            <div
+              ref={swipe.sheetRef}
+              data-surface-sheet=""
+              data-sheet-transition={swipe.transition ? "" : undefined}
+              data-sheet-offset="0"
+              className={
+                "flex items-stretch" +
+                (marketAvailable ? " surface-sheet-gesture" : "")
+              }
+              {...swipe.sheetHandlers}
+            >
         {view === "menu" || menuIncoming ? (
           <div
-            data-slider-view="menu"
-            data-slider-incoming={menuIncoming ? "" : undefined}
-            data-screen-progress={menuIncoming ? "0.000" : undefined}
+            data-surface="menu"
+            data-surface-incoming={menuIncoming ? "" : undefined}
             aria-hidden={menuIncoming || undefined}
             inert={menuIncoming || undefined}
-            style={
-              menuIncoming
-                ? { transform: "translate3d(-100%, 0, 0)" }
-                : undefined
-            }
+            className="surface-panel"
           >
-            {menuIncoming && slider.transition ? (
-              <div
-                className="market-slider-layer-inner"
-                style={{ marginTop: -slider.transition.targetScroll }}
-                dangerouslySetInnerHTML={{
-                  __html: slider.transition.headerHtml,
-                }}
-              />
-            ) : null}
+            <div
+              style={
+                menuIncoming && swipe.transition
+                  ? { marginTop: swipe.transition.incomingShift }
+                  : undefined
+              }
+            >
           <main className="customer-main">
             {/* Encabezado de marca estilo app internacional: el
                 saludo, el logotipo grande de la empresa (el que el
@@ -20095,15 +20128,17 @@ export function App() {
                 Livraison • Delivery
               </p>
             </div>
-            {/* Deslizamiento a la tienda (v4): justo debajo del
+            {/* La pista casi invisible a la tienda: justo debajo del
                 logotipo, antes de los avisos y del buscador. Solo
-                existe con el Market habilitado para quien mira. */}
+                existe con el Market habilitado para quien mira; el
+                gesto vive en la superficie entera y tocarla hace el
+                mismo viaje rápido. */}
             {marketAvailable ? (
-              <MarketSliderBar
+              <SurfaceHint
                 direction="to-market"
                 label={t("Visita nuestra tienda")}
                 interactive={!menuIncoming}
-                callbacks={slider.callbacksFor("to-market")}
+                onNavigate={() => swipe.navigateAnimated("to-market")}
               />
             ) : null}
             {menuNotice ? (
@@ -20291,6 +20326,7 @@ export function App() {
                 availableItems={availableItems}
                 menu={menu}
                 openDish={openDish}
+                paused={swipe.transition != null}
               />
             ) : null}
 
@@ -20823,6 +20859,48 @@ export function App() {
               </section>
             ) : null}
           </main>
+            </div>
+          </div>
+        ) : null}
+        {view === "market" || marketIncoming ? (
+          <div
+            data-surface="market"
+            data-surface-incoming={marketIncoming ? "" : undefined}
+            aria-hidden={marketIncoming || undefined}
+            inert={marketIncoming || undefined}
+            className="surface-panel"
+          >
+            <div
+              style={
+                marketIncoming && swipe.transition
+                  ? { marginTop: swipe.transition.incomingShift }
+                  : undefined
+              }
+            >
+            <Suspense fallback={null}>
+              <MarketView
+                branch={branch}
+                staffToken={marketStaffToken}
+                preview={!(content?.marketEnabled) && staffRoles.size > 0}
+                cartLines={marketCart}
+                onAddLine={addMarketLine}
+                onSetQty={setMarketQty}
+                surfaceHint={
+                  marketAvailable ? (
+                    <SurfaceHint
+                      direction="to-menu"
+                      label={t("Volver al restaurante")}
+                      interactive={!marketIncoming}
+                      onNavigate={() => swipe.navigateAnimated("to-menu")}
+                    />
+                  ) : null
+                }
+              />
+            </Suspense>
+            </div>
+          </div>
+        ) : null}
+            </div>
           </div>
         ) : null}
 
@@ -21933,50 +22011,6 @@ export function App() {
           </Suspense>
         ) : null}
 
-        {view === "market" || marketIncoming ? (
-          <div
-            data-slider-view="market"
-            data-slider-incoming={marketIncoming ? "" : undefined}
-            data-screen-progress={marketIncoming ? "0.000" : undefined}
-            aria-hidden={marketIncoming || undefined}
-            inert={marketIncoming || undefined}
-            style={
-              marketIncoming
-                ? { transform: "translate3d(100%, 0, 0)" }
-                : undefined
-            }
-          >
-            {marketIncoming && slider.transition ? (
-              <div
-                className="market-slider-layer-inner"
-                style={{ marginTop: -slider.transition.targetScroll }}
-                dangerouslySetInnerHTML={{
-                  __html: slider.transition.headerHtml,
-                }}
-              />
-            ) : null}
-            <Suspense fallback={null}>
-              <MarketView
-                branch={branch}
-                staffToken={marketStaffToken}
-                preview={!(content?.marketEnabled) && staffRoles.size > 0}
-                cartLines={marketCart}
-                onAddLine={addMarketLine}
-                onSetQty={setMarketQty}
-                sliderBar={
-                  marketAvailable ? (
-                    <MarketSliderBar
-                      direction="to-menu"
-                      label={t("Volver al restaurante")}
-                      interactive={!marketIncoming}
-                      callbacks={slider.callbacksFor("to-menu")}
-                    />
-                  ) : null
-                }
-              />
-            </Suspense>
-          </div>
-        ) : null}
         {view === "perfil" ? (
           <ProfileView
             profileKey={profileKey}
@@ -22126,17 +22160,6 @@ export function App() {
         />
       ) : null}
 
-      {/* Velo leve sobre la pantalla que sale durante el
-          deslizamiento: su opacidad la pinta el controlador por
-          fotograma y solo existe mientras dura el gesto. */}
-      {slider.transition ? (
-        <div
-          data-slider-veil=""
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-0 z-[15] bg-black"
-          style={{ opacity: 0 }}
-        />
-      ) : null}
 
       {/* Grupo flotante inferior (estilo Uber Eats, pedido del dueño
           el 2026-12-05): un círculo de perfil a la izquierda, la

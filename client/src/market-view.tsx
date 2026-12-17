@@ -578,10 +578,10 @@ export function MarketView(props: {
   cartLines: MarketCartLine[];
   onAddLine: MarketOnAdd;
   onSetQty: (productId: number, qty: number) => void;
-  // La barra de deslizamiento de regreso (v4), armada en la App
-  // porque el controlador de capas vive ahí. Va debajo del
-  // logotipo y antes del buscador, espejo de Inicio.
-  sliderBar?: ReactNode;
+  // La pista casi invisible de regreso, armada en la App porque el
+  // controlador de la hoja vive ahí. Va debajo del logotipo y antes
+  // del buscador, espejo de Inicio.
+  surfaceHint?: ReactNode;
 }) {
   const { t } = useLang();
   const { branch, staffToken } = props;
@@ -790,12 +790,17 @@ export function MarketView(props: {
         </p>
       </div>
 
-      {props.sliderBar}
+      {props.surfaceHint}
 
-      {/* Buscador propio del Market. */}
+      {/* Buscador propio del Market, pegado arriba como el de
+          Inicio: al bajar por la vitrina se queda a la vista. La
+          ventana de la hoja recorta con overflow-x: clip, que no
+          crea contenedor de scroll, así que el sticky se pega a la
+          página igual que si la hoja no existiera. */}
+      <div className="sticky top-0 z-30 -mx-4 mt-2 bg-[var(--bg)] px-4 py-2">
       <form
         onSubmit={submitSearch}
-        className="mt-4 flex items-center gap-2 rounded-full bg-[var(--space-surface-alt)] px-4 py-2.5"
+        className="flex items-center gap-2 rounded-full bg-[var(--space-surface-alt)] px-4 py-2.5"
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 shrink-0 text-[var(--dim)]" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
           <circle cx="11" cy="11" r="7" />
@@ -823,6 +828,7 @@ export function MarketView(props: {
           </button>
         ) : null}
       </form>
+      </div>
 
       {storefront.isFetching && mode !== "home" ? (
         <p
