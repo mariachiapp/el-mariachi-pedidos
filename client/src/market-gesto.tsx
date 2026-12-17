@@ -19,8 +19,11 @@
 // de DERECHA A IZQUIERDA (el Market entra desde la derecha), y el
 // regreso va de IZQUIERDA A DERECHA. Nunca al revés. Un flick
 // corto basta — la decisión es por velocidad o por distancia
-// corta, con un cierre de ~330 ms sin rebote — y tocar la pista
-// tipográfica navega con la misma transición rápida.
+// corta, y el cierre obedece a la mano: su duración sale de la
+// velocidad al soltar y de lo que falta, ~195 ms en un flick
+// normal y sin rebote — y tocar la pista tipográfica navega con
+// la misma transición. Las constantes viven todas juntas en
+// SURFACE_GESTURE, listas para afinarse con el veredicto de Brian.
 //
 // Cómo se reparte el trabajo:
 // - SurfaceHint es la pista: un chevron fino en rojo corporativo,
@@ -85,17 +88,102 @@ import { flushSync } from "react-dom";
 export type SurfaceView = "menu" | "market";
 export type SurfaceDirection = "to-market" | "to-menu";
 
-// Decisión del gesto: distancia corta (la referencia del mockup es
-// un flick de ~76 px) o velocidad clara en el sentido del viaje.
-// Nada de arrastrar al 65 % como en el slider viejo.
-const COMMIT_DISTANCE_PX = 76;
-const COMMIT_VELOCITY = 0.3; // px/ms hacia la superficie destino
-const FLICK_MIN_PX = 20;
+// ================================================================
+// TODAS las constantes del gesto viven aquí, en un solo sitio,
+// para afinarlas con el veredicto de Brian sin cazar números por
+// el archivo. Brian probó la versión fluida y pidió «¿puede ser
+// más rápida aún?» (2026-12-17): la traba ya no era el problema,
+// así que esto es calibración de la mano, no rendimiento.
+//
+// La decisión bajó (76 → 56 px, 0,30 → 0,22 px/ms, flick mínimo
+// 20 → 16 px), pero no hasta el roce: el bloqueo de eje y el
+// arbitraje no se tocaron, un flick sigue pidiendo el doble del
+// bloqueo de eje en horizontal clara, y la velocidad ahora se
+// mide en los últimos 80 ms (antes 120, que diluía el flick con
+// su arranque lento) y vale cero si el dedo se quedó quieto
+// antes de soltar.
+// ================================================================
+export const SURFACE_GESTURE = {
+  commitDistancePx: 56,
+  commitVelocity: 0.22, // px/ms hacia la superficie destino
+  flickMinPx: 16,
+  velocityWindowMs: 80,
+  // Dedo quieto más que esto antes de soltar = sin velocidad,
+  // aunque el viaje de antes haya sido rápido.
+  velocityStaleMs: 60,
+  // Jalar de vuelta con esta fuerza cancela el viaje, aunque el
+  // dedo haya ido lejos (sin cambios: nadie se quejó de esto).
+  cancelVelocity: 0.35,
+  // El cierre: duración = cola + distancia que falta / velocidad
+  // efectiva, donde la velocidad efectiva crece con la del dedo
+  // al soltar. Un flick normal (~0,6 px/ms, ~330 px por recorrer)
+  // aterriza en ~195 ms, uno fuerte en ~170 y uno suave en ~230;
+  // nada de una duración que se sienta igual jales como jales. El
+  // piso crece con la distancia (88 ms + 0,28 ms/px) para que un
+  // viaje largo nunca se lea como corte, y a la vez soltar ya
+  // cerca del destino no pague el mínimo fijo de antes (190 ms
+  // aunque faltaran 90 px; ahora ~113).
+  closeTailMs: 50,
+  closeBaseSpeed: 1.75, // px/ms sin ayuda del dedo
+  closeVelocityGain: 0.95,
+  closeFloorMs: 88,
+  closeFloorPerPx: 0.28,
+  closeMaxMs: 270,
+  // El regreso cuando no alcanzó: la misma física, más ágil,
+  // porque no hay pantalla nueva que leer. 30 px vuelven en
+  // ~99 ms y un arrastre largo cancelado tarda en proporción.
+  returnTailMs: 85,
+  returnBaseSpeed: 2.2,
+  returnVelocityGain: 1.1,
+  returnMaxMs: 210,
+  // Velocidades por encima de esto ya no acortan más: el piso de
+  // lectura manda.
+  velocityCap: 1.8, // px/ms
+  // Tocar la pista no trae dedo, así que se le presta la velocidad
+  // de un flick normal y usa EXACTAMENTE el mismo cierre (390 px
+  // en ~222 ms, contra los 340 fijos de antes), no una transición
+  // lenta aparte.
+  tapVelocity: 0.55,
+} as const;
+
 // Bloqueo de eje a los pocos píxeles y borde de Safari: los toques
 // que nacen pegados al borde son del navegador (volver atrás en
-// iOS), no nuestros.
+// iOS), no nuestros. Sin cambios en esta calibración.
 const AXIS_LOCK_PX = 8;
 const EDGE_GUARD_PX = 20;
+
+// La duración del cierre (o del regreso) a partir de lo que falta
+// y de la velocidad del dedo hacia el destino al soltar. La
+// desaceleración que la recorre es la de siempre — salida suave
+// tipo iOS, sin rebote —: lo que cambió es cuánto dura y por qué.
+// Exportada para que la suite pruebe la física con números, no
+// solo con dedos de sandbox.
+export function surfaceCloseMs(
+  remainingPx: number,
+  velocityTowardTarget: number,
+  commit: boolean,
+): number {
+  const g = SURFACE_GESTURE;
+  const distance = Math.max(0, remainingPx);
+  const velocity = Math.min(
+    g.velocityCap,
+    Math.max(0, velocityTowardTarget),
+  );
+  if (!commit)
+    return Math.min(
+      g.returnMaxMs,
+      g.returnTailMs +
+        distance / (g.returnBaseSpeed + velocity * g.returnVelocityGain),
+    );
+  return Math.min(
+    g.closeMaxMs,
+    Math.max(
+      g.closeFloorMs + distance * g.closeFloorPerPx,
+      g.closeTailMs +
+        distance / (g.closeBaseSpeed + velocity * g.closeVelocityGain),
+    ),
+  );
+}
 
 function reducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -597,10 +685,11 @@ export function useSurfaceSwipe({
     requestAnimationFrame(() => window.scrollTo(0, pending.targetScroll));
   }, [view, clearTransitionMarks, innerOf, paint, setShift]);
 
-  // Cierre rápido y sin rebote: la hoja termina su viaje en ~330 ms
-  // desde un flick corto (menos si el dedo ya la dejó cerca o si el
-  // flick traía velocidad), con una salida suave tipo iOS. Si el
-  // gesto no alcanzó, el regreso es corto y limpio.
+  // Cierre que obedece a la mano: la duración sale de
+  // surfaceCloseMs — la velocidad del dedo al soltar y la distancia
+  // que falta —, con la salida suave tipo iOS de siempre y sin
+  // rebote. Antes un flick corto rondaba los 330 ms y el toque los
+  // 340 fijos; ahora un flick normal aterriza en ~195 ms.
   //
   // El encabezado: quieto mientras el dedo manda, y durante el
   // cierre se acomoda en vertical a donde le toca con el scroll de
@@ -621,9 +710,14 @@ export function useSurfaceSwipe({
       const width = current.width || window.innerWidth;
       const target = commit ? (current.to === "market" ? -width : width) : 0;
       const remaining = Math.abs(target - fromOffset);
-      const duration = commit
-        ? clamp(remaining / (0.95 + Math.max(0, velocity) * 0.9), 190, 340)
-        : clamp(120 + remaining * 0.7, 150, 260);
+      // `velocity` viene en el sentido del viaje; en el regreso el
+      // destino está al otro lado, así que lo que ayuda es la
+      // velocidad con la que el dedo venía de vuelta.
+      const duration = surfaceCloseMs(
+        remaining,
+        commit ? velocity : -velocity,
+        commit,
+      );
       const header = headerRef.current;
       const headerHeight = header?.offsetHeight ?? 0;
       // Posición del encabezado en pantalla, acotada a «justo fuera»
@@ -673,7 +767,11 @@ export function useSurfaceSwipe({
       // moverla; la entrante ya estaba montada y decodificada, así
       // que no hay montaje ni espera de red que esconder.
       busy.current = true;
-      requestAnimationFrame(() => animateTo(current, 0, true));
+      // La velocidad prestada de un flick normal: el toque usa el
+      // mismo cierre del gesto, no una transición lenta aparte.
+      requestAnimationFrame(() =>
+        animateTo(current, 0, true, SURFACE_GESTURE.tapVelocity),
+      );
     },
     [animateTo, beginTransition, finish],
   );
@@ -748,7 +846,8 @@ export function useSurfaceSwipe({
     }
     if (g.axis !== "horizontal") return;
     g.points.push({ x: event.clientX, at: performance.now() });
-    if (g.points.length > 12) g.points.shift();
+    // A 120 Hz, 20 puntos cubren de sobra la ventana de velocidad.
+    if (g.points.length > 20) g.points.shift();
     const from = viewRef.current as SurfaceView;
     // Inicio → Market jala a la izquierda; el regreso, a la derecha.
     const sign = from === "menu" ? -1 : 1;
@@ -781,27 +880,46 @@ export function useSurfaceSwipe({
     const from = viewRef.current as SurfaceView;
     const to: SurfaceView = from === "menu" ? "market" : "menu";
     const sign = from === "menu" ? -1 : 1;
-    // Velocidad de los últimos ~120 ms, en el sentido del viaje:
-    // un flick corto y decidido navega aunque no llegue lejos, y
-    // jalar de vuelta con fuerza cancela aunque el dedo haya ido
-    // lejos.
+    // El punto de soltar también es dedo: sin él, la distancia y la
+    // velocidad se quedaban en el último pointermove, que en un
+    // flick puede ir varios píxeles atrás.
+    if (!cancelled) {
+      g.distance = sign * (event.clientX - g.startX);
+      g.points.push({ x: event.clientX, at: performance.now() });
+    }
+    // Velocidad de los últimos 80 ms, en el sentido del viaje: un
+    // flick corto y decidido navega aunque no llegue lejos, y jalar
+    // de vuelta con fuerza cancela aunque el dedo haya ido lejos.
+    // La ventana era de 120 ms y diluía el flick con su propio
+    // arranque lento, así que la mano pedía más de lo que decían
+    // las constantes.
     const now = performance.now();
-    const recent = g.points.filter((point) => now - point.at <= 120);
+    const last = g.points[g.points.length - 1];
+    const recent = last
+      ? g.points.filter(
+          (point) => last.at - point.at <= SURFACE_GESTURE.velocityWindowMs,
+        )
+      : [];
     const first = recent[0];
-    const last = recent[recent.length - 1];
     // Dedo quieto antes de soltar = sin velocidad, aunque el viaje
-    // de antes haya sido rápido.
+    // de antes haya sido rápido. Esto es lo que permite bajar los
+    // umbrales sin que un roce que se detiene cambie de pantalla.
     const velocity =
-      first && last && last.at > first.at
+      first &&
+      last &&
+      last.at > first.at &&
+      now - last.at <= SURFACE_GESTURE.velocityStaleMs
         ? (sign * (last.x - first.x)) / (last.at - first.at)
         : 0;
     const commit =
       !cancelled &&
       g.distance > 0 &&
-      (velocity <= -0.35 && g.distance < g.width * 0.6
+      (velocity <= -SURFACE_GESTURE.cancelVelocity &&
+      g.distance < g.width * 0.6
         ? false
-        : g.distance >= COMMIT_DISTANCE_PX ||
-          (velocity >= COMMIT_VELOCITY && g.distance >= FLICK_MIN_PX));
+        : g.distance >= SURFACE_GESTURE.commitDistancePx ||
+          (velocity >= SURFACE_GESTURE.commitVelocity &&
+            g.distance >= SURFACE_GESTURE.flickMinPx));
     if (g.reduced) {
       scrolls.current[from] = window.scrollY;
       if (commit) finish(true, to, scrolls.current[to]);
@@ -820,9 +938,12 @@ export function useSurfaceSwipe({
         return;
       }
       busy.current = true;
+      // La goma también vuelve en proporción (antes, 220 ms fijos
+      // para a lo sumo 28 px).
+      const duration = surfaceCloseMs(Math.abs(offset), 0, false);
       const start = performance.now();
       const step = (at: number) => {
-        const t = clamp((at - start) / 220, 0, 1);
+        const t = clamp((at - start) / duration, 0, 1);
         paint(offset * (1 - (1 - Math.pow(1 - t, 3))));
         if (t < 1) animation.current = requestAnimationFrame(step);
         else {
