@@ -631,6 +631,9 @@ export const FIELDS = {
       "type": "number",
       "step": "any"
     },
+    "taxClass": {
+      "name": "taxClass"
+    },
     "image": {
       "name": "image"
     }
@@ -1405,6 +1408,9 @@ export const FIELDS = {
         "name": "picks"
       }
     },
+    "marketItems": {
+      "name": "marketItems"
+    },
     "pickupTime": {
       "name": "pickupTime"
     },
@@ -1672,6 +1678,9 @@ export const FIELDS = {
         "name": "picks"
       }
     },
+    "marketItems": {
+      "name": "marketItems"
+    },
     "pickupTime": {
       "name": "pickupTime"
     },
@@ -1771,6 +1780,9 @@ export const FIELDS = {
       "picks": {
         "name": "picks"
       }
+    },
+    "marketItems": {
+      "name": "marketItems"
     },
     "pickupTime": {
       "name": "pickupTime"
@@ -1944,6 +1956,9 @@ export const FIELDS = {
         "name": "picks"
       }
     },
+    "marketItems": {
+      "name": "marketItems"
+    },
     "pickupTime": {
       "name": "pickupTime"
     },
@@ -2075,6 +2090,17 @@ export const FIELDS = {
     }
   },
   "getAdminOrderDetail": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "setMarketPicking": {
     "staffToken": {
       "name": "staffToken"
     },

@@ -1022,6 +1022,7 @@ function KitchenTicket({
   tracking,
   onAccept,
   onReady,
+  onMarkPicked,
   onPickedUp,
   onExtend,
   onPrint,
@@ -1040,6 +1041,8 @@ function KitchenTicket({
   tracking?: ExpressTrackingData | null;
   onAccept: (order: Order, minutes?: number) => void;
   onReady: (order: Order) => void;
+  // Confirmar el surtido de Mariachi Market de este pedido.
+  onMarkPicked: (order: Order) => void;
   onPickedUp: (order: Order) => void;
   onExtend: (order: Order, minutes: number) => void;
   onPrint: (order: Order) => void;
@@ -1055,6 +1058,9 @@ function KitchenTicket({
   // «Comer en sala»: el pedido convertido de una reserva; se
   // sirve en la mesa y se paga en sala (ver KitchenCard).
   const isDineIn = order.fulfillment === "sala";
+  // Los productos de Mariachi Market del pedido (fusión del
+  // carrito): no se cocinan; se surten y se confirman aparte.
+  const marketLines = order.lines.filter((line) => line.kind === "market");
   // Repartidor elegido en el selector de la tarjeta; null = el que
   // ya trae el pedido (o el primer repartidor activo).
   const [assignCourierId, setAssignCourierId] = useState<number | null>(null);
@@ -1440,6 +1446,10 @@ function KitchenTicket({
       ) : null}
       <div className="mt-3 space-y-3" ref={linesRef}>
         {order.lines.map((line, index) => {
+          // Las líneas del Market NO se cocinan: van en su bloque
+          // de surtido, abajo. El índice se conserva para las
+          // herramientas de cambio de las líneas del restaurante.
+          if (line.kind === "market") return null;
           const { dish, rows, removals } = ticketRows(line);
           return (
             <section key={index} className="border-t border-dashed border-[var(--border)] pt-2">
@@ -1488,6 +1498,54 @@ function KitchenTicket({
           );
         })}
       </div>
+      {marketLines.length > 0 ? (
+        <section
+          className="mt-3 border-t-2 border-black pt-3"
+          data-testid={"kitchen-market-" + order.id}
+        >
+          <h4 className="text-base font-bold">
+            {t("Mariachi Market · Surtido")}
+          </h4>
+          <ul className="mt-1 space-y-1 text-base">
+            {marketLines.map((line, i) => (
+              <li key={i} className="flex items-baseline justify-between gap-3">
+                <span>
+                  <b>{line.count} ×</b> {line.label}
+                </span>
+                <span className="shrink-0">
+                  {money(line.totalCents ?? line.cents * line.count)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {order.marketPickedAt ? (
+            <p className="mt-2 font-bold text-[#0d6e35]">
+              {t("Surtido ✓ · {time}", {
+                time: new Date(order.marketPickedAt).toLocaleTimeString(
+                  lang === "fr" ? "fr-CA" : lang === "en" ? "en-CA" : "es-MX",
+                  { hour: "2-digit", minute: "2-digit" },
+                ),
+              })}
+            </p>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onMarkPicked(order)}
+                className="mt-2 min-h-11 rounded-full bg-black px-5 font-bold text-white disabled:opacity-40"
+              >
+                {t("Marcar surtido")}
+              </button>
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                {t(
+                  "El pedido no puede pasar a «Listo» hasta confirmar el surtido del Market.",
+                )}
+              </p>
+            </>
+          )}
+        </section>
+      ) : null}
       <div className="mt-3 border-t border-[var(--border)] pt-3 text-sm">
         <div className="flex items-start justify-between gap-2">
           <span>
@@ -1497,6 +1555,11 @@ function KitchenTicket({
         </div>
         <p className="mt-1 text-xs font-medium text-[var(--dim)]">
           {t("Subtotal {amount}", { amount: money(order.subtotal) })}
+          {order.marketSubtotal > 0
+            ? t(" · Mariachi Market {amount}", {
+                amount: money(order.marketSubtotal),
+              })
+            : ""}
           {order.discount > 0
             ? order.discountSource === "welcome"
               ? t(" · Descuento de bienvenida −{amount}", {
@@ -2016,6 +2079,7 @@ function PrintTicketModal({
           </div>
           <div className="mt-4 space-y-3 border-t-2 border-dashed border-black pt-3">
             {order.lines.map((line, index) => {
+              if (line.kind === "market") return null;
               const { dish, rows, removals } = ticketRows(line);
               return (
                 <div key={index}>
@@ -2047,10 +2111,24 @@ function PrintTicketModal({
               );
             })}
           </div>
+          {order.lines.some((line) => line.kind === "market") ? (
+            <div className="mt-4 space-y-2 border-t-2 border-dashed border-black pt-3">
+              <p className="text-lg font-bold">{t("Mariachi Market")}</p>
+              {order.lines
+                .filter((line) => line.kind === "market")
+                .map((line, index) => (
+                  <p key={index} className="text-base">
+                    {line.count} × {line.label} ={" "}
+                    {money(line.totalCents ?? line.cents * line.count)}
+                  </p>
+                ))}
+            </div>
+          ) : null}
           <div className="mt-4 border-t-2 border-dashed border-black pt-3">
             <ReceiptBreakdown
               print
-              subtotal={order.subtotal}
+              subtotal={order.subtotal - order.marketSubtotal}
+              marketSubtotal={order.marketSubtotal}
               discount={order.discount}
               couponCode={order.couponCode}
               discountSource={order.discountSource}
@@ -4532,22 +4610,29 @@ function orderTicketData(
   L: LangApi,
 ): OrderTicketData {
   const { t, lang } = L;
-  const lines = order.lines.map((line) => {
-    const { dish, rows, removals } = ticketRows(line);
-    return {
-      count: line.count,
-      dish: translateTicketPart(lang, "dish", dish),
-      details: rows.map(
-        (row): [string, string] => [
-          translateTicketPart(lang, "field", row.field),
-          translateTicketPart(lang, "value", row.value),
-        ],
-      ),
-      removals: removals.map((removal) =>
-        translateTicketPart(lang, "value", removal.value),
-      ),
-    };
-  });
+  const lines = order.lines
+    .filter((line) => line.kind !== "market")
+    .map((line) => {
+      const { dish, rows, removals } = ticketRows(line);
+      return {
+        count: line.count,
+        dish: translateTicketPart(lang, "dish", dish),
+        details: rows.map(
+          (row): [string, string] => [
+            translateTicketPart(lang, "field", row.field),
+            translateTicketPart(lang, "value", row.value),
+          ],
+        ),
+        removals: removals.map((removal) =>
+          translateTicketPart(lang, "value", removal.value),
+        ),
+      };
+    });
+  // Los productos del Market van en su propio bloque de la
+  // comanda (fusión): nombre tal cual, sin desglose de cocina.
+  const marketLines = order.lines
+    .filter((line) => line.kind === "market")
+    .map((line) => ({ count: line.count, dish: line.label }));
   const whenLabel =
     order.pickupTime !== PICKUP_ASAP
       ? t("Recoger a las {time}", { time: order.pickupTime })
@@ -4581,6 +4666,7 @@ function orderTicketData(
     deliveryMode: order.deliveryMode,
     whenLabel,
     lines,
+    marketLines,
     note: order.deliveryNotes,
     totalLabel:
       t("Total") + " " + money(order.total) + " · " + paymentLabel,
@@ -4598,6 +4684,7 @@ function orderTicketStrings(L: LangApi) {
     deliveryExpress: t("Delivery Exprés"),
     noteLabel: t("NOTAS"),
     totalLabel: t("Total"),
+    marketTitle: "MARIACHI MARKET",
   };
 }
 
@@ -5772,6 +5859,26 @@ function KitchenDisplay({
     },
   });
 
+  // Surtido de Mariachi Market (fusión del carrito): la cocina
+  // confirma que los productos del Market ya están en la bolsa;
+  // sin esa confirmación el servidor no deja pasar el pedido a
+  // «Listo».
+  const markPicked = useMutation({
+    mutationFn: (order: Order) =>
+      api.setMarketPicking({ staffToken, id: order.id }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+    },
+    onError: (mutationError) => {
+      setError(
+        mutationError instanceof Error
+          ? mutationError.message
+          : t("No se guardó el cambio. Vuelve a intentarlo."),
+      );
+    },
+  });
+
   // Dar más tiempo a un pedido en preparación: suma los minutos
   // a la hora prometida y el seguimiento del cliente muestra la
   // hora nueva en su próximo sondeo.
@@ -6319,6 +6426,7 @@ function KitchenDisplay({
       tracking={expressTrackingByOrder.get(order.id) ?? null}
       onAccept={(o, minutes) => accept.mutate({ order: o, minutes })}
       onReady={(o) => markReady.mutate(o)}
+      onMarkPicked={(o) => markPicked.mutate(o)}
       onPickedUp={(o) => markPickedUp.mutate(o)}
       onExtend={(o, minutes) => extend.mutate({ order: o, minutes })}
       onPrint={openPrint}
@@ -9607,6 +9715,7 @@ function AdminOrderDetailModal({
         </dl>
         <div className="mt-4 space-y-3">
           {order.lines.map((line, index) => {
+            if (line.kind === "market") return null;
             const { dish, rows, removals } = ticketRows(line);
             return (
               <section
@@ -9665,9 +9774,44 @@ function AdminOrderDetailModal({
             );
           })}
         </div>
+        {order.lines.some((line) => line.kind === "market") ? (
+          <section className="mt-4 border-t-2 border-black pt-3">
+            <h4 className="text-base font-bold">
+              {t("Mariachi Market · Surtido")}
+            </h4>
+            <ul className="mt-1 space-y-1 text-sm">
+              {order.lines
+                .filter((line) => line.kind === "market")
+                .map((line, index) => (
+                  <li
+                    key={index}
+                    className="flex items-baseline justify-between gap-3"
+                  >
+                    <span>
+                      <b>{line.count} ×</b> {line.label}
+                      {line.taxClass === "tasa_cero"
+                        ? " · " + t("Sin impuesto")
+                        : ""}
+                    </span>
+                    <span className="shrink-0">
+                      {money(line.totalCents ?? line.cents * line.count)}
+                    </span>
+                  </li>
+                ))}
+            </ul>
+            <p className="mt-2 text-sm font-semibold">
+              {order.marketPickedAt
+                ? t("Surtido confirmado · {time}", {
+                    time: clockTime(order.marketPickedAt, lang),
+                  })
+                : t("Surtido pendiente")}
+            </p>
+          </section>
+        ) : null}
         <div className="mt-4 border-t-2 border-dashed border-[var(--border)] pt-3">
           <ReceiptBreakdown
-            subtotal={order.subtotal}
+            subtotal={order.subtotal - order.marketSubtotal}
+            marketSubtotal={order.marketSubtotal}
             discount={order.discount}
             couponCode={order.couponCode}
             discountSource={order.discountSource}
@@ -13011,12 +13155,14 @@ function MarketProductsTab({
 
 // La CAPTURA RÁPIDA (lo que pidió Brian: «algo más simple como
 // subir el producto, la foto, la cantidad y elegir la categoría»):
-// solo cinco campos — foto, nombre, categoría, precio de venta y
-// cantidad en Bélanger. El servidor hace el resto en una sola
-// operación (marketQuickCreateProduct): asigna el SKU interno
-// automático y asienta la recepción inicial. Marca, código de
-// barras, costo, presentación y clase fiscal se ajustan después
-// en «Editar completo», si hacen falta.
+// foto, nombre, categoría, precio de venta, cantidad en Bélanger
+// y — agregado de la fusión del carrito — el control de impuesto
+// «Sin impuesto / Con impuesto» (la clase fiscal manda en el
+// motor por línea: tasa_cero no suma TPS/TVQ). El servidor hace
+// el resto en una sola operación (marketQuickCreateProduct):
+// asigna el SKU interno automático y asienta la recepción
+// inicial. Marca, código de barras, costo y presentación se
+// ajustan después en «Editar completo», si hacen falta.
 function MarketQuickCaptureForm({
   categories,
   onClose,
@@ -13034,6 +13180,10 @@ function MarketQuickCaptureForm({
   const [qty, setQty] = useState("");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  // El control de impuesto de la captura rápida: arranca en «Sin
+  // impuesto» (tasa_cero), como pidió Brian, y se queda en la
+  // última elección al «guardar y agregar otro».
+  const [taxFree, setTaxFree] = useState(true);
   const [error, setError] = useState("");
   const [lastSku, setLastSku] = useState<string | null>(null);
 
@@ -13060,6 +13210,7 @@ function MarketQuickCaptureForm({
         categoryId: Number(categoryId),
         priceCents: priceCents ?? 0,
         qtyBelanger: qtyValid ? qtyValue : 0,
+        taxClass: taxFree ? "tasa_cero" : "gravada",
         image,
       });
       return { product: res.product, again };
@@ -13211,11 +13362,48 @@ function MarketQuickCaptureForm({
         </div>
       </div>
 
-      <p className="mt-3 text-xs text-[var(--dim)]">
-        {t(
-          "El producto nace con impuestos «Gravada (TPS + TVQ)». Si es un abarrote básico, cámbialo a «Tasa cero» en «Editar completo» antes de vender.",
-        )}
-      </p>
+      <div className="mt-3">
+        <span className={MARKET_LABEL_CLASS}>{t("Impuesto")}</span>
+        <div
+          className="mt-2 grid grid-cols-2 gap-1 rounded-xl bg-[var(--space-surface-alt)] p-1"
+          role="group"
+          aria-label={t("Impuesto del producto")}
+        >
+          {(
+            [
+              { value: true, label: t("Sin impuesto") },
+              { value: false, label: t("Con impuesto") },
+            ] as const
+          ).map((option) => {
+            const selected = taxFree === option.value;
+            return (
+              <button
+                key={option.label}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => setTaxFree(option.value)}
+                className={
+                  "min-h-11 rounded-lg px-3 py-2 text-sm font-bold " +
+                  (selected
+                    ? "bg-black text-white"
+                    : "text-[var(--dim)]")
+                }
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-1 text-xs text-[var(--dim)]">
+          {taxFree
+            ? t(
+                "Sin impuesto: este producto no suma TPS ni TVQ al venderse (tasa cero). Es la opción marcada al abrir la captura.",
+              )
+            : t(
+                "Con impuesto: este producto suma TPS (5%) y TVQ (9.975%) al venderse, como un platillo.",
+              )}
+        </p>
+      </div>
       {lastSku ? (
         <p className="mt-3 rounded-lg bg-[#eaf7ec] px-4 py-3 text-sm font-semibold text-[#1d6b2a]">
           {t("Producto guardado")} · SKU {lastSku}.{" "}

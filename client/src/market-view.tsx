@@ -5,12 +5,14 @@
 // en dos columnas, todo espejando el lenguaje de Inicio (fondo
 // blanco, rojo var(--accent), tarjetas limpias).
 //
-// El carrito del Market es APARTE del carrito del restaurante: las
-// líneas viven en la App (localStorage) y aquí solo se pintan y se
-// ajustan; NO entran al pedido ni a su total (Etapa 8 definirá la
-// venta). Los nombres de productos y categorías son DATOS del
-// dueño: se pintan tal cual, sin traducir; todo texto de interfaz
-// pasa por useLang().t.
+// El carrito del Market es el MISMO carrito del restaurante
+// desde la fusión (orden del dueño, 2026-12-17): las líneas
+// viven en la App (localStorage) marcadas como Market, entran a
+// la misma orden y al mismo total, y el servidor las separa por
+// dentro (impuestos por línea, inventario y reportes). Los
+// nombres de productos y categorías son DATOS del dueño: se
+// pintan tal cual, sin traducir; todo texto de interfaz pasa
+// por useLang().t.
 
 import {
   useEffect,
@@ -115,6 +117,63 @@ export interface MarketCartLine {
   photoUrl: string | null;
   qty: number;
   maxQty: number;
+  // Clase fiscal del producto («gravada» | «tasa_cero») y su
+  // unidad («pieza» | «peso»): el carrito las usa para mostrar el
+  // mismo desglose que el servidor cobra (el servidor recalcula
+  // todo desde su catálogo al crear la orden; esto es solo la
+  // vista). Las líneas guardadas en el aparato antes de la
+  // fusión no las traen: la App las lee con «gravada»/«pieza»
+  // por defecto.
+  taxClass: string;
+  unit: string;
+}
+
+// El vuelo de la foto a la bolsa al agregar (el mismo efecto de
+// los platillos): la tarjeta o la ficha pasan la foto y el recto
+// de su imagen y la App lanza el clon hacia la bolsa.
+export interface MarketAddFlight {
+  photo: string;
+  rect: DOMRect;
+}
+
+export type MarketOnAdd = (
+  product: MarketProduct,
+  qty: number,
+  flight?: MarketAddFlight,
+) => void;
+
+// El total de UNA línea del carrito Market: por pieza es
+// precio × cantidad; por PESO, el precio es por kilo y la
+// cantidad son gramos (round(precio × gramos / 1000)), igual
+// que el servidor.
+export function marketLineTotalCents(line: MarketCartLine): number {
+  return line.unit === "peso"
+    ? Math.round((line.priceCents * line.qty) / 1000)
+    : line.priceCents * line.qty;
+}
+
+// Los totales de la parte Market del carrito, con la MISMA
+// fórmula del servidor: la cubeta gravada paga TPS = round(5%) y
+// TVQ = round(9.975%); la tasa_cero aporta $0.
+export function marketCartTotals(lines: MarketCartLine[]): {
+  subtotal: number;
+  gravada: number;
+  tps: number;
+  tvq: number;
+} {
+  let subtotal = 0;
+  let gravada = 0;
+  for (const line of lines) {
+    const total = marketLineTotalCents(line);
+    subtotal += total;
+    if (line.taxClass === "gravada") gravada += total;
+  }
+  return {
+    subtotal,
+    gravada,
+    tps: Math.round(gravada / 20),
+    tvq: Math.round((gravada * 399) / 4000),
+  };
 }
 
 const money = (cents: number) => "$" + (cents / 100).toFixed(2);
@@ -251,26 +310,6 @@ function CategoryGlyph({
   );
 }
 
-// Glifo sencillo de monedas para la píldora del Crédito (el mismo
-// trazo que el CreditCoinGlyph de App.tsx).
-function CoinGlyph({ className }: { className?: string }) {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      className={className ?? "h-5 w-5"}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 6.8v10.4M15.2 9.3c-.6-1-1.8-1.5-3.2-1.5-1.8 0-3.2.9-3.2 2.2 0 3.1 6.4 1.7 6.4 4.1 0 1.3-1.4 2.2-3.2 2.2-1.4 0-2.6-.6-3.2-1.5" />
-    </svg>
-  );
-}
-
 // ---------- Tarjeta de producto ----------
 
 function ProductCard({
@@ -282,7 +321,7 @@ function ProductCard({
 }: {
   product: MarketProduct;
   line: MarketCartLine | undefined;
-  onAdd: (product: MarketProduct, qty: number) => void;
+  onAdd: MarketOnAdd;
   onSetQty: (productId: number, qty: number) => void;
   onOpen: (product: MarketProduct) => void;
 }) {
@@ -352,7 +391,16 @@ function ProductCard({
             aria-label={t("Agregar al carrito")}
             onClick={(event) => {
               event.stopPropagation();
-              onAdd(product, 1);
+              // La foto del producto vuela a la bolsa, como la de
+              // los platillos: el clon sale del recto de la imagen
+              // de ESTA tarjeta (o del botón si no hay foto).
+              const card = event.currentTarget.closest("div");
+              const img = card?.parentElement?.querySelector("img");
+              const rect = (img ?? event.currentTarget).getBoundingClientRect();
+              onAdd(product, 1, {
+                photo: product.cardPhotoUrl ?? product.photoUrl ?? "",
+                rect,
+              });
             }}
             className="absolute bottom-2 right-2 flex h-10 w-10 items-center justify-center rounded-full bg-black text-xl font-bold text-white shadow-md"
           >
@@ -377,6 +425,7 @@ function ProductCard({
             }
           >
             {money(product.effectivePriceCents)}
+            {product.unit === "peso" ? " / kg" : ""}
           </span>
           {hasOffer ? (
             <span className="text-sm tabular-nums text-[var(--dim)] line-through">
@@ -398,7 +447,7 @@ function ProductGrid({
 }: {
   products: MarketProduct[];
   cartById: Map<number, MarketCartLine>;
-  onAdd: (product: MarketProduct, qty: number) => void;
+  onAdd: MarketOnAdd;
   onSetQty: (productId: number, qty: number) => void;
   onOpen: (product: MarketProduct) => void;
 }) {
@@ -432,7 +481,7 @@ function ProductSheet({
   staffToken?: string;
   fallback: MarketProduct | null;
   productId: number;
-  onAdd: (product: MarketProduct, qty: number) => void;
+  onAdd: MarketOnAdd;
   onClose: () => void;
 }) {
   const { t } = useLang();
@@ -506,6 +555,7 @@ function ProductSheet({
             }
           >
             {money(product.effectivePriceCents)}
+            {product.unit === "peso" ? " / kg" : ""}
           </span>
           {hasOffer ? (
             <span className="tabular-nums text-[var(--dim)] line-through">
@@ -554,13 +604,27 @@ function ProductSheet({
             </div>
             <button
               type="button"
-              onClick={() => {
-                onAdd(product, clampedQty);
+              onClick={(event) => {
+                // El vuelo a la bolsa sale de la foto de la ficha.
+                const dialog = event.currentTarget.closest("[role='dialog']");
+                const img = dialog?.querySelector("img");
+                const rect = (img ?? event.currentTarget).getBoundingClientRect();
+                onAdd(product, clampedQty, {
+                  photo: product.photoUrl ?? "",
+                  rect,
+                });
                 onClose();
               }}
               className="mt-5 min-h-12 w-full rounded-full bg-black font-bold text-white"
             >
-              {t("Agregar al carrito")} · {money(product.effectivePriceCents * clampedQty)}
+              {t("Agregar al carrito")} ·{" "}
+              {money(
+                product.unit === "peso"
+                  ? Math.round(
+                      (product.effectivePriceCents * clampedQty) / 1000,
+                    )
+                  : product.effectivePriceCents * clampedQty,
+              )}
             </button>
           </>
         )}
@@ -577,12 +641,8 @@ export function MarketView(props: {
   branch: string;
   staffToken?: string;
   preview: boolean;
-  locationLabel: string;
-  onOpenLocation: () => void;
-  creditLabel: string;
-  onOpenCredit: () => void;
   cartLines: MarketCartLine[];
-  onAddLine: (product: MarketProduct, qty: number) => void;
+  onAddLine: MarketOnAdd;
   onSetQty: (productId: number, qty: number) => void;
 }) {
   const { t } = useLang();
@@ -725,36 +785,19 @@ export function MarketView(props: {
   };
 
   return (
-    <main className="customer-main">
-      {/* Fila superior: ubicación y Crédito, como en Inicio. */}
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={props.onOpenLocation}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6 shrink-0 text-[#a31621]" fill="currentColor" stroke="none">
-            <path d="M12 22s-7-5.8-7-11a7 7 0 0 1 14 0c0 5.2-7 11-7 11z" />
-            <circle cx="12" cy="11" r="2.6" fill="#fff" />
-          </svg>
-          <span className="min-w-0 flex-1 truncate text-sm font-semibold">
-            {props.locationLabel}
-          </span>
-          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 shrink-0 text-[var(--dim)]" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M6 9l6 6 6-6" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          onClick={props.onOpenCredit}
-          className="flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--accent)] py-2 pl-3 pr-2.5 text-[13px] font-bold text-white shadow-sm"
-        >
-          <CoinGlyph className="h-5 w-5" />
-          <span className="whitespace-nowrap tabular-nums">
-            {t("Crédito")} · {props.creditLabel}
-          </span>
-        </button>
-      </div>
+    // pb-28 EXTRA al final: la barra flotante (Inicio · Market ·
+    // Pedidos + bolsa) es fija y la última fila de productos debe
+    // poder subir hasta quedar ENTERA por encima de ella — sin
+    // este colchón, los precios y los botones «+» de la última
+    // fila quedaban debajo de la barra (captura de Brian).
+    <main className="customer-main pb-28">
+      {/* La sucursal, la ubicación y el Crédito viven en el
+          encabezado COMPARTIDO de la app (el mismo de Inicio):
+          aquí NO se repiten. La fila propia que el Market traía
+          (ubicación + Crédito) se le encimaba a ese encabezado y
+          apretaba todo el bloque superior (captura de Brian,
+          2026-12-17): se quitó, y el encabezado compartido ahora
+          muestra su pastilla de Crédito también en esta vista. */}
       {props.preview ? (
         <p className="mt-2">
           <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-800">
@@ -1006,9 +1049,10 @@ export function MarketView(props: {
 
 // ---------- Sección del Market dentro del carrito ----------
 //
-// Solo pinta las líneas del Market con su subtotal y la nota de
-// que aún no se pueden pedir: NO toca el total del pedido del
-// restaurante ni su envío. Sin líneas, no pinta nada.
+// Pinta las líneas del Market del carrito ÚNICO (fusión): se
+// suman al mismo pedido y a su total (el desglose del cajón las
+// integra); aquí se ajustan cantidades como cualquier línea.
+// Sin líneas, no pinta nada.
 
 export function MarketCartSection(props: {
   lines: MarketCartLine[];
@@ -1018,7 +1062,7 @@ export function MarketCartSection(props: {
   const { t } = useLang();
   if (props.lines.length === 0) return null;
   const subtotal = props.lines.reduce(
-    (sum, line) => sum + line.priceCents * line.qty,
+    (sum, line) => sum + marketLineTotalCents(line),
     0,
   );
   return (
@@ -1044,7 +1088,9 @@ export function MarketCartSection(props: {
                 </p>
               ) : null}
               <p className="text-sm tabular-nums text-[var(--dim)]">
-                {money(line.priceCents)}
+                {line.unit === "peso"
+                  ? money(line.priceCents) + " / kg"
+                  : money(line.priceCents)}
               </p>
             </div>
             <span className="flex shrink-0 items-center gap-1 rounded-full bg-[var(--space-surface-alt)] px-1.5 py-1">
@@ -1057,7 +1103,7 @@ export function MarketCartSection(props: {
                 −
               </button>
               <span className="min-w-5 text-center text-sm font-bold tabular-nums">
-                {line.qty}
+                {line.unit === "peso" ? line.qty + " g" : line.qty}
               </span>
               <button
                 type="button"
@@ -1084,11 +1130,6 @@ export function MarketCartSection(props: {
         <span>{t("Subtotal Market")}</span>
         <span className="tabular-nums">{money(subtotal)}</span>
       </div>
-      <p className="rounded-xl bg-[var(--space-surface-alt)] px-3.5 py-3 text-sm text-[var(--dim)]">
-        {t(
-          "Los productos de Mariachi Market aún no se pueden pedir: estarán disponibles muy pronto. No se incluyen en este pedido ni en su total.",
-        )}
-      </p>
     </section>
   );
 }
