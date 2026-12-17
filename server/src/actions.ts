@@ -128,13 +128,14 @@ choiceMapFromDefs,
 flattenPicks,
 menuKey,
 marketTaxesCents,
-maxUsefulCreditCents,
 optionGroupsFor,
-orderTotals,
 priceLine,
 pricedLineTotalCents,
 priceModeForFulfillment,
-promoDiscountCents,
+unifiedOrderTotals,
+unifiedPromoDiscount,
+NO_BENEFIT_DISCOUNT,
+type BenefitDiscountAllocation,
 resolveEntryPrices,
 scheduledMenuActiveAt,
 selectionsForLine,
@@ -316,6 +317,9 @@ const orderSchema = z.object({
   marketSubtotal: z.number(),
   marketTps: z.number(),
   marketTvq: z.number(),
+  marketDiscount: z.number(),
+  marketCreditUsed: z.number(),
+  marketCreditEarned: z.number(),
   marketPickedAt: z.string().nullable(),
   // Crédito Mariachi del pedido: lo que el cliente pagó con su
   // crédito (centavos; el total de arriba ya lo trae restado) y lo
@@ -730,20 +734,37 @@ function restaurantSubtotalCents(row: OrderRow): number {
   return Math.max(0, row.subtotal - (row.marketSubtotal ?? 0));
 }
 
+function restaurantDiscountCents(row: OrderRow): number {
+  return Math.max(0, (row.discount ?? 0) - (row.marketDiscount ?? 0));
+}
+function totalCreditOnProductsCents(row: OrderRow): number {
+  return Math.min(
+    Math.max(0, row.creditUsed ?? 0),
+    Math.max(0, row.subtotal - (row.discount ?? 0)),
+  );
+}
+// Porción del restaurante (nombre histórico de los repartos de cocina).
 function creditOnProductsCents(row: OrderRow): number {
-  const restSubtotal = restaurantSubtotalCents(row);
-  const discount = Math.min(Math.max(row.discount ?? 0, 0), restSubtotal);
-  return Math.min(row.creditUsed ?? 0, Math.max(0, restSubtotal - discount));
+  return Math.max(
+    0,
+    totalCreditOnProductsCents(row) - (row.marketCreditUsed ?? 0),
+  );
 }
 
 // El valor de UNA línea con el descuento del pedido repartido (su
 // parte de la base de productos ya con descuentos).
 function proratedLineValueCents(row: OrderRow, line: PricedLine): number {
-  const restSubtotal = restaurantSubtotalCents(row);
+  const isMarket = line.kind === "market";
+  const halfSubtotal = isMarket
+    ? (row.marketSubtotal ?? 0)
+    : restaurantSubtotalCents(row);
   const lineTotal = pricedLineTotalCents(line);
-  if (lineTotal <= 0 || restSubtotal <= 0) return 0;
-  const discount = Math.min(Math.max(row.discount ?? 0, 0), restSubtotal);
-  return Math.round((lineTotal * (restSubtotal - discount)) / restSubtotal);
+  if (lineTotal <= 0 || halfSubtotal <= 0) return 0;
+  const discount = Math.min(
+    Math.max(isMarket ? (row.marketDiscount ?? 0) : restaurantDiscountCents(row), 0),
+    halfSubtotal,
+  );
+  return Math.round((lineTotal * (halfSubtotal - discount)) / halfSubtotal);
 }
 
 // La parte de los impuestos del pedido (TPS+TVQ) que corresponde a
@@ -770,7 +791,7 @@ function proratedLineValueCents(row: OrderRow, line: PricedLine): number {
 function lineTaxShareCents(row: OrderRow, proratedAmount: number): number {
   if (proratedAmount <= 0) return 0;
   const restSubtotal = restaurantSubtotalCents(row);
-  const discount = Math.min(Math.max(row.discount ?? 0, 0), restSubtotal);
+  const discount = Math.min(restaurantDiscountCents(row), restSubtotal);
   const productsBase = restSubtotal - discount;
   if (productsBase <= 0) return 0;
   // Solo los impuestos del RESTAURANTE se reparten entre sus
@@ -831,7 +852,7 @@ function swapDifferenceCents(
 ): number {
   const restSubtotal = restaurantSubtotalCents(row);
   if (restSubtotal <= 0) return 0;
-  const discount = Math.min(Math.max(row.discount ?? 0, 0), restSubtotal);
+  const discount = Math.min(restaurantDiscountCents(row), restSubtotal);
   const prorate = (lineTotal: number) =>
     Math.round((lineTotal * (restSubtotal - discount)) / restSubtotal);
   const diff =
@@ -1547,61 +1568,48 @@ async function claimGiftCardFor(
 // disponible, 0. Se llama DENTRO del candado del cliente, junto con
 // la creación del pedido, para que la pareja comprobar-crear sea
 // atómica.
-// Resuelve cuánto Crédito Mariachi se usa en un pedido. OJO
-// (fusión del carrito): quien llama pasa los totales SOLO del
-// restaurante (priceOrderItems, sin Market) a propósito — el
-// crédito jamás paga la parte Market en esta versión, y su tope
-// útil se calcula sobre la base del restaurante como siempre.
+// Resuelve cuánto Crédito Mariachi se usa. El tope útil llega ya
+// calculado por unifiedOrderTotals sobre TODA la orden (restaurante
+// + Market), así el saldo puede pagar cualquier mitad.
 async function resolveOrderCreditCents(
   ctx: Ctx,
   accountId: number | null,
   requestedCents: number | undefined,
-  priced: { subtotal: number; tip: number; deliveryFee: number; discount: number },
-  expressDelivery = false,
+  usefulCents: number,
 ): Promise<number> {
   if (!accountId || !requestedCents || requestedCents <= 0) return 0;
   const { available } = await customerCreditAvailable(ctx, accountId);
   if (available <= 0) return 0;
-  const useful = maxUsefulCreditCents(
-    priced.subtotal,
-    priced.tip,
-    priced.deliveryFee,
-    priced.discount,
-    expressDelivery,
-  );
-  return Math.max(0, Math.min(requestedCents, available, useful));
+  return Math.max(0, Math.min(requestedCents, available, usefulCents));
 }
 
-// La base elegible del crédito ganado por un pedido, con las líneas
-// TAL COMO ESTÁN ahora: subtotal de productos con el descuento
-// repartido, menos la parte de producto ya devuelta (las líneas
-// reembolsadas del todo no cuentan; las de un cambio aceptado
-// cuentan sin la diferencia devuelta), menos el crédito que cayó
-// sobre los productos en este mismo pedido.
-function creditEligibleBaseCents(row: OrderRow, lines: PricedLine[]): number {
-  const restSubtotal = restaurantSubtotalCents(row);
-  const discount = Math.min(Math.max(row.discount ?? 0, 0), restSubtotal);
-  const productBase = restSubtotal - discount;
-  if (productBase <= 0 || restSubtotal <= 0) return 0;
-  let surviving = 0;
+// Bases elegibles por mitad: productos tras descuentos y devoluciones,
+// menos el crédito sobre productos de ESA mitad. Sin impuestos,
+// entrega ni propina, igual que la regla histórica del restaurante.
+function creditEligibleBasesCents(row: OrderRow, lines: PricedLine[]) {
+  let restaurantSurviving = 0;
+  let marketSurviving = 0;
   for (const line of lines) {
-    // Las líneas del Market NUNCA ganan Crédito Mariachi en esta
-    // versión (decisión del dueño): la base elegible es solo del
-    // restaurante.
-    if (line.kind === "market") continue;
     if (line.swap?.state === "refunded") continue;
-    const prorated = proratedLineValueCents(row, line);
-    surviving += Math.max(
+    const value = Math.max(
       0,
-      prorated - lineSwapMoney(line).productReturned,
+      proratedLineValueCents(row, line) - lineSwapMoney(line).productReturned,
     );
+    if (line.kind === "market") marketSurviving += value;
+    else restaurantSurviving += value;
   }
-  return Math.max(0, surviving - creditOnProductsCents(row));
+  const restaurant = Math.max(0, restaurantSurviving - creditOnProductsCents(row));
+  const market = Math.max(0, marketSurviving - (row.marketCreditUsed ?? 0));
+  return { restaurant, market, total: restaurant + market };
 }
-
-// El 3% que un pedido gana al completarse, sobre su base elegible.
-function creditEarnCentsFor(row: OrderRow, lines: PricedLine[]): number {
-  return Math.round((creditEligibleBaseCents(row, lines) * 3) / 100);
+function creditEligibleBaseCents(row: OrderRow, lines: PricedLine[]): number {
+  return creditEligibleBasesCents(row, lines).total;
+}
+function creditEarnSplitFor(row: OrderRow, lines: PricedLine[]) {
+  const bases = creditEligibleBasesCents(row, lines);
+  const total = Math.round((bases.total * 3) / 100);
+  const market = bases.total > 0 ? Math.round((total * bases.market) / bases.total) : 0;
+  return { total, market, restaurant: total - market };
 }
 
 // ---------- Programa «Invita a un amigo» ----------
@@ -1851,10 +1859,8 @@ async function maybePayReferralReward(
     if (inviterId === friend.id) return;
     const first = await firstCompletedOrderOf(ctx, friend.id);
     if (!first || first.id !== row.id) return;
-    // El mínimo de productos del referido se mide SOLO con la
-    // parte del restaurante: el Market no cuenta para la
-    // recompensa en esta versión.
-    if (restaurantSubtotalCents(row) < REFERRAL_MIN_PRODUCTS_CENTS) return;
+    // Beneficios unificados: el mínimo cuenta productos de toda la app.
+    if (row.subtotal < REFERRAL_MIN_PRODUCTS_CENTS) return;
     const db = ctx.db<typeof schema>();
     const inviterRows = await db
       .select()
@@ -1968,13 +1974,17 @@ async function settleCreditOnCompletion(
           const db = ctx.db<typeof schema>();
           await db
             .update(schema.orders)
-            .set({ creditEarned: earnMovement.amount })
+            .set({
+              creditEarned: earnMovement.amount,
+              marketCreditEarned: creditEarnSplitFor(row, parseOrderLines(row)).market,
+            })
             .where(eq(schema.orders.id, row.id));
           ctx.invalidateQueries();
         }
         return;
       }
-      const earn = creditEarnCentsFor(row, parseOrderLines(row));
+      const earnSplit = creditEarnSplitFor(row, parseOrderLines(row));
+      const earn = earnSplit.total;
       if (earn > 0) {
         const inserted = await insertCreditMovement(ctx, {
           customerId,
@@ -1986,7 +1996,7 @@ async function settleCreditOnCompletion(
           const db = ctx.db<typeof schema>();
           await db
             .update(schema.orders)
-            .set({ creditEarned: earn })
+            .set({ creditEarned: earn, marketCreditEarned: earnSplit.market })
             .where(eq(schema.orders.id, row.id));
           ctx.invalidateQueries();
         }
@@ -2849,13 +2859,11 @@ async function settleSwapAcceptance(
         // Crédito Mariachi: la diferencia se reparte entre tarjeta
         // y crédito en la proporción en que se pagó el pedido.
         const split = splitMoneyReturnCents(row, lines, amount);
-        const discount = Math.min(
-          Math.max(row.discount ?? 0, 0),
-          row.subtotal,
-        );
+        const restSubtotal = restaurantSubtotalCents(row);
+        const discount = Math.min(restaurantDiscountCents(row), restSubtotal);
         const prorate = (lineTotal: number) =>
-          row.subtotal > 0
-            ? Math.round((lineTotal * (row.subtotal - discount)) / row.subtotal)
+          restSubtotal > 0
+            ? Math.round((lineTotal * (restSubtotal - discount)) / restSubtotal)
             : 0;
         diffProductPart = Math.max(
           0,
@@ -3123,6 +3131,9 @@ function toOrder(
     marketSubtotal: row.marketSubtotal ?? 0,
     marketTps: row.marketTps ?? 0,
     marketTvq: row.marketTvq ?? 0,
+    marketDiscount: row.marketDiscount ?? 0,
+    marketCreditUsed: row.marketCreditUsed ?? 0,
+    marketCreditEarned: row.marketCreditEarned ?? 0,
     marketPickedAt: row.marketPickedAt
       ? row.marketPickedAt.toISOString()
       : null,
@@ -3772,6 +3783,9 @@ const reportTotalsSchema = z.object({
   marketSubtotal: z.number(),
   marketTps: z.number(),
   marketTvq: z.number(),
+  marketDiscount: z.number(),
+  marketCreditUsed: z.number(),
+  marketCreditEarned: z.number(),
   marketOrderCount: z.number(),
 });
 
@@ -3833,6 +3847,9 @@ const reportOrderRowSchema = z.object({
   marketSubtotal: z.number(),
   marketTps: z.number(),
   marketTvq: z.number(),
+  marketDiscount: z.number(),
+  marketCreditUsed: z.number(),
+  marketCreditEarned: z.number(),
 });
 
 type ReportOrderRow = z.infer<typeof reportOrderRowSchema>;
@@ -3868,6 +3885,9 @@ function toReportOrderRow(row: OrderRow): ReportOrderRow {
     marketSubtotal: row.marketSubtotal ?? 0,
     marketTps: row.marketTps ?? 0,
     marketTvq: row.marketTvq ?? 0,
+    marketDiscount: row.marketDiscount ?? 0,
+    marketCreditUsed: row.marketCreditUsed ?? 0,
+    marketCreditEarned: row.marketCreditEarned ?? 0,
   };
 }
 
@@ -3910,6 +3930,9 @@ function emptyReportTotals(): ReportTotals {
     marketSubtotal: 0,
     marketTps: 0,
     marketTvq: 0,
+    marketDiscount: 0,
+    marketCreditUsed: 0,
+    marketCreditEarned: 0,
     marketOrderCount: 0,
   };
 }
@@ -3928,6 +3951,9 @@ function accumulateReportTotals(bucket: ReportTotals, row: OrderRow): void {
   bucket.marketSubtotal += row.marketSubtotal ?? 0;
   bucket.marketTps += row.marketTps ?? 0;
   bucket.marketTvq += row.marketTvq ?? 0;
+  bucket.marketDiscount += row.marketDiscount ?? 0;
+  bucket.marketCreditUsed += row.marketCreditUsed ?? 0;
+  bucket.marketCreditEarned += row.marketCreditEarned ?? 0;
   if ((row.marketSubtotal ?? 0) > 0) bucket.marketOrderCount += 1;
 }
 
@@ -4348,6 +4374,10 @@ const monthlyStatementFiguresSchema = z.object({
   marketVentes: z.number(),
   marketTps: z.number(),
   marketTvq: z.number(),
+  marketRemises: z.number(),
+  marketCreditUtilise: z.number(),
+  marketCreditGagne: z.number(),
+  creditUtiliseProduits: z.number(),
   marketCommandes: z.number(),
   formatVersion: z.number(),
   totalNet: z.number(),
@@ -4391,6 +4421,10 @@ function emptyStatementFigures(): MonthlyStatementFigures {
     marketVentes: 0,
     marketTps: 0,
     marketTvq: 0,
+    marketRemises: 0,
+    marketCreditUtilise: 0,
+    marketCreditGagne: 0,
+    creditUtiliseProduits: 0,
     marketCommandes: 0,
     formatVersion: STATEMENT_FORMAT_VERSION,
     totalNet: 0,
@@ -4552,6 +4586,10 @@ async function buildMonthlyStatementFigures(
     figures.marketVentes += order.marketSubtotal;
     figures.marketTps += order.marketTps;
     figures.marketTvq += order.marketTvq;
+    figures.marketRemises += order.marketDiscount;
+    figures.marketCreditUtilise += order.marketCreditUsed;
+    figures.marketCreditGagne += order.marketCreditEarned;
+    figures.creditUtiliseProduits += Math.min(order.creditUsed, Math.max(0, order.subtotal - order.discount));
     if (order.marketSubtotal > 0) figures.marketCommandes += 1;
     const day = dayMap.get(order.date);
     if (day) {
@@ -4674,6 +4712,10 @@ async function renderMonthlyStatementPdfBase64(
         marketVentes: figures.marketVentes,
         marketTps: figures.marketTps,
         marketTvq: figures.marketTvq,
+        marketRemises: figures.marketRemises,
+        marketCreditUtilise: figures.marketCreditUtilise,
+        marketCreditGagne: figures.marketCreditGagne,
+        creditUtiliseProduits: figures.creditUtiliseProduits,
         marketCommandes: figures.marketCommandes,
         totalNet: figures.totalNet,
       },
@@ -5110,6 +5152,9 @@ const closingFiguresSchema = z.object({
     ventes: z.number(),
     tps: z.number(),
     tvq: z.number(),
+    remises: z.number(),
+    creditUtilise: z.number(),
+    creditGagne: z.number(),
   }),
   livraison: z.object({
     facturee: z.number(),
@@ -5640,6 +5685,9 @@ async function buildClosingData(
   const marketVentes = sum(sales, (c) => c.row.marketSubtotal ?? 0);
   const marketTps = sum(sales, (c) => c.row.marketTps ?? 0);
   const marketTvq = sum(sales, (c) => c.row.marketTvq ?? 0);
+  const marketRemises = sum(sales, (c) => c.row.marketDiscount ?? 0);
+  const marketCreditUtilise = sum(sales, (c) => c.row.marketCreditUsed ?? 0);
+  const marketCreditGagne = sum(sales, (c) => c.row.marketCreditEarned ?? 0);
   const marketCommandes = sales.filter(
     (c) => (c.row.marketSubtotal ?? 0) > 0,
   ).length;
@@ -6192,6 +6240,9 @@ async function buildClosingData(
       ventes: marketVentes,
       tps: marketTps,
       tvq: marketTvq,
+      remises: marketRemises,
+      creditUtilise: marketCreditUtilise,
+      creditGagne: marketCreditGagne,
     },
     livraison: { facturee: livraisonFacturee, fraisService: 0 },
     taxes: {
@@ -6542,6 +6593,10 @@ async function buildClosingData(
     ],
     ["Mariachi Market — TPS incluse ci-dessus", dollars(marketTps)],
     ["Mariachi Market — TVQ incluse ci-dessus", dollars(marketTvq)],
+    ["Mariachi Market — remises incluses ci-dessus", dollars(-marketRemises)],
+    ["Restaurant — remises incluses ci-dessus", dollars(-(remises - marketRemises))],
+    ["Mariachi Market — Crédit utilisé sur les produits", dollars(-marketCreditUtilise)],
+    ["Mariachi Market — Crédit gagné (informatif)", dollars(marketCreditGagne)],
     ["Remises", dollars(-remises)],
     [
       "Remboursements de produits (taxes incluses)",
@@ -13196,17 +13251,19 @@ function priceOrderLines(args: OrderRequest, menu: MenuEntry[]): PricedLine[] {
 // Market valen 0 y todo se comporta como siempre.
 interface PricedOrderItems {
   lines: PricedLine[];
-  totals: ReturnType<typeof orderTotals>;
+  totals: ReturnType<typeof unifiedOrderTotals>;
   marketSubtotal: number;
   marketTps: number;
   marketTvq: number;
+  marketDiscount: number;
+  marketCreditUsed: number;
 }
 
 function priceOrderItems(
   args: OrderRequest,
   menu: MenuEntry[],
   deliveryFee = 0,
-  discount = 0,
+  discount: BenefitDiscountAllocation = NO_BENEFIT_DISCOUNT,
   creditUsed = 0,
   expressDelivery = false,
 ): PricedOrderItems {
@@ -13225,10 +13282,12 @@ function priceOrderItems(
   }
   return {
     lines,
-    totals: orderTotals(subtotal, tip, deliveryFee, discount, creditUsed, expressDelivery),
+    totals: unifiedOrderTotals({ restaurantSubtotal: subtotal, tip, deliveryFee, discount, creditUsed, expressDelivery }),
     marketSubtotal: 0,
     marketTps: 0,
     marketTvq: 0,
+    marketDiscount: 0,
+    marketCreditUsed: 0,
   };
 }
 
@@ -13424,53 +13483,26 @@ function priceOrderItemsUnified(
   menu: MenuEntry[],
   market: MarketOrderPricing,
   deliveryFee = 0,
-  discount = 0,
+  discount: BenefitDiscountAllocation = NO_BENEFIT_DISCOUNT,
   creditUsed = 0,
   expressDelivery = false,
 ): PricedOrderItems {
-  if (market.lines.length === 0) {
-    return priceOrderItems(
-      args,
-      menu,
-      deliveryFee,
-      discount,
-      creditUsed,
-      expressDelivery,
-    );
-  }
+  if (market.lines.length === 0) return priceOrderItems(args, menu, deliveryFee, discount, creditUsed, expressDelivery);
   const restLines = priceOrderLines(args, menu);
-  const restSubtotal = restLines.reduce(
-    (sum, line) => sum + line.cents * line.count,
-    0,
-  );
+  const restSubtotal = restLines.reduce((sum, line) => sum + line.cents * line.count, 0);
   let tip: number;
-  try {
-    tip = tipCentsFor(restSubtotal + market.subtotal, args.tipPercent);
-  } catch (error) {
-    throw new Error(
-      error instanceof Error ? error.message : "Propina inválida",
-    );
-  }
-  const restTotals = orderTotals(
-    restSubtotal,
-    tip,
-    deliveryFee,
-    discount,
-    creditUsed,
-    expressDelivery,
-  );
+  try { tip = tipCentsFor(restSubtotal + market.subtotal, args.tipPercent); }
+  catch (error) { throw new Error(error instanceof Error ? error.message : "Propina inválida"); }
+  const totals = unifiedOrderTotals({
+    restaurantSubtotal: restSubtotal,
+    marketGravada: market.gravadaSubtotal,
+    marketCero: market.subtotal - market.gravadaSubtotal,
+    tip, deliveryFee, discount, creditUsed, expressDelivery,
+  });
   return {
-    lines: [...restLines, ...market.lines],
-    totals: {
-      ...restTotals,
-      subtotal: restSubtotal + market.subtotal,
-      tps: restTotals.tps + market.tps,
-      tvq: restTotals.tvq + market.tvq,
-      total: restTotals.total + market.subtotal + market.tps + market.tvq,
-    },
-    marketSubtotal: market.subtotal,
-    marketTps: market.tps,
-    marketTvq: market.tvq,
+    lines: [...restLines, ...market.lines], totals,
+    marketSubtotal: market.subtotal, marketTps: totals.marketTps, marketTvq: totals.marketTvq,
+    marketDiscount: totals.marketDiscount, marketCreditUsed: totals.marketCreditUsed,
   };
 }
 
@@ -13485,13 +13517,15 @@ async function resolveCouponDiscount(
   args: OrderRequest,
   lines: PricedLine[],
   menu: MenuEntry[],
+  market: MarketOrderPricing = EMPTY_MARKET_PRICING,
 ): Promise<{
   discount: number;
+  allocation: BenefitDiscountAllocation;
   couponCode: string | null;
   promoCodeId: number | null;
 }> {
   const code = (args.couponCode ?? "").trim().toUpperCase();
-  if (!code) return { discount: 0, couponCode: null, promoCodeId: null };
+  if (!code) return { discount: 0, allocation: NO_BENEFIT_DISCOUNT, couponCode: null, promoCodeId: null };
   const promo = await findPromotionByCode(ctx, code);
   if (!promo) {
     // No es una promoción genérica: puede ser un código impreso de
@@ -13508,24 +13542,15 @@ async function resolveCouponDiscount(
         ),
       );
     }
-    const uniqueSubtotal = lines.reduce(
-      (sum, line) => sum + line.cents * line.count,
-      0,
-    );
+    const uniqueSubtotal = lines.reduce((sum, line) => sum + line.cents * line.count, 0) + market.subtotal;
     const uniqueProblem = uniquePromoProblem(entry, uniqueSubtotal, args.lang);
     if (uniqueProblem) throw new Error(uniqueProblem);
-    const uniqueDiscount = promoDiscountCents(
-      {
-        kind: PROMO_KIND_PERCENT,
-        percent: entry.batch.percent,
-        itemKey: null,
-        itemKeys: [],
-        buyQty: 0,
-        getQty: 0,
-      },
-      lines,
-      args.items.map((item) => menu[item.product]?.key ?? null),
+    const uniqueAllocation = unifiedPromoDiscount(
+      { kind: PROMO_KIND_PERCENT, percent: entry.batch.percent, itemKey: null, itemKeys: [], buyQty: 0, getQty: 0 },
+      lines, args.items.map((item) => menu[item.product]?.key ?? null),
+      market.gravadaSubtotal, market.subtotal - market.gravadaSubtotal,
     );
+    const uniqueDiscount = uniqueAllocation.discount;
     if (uniqueDiscount <= 0) {
       throw new Error(
         translate(args.lang, "El cupón «{code}» no descuenta nada en este pedido.", {
@@ -13535,14 +13560,12 @@ async function resolveCouponDiscount(
     }
     return {
       discount: uniqueDiscount,
+      allocation: uniqueAllocation,
       couponCode: entry.code.code,
       promoCodeId: entry.code.id,
     };
   }
-  const subtotal = lines.reduce(
-    (sum, line) => sum + line.cents * line.count,
-    0,
-  );
+  const subtotal = lines.reduce((sum, line) => sum + line.cents * line.count, 0) + market.subtotal;
   const problem = promotionProblem(promo, subtotal, args.lang);
   if (problem) throw new Error(problem);
   const lineKeys = args.items.map(
@@ -13552,18 +13575,11 @@ async function resolveCouponDiscount(
     promo.kind === PROMO_KIND_PERCENT
       ? parsePromoItemKeys(promo.itemKeysJson)
       : [];
-  const discount = promoDiscountCents(
-    {
-      kind: promo.kind,
-      percent: promo.percent,
-      itemKey: promo.itemKey,
-      itemKeys: scopedKeys,
-      buyQty: promo.buyQty,
-      getQty: promo.getQty,
-    },
-    lines,
-    lineKeys,
+  const allocation = unifiedPromoDiscount(
+    { kind: promo.kind, percent: promo.percent, itemKey: promo.itemKey, itemKeys: scopedKeys, buyQty: promo.buyQty, getQty: promo.getQty },
+    lines, lineKeys, market.gravadaSubtotal, market.subtotal - market.gravadaSubtotal,
   );
+  const discount = allocation.discount;
   if (discount <= 0) {
     const itemName = promo.itemKey
       ? (menu.find((entry) => entry.key === promo.itemKey)?.name ??
@@ -13610,7 +13626,7 @@ async function resolveCouponDiscount(
       }),
     );
   }
-  return { discount, couponCode: promo.code, promoCodeId: null };
+  return { discount, allocation, couponCode: promo.code, promoCodeId: null };
 }
 
 // ---------- Descuento de bienvenida (primer pedido) ----------
@@ -13710,8 +13726,10 @@ async function resolveOrderDiscount(
   args: OrderRequest,
   lines: PricedLine[],
   menu: MenuEntry[],
+  market: MarketOrderPricing = EMPTY_MARKET_PRICING,
 ): Promise<{
   discount: number;
+  allocation: BenefitDiscountAllocation;
   couponCode: string | null;
   promoCodeId: number | null;
   discountSource: string | null;
@@ -13720,32 +13738,27 @@ async function resolveOrderDiscount(
   const account = await resolveOrderAccount(ctx, args);
   let coupon: {
     discount: number;
+    allocation: BenefitDiscountAllocation;
     couponCode: string | null;
     promoCodeId: number | null;
-  } = { discount: 0, couponCode: null, promoCodeId: null };
+  } = { discount: 0, allocation: NO_BENEFIT_DISCOUNT, couponCode: null, promoCodeId: null };
   let couponError: unknown = null;
   try {
-    coupon = await resolveCouponDiscount(ctx, args, lines, menu);
+    coupon = await resolveCouponDiscount(ctx, args, lines, menu, market);
   } catch (error) {
     couponError = error;
   }
+  let welcomeAllocation = NO_BENEFIT_DISCOUNT;
   let welcome = 0;
   if (account && (await welcomeDiscountEligible(ctx, account.id))) {
     const lineKeys = args.items.map(
       (item) => menu[item.product]?.key ?? null,
     );
-    welcome = promoDiscountCents(
-      {
-        kind: PROMO_KIND_PERCENT,
-        percent: WELCOME_DISCOUNT_PERCENT,
-        itemKey: null,
-        itemKeys: [],
-        buyQty: 0,
-        getQty: 0,
-      },
-      lines,
-      lineKeys,
+    welcomeAllocation = unifiedPromoDiscount(
+      { kind: PROMO_KIND_PERCENT, percent: WELCOME_DISCOUNT_PERCENT, itemKey: null, itemKeys: [], buyQty: 0, getQty: 0 },
+      lines, lineKeys, market.gravadaSubtotal, market.subtotal - market.gravadaSubtotal,
     );
+    welcome = welcomeAllocation.discount;
   }
   if (welcome > coupon.discount) {
     // Gana la bienvenida: el código escrito no se aplica y un
@@ -13753,6 +13766,7 @@ async function resolveOrderDiscount(
     // así que claimUniquePromoCode no lo toca y queda sin usar).
     return {
       discount: welcome,
+      allocation: welcomeAllocation,
       couponCode: null,
       promoCodeId: null,
       discountSource: DISCOUNT_SOURCE_WELCOME,
@@ -13942,6 +13956,8 @@ async function insertOrder(
           marketSubtotal: priced.marketSubtotal,
           marketTps: priced.marketTps,
           marketTvq: priced.marketTvq,
+          marketDiscount: priced.marketDiscount,
+          marketCreditUsed: priced.marketCreditUsed,
           stage: 0,
           pickupTime,
           // Con cotización de envío el pedido es de entrega; sin
@@ -22152,13 +22168,8 @@ export const Actions = {
       if (existingRow) return { order: toOrder(existingRow) };
       const menu = await loadMenuEntries(ctx, args.branch);
       const lines = priceOrderLines(args, menu);
-      const coupon = await resolveOrderDiscount(ctx, args, lines, menu);
-      // La parte Market del pedido (fusión): se cotiza UNA vez
-      // aquí y la usan tanto el precio previo del crédito como el
-      // precio final; el descuento de arriba se calculó SOLO con
-      // las líneas del restaurante, como manda la decisión del
-      // dueño (el Market no entra a cupones en esta versión).
       const marketPricing = await priceMarketOrderLines(ctx, args);
+      const coupon = await resolveOrderDiscount(ctx, args, lines, menu, marketPricing);
       // Sin cuenta resuelta, el pedido de invitado queda ligado al
       // renglón del perfil de ESTE dispositivo (como ya hacían los
       // caminos de tarjeta): si después se registra EN este
@@ -22179,7 +22190,7 @@ export const Actions = {
           menu,
           marketPricing,
           delivery?.fee ?? 0,
-          coupon.discount,
+          coupon.allocation,
           creditUsed,
           delivery?.mode === DELIVERY_MODE_EXPRESS,
         );
@@ -22209,11 +22220,12 @@ export const Actions = {
         return await withCustomerCreditLock(accountId, async () => {
           const raced = await findOrderByKey(ctx, args.key);
           if (raced) return { order: toOrder(raced) };
-          const pre = priceOrderItems(
+          const pre = priceOrderItemsUnified(
             args,
             menu,
+            marketPricing,
             delivery?.fee ?? 0,
-            coupon.discount,
+            coupon.allocation,
             0,
             delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
@@ -22221,8 +22233,7 @@ export const Actions = {
             ctx,
             accountId,
             args.creditToUse,
-            pre.totals,
-            delivery?.mode === DELIVERY_MODE_EXPRESS,
+            pre.totals.maxUsefulCredit,
           );
           return finishCreate(creditUsed);
         });
@@ -23002,14 +23013,11 @@ export const Actions = {
       }
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
-      const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
-      // La parte Market (fusión): si el pedido ya existía y ya
-      // consumió su inventario, su parte Market se reconstruye de
-      // las líneas guardadas; si es nuevo, se cotiza fresca.
       const marketPricing =
         existingRow && (existingRow.marketSubtotal ?? 0) > 0
           ? marketPricingFromStoredLines(existingRow)
           : await priceMarketOrderLines(ctx, args);
+      const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu, marketPricing);
       // Crédito Mariachi: el tramo que cotiza, abre la página de
       // Stripe y crea el pedido vive en finishStart para poder
       // correrlo dentro del candado del cliente cuando trae crédito
@@ -23021,7 +23029,7 @@ export const Actions = {
         menu,
         marketPricing,
         delivery?.fee ?? 0,
-        coupon.discount,
+        coupon.allocation,
         creditUsed,
         delivery?.mode === DELIVERY_MODE_EXPRESS,
       );
@@ -23218,11 +23226,12 @@ export const Actions = {
               livemode: raced.stripeLivemode === 1,
             };
           }
-          const pre = priceOrderItems(
+          const pre = priceOrderItemsUnified(
             args,
             menu,
+            marketPricing,
             delivery?.fee ?? 0,
-            coupon.discount,
+            coupon.allocation,
             0,
             delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
@@ -23230,8 +23239,7 @@ export const Actions = {
             ctx,
             accountId,
             args.creditToUse,
-            pre.totals,
-            delivery?.mode === DELIVERY_MODE_EXPRESS,
+            pre.totals.maxUsefulCredit,
           );
           return finishStart(creditUsed);
         });
@@ -23411,12 +23419,8 @@ export const Actions = {
         }
         const menu = await loadMenuEntries(ctx, args.branch);
         const pricedLines = priceOrderLines(args, menu);
-        const coupon = await resolveOrderDiscount(
-          ctx,
-          args,
-          pricedLines,
-          menu,
-        );
+        const storedMarketPricing = marketPricingFromStoredLines(existingRow);
+        const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu, storedMarketPricing);
         // Retoma (fusión): el pedido ya consumió su inventario
         // del Market al nacer; su parte Market se reconstruye de
         // las líneas GUARDADAS y el update de abajo las reescribe
@@ -23424,9 +23428,9 @@ export const Actions = {
         const priced = priceOrderItemsUnified(
           args,
           menu,
-          marketPricingFromStoredLines(existingRow),
+          storedMarketPricing,
           delivery?.fee ?? 0,
-          coupon.discount,
+          coupon.allocation,
           existingRow.creditUsed ?? 0,
           delivery?.mode === DELIVERY_MODE_EXPRESS,
         );
@@ -23505,6 +23509,8 @@ export const Actions = {
             marketSubtotal: priced.marketSubtotal,
             marketTps: priced.marketTps,
             marketTvq: priced.marketTvq,
+            marketDiscount: priced.marketDiscount,
+            marketCreditUsed: priced.marketCreditUsed,
             stripePaymentIntentId: created.paymentIntentId,
             stripeLivemode: created.livemode ? 1 : 0,
           })
@@ -23520,8 +23526,8 @@ export const Actions = {
       }
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
-      const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
       const marketPricing = await priceMarketOrderLines(ctx, args);
+      const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu, marketPricing);
       const walletCustomer = await resolveWalletCustomer();
       // Crédito Mariachi: el tramo que cotiza, crea el intento y
       // crea el pedido vive en finishEmbedded para correrlo dentro
@@ -23534,7 +23540,7 @@ export const Actions = {
           menu,
           marketPricing,
           delivery?.fee ?? 0,
-          coupon.discount,
+          coupon.allocation,
           creditUsed,
           delivery?.mode === DELIVERY_MODE_EXPRESS,
         );
@@ -23602,11 +23608,12 @@ export const Actions = {
               livemode: raced.stripeLivemode === 1,
             };
           }
-          const pre = priceOrderItems(
+          const pre = priceOrderItemsUnified(
             args,
             menu,
+            marketPricing,
             delivery?.fee ?? 0,
-            coupon.discount,
+            coupon.allocation,
             0,
             delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
@@ -23614,8 +23621,7 @@ export const Actions = {
             ctx,
             accountId,
             args.creditToUse,
-            pre.totals,
-            delivery?.mode === DELIVERY_MODE_EXPRESS,
+            pre.totals.maxUsefulCredit,
           );
           return finishEmbedded(creditUsed);
         });
@@ -24066,8 +24072,8 @@ export const Actions = {
       }
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
-      const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
       const marketPricing = await priceMarketOrderLines(ctx, args);
+      const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu, marketPricing);
       // Crédito Mariachi: el tramo que cotiza, cobra y crea el
       // pedido vive en finishSaved para correrlo dentro del candado
       // del cliente cuando trae crédito elegido. Si la tarjeta es
@@ -24084,7 +24090,7 @@ export const Actions = {
         menu,
         marketPricing,
         delivery?.fee ?? 0,
-        coupon.discount,
+        coupon.allocation,
         creditUsed,
         delivery?.mode === DELIVERY_MODE_EXPRESS,
       );
@@ -24207,11 +24213,12 @@ export const Actions = {
               livemode: raced.stripeLivemode === 1,
             };
           }
-          const pre = priceOrderItems(
+          const pre = priceOrderItemsUnified(
             args,
             menu,
+            marketPricing,
             delivery?.fee ?? 0,
-            coupon.discount,
+            coupon.allocation,
             0,
             delivery?.mode === DELIVERY_MODE_EXPRESS,
           );
@@ -24219,8 +24226,7 @@ export const Actions = {
             ctx,
             accountId,
             args.creditToUse,
-            pre.totals,
-            delivery?.mode === DELIVERY_MODE_EXPRESS,
+            pre.totals.maxUsefulCredit,
           );
           return finishSaved(creditUsed);
         });
@@ -28935,6 +28941,10 @@ export const Actions = {
               marketVentes: raw.marketVentes ?? 0,
               marketTps: raw.marketTps ?? 0,
               marketTvq: raw.marketTvq ?? 0,
+              marketRemises: raw.marketRemises ?? 0,
+              marketCreditUtilise: raw.marketCreditUtilise ?? 0,
+              marketCreditGagne: raw.marketCreditGagne ?? 0,
+              creditUtiliseProduits: raw.creditUtiliseProduits ?? 0,
               marketCommandes: raw.marketCommandes ?? 0,
               formatVersion: raw.formatVersion ?? row.formatVersion,
             });

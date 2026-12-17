@@ -50,6 +50,15 @@ export const orders = sqliteTable("orders", {
   marketSubtotal: integer("market_subtotal").notNull().default(0),
   marketTps: integer("market_tps").notNull().default(0),
   marketTvq: integer("market_tvq").notNull().default(0),
+  // Beneficios unificados (migración 0073): porción del descuento,
+  // del crédito sobre productos y del crédito ganado atribuida al
+  // Market. Los totales de la orden siguen en discount/creditUsed/
+  // creditEarned; estas columnas mantienen honesta la separación
+  // interna de relevé y cierre. Pedidos anteriores: 0, correcto
+  // porque entonces el Market estaba fuera de los beneficios.
+  marketDiscount: integer("market_discount").notNull().default(0),
+  marketCreditUsed: integer("market_credit_used").notNull().default(0),
+  marketCreditEarned: integer("market_credit_earned").notNull().default(0),
   // Cuándo el personal confirmó el surtido (picking) de la parte
   // Market de la orden. Sin él, una orden con Market no puede
   // pasar a «Listo». Null en pedidos sin Market.

@@ -2022,6 +2022,10 @@ Object.assign(STRINGS, {
     fr: "Avec cette commande, tu gagneras {amount} CAD de Crédit Mariachi",
     en: "With this order you'll earn {amount} CAD of Crédito Mariachi",
   },
+  "Con este pedido ganarás {amount} CAD de Crédito Mariachi — tu compra de Mariachi Market también cuenta para tu 3%": {
+    fr: "Avec cette commande, tu gagneras {amount} CAD de Crédit Mariachi — tes achats Mariachi Market comptent aussi pour ton 3 %",
+    en: "With this order you'll earn {amount} CAD of Crédito Mariachi — your Mariachi Market purchase counts toward your 3% too",
+  },
   "Mi Crédito Mariachi": { fr: "Mon Crédit Mariachi", en: "My Crédito Mariachi" },
   "Crédito": { fr: "Crédit", en: "Credit" },
   "Gana 3% en cada pedido": {

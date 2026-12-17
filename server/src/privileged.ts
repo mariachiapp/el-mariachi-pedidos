@@ -604,6 +604,10 @@ export const privileged = definePrivilegedContracts({
         marketVentes: z.number().int(),
         marketTps: z.number().int(),
         marketTvq: z.number().int(),
+        marketRemises: z.number().int().default(0),
+        marketCreditUtilise: z.number().int().default(0),
+        marketCreditGagne: z.number().int().default(0),
+        creditUtiliseProduits: z.number().int().default(0),
         marketCommandes: z.number().int().nonnegative(),
         totalNet: z.number().int(),
       }),
@@ -2779,16 +2783,28 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       section("Répartition restaurant / Mariachi Market");
       row(
         "Ventes — restaurant",
-        money(figures.ventes - (figures.marketVentes ?? 0)),
+        money(figures.ventes - ((figures.marketVentes ?? 0) - (figures.marketRemises ?? 0))),
         { indent: true },
       );
       row(
         "Ventes — Mariachi Market (" +
           figures.marketCommandes +
           " commandes)",
-        money(figures.marketVentes ?? 0),
+        money((figures.marketVentes ?? 0) - (figures.marketRemises ?? 0)),
         { indent: true },
       );
+      if ((figures.marketRemises ?? 0) > 0) {
+        row("Remises — Mariachi Market", money(-figures.marketRemises), { indent: true });
+        row("Remises — restaurant", money(-(figures.remisesCoupons + figures.remisesBienvenue + figures.remisesAutres - figures.marketRemises)), { indent: true });
+      }
+      if ((figures.marketCreditUtilise ?? 0) > 0) {
+        row("Crédit utilisé sur les produits — Mariachi Market", money(-figures.marketCreditUtilise), { indent: true });
+        row("Crédit utilisé sur les produits — restaurant", money(-Math.max(0, figures.creditUtiliseProduits - figures.marketCreditUtilise)), { indent: true });
+      }
+      if ((figures.marketCreditGagne ?? 0) > 0) {
+        row("Crédit gagné — Mariachi Market (informatif)", money(figures.marketCreditGagne), { indent: true, dim: true });
+        row("Crédit gagné — restaurant (informatif)", money(figures.creditGagne - figures.marketCreditGagne), { indent: true, dim: true });
+      }
       row("TPS — restaurant", money(figures.tps - (figures.marketTps ?? 0)), {
         indent: true,
       });

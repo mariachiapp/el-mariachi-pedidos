@@ -1421,6 +1421,220 @@ export function promoDiscountCents(
   return 0;
 }
 
+
+// ---------- Beneficios unificados restaurante + Mariachi Market ----------
+//
+// Orden del dueño (2026-12-17): cupones, bienvenida y Crédito
+// Mariachi funcionan igual en toda la app. Estas funciones puras
+// viven en el catálogo compartido para que checkout y servidor
+// cobren exactamente los mismos centavos. Un descuento general se
+// calcula UNA vez sobre su base elegible completa (el redondeo de
+// siempre) y después se atribuye a restaurante / Market gravada /
+// Market tasa cero por mayor resto; así la suma atribuida es el
+// descuento cobrado y la tasa cero nunca crea impuestos. Los
+// alcances que nombran platillos (porcentaje con itemKeys y 2×1)
+// siguen significando esos platillos: no se disfrazan como
+// descuentos generales.
+export interface BenefitDiscountAllocation {
+  discount: number;
+  restaurant: number;
+  market: number;
+  marketGravada: number;
+}
+
+export const NO_BENEFIT_DISCOUNT: BenefitDiscountAllocation = {
+  discount: 0,
+  restaurant: 0,
+  market: 0,
+  marketGravada: 0,
+};
+
+export function allocateCentsProportionally(
+  amount: number,
+  weights: number[],
+): number[] {
+  const clean = weights.map((w) => Math.max(0, Math.round(w)));
+  const totalWeight = clean.reduce((a, b) => a + b, 0);
+  const cleanAmount = Math.max(0, Math.min(Math.round(amount), totalWeight));
+  if (cleanAmount <= 0 || totalWeight <= 0) return clean.map(() => 0);
+  const quotas = clean.map((w) => (cleanAmount * w) / totalWeight);
+  const result = quotas.map((q, i) => Math.min(clean[i]!, Math.floor(q)));
+  let remaining = cleanAmount - result.reduce((a, b) => a + b, 0);
+  const order = quotas
+    .map((q, i) => ({ i, frac: q - Math.floor(q) }))
+    .sort((a, b) => b.frac - a.frac || a.i - b.i);
+  for (const { i } of order) {
+    if (remaining <= 0) break;
+    if (result[i]! < clean[i]!) {
+      result[i]! += 1;
+      remaining -= 1;
+    }
+  }
+  return result;
+}
+
+export function unifiedPromoDiscount(
+  rule: PromoRule,
+  restaurantLines: PricedLine[],
+  lineKeys: (string | null)[],
+  marketGravada = 0,
+  marketCero = 0,
+): BenefitDiscountAllocation {
+  const restaurant = restaurantLines.reduce(
+    (sum, line) => sum + line.cents * line.count,
+    0,
+  );
+  const scoped = (rule.itemKeys ?? []).filter(Boolean);
+  if (
+    rule.kind !== PROMO_KIND_PERCENT ||
+    scoped.length > 0 ||
+    marketGravada + marketCero <= 0
+  ) {
+    const discount = promoDiscountCents(rule, restaurantLines, lineKeys);
+    return { discount, restaurant: discount, market: 0, marketGravada: 0 };
+  }
+  const percent = Math.min(Math.max(rule.percent, 0), 90);
+  const discount = Math.round(
+    ((restaurant + marketGravada + marketCero) * percent) / 100,
+  );
+  const [rest, gravada, cero] = allocateCentsProportionally(discount, [
+    restaurant,
+    marketGravada,
+    marketCero,
+  ]) as [number, number, number];
+  return {
+    discount,
+    restaurant: rest,
+    market: gravada + cero,
+    marketGravada: gravada,
+  };
+}
+
+export interface UnifiedOrderTotals extends ReturnType<typeof orderTotals> {
+  marketTps: number;
+  marketTvq: number;
+  marketDiscount: number;
+  marketCreditUsed: number;
+  restaurantCreditUsed: number;
+  maxUsefulCredit: number;
+}
+
+export function unifiedOrderTotals(input: {
+  restaurantSubtotal: number;
+  marketGravada?: number;
+  marketCero?: number;
+  tip?: number;
+  deliveryFee?: number;
+  discount?: BenefitDiscountAllocation;
+  creditUsed?: number;
+  expressDelivery?: boolean;
+}): UnifiedOrderTotals {
+  const marketGravada = Math.max(0, input.marketGravada ?? 0);
+  const marketCero = Math.max(0, input.marketCero ?? 0);
+  const discount = input.discount ?? NO_BENEFIT_DISCOUNT;
+  const tip = input.tip ?? 0;
+  const deliveryFee = input.deliveryFee ?? 0;
+  const express = input.expressDelivery ?? false;
+  if (marketGravada + marketCero <= 0) {
+    const totals = orderTotals(
+      input.restaurantSubtotal,
+      tip,
+      deliveryFee,
+      discount.discount,
+      input.creditUsed ?? 0,
+      express,
+    );
+    return {
+      ...totals,
+      marketTps: 0,
+      marketTvq: 0,
+      marketDiscount: 0,
+      marketCreditUsed: 0,
+      restaurantCreditUsed: totals.creditOnProducts,
+      maxUsefulCredit: maxUsefulCreditCents(input.restaurantSubtotal, tip, deliveryFee, discount.discount, express),
+    };
+  }
+  const restaurantNet = Math.max(
+    0,
+    input.restaurantSubtotal - discount.restaurant,
+  );
+  const gravadaNet = Math.max(0, marketGravada - discount.marketGravada);
+  const ceroNet = Math.max(
+    0,
+    marketCero - (discount.market - discount.marketGravada),
+  );
+  const productBase = restaurantNet + gravadaNet + ceroNet;
+  const passThrough = express ? deliveryTaxPassThroughCents(deliveryFee) : 0;
+  const atCredit = (credit: number) => {
+    const creditOnProducts = Math.min(Math.max(0, credit), productBase);
+    const [restCredit, gravadaCredit, ceroCredit] =
+      allocateCentsProportionally(creditOnProducts, [
+        restaurantNet,
+        gravadaNet,
+        ceroNet,
+      ]) as [number, number, number];
+    const restaurantTaxable =
+      restaurantNet - restCredit + (express ? 0 : deliveryFee);
+    const restTps = Math.round(restaurantTaxable / 20);
+    const restTvq = Math.round((restaurantTaxable * 399) / 4000);
+    const marketTaxes = marketTaxesCents(gravadaNet - gravadaCredit);
+    const totalBeforeCredit =
+      productBase +
+      restTps +
+      restTvq +
+      marketTaxes.tps +
+      marketTaxes.tvq +
+      tip +
+      deliveryFee +
+      passThrough;
+    return {
+      creditOnProducts,
+      restCredit,
+      marketCredit: gravadaCredit + ceroCredit,
+      restTps,
+      restTvq,
+      marketTaxes,
+      totalBeforeCredit,
+      due: totalBeforeCredit - credit,
+    };
+  };
+  const dueZero = atCredit(0).due;
+  let maxUseful = 0;
+  if (dueZero > 0) {
+    let lo = 0;
+    let hi = dueZero;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (atCredit(mid).due <= 0) hi = mid;
+      else lo = mid + 1;
+    }
+    maxUseful = lo;
+    while (maxUseful > 0 && atCredit(maxUseful - 1).due <= 0) maxUseful -= 1;
+    while (atCredit(maxUseful).due > 0) maxUseful += 1;
+  }
+  const creditApplied = Math.min(Math.max(0, input.creditUsed ?? 0), maxUseful);
+  const priced = atCredit(creditApplied);
+  return {
+    subtotal: input.restaurantSubtotal + marketGravada + marketCero,
+    discount: discount.discount,
+    tps: priced.restTps + priced.marketTaxes.tps,
+    tvq: priced.restTvq + priced.marketTaxes.tvq,
+    tip,
+    deliveryFee,
+    deliveryTaxPassThrough: passThrough,
+    creditApplied,
+    creditOnProducts: priced.creditOnProducts,
+    totalBeforeCredit: priced.totalBeforeCredit,
+    total: Math.max(0, priced.due),
+    marketTps: priced.marketTaxes.tps,
+    marketTvq: priced.marketTaxes.tvq,
+    marketDiscount: discount.market,
+    marketCreditUsed: priced.marketCredit,
+    restaurantCreditUsed: priced.restCredit,
+    maxUsefulCredit: maxUseful,
+  };
+}
+
 const DESCRIPTIONS: Record<string, string> = {
   "Guacamole con totopos": "Aguacate fresco preparado con tomate, cebolla, cilantro y jugo de limón. Se sirve con totopos, triángulos crujientes de tortilla de maíz.",
   "Pico de gallo con totopos": "Salsa fresca de tomate, cebolla, cilantro y jalapeño picados, con un toque de limón. Se acompaña con totopos de maíz.",
