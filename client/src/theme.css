@@ -972,3 +972,26 @@
   outline-offset: 2px;
   border-radius: 12px;
 }
+
+/* ---- Barra de categorías fija al bajar ----
+   En las dos superficies la fila de categorías se pega debajo del
+   buscador sticky de la suya, con el mismo mecanismo (sticky a la
+   página a través del clip de la hoja; el detalle y la medición
+   viven en categorias-fijas.ts). En reposo no lleva nada de esto:
+   la vitrina aprobada no cambia. Ya pegada, el fondo blanco sólido
+   de la barra deja que el contenido pase por debajo sin
+   transparentarse, y esta separación sutil — un hairline con una
+   sombra muy leve — es lo que dice que flota. Es box-shadow y no
+   borde a propósito: no le suma ni un píxel de alto al pegarse, así
+   que no hay brinco ni hueco al bajar ni al volver arriba. */
+[data-categorias-fijas][data-pegada] {
+  box-shadow: 0 10px 18px -14px rgba(0, 0, 0, 0.22);
+}
+/* La fila de la comida ya traía su borde inferior de siempre; la
+   del Market no trae ninguno en reposo, así que su hairline llega
+   con la sombra y se va con ella. */
+[data-categorias-fijas="market"][data-pegada] {
+  box-shadow:
+    0 1px 0 var(--border),
+    0 10px 18px -14px rgba(0, 0, 0, 0.22);
+}

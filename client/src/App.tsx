@@ -80,6 +80,12 @@ import {
 } from "./market-cart";
 import { api, type ApiResponse } from "./api";
 import { SurfaceHint, useSurfaceSwipe } from "./market-gesto";
+import {
+  centerCategoryInRow,
+  scrollBelowStickyBars,
+  stickyBarsHeight,
+  useStickyCategoryBar,
+} from "./categorias-fijas";
 import type { CourierSharingState } from "./staff-views";
 import { MascotMini, MascotTracking } from "./mascot";
 import { SegmentedTrackingBar } from "./tracking-progress";
@@ -15059,6 +15065,27 @@ function LocationSheet({
   );
 }
 
+// Lleva la página al título de la sección del menú, justo debajo
+// del buscador y de la barra de categorías fijos. Las barras se
+// miden en vivo porque la fila crece cuando una etiqueta larga
+// parte en dos líneas: el margen fijo de 172 px que había antes
+// dejaba el título 7 px tapado en francés, donde juntas miden 179.
+// Va en el fotograma siguiente a propósito, para que el render del
+// toque (la categoría nueva, o las portadas que regresan al limpiar
+// una búsqueda) ya haya puesto todo en su sitio antes de medir.
+function scrollToInicioMenu() {
+  requestAnimationFrame(() => {
+    const categories = document.getElementById("inicio-categorias");
+    const search =
+      document.getElementById("search")?.closest<HTMLElement>(".sticky") ??
+      null;
+    scrollBelowStickyBars(
+      document.getElementById("inicio-menu"),
+      stickyBarsHeight(search, categories),
+    );
+  });
+}
+
 // Carrusel de portadas de Inicio: varias fotos que el cliente
 // arrastra (tacto o ratón), con puntos, flechas y avance automático
 // cada 6 s (se pausa al tocar y vuelve a los 10 s sin tocar nada).
@@ -15158,11 +15185,7 @@ function HeroCarousel({
     dragRef.current = null;
   };
 
-  const scrollToMenu = () => {
-    document
-      .getElementById("inicio-menu")
-      ?.scrollIntoView({ behavior: "smooth" });
-  };
+  const scrollToMenu = scrollToInicioMenu;
 
   // Sin portadas todavía (primera visita, cargando): degradado rojo
   // de la marca con el título de siempre. Nunca negro.
@@ -17511,6 +17534,11 @@ export function App() {
     enabled: marketAvailable,
     onNavigate: (target) => setView(target),
   });
+  // La separación de la barra de categorías de Inicio ya pegada
+  // (categorias-fijas.ts): su centinela queda a 44 px cuando ella se
+  // pega, que es su top-16 (64, lo que mide el buscador) menos su
+  // mt-5. La barra en sí ya era sticky y no cambia.
+  const menuCategoriesBar = useStickyCategoryBar(44);
   // La pista de regreso va memorizada por lo mismo que los callbacks
   // del carrito: es una prop de la vitrina memorizada y un elemento
   // nuevo por render la repintaría entera sin que nada hubiera
@@ -20432,8 +20460,11 @@ export function App() {
                 queda pegada bajo el buscador, para que el cliente
                 cambie de categoría sin volver arriba. Al tocar una
                 categoría, la página baja sola hasta el menú. */}
+            <div ref={menuCategoriesBar.sentinelRef} aria-hidden="true" className="-mb-px h-px" />
             <div
               id="inicio-categorias"
+              ref={menuCategoriesBar.barRef}
+              data-categorias-fijas="menu"
               className="sticky top-16 z-20 -mx-4 mt-5 border-b border-[var(--border)] bg-[var(--bg)] px-4 pb-2 pt-1"
             >
               <div
@@ -20450,26 +20481,13 @@ export function App() {
                     setQuery("");
                     setCategory(name);
                     // Baja hasta el encabezado del menú para ver los
-                    // platillos de la categoría elegida; la fila de
-                    // categorías queda flotando arriba.
-                    document
-                      .getElementById("inicio-menu")
-                      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    // platillos de la categoría elegida, con las
+                    // barras fijas medidas en vivo para que el título
+                    // no quede tapado debajo de ellas.
+                    scrollToInicioMenu();
                     // Centra el botón elegido dentro de la fila, por
                     // si quedó fuera de la pantalla a un lado.
-                    const button = event.currentTarget;
-                    const row = button.parentElement;
-                    if (row) {
-                      const rowRect = row.getBoundingClientRect();
-                      const btnRect = button.getBoundingClientRect();
-                      row.scrollBy({
-                        left:
-                          btnRect.left -
-                          rowRect.left -
-                          (rowRect.width - btnRect.width) / 2,
-                        behavior: "smooth",
-                      });
-                    }
+                    centerCategoryInRow(event.currentTarget);
                   }}
                   className="flex w-16 shrink-0 flex-col items-center gap-1.5"
                 >
@@ -20702,10 +20720,12 @@ export function App() {
               </section>
             ) : null}
 
-            {/* Destino del desplazamiento al elegir categoría: el
-                margen superior deja sitio para el buscador fijo y la
-                fila de categorías flotante (64 + 104 px). */}
-            <h2 id="inicio-menu" className="mt-6 scroll-mt-[172px] text-2xl font-bold">
+            {/* Destino del desplazamiento al elegir categoría. El
+                salto mide las barras en vivo (scrollToInicioMenu);
+                este margen solo es el respaldo de un salto del
+                navegador, y cubre el caso alto en francés (179 px
+                entre buscador y categorías, más el respiro). */}
+            <h2 id="inicio-menu" className="mt-6 scroll-mt-[188px] text-2xl font-bold">
               {searching ? t("Resultados") : tx(category)}
             </h2>
 

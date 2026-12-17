@@ -19,6 +19,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -26,6 +27,12 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { useLang } from "./i18n";
+import {
+  centerCategoryInRow,
+  scrollBelowStickyBars,
+  stickyBarsHeight,
+  useStickyCategoryBar,
+} from "./categorias-fijas";
 import {
   marketMoney as money,
   type MarketCartLine,
@@ -605,6 +612,24 @@ export const MarketView = memo(function MarketView(props: {
     productId: number;
     fallback: MarketProduct | null;
   } | null>(null);
+  // La barra de categorías fija bajo el buscador (categorias-fijas.ts):
+  // el centinela queda a 64 px cuando ella se pega, que es su
+  // top-20 (80, lo que mide el buscador) menos su mt-4.
+  const categoriesBar = useStickyCategoryBar(64);
+  const searchBarRef = useRef<HTMLDivElement | null>(null);
+  const sectionAnchorRef = useRef<HTMLDivElement | null>(null);
+  // Un toque de categoría pide llevar al cliente al principio de la
+  // sección nueva, pero el salto tiene que esperar a que React haya
+  // pintado el modo nuevo: al salir de la portada el carrusel
+  // desaparece de arriba de las categorías y cualquier posición
+  // medida antes del render ya no es la de la sección.
+  // Es un contador y no una bandera porque tocar la categoría que
+  // ya está elegida (o «Todo» estando en la portada, abajo del
+  // todo) no cambia ningún otro estado, y aun así tiene que
+  // regresarle la sección al cliente.
+  const [sectionScrollSeq, setSectionScrollSeq] = useState(0);
+  const requestSectionScroll = () =>
+    setSectionScrollSeq((current) => current + 1);
 
   // Búsqueda EN VIVO: antes el buscador no hacía nada hasta
   // apretar «buscar» en el teclado y encima borraba la lista
@@ -711,12 +736,14 @@ export const MarketView = memo(function MarketView(props: {
   // todo el viaje de red.
   const resetList = () => setPage(1);
   const goHome = () => {
+    requestSectionScroll();
     setMode("home");
     setRootId(null);
     setChildId(null);
     resetList();
   };
   const selectCategory = (category: MarketCategory) => {
+    requestSectionScroll();
     if (category.parentId == null) {
       setRootId(category.id);
       setChildId(null);
@@ -740,6 +767,27 @@ export const MarketView = memo(function MarketView(props: {
     setQuery("");
     goHome();
   };
+  // El principio de la sección elegida, justo debajo de las barras
+  // fijas. Antes, tocar una categoría no movía la página para nada:
+  // estando abajo, la lista cambiaba arriba del cliente y lo que él
+  // veía era el final de otra cosa. El ancla vive entre la barra de
+  // categorías y los chips de subcategoría, así que los chips de la
+  // raíz elegida quedan a la vista y no tapados. Si la sección ya se
+  // ve cómoda (el cliente estaba arriba), la página no se mueve.
+  useEffect(() => {
+    if (sectionScrollSeq === 0) return;
+    const frame = requestAnimationFrame(() => {
+      scrollBelowStickyBars(
+        sectionAnchorRef.current,
+        stickyBarsHeight(searchBarRef.current, categoriesBar.bar.current),
+        { onlyIfNeeded: true, gap: 0 },
+      );
+    });
+    return () => cancelAnimationFrame(frame);
+    // Solo el contador: corre después de que el modo nuevo ya se
+    // pintó en el mismo commit, y una búsqueda en vivo no lo toca.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sectionScrollSeq]);
 
   const cartById = useMemo(() => {
     const map = new Map<number, MarketCartLine>();
@@ -804,7 +852,10 @@ export const MarketView = memo(function MarketView(props: {
           ventana de la hoja recorta con overflow-x: clip, que no
           crea contenedor de scroll, así que el sticky se pega a la
           página igual que si la hoja no existiera. */}
-      <div className="sticky top-0 z-30 -mx-4 mt-2 bg-[var(--bg)] px-4 py-2">
+      <div
+        ref={searchBarRef}
+        className="sticky top-0 z-30 -mx-4 mt-2 bg-[var(--bg)] px-4 py-2"
+      >
       <form
         onSubmit={submitSearch}
         className="flex items-center gap-2 rounded-full bg-[var(--space-surface-alt)] px-4 py-2.5"
@@ -836,15 +887,6 @@ export const MarketView = memo(function MarketView(props: {
         ) : null}
       </form>
       </div>
-
-      {storefront.isFetching && mode !== "home" ? (
-        <p
-          role="status"
-          className="mt-2 text-center text-xs font-semibold text-[var(--dim)]"
-        >
-          {t("Buscando…")}
-        </p>
-      ) : null}
 
       {/* Carrusel de láminas. */}
       {mode === "home" && home.data && home.data.slides.length > 0 ? (
@@ -887,11 +929,41 @@ export const MarketView = memo(function MarketView(props: {
         </div>
       ) : null}
 
-      {/* Círculos de categorías. */}
-      <div className="mt-4 flex gap-3 overflow-x-auto pb-1">
+      {/* Círculos de categorías, fijos bajo el buscador al bajar,
+          igual que en la comida (Brian, 2026-12-17: «al deslizar
+          hacia abajo se lo come el menú… que se quedará la barra de
+          categorías para que el cliente cambiará rápidamente de
+          sección»). Antes era un bloque normal: a 900 px de scroll
+          la fila ya iba en −443. El top-20 es exactamente lo que
+          mide el buscador de arriba, así que las dos barras quedan
+          pegadas sin hueco ni encimado, y el blanco sólido a todo
+          lo ancho deja que los productos pasen por debajo. En reposo
+          la fila es la de siempre, al píxel: mismo margen, mismos
+          círculos de 56, mismas etiquetas, y la separación sutil de
+          theme.css solo aparece ya pegada. No se compacta al
+          pegarse a propósito — quitarle alto en ese instante haría
+          brincar el contenido, y 82 px es menos de lo que la comida
+          ya deja fijo con la aprobación de Brian. La fila conserva
+          su gesto horizontal: el arbitraje de la hoja se lo cede
+          porque de verdad se desplaza a lo ancho. */}
+      <div ref={categoriesBar.sentinelRef} aria-hidden="true" className="-mb-px h-px" />
+      <div
+        ref={categoriesBar.barRef}
+        data-categorias-fijas="market"
+        className="sticky top-20 z-20 -mx-4 mt-4 bg-[var(--bg)] px-4"
+      >
+      <div
+        className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none]"
+        role="group"
+        aria-label={t("Categorías")}
+      >
         <button
           type="button"
-          onClick={goHome}
+          aria-pressed={mode === "home"}
+          onClick={(event) => {
+            goHome();
+            centerCategoryInRow(event.currentTarget);
+          }}
           className="flex w-16 shrink-0 flex-col items-center gap-1.5"
         >
           <span
@@ -915,7 +987,11 @@ export const MarketView = memo(function MarketView(props: {
             <button
               key={category.id}
               type="button"
-              onClick={() => selectCategory(category)}
+              aria-pressed={selected}
+              onClick={(event) => {
+                selectCategory(category);
+                centerCategoryInRow(event.currentTarget);
+              }}
               className="flex w-16 shrink-0 flex-col items-center gap-1.5"
             >
               <span
@@ -935,13 +1011,37 @@ export const MarketView = memo(function MarketView(props: {
           );
         })}
       </div>
+      </div>
 
-      {/* Chips de subcategorías de la raíz elegida. */}
+      {/* El principio de la sección: destino del toque de categoría,
+          sin alto propio. */}
+      <div ref={sectionAnchorRef} aria-hidden="true" />
+
+      {/* Debajo de la barra y del ancla a propósito: arriba, este
+          renglón empujaba todo el flujo 24 px mientras duraba la
+          lectura y al desaparecer la sección brincaba hacia arriba
+          y quedaba metida debajo de las barras fijas (medido: el
+          chip de subcategoría aterrizaba en 146 con las barras hasta
+          162). Aquí el ancla no se mueve y el aviso se lee donde el
+          cliente está mirando. */}
+      {storefront.isFetching && mode !== "home" ? (
+        <p
+          role="status"
+          className="mt-2 text-center text-xs font-semibold text-[var(--dim)]"
+        >
+          {t("Buscando…")}
+        </p>
+      ) : null}
+
+      {/* Chips de subcategorías de la raíz elegida. No se pegan con
+          la barra: juntas dejarían fijos más de 230 px, y el toque
+          de la raíz ya los deja a la vista justo debajo de ella. */}
       {mode === "categoria" && children.length > 0 ? (
         <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
           <button
             type="button"
             onClick={() => {
+              requestSectionScroll();
               setChildId(null);
               resetList();
             }}
@@ -959,6 +1059,7 @@ export const MarketView = memo(function MarketView(props: {
               key={category.id}
               type="button"
               onClick={() => {
+                requestSectionScroll();
                 setChildId(category.id);
                 resetList();
               }}
