@@ -15076,8 +15076,9 @@ function HeroCarousel({
   availableItems: MenuItemData[];
   menu: { variants: Record<string, number> }[];
   openDish: (product: number, variant?: string) => void;
-  // Mientras dura el gesto Inicio ↔ Market el avance automático se
-  // pausa: la superficie que no se ve (o que va de salida) no debe
+  // Con Inicio estacionado junto al Market el avance automático se
+  // pausa del todo, y a mitad del gesto el temporizador se salta su
+  // turno: la superficie que no se ve (o que va de salida) no debe
   // gastar batería ni meter tirones en la hoja que se mueve.
   paused?: boolean;
 }) {
@@ -15111,6 +15112,10 @@ function HeroCarousel({
     const timer = window.setInterval(() => {
       if (Date.now() - lastTouchRef.current < 10000) return;
       if (document.hidden) return;
+      // A mitad del gesto Inicio ↔ Market tampoco: el gesto ya no
+      // pasa por React, así que la pausa de esos ~600 ms se pregunta
+      // al DOM en vez de venir por una prop que repintaría la App.
+      if (document.querySelector("[data-sheet-transition]")) return;
       goTo(activeRef.current + 1);
     }, 6000);
     return () => window.clearInterval(timer);
@@ -15992,7 +15997,12 @@ export function App() {
     setLangState(next);
     persistLang(next);
   };
-  const L = makeLangApi(lang, changeLang);
+  // El idioma va memorizado por lengua: con un objeto nuevo en cada
+  // render, el contexto cambiaba siempre y ninguna vista memorizada
+  // de abajo (la vitrina del Market, que ahora se queda montada
+  // estacionada junto a Inicio) podía saltarse un repintado.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const L = useMemo(() => makeLangApi(lang, changeLang), [lang]);
   const { t, tx, terr } = L;
   // Sonido de cocina: la app arma el contexto de audio compartido
   // con cualquier toque o tecla en cualquier pantalla y al volver a
@@ -16403,7 +16413,12 @@ export function App() {
       // en esta sesión.
     }
   }, [marketCart]);
-  const addMarketLine = (
+  // Estables a propósito: la vitrina se queda montada estacionada y
+  // va memorizada, así que una función nueva por render la repintaría
+  // entera con cada tecla del buscador de Inicio. Lo que usan por
+  // dentro (el estado del carrito por función y el vuelo a la bolsa,
+  // que solo toca refs y estado por función) no envejece.
+  const addMarketLine = useCallback((
     product: MarketProduct,
     qty: number,
     flight?: MarketAddFlight,
@@ -16455,8 +16470,9 @@ export function App() {
         },
       ];
     });
-  };
-  const setMarketQty = (productId: number, qty: number) => {
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const setMarketQty = useCallback((productId: number, qty: number) => {
     setMarketCart((prev) =>
       qty <= 0
         ? prev.filter((line) => line.productId !== productId)
@@ -16466,7 +16482,7 @@ export function App() {
               : line,
           ),
     );
-  };
+  }, []);
   const removeMarketLine = (productId: number) => {
     setMarketCart((prev) =>
       prev.filter((line) => line.productId !== productId),
@@ -17495,8 +17511,23 @@ export function App() {
     enabled: marketAvailable,
     onNavigate: (target) => setView(target),
   });
-  const menuIncoming = swipe.transition?.to === "menu";
-  const marketIncoming = swipe.transition?.to === "market";
+  // La pista de regreso va memorizada por lo mismo que los callbacks
+  // del carrito: es una prop de la vitrina memorizada y un elemento
+  // nuevo por render la repintaría entera sin que nada hubiera
+  // cambiado. Que sea interactiva o no lo decide el panel: el
+  // estacionado va inerte y fuera de los lectores, pista incluida.
+  const marketSurfaceHint = useMemo(
+    () =>
+      marketAvailable ? (
+        <SurfaceHint
+          direction="to-menu"
+          label={t("Volver al restaurante")}
+          onNavigate={() => swipe.navigateAnimated("to-menu")}
+        />
+      ) : null,
+    // `t` cambia solo con la lengua (el idioma va memorizado arriba).
+    [marketAvailable, t, swipe.navigateAnimated],
+  );
   useEffect(() => {
     if (!marketAvailable) return;
     const timer = window.setTimeout(() => {
@@ -20079,37 +20110,41 @@ export function App() {
             pegando a la página. Dentro, los paneles van pegados por
             su borde — mismo ancho, mismo origen vertical, Inicio a
             la izquierda y Market a la derecha — y un único
-            translateX mueve la hoja 1:1 con el dedo. En reposo solo
-            existe el panel activo; el entrante se monta cuando el
-            gesto ya se bloqueó en horizontal. */}
-        {view === "menu" || view === "market" || swipe.transition ? (
+            translateX mueve la hoja 1:1 con el dedo.
+
+            La superficie activa es la única que vive en el flujo, y
+            por eso manda ella sola el alto de la página, el scroll y
+            los sticky, igual que cuando era la única montada. La otra
+            se calienta en tiempo ocioso y espera estacionada fuera
+            del flujo, a un ancho exacto del lado que le toca —
+            Inicio a la izquierda, Market a la derecha, bordes pegados
+            al píxel —, inerte y fuera de los lectores. Así el gesto
+            no paga ningún montaje, que era el tirón que Brian sentía
+            (la medición va en market-gesto.tsx), y al asentarse las
+            dos solo intercambian su sitio. Sin Market no se calienta
+            nada: el candado de la pestaña también cubre esto. */}
+        {view === "menu" || view === "market" ? (
           <div className="surface-viewport -mx-4">
             <div
               ref={swipe.sheetRef}
               data-surface-sheet=""
-              data-sheet-transition={swipe.transition ? "" : undefined}
-              data-sheet-offset="0"
               className={
-                "flex items-stretch" +
+                "relative flex items-stretch" +
                 (marketAvailable ? " surface-sheet-gesture" : "")
               }
               {...swipe.sheetHandlers}
             >
-        {view === "menu" || menuIncoming ? (
+        {view === "menu" || (swipe.warmed && marketAvailable) ? (
           <div
             data-surface="menu"
-            data-surface-incoming={menuIncoming ? "" : undefined}
-            aria-hidden={menuIncoming || undefined}
-            inert={menuIncoming || undefined}
-            className="surface-panel"
+            aria-hidden={view !== "menu" || undefined}
+            inert={view !== "menu" || undefined}
+            className={
+              "surface-panel" +
+              (view !== "menu" ? " surface-panel-parked" : "")
+            }
           >
-            <div
-              style={
-                menuIncoming && swipe.transition
-                  ? { marginTop: swipe.transition.incomingShift }
-                  : undefined
-              }
-            >
+            <div>
           <main className="customer-main">
             {/* Encabezado de marca estilo app internacional: el
                 saludo, el logotipo grande de la empresa (el que el
@@ -20137,7 +20172,6 @@ export function App() {
               <SurfaceHint
                 direction="to-market"
                 label={t("Visita nuestra tienda")}
-                interactive={!menuIncoming}
                 onNavigate={() => swipe.navigateAnimated("to-market")}
               />
             ) : null}
@@ -20326,7 +20360,7 @@ export function App() {
                 availableItems={availableItems}
                 menu={menu}
                 openDish={openDish}
-                paused={swipe.transition != null}
+                paused={view !== "menu"}
               />
             ) : null}
 
@@ -20862,21 +20896,17 @@ export function App() {
             </div>
           </div>
         ) : null}
-        {view === "market" || marketIncoming ? (
+        {view === "market" || (swipe.warmed && marketAvailable) ? (
           <div
             data-surface="market"
-            data-surface-incoming={marketIncoming ? "" : undefined}
-            aria-hidden={marketIncoming || undefined}
-            inert={marketIncoming || undefined}
-            className="surface-panel"
+            aria-hidden={view !== "market" || undefined}
+            inert={view !== "market" || undefined}
+            className={
+              "surface-panel" +
+              (view !== "market" ? " surface-panel-parked" : "")
+            }
           >
-            <div
-              style={
-                marketIncoming && swipe.transition
-                  ? { marginTop: swipe.transition.incomingShift }
-                  : undefined
-              }
-            >
+            <div>
             <Suspense fallback={null}>
               <MarketView
                 branch={branch}
@@ -20885,16 +20915,7 @@ export function App() {
                 cartLines={marketCart}
                 onAddLine={addMarketLine}
                 onSetQty={setMarketQty}
-                surfaceHint={
-                  marketAvailable ? (
-                    <SurfaceHint
-                      direction="to-menu"
-                      label={t("Volver al restaurante")}
-                      interactive={!marketIncoming}
-                      onNavigate={() => swipe.navigateAnimated("to-menu")}
-                    />
-                  ) : null
-                }
+                surfaceHint={marketSurfaceHint}
               />
             </Suspense>
             </div>

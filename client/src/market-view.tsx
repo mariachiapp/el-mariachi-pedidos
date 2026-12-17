@@ -571,7 +571,14 @@ function ProductSheet({
 
 type MarketMode = "home" | "categoria" | "busqueda";
 
-export function MarketView(props: {
+// Memorizada porque ya no vive solo cuando se ve: la App la calienta
+// en tiempo ocioso y la deja estacionada junto a Inicio para que el
+// gesto no pague su montaje (market-gesto.tsx). Sin esto, cada tecla
+// del buscador de Inicio repintaría también la vitrina escondida
+// entera. Sus props son estables en la App (callbacks, pista e
+// idioma memorizados), así que solo se repinta cuando cambia algo
+// suyo: sucursal, carrito, lengua o sus propias lecturas.
+export const MarketView = memo(function MarketView(props: {
   branch: string;
   staffToken?: string;
   preview: boolean;
@@ -1052,5 +1059,4 @@ export function MarketView(props: {
       ) : null}
     </main>
   );
-}
-
+});
