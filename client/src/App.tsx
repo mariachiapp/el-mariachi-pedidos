@@ -921,7 +921,7 @@ export function LineSwapNote({ line }: { line: OrderLineData }) {
 // guardados con los que saldrían de la base sin tarifa (el mismo
 // cálculo del servidor), para mostrar y prorratear cada pedido
 // viejo tal como se cobró.
-function orderExpressPassThrough(order: Order): boolean {
+export function orderExpressPassThrough(order: Order): boolean {
   if (order.deliveryMode !== "expres" || order.deliveryFee <= 0) {
     return false;
   }
