@@ -135,6 +135,359 @@ export const FIELDS = {
       "name": "staffToken"
     }
   },
+  "marketListCategories": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "marketSaveCategory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "type": "number",
+      "step": "any"
+    },
+    "parentId": {
+      "name": "parentId",
+      "type": "number",
+      "step": "any"
+    },
+    "name": {
+      "name": "name",
+      "required": true
+    },
+    "sortOrder": {
+      "name": "sortOrder",
+      "type": "number",
+      "step": "any"
+    },
+    "visible": {
+      "name": "visible",
+      "type": "checkbox"
+    }
+  },
+  "marketDeleteCategory": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketListProducts": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "query": {
+      "name": "query"
+    },
+    "categoryId": {
+      "name": "categoryId",
+      "type": "number",
+      "step": "any"
+    },
+    "page": {
+      "name": "page",
+      "type": "number",
+      "step": "any"
+    },
+    "pageSize": {
+      "name": "pageSize",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketSaveProduct": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "type": "number",
+      "step": "any"
+    },
+    "sku": {
+      "name": "sku",
+      "required": true
+    },
+    "barcode": {
+      "name": "barcode"
+    },
+    "brand": {
+      "name": "brand"
+    },
+    "name": {
+      "name": "name",
+      "required": true
+    },
+    "presentation": {
+      "name": "presentation"
+    },
+    "unit": {
+      "name": "unit"
+    },
+    "priceCents": {
+      "name": "priceCents",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "taxClass": {
+      "name": "taxClass"
+    },
+    "costCents": {
+      "name": "costCents",
+      "type": "number",
+      "step": "any"
+    },
+    "categoryId": {
+      "name": "categoryId",
+      "type": "number",
+      "step": "any"
+    },
+    "active": {
+      "name": "active",
+      "type": "checkbox"
+    },
+    "orderLimit": {
+      "name": "orderLimit",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketSetProductPhoto": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "image": {
+      "dataBase64": {
+        "name": "dataBase64",
+        "required": true
+      },
+      "mimeType": {
+        "name": "mimeType",
+        "required": true
+      }
+    }
+  },
+  "marketRemoveProductPhoto": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketSetAvailability": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "productId": {
+      "name": "productId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "state": {
+      "name": "state",
+      "required": true
+    }
+  },
+  "marketGetAvailability": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "productId": {
+      "name": "productId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketReceiveStock": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "productId": {
+      "name": "productId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "qty": {
+      "name": "qty",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "unitCostCents": {
+      "name": "unitCostCents",
+      "type": "number",
+      "step": "any"
+    },
+    "note": {
+      "name": "note"
+    }
+  },
+  "marketAdjustStock": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "productId": {
+      "name": "productId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "delta": {
+      "name": "delta",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "note": {
+      "name": "note",
+      "required": true
+    }
+  },
+  "marketWasteStock": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "productId": {
+      "name": "productId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "qty": {
+      "name": "qty",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "note": {
+      "name": "note",
+      "required": true
+    }
+  },
+  "marketCountStock": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "productId": {
+      "name": "productId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "countedQty": {
+      "name": "countedQty",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "note": {
+      "name": "note"
+    }
+  },
+  "marketListMovements": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "productId": {
+      "name": "productId",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    },
+    "branch": {
+      "name": "branch"
+    },
+    "limit": {
+      "name": "limit",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketCatalog": {
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "categoryId": {
+      "name": "categoryId",
+      "type": "number",
+      "step": "any"
+    },
+    "query": {
+      "name": "query"
+    },
+    "page": {
+      "name": "page",
+      "type": "number",
+      "step": "any"
+    },
+    "pageSize": {
+      "name": "pageSize",
+      "type": "number",
+      "step": "any"
+    }
+  },
+  "marketSearch": {
+    "branch": {
+      "name": "branch",
+      "required": true
+    },
+    "query": {
+      "name": "query",
+      "required": true
+    },
+    "page": {
+      "name": "page",
+      "type": "number",
+      "step": "any"
+    },
+    "pageSize": {
+      "name": "pageSize",
+      "type": "number",
+      "step": "any"
+    }
+  },
   "setHeroImage": {
     "staffToken": {
       "name": "staffToken"
