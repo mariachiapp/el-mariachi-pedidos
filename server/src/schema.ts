@@ -730,6 +730,7 @@ export const marketCategories = sqliteTable("market_categories", {
   name: text("name").notNull(),
   sortOrder: integer("sort_order").notNull().default(0),
   visible: integer("visible").notNull().default(1),
+  icon: text("icon").notNull().default(""),
 });
 
 // El producto del Market (el SKU). `sku` es el código interno
@@ -759,6 +760,8 @@ export const marketProducts = sqliteTable(
     presentation: text("presentation").notNull().default(""),
     unit: text("unit").notNull().default("pieza"),
     priceCents: integer("price_cents").notNull().default(0),
+    featured: integer("featured").notNull().default(0),
+    offerPriceCents: integer("offer_price_cents"),
     taxClass: text("tax_class").notNull().default("gravada"),
     costCents: integer("cost_cents"),
     photoBlobKey: text("photo_blob_key"),
@@ -926,6 +929,23 @@ export const marketTransfers = sqliteTable(
     index("market_transfers_status").on(table.status),
   ],
 );
+
+// Láminas del carrusel de la portada del Market (Etapa 7,
+// migración 0071): título, imagen (blob), enlace opcional a una
+// categoría ('categoria') o a un producto ('producto') por su id,
+// orden y si está activa. Solo las activas salen en la portada.
+export const marketSlides = sqliteTable("market_slides", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  title: text("title").notNull().default(""),
+  imageBlobKey: text("image_blob_key"),
+  linkType: text("link_type"),
+  linkId: integer("link_id"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  active: integer("active").notNull().default(1),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
 
 // Líneas de una orden de transferencia: un renglón por producto
 // (índice único transfer+producto). `qty` es lo pedido/apartado;
