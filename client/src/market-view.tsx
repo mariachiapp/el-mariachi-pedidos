@@ -15,6 +15,8 @@
 // por useLang().t.
 
 import {
+  memo,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -24,6 +26,12 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { useLang } from "./i18n";
+import {
+  marketMoney as money,
+  type MarketCartLine,
+  type MarketOnAdd,
+  type MarketProduct,
+} from "./market-cart";
 
 // ---------- Contrato con el servidor (Etapa 7) ----------
 //
@@ -32,27 +40,6 @@ import { useLang } from "./i18n";
 // paralelo contra este mismo contrato; aquí se tipan tal cual y se
 // consume `api` a través de esta fachada para no depender de que
 // ya estén en el tipo Actions mientras ambos frentes aterrizan.
-
-export interface MarketProduct {
-  id: number;
-  sku: string;
-  brand: string;
-  name: string;
-  presentation: string;
-  unit: string;
-  priceCents: number;
-  taxClass: string;
-  photoUrl: string | null;
-  cardPhotoUrl: string | null;
-  categoryId: number | null;
-  orderLimit: number | null;
-  stockQty: number;
-  sellable: boolean;
-  soldOutManual: boolean;
-  featured: boolean;
-  offerPriceCents: number | null;
-  effectivePriceCents: number;
-}
 
 export interface MarketCategory {
   id: number;
@@ -98,8 +85,9 @@ const marketApi = api as unknown as {
     query?: string;
     page?: number;
     pageSize?: number;
+    includeCategories?: boolean;
     staffToken?: string;
-  }) => Promise<MarketStorefrontData>;
+  }, options?: { signal?: AbortSignal }) => Promise<MarketStorefrontData>;
   marketGetProduct: (args: {
     branch: string;
     productId: number;
@@ -109,74 +97,6 @@ const marketApi = api as unknown as {
 
 const PAGE_SIZE = 24;
 
-export interface MarketCartLine {
-  productId: number;
-  name: string;
-  presentation: string;
-  priceCents: number;
-  photoUrl: string | null;
-  qty: number;
-  maxQty: number;
-  // Clase fiscal del producto («gravada» | «tasa_cero») y su
-  // unidad («pieza» | «peso»): el carrito las usa para mostrar el
-  // mismo desglose que el servidor cobra (el servidor recalcula
-  // todo desde su catálogo al crear la orden; esto es solo la
-  // vista). Las líneas guardadas en el aparato antes de la
-  // fusión no las traen: la App las lee con «gravada»/«pieza»
-  // por defecto.
-  taxClass: string;
-  unit: string;
-}
-
-// El vuelo de la foto a la bolsa al agregar (el mismo efecto de
-// los platillos): la tarjeta o la ficha pasan la foto y el recto
-// de su imagen y la App lanza el clon hacia la bolsa.
-export interface MarketAddFlight {
-  photo: string;
-  rect: DOMRect;
-}
-
-export type MarketOnAdd = (
-  product: MarketProduct,
-  qty: number,
-  flight?: MarketAddFlight,
-) => void;
-
-// El total de UNA línea del carrito Market: por pieza es
-// precio × cantidad; por PESO, el precio es por kilo y la
-// cantidad son gramos (round(precio × gramos / 1000)), igual
-// que el servidor.
-export function marketLineTotalCents(line: MarketCartLine): number {
-  return line.unit === "peso"
-    ? Math.round((line.priceCents * line.qty) / 1000)
-    : line.priceCents * line.qty;
-}
-
-// Los totales de la parte Market del carrito, con la MISMA
-// fórmula del servidor: la cubeta gravada paga TPS = round(5%) y
-// TVQ = round(9.975%); la tasa_cero aporta $0.
-export function marketCartTotals(lines: MarketCartLine[]): {
-  subtotal: number;
-  gravada: number;
-  tps: number;
-  tvq: number;
-} {
-  let subtotal = 0;
-  let gravada = 0;
-  for (const line of lines) {
-    const total = marketLineTotalCents(line);
-    subtotal += total;
-    if (line.taxClass === "gravada") gravada += total;
-  }
-  return {
-    subtotal,
-    gravada,
-    tps: Math.round(gravada / 20),
-    tvq: Math.round((gravada * 399) / 4000),
-  };
-}
-
-const money = (cents: number) => "$" + (cents / 100).toFixed(2);
 
 // Tope comprable de un producto: el menor entre el stock vendible
 // y su límite por pedido (si el dueño le puso uno).
@@ -311,16 +231,27 @@ function CategoryGlyph({
 }
 
 // ---------- Tarjeta de producto ----------
+//
+// Tarjeta y rejilla van memorizadas: el texto del buscador vive en
+// la vista principal y, sin esto, CADA tecla volvía a pintar la
+// portada entera (44 tarjetas con foto en un catálogo grande; en
+// la medición con CPU frenada eso dejaba una tarea de 174 ms y un
+// fotograma de 183 ms mientras se escribía). Las primeras cuatro
+// fotos de cada rejilla cargan con prioridad — son las que se ven
+// al abrir — y el resto sigue perezoso, con el mismo archivo y la
+// misma calidad de siempre.
 
-function ProductCard({
+const ProductCard = memo(function ProductCard({
   product,
   line,
+  eager,
   onAdd,
   onSetQty,
   onOpen,
 }: {
   product: MarketProduct;
   line: MarketCartLine | undefined;
+  eager?: boolean;
   onAdd: MarketOnAdd;
   onSetQty: (productId: number, qty: number) => void;
   onOpen: (product: MarketProduct) => void;
@@ -343,7 +274,9 @@ function ProductCard({
           <img
             src={photo}
             alt={product.name}
-            loading="lazy"
+            loading={eager ? "eager" : "lazy"}
+            fetchPriority={eager ? "high" : "auto"}
+            decoding="async"
             className="h-full w-full object-contain p-3"
           />
         ) : null}
@@ -436,9 +369,9 @@ function ProductCard({
       </div>
     </div>
   );
-}
+});
 
-function ProductGrid({
+const ProductGrid = memo(function ProductGrid({
   products,
   cartById,
   onAdd,
@@ -453,11 +386,12 @@ function ProductGrid({
 }) {
   return (
     <div className="grid grid-cols-2 gap-3">
-      {products.map((product) => (
+      {products.map((product, index) => (
         <ProductCard
           key={product.id}
           product={product}
           line={cartById.get(product.id)}
+          eager={index < 4}
           onAdd={onAdd}
           onSetQty={onSetQty}
           onOpen={onOpen}
@@ -465,7 +399,7 @@ function ProductGrid({
       ))}
     </div>
   );
-}
+});
 
 // ---------- Ficha de producto ----------
 
@@ -661,6 +595,30 @@ export function MarketView(props: {
     fallback: MarketProduct | null;
   } | null>(null);
 
+  // Búsqueda EN VIVO: antes el buscador no hacía nada hasta
+  // apretar «buscar» en el teclado y encima borraba la lista
+  // mientras esperaba la red — esa era la lentitud que se sentía,
+  // porque el servidor responde en milisegundos. Ahora una pausa
+  // corta de escritura (160 ms) dispara la búsqueda sola; seguir
+  // escribiendo cancela la petición anterior (la señal de React
+  // Query llega hasta el fetch), y vaciar el campo regresa a la
+  // portada sin tocar ningún botón.
+  useEffect(() => {
+    const value = searchInput.trim();
+    const timer = window.setTimeout(() => {
+      if (value) {
+        setQuery(value);
+        setMode("busqueda");
+        setPage(1);
+      } else {
+        setQuery("");
+        setMode((current) => (current === "busqueda" ? "home" : current));
+        setPage(1);
+      }
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
   const home = useQuery({
     queryKey: ["market-home", branch, staffToken ?? ""],
     queryFn: () => marketApi.marketHome({ branch, ...tokenArg }),
@@ -700,7 +658,7 @@ export function MarketView(props: {
       effectiveQuery ?? "",
       page,
     ],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       marketApi.marketStorefront({
         branch,
         ...(effectiveCategoryId != null
@@ -709,8 +667,11 @@ export function MarketView(props: {
         ...(effectiveQuery ? { query: effectiveQuery } : {}),
         page,
         pageSize: PAGE_SIZE,
+        // Las categorías ya vienen en marketHome; repetirlas en
+        // cada búsqueda solo engordaba la respuesta.
+        includeCategories: false,
         ...tokenArg,
-      }),
+      }, { signal }),
   });
 
   // Acumulado paginado: la página 1 reemplaza; las siguientes se
@@ -728,10 +689,11 @@ export function MarketView(props: {
     });
   }, [storefront.data]);
 
-  const resetList = () => {
-    setPage(1);
-    setItems([]);
-  };
+  // La lista anterior se QUEDA en pantalla (atenuada, con su
+  // «Buscando…») hasta que llega la nueva: borrarla al buscar o
+  // al cambiar de categoría dejaba la vista en blanco durante
+  // todo el viaje de red.
+  const resetList = () => setPage(1);
   const goHome = () => {
     setMode("home");
     setRootId(null);
@@ -769,8 +731,11 @@ export function MarketView(props: {
     return map;
   }, [props.cartLines]);
 
-  const openProduct = (product: MarketProduct) =>
-    setSheet({ productId: product.id, fallback: product });
+  const openProduct = useCallback(
+    (product: MarketProduct) =>
+      setSheet({ productId: product.id, fallback: product }),
+    [],
+  );
 
   const total = storefront.data?.total ?? 0;
   const selectedCategory =
@@ -830,6 +795,10 @@ export function MarketView(props: {
           onChange={(event) => setSearchInput(event.target.value)}
           placeholder={t("Buscar en Mariachi Market")}
           aria-label={t("Buscar en Mariachi Market")}
+          type="search"
+          inputMode="search"
+          enterKeyHint="search"
+          autoComplete="off"
           className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-[var(--dim)]"
         />
         {searchInput || mode === "busqueda" ? (
@@ -843,6 +812,15 @@ export function MarketView(props: {
           </button>
         ) : null}
       </form>
+
+      {storefront.isFetching && mode !== "home" ? (
+        <p
+          role="status"
+          className="mt-2 text-center text-xs font-semibold text-[var(--dim)]"
+        >
+          {t("Buscando…")}
+        </p>
+      ) : null}
 
       {/* Carrusel de láminas. */}
       {mode === "home" && home.data && home.data.slides.length > 0 ? (
@@ -998,18 +976,30 @@ export function MarketView(props: {
           </section>
         </>
       ) : mode === "categoria" ? (
-        <section className="mt-6">
+        <section
+          className={
+            "mt-6 transition-opacity " +
+            (storefront.isFetching ? "opacity-60" : "")
+          }
+          aria-busy={storefront.isFetching}
+        >
           <h2 className="mb-3 text-lg font-bold">
             {selectedCategory?.name ?? ""}
           </h2>
           <ProductGrid products={items} {...gridProps} />
         </section>
       ) : (
-        <section className="mt-6">
+        <section
+          className={
+            "mt-6 transition-opacity " +
+            (storefront.isFetching ? "opacity-60" : "")
+          }
+          aria-busy={storefront.isFetching}
+        >
           <h2 className="mb-3 text-lg font-bold">
             {t("Resultados para «{query}»", { query })}
           </h2>
-          {!storefront.isPending && items.length === 0 ? (
+          {storefront.data && !storefront.isFetching && items.length === 0 ? (
             <p className="py-8 text-center text-sm text-[var(--dim)]">
               {t("Sin resultados para «{query}»", { query })}
             </p>
@@ -1019,7 +1009,7 @@ export function MarketView(props: {
         </section>
       )}
 
-      {items.length < total ? (
+      {storefront.data && items.length < total ? (
         <div className="mt-5 text-center">
           <button
             type="button"
@@ -1047,89 +1037,3 @@ export function MarketView(props: {
   );
 }
 
-// ---------- Sección del Market dentro del carrito ----------
-//
-// Pinta las líneas del Market del carrito ÚNICO (fusión): se
-// suman al mismo pedido y a su total (el desglose del cajón las
-// integra); aquí se ajustan cantidades como cualquier línea.
-// Sin líneas, no pinta nada.
-
-export function MarketCartSection(props: {
-  lines: MarketCartLine[];
-  onSetQty: (productId: number, qty: number) => void;
-  onRemove: (productId: number) => void;
-}) {
-  const { t } = useLang();
-  if (props.lines.length === 0) return null;
-  const subtotal = props.lines.reduce(
-    (sum, line) => sum + marketLineTotalCents(line),
-    0,
-  );
-  return (
-    <section className="mb-5">
-      <h3 className="text-base font-bold">Mariachi Market</h3>
-      <div className="mt-2 divide-y divide-[var(--border)]">
-        {props.lines.map((line) => (
-          <div key={line.productId} className="flex items-center gap-3 py-3">
-            {line.photoUrl ? (
-              <img
-                src={line.photoUrl}
-                alt={line.name}
-                className="h-12 w-12 shrink-0 rounded-xl object-contain"
-              />
-            ) : (
-              <span className="h-12 w-12 shrink-0 rounded-xl bg-[var(--space-surface-alt)]" />
-            )}
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-semibold">{line.name}</p>
-              {line.presentation ? (
-                <p className="truncate text-xs text-[var(--dim)]">
-                  {line.presentation}
-                </p>
-              ) : null}
-              <p className="text-sm tabular-nums text-[var(--dim)]">
-                {line.unit === "peso"
-                  ? money(line.priceCents) + " / kg"
-                  : money(line.priceCents)}
-              </p>
-            </div>
-            <span className="flex shrink-0 items-center gap-1 rounded-full bg-[var(--space-surface-alt)] px-1.5 py-1">
-              <button
-                type="button"
-                aria-label={t("Quitar uno")}
-                onClick={() => props.onSetQty(line.productId, line.qty - 1)}
-                className="flex h-7 w-7 items-center justify-center rounded-full font-bold leading-none"
-              >
-                −
-              </button>
-              <span className="min-w-5 text-center text-sm font-bold tabular-nums">
-                {line.unit === "peso" ? line.qty + " g" : line.qty}
-              </span>
-              <button
-                type="button"
-                aria-label={t("Agregar uno")}
-                disabled={line.qty >= line.maxQty}
-                onClick={() => props.onSetQty(line.productId, line.qty + 1)}
-                className="flex h-7 w-7 items-center justify-center rounded-full font-bold leading-none disabled:opacity-40"
-              >
-                +
-              </button>
-            </span>
-            <button
-              type="button"
-              aria-label={t("Quitar")}
-              onClick={() => props.onRemove(line.productId)}
-              className="shrink-0 font-bold text-[var(--dim)]"
-            >
-              ✕
-            </button>
-          </div>
-        ))}
-      </div>
-      <div className="flex items-center justify-between py-2 text-sm font-bold">
-        <span>{t("Subtotal Market")}</span>
-        <span className="tabular-nums">{money(subtotal)}</span>
-      </div>
-    </section>
-  );
-}

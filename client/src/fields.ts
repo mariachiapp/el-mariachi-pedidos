@@ -531,6 +531,10 @@ export const FIELDS = {
       "name": "pageSize",
       "type": "number",
       "step": "any"
+    },
+    "includeCategories": {
+      "name": "includeCategories",
+      "type": "checkbox"
     }
   },
   "marketHome": {

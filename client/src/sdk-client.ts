@@ -207,9 +207,19 @@ export type ApiResponse<
 > = Awaited<ReturnType<C[K]>>;
 
 type ClientActionShape = { request: z.ZodType; response: z.ZodType };
+// Opciones de TRANSPORTE de una llamada (no viajan al servidor):
+// hoy solo la señal de cancelación que React Query entrega a cada
+// consulta. Con ella, el buscador del Market cancela de verdad la
+// petición anterior al seguir escribiendo: ni gasta red ni una
+// respuesta vieja puede llegar después y pisar a la nueva.
+export interface ActionCallOptions {
+  signal?: AbortSignal;
+}
+
 export type ActionClient<A extends Record<string, ClientActionShape>> = {
   [K in keyof A]: (
     args: z.input<A[K]["request"]>,
+    options?: ActionCallOptions,
   ) => Promise<z.output<A[K]["response"]>>;
 };
 
@@ -392,7 +402,12 @@ export function createActionClient<
 >(options: { endpoint?: string; fetch?: typeof fetch } = {}): ActionClient<A> {
   const endpoint = options.endpoint ?? "./actions";
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const callAction = (action: string, args: unknown, actionCallId: string) =>
+  const callAction = (
+    action: string,
+    args: unknown,
+    actionCallId: string,
+    options?: ActionCallOptions,
+  ) =>
     fetchImpl(endpoint, {
       method: "POST",
       headers: {
@@ -400,6 +415,7 @@ export function createActionClient<
         "x-request-id": actionCallId,
       },
       body: JSON.stringify({ action, args: args ?? {}, actionCallId }),
+      signal: options?.signal,
     });
   const readActionData = async (
     response: Response,
@@ -430,12 +446,19 @@ export function createActionClient<
         if (name === "then" || name === "catch" || name === "finally") {
           return undefined;
         }
-        const invokeAction = async (args: unknown): Promise<unknown> => {
+        const invokeAction = async (
+          args: unknown,
+          options?: ActionCallOptions,
+        ): Promise<unknown> => {
           const actionCallId = createActionCallId();
           let response: Response;
           try {
-            response = await callAction(name, args, actionCallId);
+            response = await callAction(name, args, actionCallId, options);
           } catch (error) {
+            // Cancelación pedida por quien llamó (React Query al
+            // cambiar la consulta): se relanza tal cual para que la
+            // consulta se dé por cancelada, no por fallida.
+            if (options?.signal?.aborted) throw error;
             // Caída de red: la petición pudo haber corrido, así que se
             // lee como un resultado que no se puede confirmar.
             throw new SpaceActionError(
@@ -454,7 +477,8 @@ export function createActionClient<
           }
           return readActionData(response, name);
         };
-        return (args: unknown) => invokeAction(args);
+        return (args: unknown, options?: ActionCallOptions) =>
+          invokeAction(args, options);
       },
     },
   ) as ActionClient<A>;
