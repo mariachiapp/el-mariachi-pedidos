@@ -67,8 +67,10 @@ import {
   normalizeMarketText,
   quickCreateMarketProduct,
   receiveMarketTransfer,
+  returnMarketStockForOrder,
   sendMarketTransfer,
   toMarketProductAdmin,
+  txConsumeMarketStockForOrder,
   type MarketCategoryRow,
   type MarketProductRow,
   type MarketSlideRow,
@@ -125,10 +127,12 @@ choiceDefsExtended,
 choiceMapFromDefs,
 flattenPicks,
 menuKey,
+marketTaxesCents,
 maxUsefulCreditCents,
 optionGroupsFor,
 orderTotals,
 priceLine,
+pricedLineTotalCents,
 priceModeForFulfillment,
 promoDiscountCents,
 resolveEntryPrices,
@@ -216,6 +220,18 @@ const orderLineSchema = z.object({
   label: z.string(),
   count: z.number(),
   cents: z.number(),
+  // Línea de Mariachi Market dentro de la orden (fusión del
+  // carrito): «market» en las líneas del Market y null en las
+  // del restaurante, para que cada pantalla las pinte separadas.
+  // marketProductId enlaza al producto; taxClass congela la
+  // clase fiscal con la que se cobró la línea.
+  kind: z.string().nullable(),
+  marketProductId: z.number().nullable(),
+  taxClass: z.string().nullable(),
+  // Total exacto de la línea cuando no es cents × count (los
+  // productos del Market por peso: count son gramos y cents el
+  // precio por kilo). Null en todas las demás líneas.
+  totalCents: z.number().nullable(),
   // Clave del platillo de la línea (para que la cocina sepa qué
   // opciones puede ofrecer de cambio). Vacía en pedidos viejos.
   itemKey: z.string(),
@@ -293,6 +309,14 @@ const orderSchema = z.object({
   tvq: z.number(),
   tip: z.number(),
   total: z.number(),
+  // Parte de Mariachi Market de la orden (fusión del carrito):
+  // subtotal e impuestos SOLO del Market (la parte del
+  // restaurante es subtotal − marketSubtotal, etc.) y cuándo se
+  // confirmó su surtido. 0 / null en pedidos sin Market.
+  marketSubtotal: z.number(),
+  marketTps: z.number(),
+  marketTvq: z.number(),
+  marketPickedAt: z.string().nullable(),
   // Crédito Mariachi del pedido: lo que el cliente pagó con su
   // crédito (centavos; el total de arriba ya lo trae restado) y lo
   // que ganó al completarse el pedido. 0 en invitados y en pedidos
@@ -696,18 +720,30 @@ function applySwapChoiceToLine(
 // resto, si el crédito superó los productos, pagó envío, impuestos
 // o propina sin tocar ya ningún impuesto): es lo que salió de la
 // base gravable al cotizar el pedido.
+// El subtotal SOLO del restaurante de un pedido guardado: el
+// subtotal de productos menos la parte de Mariachi Market. Vale
+// exactamente row.subtotal en los pedidos sin Market (y en todos
+// los anteriores a la fusión, cuyas columnas Market nacieron en
+// 0), así que cada cálculo de crédito, cambios y referidos que
+// lo usa da los mismos centavos que hoy en esos pedidos.
+function restaurantSubtotalCents(row: OrderRow): number {
+  return Math.max(0, row.subtotal - (row.marketSubtotal ?? 0));
+}
+
 function creditOnProductsCents(row: OrderRow): number {
-  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
-  return Math.min(row.creditUsed ?? 0, Math.max(0, row.subtotal - discount));
+  const restSubtotal = restaurantSubtotalCents(row);
+  const discount = Math.min(Math.max(row.discount ?? 0, 0), restSubtotal);
+  return Math.min(row.creditUsed ?? 0, Math.max(0, restSubtotal - discount));
 }
 
 // El valor de UNA línea con el descuento del pedido repartido (su
 // parte de la base de productos ya con descuentos).
 function proratedLineValueCents(row: OrderRow, line: PricedLine): number {
-  const lineTotal = line.cents * line.count;
-  if (lineTotal <= 0 || row.subtotal <= 0) return 0;
-  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
-  return Math.round((lineTotal * (row.subtotal - discount)) / row.subtotal);
+  const restSubtotal = restaurantSubtotalCents(row);
+  const lineTotal = pricedLineTotalCents(line);
+  if (lineTotal <= 0 || restSubtotal <= 0) return 0;
+  const discount = Math.min(Math.max(row.discount ?? 0, 0), restSubtotal);
+  return Math.round((lineTotal * (restSubtotal - discount)) / restSubtotal);
 }
 
 // La parte de los impuestos del pedido (TPS+TVQ) que corresponde a
@@ -733,22 +769,28 @@ function proratedLineValueCents(row: OrderRow, line: PricedLine): number {
 // centavo de prorrateo.
 function lineTaxShareCents(row: OrderRow, proratedAmount: number): number {
   if (proratedAmount <= 0) return 0;
-  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
-  const productsBase = row.subtotal - discount;
+  const restSubtotal = restaurantSubtotalCents(row);
+  const discount = Math.min(Math.max(row.discount ?? 0, 0), restSubtotal);
+  const productsBase = restSubtotal - discount;
   if (productsBase <= 0) return 0;
+  // Solo los impuestos del RESTAURANTE se reparten entre sus
+  // líneas: los del Market son de sus propias líneas y jamás
+  // entran a un reembolso o cambio de cocina.
+  const restTaxes =
+    (row.tps ?? 0) - (row.marketTps ?? 0) + ((row.tvq ?? 0) - (row.marketTvq ?? 0));
   const productsTaxable = productsBase - creditOnProductsCents(row);
   let taxableBase = productsTaxable + row.deliveryFee;
   if (row.deliveryMode === DELIVERY_MODE_EXPRESS && row.deliveryFee > 0) {
     const taxOnProducts =
       Math.round(productsTaxable / 20) +
       Math.round((productsTaxable * 399) / 4000);
-    if (taxOnProducts === (row.tps ?? 0) + (row.tvq ?? 0)) {
+    if (taxOnProducts === restTaxes) {
       taxableBase = productsTaxable;
     }
   }
   if (taxableBase <= 0) return 0;
   const baseShare = (proratedAmount * productsTaxable) / productsBase;
-  return Math.round(((row.tps + row.tvq) * baseShare) / taxableBase);
+  return Math.round((restTaxes * baseShare) / taxableBase);
 }
 
 // Cuánto se devuelve por UN artículo no disponible, SIN tope: su
@@ -757,7 +799,7 @@ function lineTaxShareCents(row: OrderRow, proratedAmount: number): number {
 // calcularon sobre subtotal - descuento - crédito en productos +
 // envío, por eso esa es la base del reparto).
 function itemRefundGrossCents(row: OrderRow, line: PricedLine): number {
-  const lineTotal = line.cents * line.count;
+  const lineTotal = pricedLineTotalCents(line);
   if (lineTotal <= 0 || row.subtotal <= 0) return 0;
   const effectiveLine = proratedLineValueCents(row, line);
   return effectiveLine + lineTaxShareCents(row, effectiveLine);
@@ -787,13 +829,14 @@ function swapDifferenceCents(
   oldLine: PricedLine,
   newLine: PricedLine,
 ): number {
-  if (row.subtotal <= 0) return 0;
-  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
+  const restSubtotal = restaurantSubtotalCents(row);
+  if (restSubtotal <= 0) return 0;
+  const discount = Math.min(Math.max(row.discount ?? 0, 0), restSubtotal);
   const prorate = (lineTotal: number) =>
-    Math.round((lineTotal * (row.subtotal - discount)) / row.subtotal);
+    Math.round((lineTotal * (restSubtotal - discount)) / restSubtotal);
   const diff =
-    prorate(oldLine.cents * oldLine.count) -
-    prorate(newLine.cents * newLine.count);
+    prorate(pricedLineTotalCents(oldLine)) -
+    prorate(pricedLineTotalCents(newLine));
   if (diff === 0) return 0;
   // La misma regla del reembolso por artículo: la diferencia es un
   // monto de productos y su impuesto se reparte con la reducción
@@ -1504,6 +1547,11 @@ async function claimGiftCardFor(
 // disponible, 0. Se llama DENTRO del candado del cliente, junto con
 // la creación del pedido, para que la pareja comprobar-crear sea
 // atómica.
+// Resuelve cuánto Crédito Mariachi se usa en un pedido. OJO
+// (fusión del carrito): quien llama pasa los totales SOLO del
+// restaurante (priceOrderItems, sin Market) a propósito — el
+// crédito jamás paga la parte Market en esta versión, y su tope
+// útil se calcula sobre la base del restaurante como siempre.
 async function resolveOrderCreditCents(
   ctx: Ctx,
   accountId: number | null,
@@ -1531,11 +1579,16 @@ async function resolveOrderCreditCents(
 // cuentan sin la diferencia devuelta), menos el crédito que cayó
 // sobre los productos en este mismo pedido.
 function creditEligibleBaseCents(row: OrderRow, lines: PricedLine[]): number {
-  const discount = Math.min(Math.max(row.discount ?? 0, 0), row.subtotal);
-  const productBase = row.subtotal - discount;
-  if (productBase <= 0 || row.subtotal <= 0) return 0;
+  const restSubtotal = restaurantSubtotalCents(row);
+  const discount = Math.min(Math.max(row.discount ?? 0, 0), restSubtotal);
+  const productBase = restSubtotal - discount;
+  if (productBase <= 0 || restSubtotal <= 0) return 0;
   let surviving = 0;
   for (const line of lines) {
+    // Las líneas del Market NUNCA ganan Crédito Mariachi en esta
+    // versión (decisión del dueño): la base elegible es solo del
+    // restaurante.
+    if (line.kind === "market") continue;
     if (line.swap?.state === "refunded") continue;
     const prorated = proratedLineValueCents(row, line);
     surviving += Math.max(
@@ -1798,7 +1851,10 @@ async function maybePayReferralReward(
     if (inviterId === friend.id) return;
     const first = await firstCompletedOrderOf(ctx, friend.id);
     if (!first || first.id !== row.id) return;
-    if ((row.subtotal ?? 0) < REFERRAL_MIN_PRODUCTS_CENTS) return;
+    // El mínimo de productos del referido se mide SOLO con la
+    // parte del restaurante: el Market no cuenta para la
+    // recompensa en esta versión.
+    if (restaurantSubtotalCents(row) < REFERRAL_MIN_PRODUCTS_CENTS) return;
     const db = ctx.db<typeof schema>();
     const inviterRows = await db
       .select()
@@ -2006,6 +2062,41 @@ function orderDueAt(row: OrderRow): Date {
   return row.createdAt;
 }
 
+// La compuerta del surtido (fusión del carrito): un pedido con
+// productos de Mariachi Market solo puede pasar a «Listo» cuando
+// el personal ya confirmó el picking de su parte Market
+// (setMarketPicking). Sin productos del Market no exige nada.
+function assertMarketPickingDone(row: OrderRow): void {
+  if ((row.marketSubtotal ?? 0) > 0 && !row.marketPickedAt) {
+    throw new Error(
+      "Primero confirma el surtido de Mariachi Market de este pedido: junta los productos de su lista «Market · Surtido» y márcalo en la comanda.",
+    );
+  }
+}
+
+// La devolución del inventario del Market de un pedido que se
+// anula o se reembolsa (fusión del carrito): regresa cada pieza
+// a la sucursal de la que salió, con su movimiento «devolucion»
+// enlazado. Es de MEJOR ESFUERZO a propósito: un fallo del libro
+// jamás deshace ni bloquea la anulación (el dinero del cliente
+// manda); el fallo queda anotado en el registro del servidor. Y
+// es idempotente: un pedido sin Market no mueve nada y correrla
+// dos veces no duplica devoluciones.
+function returnMarketStockQuietly(ctx: Ctx, row: OrderRow): void {
+  if ((row.marketSubtotal ?? 0) <= 0) return;
+  try {
+    const db = ctx.db<typeof schema>();
+    returnMarketStockForOrder(db, row.id);
+  } catch (error) {
+    console.error(
+      "No se pudo devolver el inventario de Mariachi Market del pedido #" +
+        row.id +
+        " al anularlo; hay que revisar el libro de existencias:",
+      error,
+    );
+  }
+}
+
 async function maybeAutoAnnulOrder(
   ctx: Ctx,
   row: OrderRow,
@@ -2103,6 +2194,7 @@ async function maybeAutoAnnulOrder(
       await cancelPartnerDelivery();
       ctx.invalidateQueries();
       await releaseUniquePromoCode(ctx, row);
+      returnMarketStockQuietly(ctx, row);
       const updated: OrderRow = {
         ...row,
         cancelledAt: now,
@@ -2167,6 +2259,7 @@ async function maybeAutoAnnulOrder(
     await cancelPartnerDelivery();
     ctx.invalidateQueries();
     await releaseUniquePromoCode(ctx, row);
+    returnMarketStockQuietly(ctx, row);
     const updated: OrderRow = {
       ...row,
       cancelledAt: now,
@@ -2202,6 +2295,7 @@ async function maybeAutoAnnulOrder(
   if (!(await claim())) return row;
   ctx.invalidateQueries();
   await releaseUniquePromoCode(ctx, row);
+  returnMarketStockQuietly(ctx, row);
   const updated: OrderRow = {
     ...row,
     cancelledAt: now,
@@ -2989,6 +3083,11 @@ function toOrder(
       label: String(line.label),
       count: Number(line.count),
       cents: Number(line.cents),
+      kind: line.kind === "market" ? "market" : null,
+      marketProductId:
+        line.kind === "market" ? (line.marketProductId ?? null) : null,
+      taxClass: line.kind === "market" ? (line.taxClass ?? null) : null,
+      totalCents: line.totalCents ?? null,
       itemKey: line.itemKey ?? "",
       selections: (line.selections ?? []).map((selection) => ({
         index: selection.index,
@@ -3021,6 +3120,12 @@ function toOrder(
     tvq: row.tvq,
     tip: row.tip,
     total: row.total,
+    marketSubtotal: row.marketSubtotal ?? 0,
+    marketTps: row.marketTps ?? 0,
+    marketTvq: row.marketTvq ?? 0,
+    marketPickedAt: row.marketPickedAt
+      ? row.marketPickedAt.toISOString()
+      : null,
     creditUsed: row.creditUsed ?? 0,
     creditEarned: row.creditEarned ?? 0,
     itemRemovals,
@@ -3660,6 +3765,14 @@ const reportTotalsSchema = z.object({
   // pedidos. Cifras propias, como los reembolsos de artículos.
   creditUsed: z.number(),
   creditEarned: z.number(),
+  // Mariachi Market DENTRO de los pedidos (fusión del carrito):
+  // la parte Market de las ventas del periodo, separada de la del
+  // restaurante (la del restaurante es la resta contra subtotal /
+  // tps / tvq). marketOrderCount = pedidos que trajeron Market.
+  marketSubtotal: z.number(),
+  marketTps: z.number(),
+  marketTvq: z.number(),
+  marketOrderCount: z.number(),
 });
 
 // La fila de UN pedido en las listas de historial (la del reporte
@@ -3715,6 +3828,11 @@ const reportOrderRowSchema = z.object({
   // lo que ganó al completarse.
   creditUsed: z.number(),
   creditEarned: z.number(),
+  // La parte de Mariachi Market de este pedido (fusión): 0 en
+  // pedidos sin Market. La parte del restaurante es la resta.
+  marketSubtotal: z.number(),
+  marketTps: z.number(),
+  marketTvq: z.number(),
 });
 
 type ReportOrderRow = z.infer<typeof reportOrderRowSchema>;
@@ -3747,6 +3865,9 @@ function toReportOrderRow(row: OrderRow): ReportOrderRow {
     swapAbsorbed: orderSwapAbsorbedCents(row),
     creditUsed: row.creditUsed ?? 0,
     creditEarned: row.creditEarned ?? 0,
+    marketSubtotal: row.marketSubtotal ?? 0,
+    marketTps: row.marketTps ?? 0,
+    marketTvq: row.marketTvq ?? 0,
   };
 }
 
@@ -3786,6 +3907,10 @@ function emptyReportTotals(): ReportTotals {
     total: 0,
     creditUsed: 0,
     creditEarned: 0,
+    marketSubtotal: 0,
+    marketTps: 0,
+    marketTvq: 0,
+    marketOrderCount: 0,
   };
 }
 
@@ -3800,6 +3925,10 @@ function accumulateReportTotals(bucket: ReportTotals, row: OrderRow): void {
   bucket.total += row.total;
   bucket.creditUsed += row.creditUsed ?? 0;
   bucket.creditEarned += row.creditEarned ?? 0;
+  bucket.marketSubtotal += row.marketSubtotal ?? 0;
+  bucket.marketTps += row.marketTps ?? 0;
+  bucket.marketTvq += row.marketTvq ?? 0;
+  if ((row.marketSubtotal ?? 0) > 0) bucket.marketOrderCount += 1;
 }
 
 // Arma el reporte de un periodo desde los pedidos guardados: totales
@@ -4211,6 +4340,15 @@ const monthlyStatementFiguresSchema = z.object({
   differencesAbsorbees: z.number(),
   livraisonExpresFacturee: z.number(),
   livraisonExpresCommandes: z.number(),
+  // Mariachi Market (fusión del carrito): la parte Market de las
+  // ventas del mes, separada para la contadora. «ventes», «tps» y
+  // «tvq» de arriba la INCLUYEN; la parte del restaurante es la
+  // resta. marketVentes es el subtotal de productos del Market
+  // (sin remesas: el Market no entra a cupones ni bienvenida).
+  marketVentes: z.number(),
+  marketTps: z.number(),
+  marketTvq: z.number(),
+  marketCommandes: z.number(),
   formatVersion: z.number(),
   totalNet: z.number(),
   days: z.array(
@@ -4250,6 +4388,10 @@ function emptyStatementFigures(): MonthlyStatementFigures {
     differencesAbsorbees: 0,
     livraisonExpresFacturee: 0,
     livraisonExpresCommandes: 0,
+    marketVentes: 0,
+    marketTps: 0,
+    marketTvq: 0,
+    marketCommandes: 0,
     formatVersion: STATEMENT_FORMAT_VERSION,
     totalNet: 0,
     days: [],
@@ -4404,6 +4546,13 @@ async function buildMonthlyStatementFigures(
       figures.livraisonExpresFacturee += order.deliveryFee;
       figures.livraisonExpresCommandes += 1;
     }
+    // La parte Market de la orden (fusión del carrito): se suma
+    // APARTE para que el relevé separe restaurante y Market sin
+    // tocar las cifras de siempre (que la incluyen).
+    figures.marketVentes += order.marketSubtotal;
+    figures.marketTps += order.marketTps;
+    figures.marketTvq += order.marketTvq;
+    if (order.marketSubtotal > 0) figures.marketCommandes += 1;
     const day = dayMap.get(order.date);
     if (day) {
       day.commandes += 1;
@@ -4440,6 +4589,19 @@ function monthlyStatementNotes(figures: MonthlyStatementFigures): string[] {
         " $ de livraison Exprés ce mois-ci (" +
         figures.livraisonExpresCommandes +
         " commandes). Ce montant, déjà inclus dans la livraison facturée aux clients, est refacturé par Uber Direct, qui émet sa propre facture au restaurant (facture distincte) ; il n'est pas déduit du total net.",
+    );
+  }
+  if (figures.marketCommandes > 0) {
+    notes.push(
+      "Mariachi Market : " +
+        figures.marketCommandes +
+        " commandes du mois comprenaient des produits du supermarché Mariachi Market, vendus dans la même commande que le restaurant. Leurs ventes (" +
+        (figures.marketVentes / 100).toFixed(2).replace(".", ",") +
+        " $) et leurs taxes (TPS " +
+        (figures.marketTps / 100).toFixed(2).replace(".", ",") +
+        " $, TVQ " +
+        (figures.marketTvq / 100).toFixed(2).replace(".", ",") +
+        " $) sont incluses dans les ventes et les taxes ci-dessus et détaillées dans la section « Répartition restaurant / Mariachi Market ». Chaque produit du Market est taxé selon sa propre classe fiscale (taxable ou taux zéro).",
     );
   }
   return notes;
@@ -4509,6 +4671,10 @@ async function renderMonthlyStatementPdfBase64(
         differencesAbsorbees: figures.differencesAbsorbees,
         livraisonExpresFacturee: figures.livraisonExpresFacturee,
         livraisonExpresCommandes: figures.livraisonExpresCommandes,
+        marketVentes: figures.marketVentes,
+        marketTps: figures.marketTps,
+        marketTvq: figures.marketTvq,
+        marketCommandes: figures.marketCommandes,
         totalNet: figures.totalNet,
       },
       days: figures.days.map((day) => ({
@@ -4935,6 +5101,16 @@ const closingFiguresSchema = z.object({
     remboursementsProduitsHorsTaxes: z.number(),
     nettesAvantTaxes: z.number(),
   }),
+  // Mariachi Market (fusión del carrito): la parte Market de
+  // las ventas contadas, separada de la del restaurante (que es
+  // la resta contra nourriture/taxes). commandes = pedidos
+  // «vente» que trajeron productos del Market.
+  market: z.object({
+    commandes: z.number(),
+    ventes: z.number(),
+    tps: z.number(),
+    tvq: z.number(),
+  }),
   livraison: z.object({
     facturee: z.number(),
     fraisService: z.number(),
@@ -5105,14 +5281,24 @@ function refundTaxShare(
   row: OrderRow,
   refundCents: number,
 ): { total: number; tps: number; tvq: number } {
-  const taxes = (row.tps ?? 0) + (row.tvq ?? 0);
-  const denom = row.total - (row.tip ?? 0);
+  // Los reembolsos de artículos son siempre de líneas del
+  // restaurante: su parte de impuestos se estima SOLO con los
+  // impuestos y la base del restaurante (la parte Market se
+  // resta; en pedidos sin Market es la fórmula de siempre).
+  const restTps = (row.tps ?? 0) - (row.marketTps ?? 0);
+  const restTvq = (row.tvq ?? 0) - (row.marketTvq ?? 0);
+  const taxes = restTps + restTvq;
+  const denom =
+    row.total -
+    (row.tip ?? 0) -
+    (row.marketSubtotal ?? 0) -
+    (row.marketTps ?? 0) -
+    (row.marketTvq ?? 0);
   if (refundCents <= 0 || taxes <= 0 || denom <= 0) {
     return { total: 0, tps: 0, tvq: 0 };
   }
   const total = Math.round((refundCents * taxes) / denom);
-  const tps =
-    taxes > 0 ? Math.round((total * (row.tps ?? 0)) / taxes) : 0;
+  const tps = taxes > 0 ? Math.round((total * restTps) / taxes) : 0;
   return { total, tps, tvq: total - tps };
 }
 
@@ -5447,6 +5633,16 @@ async function buildClosingData(
   const pourboires = sum(sales, (c) => c.row.tip);
   const creditUtilise = sum(sales, (c) => c.row.creditUsed ?? 0);
   const totalFacture = sum(sales, (c) => c.row.total);
+  // La parte Mariachi Market de las ventas contadas (fusión del
+  // carrito): ventas e impuestos SOLO del Market; la del
+  // restaurante es la resta contra avantRemises/tpsFacturee/
+  // tvqFacturee, que la incluyen como siempre.
+  const marketVentes = sum(sales, (c) => c.row.marketSubtotal ?? 0);
+  const marketTps = sum(sales, (c) => c.row.marketTps ?? 0);
+  const marketTvq = sum(sales, (c) => c.row.marketTvq ?? 0);
+  const marketCommandes = sales.filter(
+    (c) => (c.row.marketSubtotal ?? 0) > 0,
+  ).length;
 
   // Créditos del período y saldos en los bordes del mes.
   const credit = {
@@ -5991,6 +6187,12 @@ async function buildClosingData(
       nettesAvantTaxes:
         avantRemises - remises - remboursementsProduitsHorsTaxes,
     },
+    market: {
+      commandes: marketCommandes,
+      ventes: marketVentes,
+      tps: marketTps,
+      tvq: marketTvq,
+    },
     livraison: { facturee: livraisonFacturee, fraisService: 0 },
     taxes: {
       tpsFacturee,
@@ -6329,6 +6531,17 @@ async function buildClosingData(
     ["Commandes comptées", sales.length],
     ["Total facturé aux clients", dollars(totalFacture)],
     ["Ventes de nourriture avant remises", dollars(avantRemises)],
+    [
+      "Ventes de produits — restaurant seul",
+      dollars(avantRemises - marketVentes),
+    ],
+    ["Mariachi Market — commandes avec produits du Market", marketCommandes],
+    [
+      "Mariachi Market — ventes de produits (incluses ci-dessus)",
+      dollars(marketVentes),
+    ],
+    ["Mariachi Market — TPS incluse ci-dessus", dollars(marketTps)],
+    ["Mariachi Market — TVQ incluse ci-dessus", dollars(marketTvq)],
     ["Remises", dollars(-remises)],
     [
       "Remboursements de produits (taxes incluses)",
@@ -12452,7 +12665,25 @@ const orderRequestSchema = z.object({
   branch: z.enum(BRANCHES),
   name: z.string().trim().min(1).max(80),
   phone: z.string().min(7).max(20),
-  items: z.array(lineInputSchema).min(1).max(100),
+  // Las líneas del restaurante pueden venir VACÍAS desde la
+  // fusión del carrito: un pedido solo de Mariachi Market es
+  // válido. El pedido vacío de verdad (ni platillos ni Market)
+  // lo rechaza validateOrderRequest.
+  items: z.array(lineInputSchema).min(0).max(100),
+  // Productos de Mariachi Market en la MISMA orden (fusión del
+  // carrito): solo viajan el producto y la cantidad — el
+  // servidor cotiza precio, clase fiscal y existencia contra su
+  // catálogo e inventario, igual que cotiza los platillos contra
+  // el menú. En pedidos sin Market el campo no viaja.
+  marketItems: z
+    .array(
+      z.object({
+        productId: z.number().int().positive(),
+        qty: z.number().int().min(1).max(100_000),
+      }),
+    )
+    .max(100)
+    .optional(),
   // "ASAP" o una hora "HH:MM" de hoy; se valida contra el horario y la
   // hora actual de Montréal en validateOrderRequest. En recogida es la
   // hora a la que el cliente pasa por su pedido; en entrega, la hora a
@@ -12743,6 +12974,13 @@ async function validateOrderRequest(
   if (!phone) {
     throw new Error("Escribe un teléfono válido con su código de país.");
   }
+  // Ni platillos ni productos del Market: no hay pedido que crear
+  // (un pedido SOLO de Market sí es válido desde la fusión).
+  if (args.items.length === 0 && (args.marketItems ?? []).length === 0) {
+    throw new Error(
+      "Tu pedido está vacío: agrega un platillo o un producto de Mariachi Market.",
+    );
+  }
   // «Comer aquí» (sala) es siempre «Lo antes posible»: el cliente
   // ya está sentado en el restaurante y la cocina lo prepara en
   // cuanto entra; no existe hora programada para comer en sala.
@@ -12943,6 +13181,19 @@ function priceOrderLines(args: OrderRequest, menu: MenuEntry[]): PricedLine[] {
   }
 }
 
+// El resultado de cotizar un pedido: las líneas (restaurante y,
+// desde la fusión, también las del Market) y los totales. Los
+// tres campos market* separan la parte de Mariachi Market para
+// guardarla en su columna y para los reportes; en un pedido sin
+// Market valen 0 y todo se comporta como siempre.
+interface PricedOrderItems {
+  lines: PricedLine[];
+  totals: ReturnType<typeof orderTotals>;
+  marketSubtotal: number;
+  marketTps: number;
+  marketTvq: number;
+}
+
 function priceOrderItems(
   args: OrderRequest,
   menu: MenuEntry[],
@@ -12950,10 +13201,7 @@ function priceOrderItems(
   discount = 0,
   creditUsed = 0,
   expressDelivery = false,
-): {
-  lines: PricedLine[];
-  totals: ReturnType<typeof orderTotals>;
-} {
+): PricedOrderItems {
   const lines = priceOrderLines(args, menu);
   const subtotal = lines.reduce(
     (sum, line) => sum + line.cents * line.count,
@@ -12970,6 +13218,251 @@ function priceOrderItems(
   return {
     lines,
     totals: orderTotals(subtotal, tip, deliveryFee, discount, creditUsed, expressDelivery),
+    marketSubtotal: 0,
+    marketTps: 0,
+    marketTvq: 0,
+  };
+}
+
+// ---------- Fusión del carrito: las líneas de Mariachi Market ----------
+//
+// La cotización de la parte Market de un pedido. El motor fiscal
+// es POR LÍNEA y manda la clase fiscal de CADA producto:
+// «gravada» paga TPS 5% + TVQ 9.975% (redondeado por cubeta, con
+// la fórmula de marketTaxesCents) y «tasa_cero» paga $0. La parte
+// del restaurante sigue con su motor de siempre (orderTotals
+// sobre su propia base: subtotal − descuento − crédito sobre
+// productos + envío básico; el Exprés como traspaso, regla
+// PR #70 intacta) y las dos partes se SUMAN: un solo subtotal,
+// un solo TPS/TVQ total y un solo total en la orden.
+interface MarketOrderPricing {
+  lines: PricedLine[];
+  subtotal: number;
+  gravadaSubtotal: number;
+  tps: number;
+  tvq: number;
+}
+
+const EMPTY_MARKET_PRICING: MarketOrderPricing = {
+  lines: [],
+  subtotal: 0,
+  gravadaSubtotal: 0,
+  tps: 0,
+  tvq: 0,
+};
+
+// Cotiza los productos del Market de un pedido contra el
+// catálogo y el inventario VIGENTES: el producto debe existir y
+// estar activo, no estar en agotado manual (en Bélanger ni en la
+// sucursal del pedido, la regla de la vitrina) y alcanzar en el
+// pool vendible (la sucursal del pedido más la bodega central,
+// saldo menos apartados de transferencias en cada una). El
+// consumo definitivo se repite dentro de la transacción que
+// inserta la orden (txConsumeMarketStockForOrder): esta
+// cotización es la que da el error amable y los precios; la de
+// la transacción es la que manda si algo cambió entre las dos.
+async function priceMarketOrderLines(
+  ctx: Ctx,
+  args: OrderRequest,
+): Promise<MarketOrderPricing> {
+  const requested = args.marketItems ?? [];
+  if (requested.length === 0) return EMPTY_MARKET_PRICING;
+  const db = ctx.db<typeof schema>();
+  await assertMarketEnabled(db);
+  const merged = new Map<number, number>();
+  for (const item of requested) {
+    merged.set(item.productId, (merged.get(item.productId) ?? 0) + item.qty);
+  }
+  const productIds = [...merged.keys()];
+  const products = await db
+    .select()
+    .from(schema.marketProducts)
+    .where(inArray(schema.marketProducts.id, productIds));
+  const byId = new Map(products.map((product) => [product.id, product]));
+  const stock = await marketStockByProduct(db, productIds);
+  const availabilityHere = await marketAvailabilityByProduct(
+    db,
+    productIds,
+    args.branch,
+  );
+  const availabilityCentral =
+    args.branch === MARKET_CENTRAL_BRANCH
+      ? availabilityHere
+      : await marketAvailabilityByProduct(
+          db,
+          productIds,
+          MARKET_CENTRAL_BRANCH,
+        );
+  const nowMs = Date.now();
+  const lines: PricedLine[] = [];
+  let subtotal = 0;
+  let gravadaSubtotal = 0;
+  for (const [productId, qty] of merged) {
+    const product = byId.get(productId);
+    if (!product || product.active !== 1) {
+      throw new Error(
+        "Un producto de Mariachi Market ya no está disponible. Revisa tu carrito y quítalo para continuar.",
+      );
+    }
+    if (
+      product.orderLimit != null &&
+      product.orderLimit > 0 &&
+      qty > product.orderLimit
+    ) {
+      throw new Error(
+        `De «${product.name}» puedes pedir hasta ${product.orderLimit} por pedido.`,
+      );
+    }
+    if (
+      marketIsSoldOutManual(availabilityHere.get(productId), nowMs) ||
+      marketIsSoldOutManual(availabilityCentral.get(productId), nowMs)
+    ) {
+      throw new Error(
+        `«${product.name}» está agotado en Mariachi Market. Quítalo de tu carrito para continuar.`,
+      );
+    }
+    const sellable = (stock.get(productId) ?? []).reduce(
+      (sum, entry) =>
+        entry.branch === args.branch ||
+        entry.branch === MARKET_CENTRAL_BRANCH
+          ? sum + Math.max(0, entry.qty - entry.reserved)
+          : sum,
+      0,
+    );
+    if (qty > sellable) {
+      throw new Error(
+        `No hay existencia suficiente de «${product.name}» en Mariachi Market. Quita ese producto o baja la cantidad y vuelve a intentarlo.`,
+      );
+    }
+    const effective = marketOfferPriceCents(product) ?? product.priceCents;
+    const label =
+      product.name +
+      (product.presentation ? " · " + product.presentation : "");
+    if (
+      product.unit === "peso" &&
+      Math.round((effective * qty) / 1000) <= 0
+    ) {
+      throw new Error(
+        `La cantidad de «${product.name}» es muy poca: pide un poco más.`,
+      );
+    }
+    const line: PricedLine =
+      product.unit === "peso"
+        ? {
+            label,
+            count: qty,
+            cents: effective,
+            totalCents: Math.round((effective * qty) / 1000),
+            kind: "market",
+            marketProductId: product.id,
+            taxClass: product.taxClass,
+          }
+        : {
+            label,
+            count: qty,
+            cents: effective,
+            kind: "market",
+            marketProductId: product.id,
+            taxClass: product.taxClass,
+          };
+    lines.push(line);
+    const lineTotal = pricedLineTotalCents(line);
+    subtotal += lineTotal;
+    if (product.taxClass === "gravada") gravadaSubtotal += lineTotal;
+  }
+  const taxes = marketTaxesCents(gravadaSubtotal);
+  return { lines, subtotal, gravadaSubtotal, tps: taxes.tps, tvq: taxes.tvq };
+}
+
+// La parte Market de un pedido que YA existe y ya consumió su
+// inventario (las retomas de los pagos en línea): se reconstruye
+// desde las líneas GUARDADAS, sin volver a cotizar ni a validar
+// existencia — el pedido manda sobre el carrito que el cliente
+// reenvíe, y su stock no se toca dos veces.
+function marketPricingFromStoredLines(row: OrderRow): MarketOrderPricing {
+  let stored: PricedLine[] = [];
+  try {
+    const parsed: unknown = JSON.parse(row.linesJson);
+    if (Array.isArray(parsed)) stored = parsed as PricedLine[];
+  } catch {
+    stored = [];
+  }
+  const lines = stored.filter((line) => line.kind === "market");
+  const gravadaSubtotal = lines.reduce(
+    (sum, line) =>
+      line.taxClass === "gravada" ? sum + pricedLineTotalCents(line) : sum,
+    0,
+  );
+  return {
+    lines,
+    subtotal: row.marketSubtotal ?? 0,
+    gravadaSubtotal,
+    tps: row.marketTps ?? 0,
+    tvq: row.marketTvq ?? 0,
+  };
+}
+
+// Cotiza el pedido COMPLETO (restaurante + Market) con el motor
+// de siempre para la parte del restaurante y el motor por línea
+// para la del Market. La propina se calcula sobre el subtotal
+// COMBINADO (el Market es «un platillo más» en el carrito
+// fusionado); el descuento y el crédito entran SOLO por el motor
+// del restaurante (orderTotals los recorta contra su subtotal),
+// así que jamás descuentan ni pagan la parte Market (decisión
+// del dueño para esta versión). Sin líneas de Market, el
+// resultado es idéntico al de priceOrderItems.
+function priceOrderItemsUnified(
+  args: OrderRequest,
+  menu: MenuEntry[],
+  market: MarketOrderPricing,
+  deliveryFee = 0,
+  discount = 0,
+  creditUsed = 0,
+  expressDelivery = false,
+): PricedOrderItems {
+  if (market.lines.length === 0) {
+    return priceOrderItems(
+      args,
+      menu,
+      deliveryFee,
+      discount,
+      creditUsed,
+      expressDelivery,
+    );
+  }
+  const restLines = priceOrderLines(args, menu);
+  const restSubtotal = restLines.reduce(
+    (sum, line) => sum + line.cents * line.count,
+    0,
+  );
+  let tip: number;
+  try {
+    tip = tipCentsFor(restSubtotal + market.subtotal, args.tipPercent);
+  } catch (error) {
+    throw new Error(
+      error instanceof Error ? error.message : "Propina inválida",
+    );
+  }
+  const restTotals = orderTotals(
+    restSubtotal,
+    tip,
+    deliveryFee,
+    discount,
+    creditUsed,
+    expressDelivery,
+  );
+  return {
+    lines: [...restLines, ...market.lines],
+    totals: {
+      ...restTotals,
+      subtotal: restSubtotal + market.subtotal,
+      tps: restTotals.tps + market.tps,
+      tvq: restTotals.tvq + market.tvq,
+      total: restTotals.total + market.subtotal + market.tps + market.tvq,
+    },
+    marketSubtotal: market.subtotal,
+    marketTps: market.tps,
+    marketTvq: market.tvq,
   };
 }
 
@@ -13386,7 +13879,7 @@ async function insertOrder(
   args: OrderRequest,
   phone: string,
   pickupTime: string,
-  priced: ReturnType<typeof priceOrderItems>,
+  priced: PricedOrderItems,
   delivery: DeliveryQuote | null,
   details: DeliveryDetails | null,
   payment: {
@@ -13436,6 +13929,11 @@ async function insertOrder(
           tvq: priced.totals.tvq,
           tip: priced.totals.tip,
           total: priced.totals.total,
+          // La parte de Mariachi Market de ESTA orden (fusión
+          // del carrito): 0 en pedidos sin Market.
+          marketSubtotal: priced.marketSubtotal,
+          marketTps: priced.marketTps,
+          marketTvq: priced.marketTvq,
           stage: 0,
           pickupTime,
           // Con cotización de envío el pedido es de entrega; sin
@@ -13468,6 +13966,39 @@ async function insertOrder(
     }
   }
   if (!row) throw new Error("No se pudo guardar el pedido.");
+  // Fusión del carrito: la parte Market consume su inventario
+  // AHORA, en su propia transacción síncrona (salida por venta
+  // con la referencia de esta orden). Si la existencia ya no
+  // alcanza — cambió entre la cotización y este instante — la
+  // orden recién insertada se BORRA y el error sube tal cual: no
+  // queda ni la orden a medias ni medio movimiento asentado, y
+  // ningún aviso ni cobro ha salido todavía (todos los caminos
+  // avisan y cobran DESPUÉS de insertOrder).
+  const marketLines = priced.lines.filter(
+    (line) => line.kind === "market" && line.marketProductId != null,
+  );
+  if (marketLines.length > 0) {
+    try {
+      const dbSync = ctx.db<typeof schema>();
+      dbSync.transaction((tx) => {
+        txConsumeMarketStockForOrder(tx, {
+          orderId: row.id,
+          orderBranch: row.branch,
+          lines: marketLines.map((line) => ({
+            productId: line.marketProductId as number,
+            qty: line.count,
+            name: line.label,
+          })),
+        });
+      });
+    } catch (error) {
+      await db
+        .delete(schema.orders)
+        .where(eq(schema.orders.id, row.id));
+      ctx.invalidateQueries();
+      throw error;
+    }
+  }
   ctx.invalidateQueries();
   return row;
 }
@@ -19912,13 +20443,17 @@ export const Actions = {
 
   marketQuickCreateProduct: defineAction({
     description:
-      "Captura RÁPIDA de un producto de Mariachi Market desde el Portal (solo administrador): con solo nombre, categoría, precio de venta, cantidad inicial en Bélanger y foto opcional crea el producto en una sola operación — el servidor le asigna su SKU interno automático (MM-0001, MM-0002, …), lo deja activo con los defectos sensatos (sin código de barras ni marca ni presentación, unidad «pieza», clase fiscal «Gravada (TPS + TVQ)» — editable después en el editor completo — y sin límite por pedido) y asienta la recepción inicial en Bélanger; con cantidad 0 no se escribe ningún movimiento.",
+      "Captura RÁPIDA de un producto de Mariachi Market desde el Portal (solo administrador): con solo nombre, categoría, precio de venta, cantidad inicial en Bélanger y foto opcional crea el producto en una sola operación — el servidor le asigna su SKU interno automático (MM-0001, MM-0002, …), lo deja activo con los defectos sensatos (sin código de barras ni marca ni presentación, unidad «pieza» y sin límite por pedido) y asienta la recepción inicial en Bélanger; con cantidad 0 no se escribe ningún movimiento. La clase fiscal la elige quien captura en el control «Sin impuesto / Con impuesto» del formulario: viaja en taxClass y el formulario la PRESELECCIONA en «Sin impuesto» (tasa_cero), como pidió el dueño (2026-12-17); sin el campo, el producto nace tasa_cero.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       name: z.string().trim().min(1).max(120),
       categoryId: z.number().int().positive(),
       priceCents: z.number().int().min(1).max(100_000_000),
       qtyBelanger: z.number().int().min(0).max(100_000_000).default(0),
+      // «sin_impuesto» = tasa_cero; «con_impuesto» = gravada. El
+      // formulario manda su control segmentado ya mapeado a la
+      // clase fiscal; el defecto es tasa_cero (la preselección).
+      taxClass: z.enum(["gravada", "tasa_cero"]).default("tasa_cero"),
       image: z
         .object({
           dataBase64: z.string().min(1),
@@ -19966,6 +20501,7 @@ export const Actions = {
         qty: args.qtyBelanger,
         photoBlobKey,
         staffUserId: staff?.id ?? null,
+        taxClass: args.taxClass,
       });
       ctx.invalidateQueries();
       return { product: await marketAdminView(ctx, product), balance };
@@ -21600,6 +22136,12 @@ export const Actions = {
       const menu = await loadMenuEntries(ctx, args.branch);
       const lines = priceOrderLines(args, menu);
       const coupon = await resolveOrderDiscount(ctx, args, lines, menu);
+      // La parte Market del pedido (fusión): se cotiza UNA vez
+      // aquí y la usan tanto el precio previo del crédito como el
+      // precio final; el descuento de arriba se calculó SOLO con
+      // las líneas del restaurante, como manda la decisión del
+      // dueño (el Market no entra a cupones en esta versión).
+      const marketPricing = await priceMarketOrderLines(ctx, args);
       // Sin cuenta resuelta, el pedido de invitado queda ligado al
       // renglón del perfil de ESTE dispositivo (como ya hacían los
       // caminos de tarjeta): si después se registra EN este
@@ -21615,9 +22157,10 @@ export const Actions = {
       // reserva nace con el pedido). Si el crédito cubre TODO el
       // pedido, nace «pagado» sin tocar Stripe: pagó con su crédito.
       const finishCreate = async (creditUsed: number) => {
-        const priced = priceOrderItems(
+        const priced = priceOrderItemsUnified(
           args,
           menu,
+          marketPricing,
           delivery?.fee ?? 0,
           coupon.discount,
           creditUsed,
@@ -22443,15 +22986,23 @@ export const Actions = {
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
       const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
+      // La parte Market (fusión): si el pedido ya existía y ya
+      // consumió su inventario, su parte Market se reconstruye de
+      // las líneas guardadas; si es nuevo, se cotiza fresca.
+      const marketPricing =
+        existingRow && (existingRow.marketSubtotal ?? 0) > 0
+          ? marketPricingFromStoredLines(existingRow)
+          : await priceMarketOrderLines(ctx, args);
       // Crédito Mariachi: el tramo que cotiza, abre la página de
       // Stripe y crea el pedido vive en finishStart para poder
       // correrlo dentro del candado del cliente cuando trae crédito
       // elegido (la reserva nace con el pedido). En una retoma, el
       // crédito es el que el pedido ya trae apartado: no cambia.
       const finishStart = async (creditUsed: number) => {
-      const priced = priceOrderItems(
+      const priced = priceOrderItemsUnified(
         args,
         menu,
+        marketPricing,
         delivery?.fee ?? 0,
         coupon.discount,
         creditUsed,
@@ -22459,11 +23010,21 @@ export const Actions = {
       );
       // La página de Stripe sale en el idioma del cliente: los
       // nombres de las líneas y el cupón se traducen con su idioma.
-      const checkoutLines = priced.lines.map((line) => ({
-        name: translateLabelText(args.lang, line.label).slice(0, 250),
-        unitAmount: line.cents,
-        quantity: line.count,
-      }));
+      // Las líneas del Market por PESO viajan como UNA línea por
+      // su total exacto (su «count» son gramos, no piezas).
+      const checkoutLines = priced.lines.map((line) =>
+        line.kind === "market" && line.totalCents != null
+          ? {
+              name: translateLabelText(args.lang, line.label).slice(0, 250),
+              unitAmount: line.totalCents,
+              quantity: 1,
+            }
+          : {
+              name: translateLabelText(args.lang, line.label).slice(0, 250),
+              unitAmount: line.cents,
+              quantity: line.count,
+            },
+      );
       if (priced.totals.deliveryFee > 0) {
         checkoutLines.push({
           name: translate(
@@ -22839,9 +23400,14 @@ export const Actions = {
           pricedLines,
           menu,
         );
-        const priced = priceOrderItems(
+        // Retoma (fusión): el pedido ya consumió su inventario
+        // del Market al nacer; su parte Market se reconstruye de
+        // las líneas GUARDADAS y el update de abajo las reescribe
+        // tal cual — el stock no se toca dos veces.
+        const priced = priceOrderItemsUnified(
           args,
           menu,
+          marketPricingFromStoredLines(existingRow),
           delivery?.fee ?? 0,
           coupon.discount,
           existingRow.creditUsed ?? 0,
@@ -22919,6 +23485,9 @@ export const Actions = {
             tvq: priced.totals.tvq,
             tip: priced.totals.tip,
             total: priced.totals.total,
+            marketSubtotal: priced.marketSubtotal,
+            marketTps: priced.marketTps,
+            marketTvq: priced.marketTvq,
             stripePaymentIntentId: created.paymentIntentId,
             stripeLivemode: created.livemode ? 1 : 0,
           })
@@ -22935,6 +23504,7 @@ export const Actions = {
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
       const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
+      const marketPricing = await priceMarketOrderLines(ctx, args);
       const walletCustomer = await resolveWalletCustomer();
       // Crédito Mariachi: el tramo que cotiza, crea el intento y
       // crea el pedido vive en finishEmbedded para correrlo dentro
@@ -22942,9 +23512,10 @@ export const Actions = {
       // reserva nace con el pedido). Si el crédito cubre TODO, el
       // pedido nace «pagado» sin crear intento: no hay cobro de $0.
       const finishEmbedded = async (creditUsed: number) => {
-        const priced = priceOrderItems(
+        const priced = priceOrderItemsUnified(
           args,
           menu,
+          marketPricing,
           delivery?.fee ?? 0,
           coupon.discount,
           creditUsed,
@@ -23479,6 +24050,7 @@ export const Actions = {
       const menu = await loadMenuEntries(ctx, args.branch);
       const pricedLines = priceOrderLines(args, menu);
       const coupon = await resolveOrderDiscount(ctx, args, pricedLines, menu);
+      const marketPricing = await priceMarketOrderLines(ctx, args);
       // Crédito Mariachi: el tramo que cotiza, cobra y crea el
       // pedido vive en finishSaved para correrlo dentro del candado
       // del cliente cuando trae crédito elegido. Si la tarjeta es
@@ -23490,9 +24062,10 @@ export const Actions = {
       if (!stripeCustomerId) {
         throw new Error("No se pudo preparar tu billetera en Stripe.");
       }
-      const priced = priceOrderItems(
+      const priced = priceOrderItemsUnified(
         args,
         menu,
+        marketPricing,
         delivery?.fee ?? 0,
         coupon.discount,
         creditUsed,
@@ -23844,6 +24417,7 @@ export const Actions = {
           .where(eq(schema.orders.id, row.id));
         ctx.invalidateQueries();
         await releaseUniquePromoCode(ctx, row);
+        returnMarketStockQuietly(ctx, row);
         return {
           cancelled: true as const,
           refund: "not-paid" as const,
@@ -23885,6 +24459,7 @@ export const Actions = {
           .set({ cancelledAt: now })
           .where(eq(schema.orders.id, row.id));
         ctx.invalidateQueries();
+        returnMarketStockQuietly(ctx, row);
         return {
           cancelled: true as const,
           refund: "none" as const,
@@ -23928,6 +24503,7 @@ export const Actions = {
           .where(eq(schema.orders.id, row.id));
         ctx.invalidateQueries();
         await releaseUniquePromoCode(ctx, row);
+        returnMarketStockQuietly(ctx, row);
         return {
           cancelled: true as const,
           refund: "full" as const,
@@ -23990,6 +24566,7 @@ export const Actions = {
         .where(eq(schema.orders.id, row.id));
       ctx.invalidateQueries();
       await releaseUniquePromoCode(ctx, row);
+      returnMarketStockQuietly(ctx, row);
       return {
         cancelled: true as const,
         refund: "full" as const,
@@ -24420,6 +24997,54 @@ export const Actions = {
     },
   }),
 
+  setMarketPicking: defineAction({
+    description:
+      "Confirma el SURTIDO (picking) de la parte de Mariachi Market de un pedido: el personal junta los productos de la lista «Market · Surtido» de la comanda y lo marca aquí. Sin esta confirmación, un pedido con productos del Market NO puede pasar a «Listo» (markOrderReady y advanceStage lo rechazan): la orden se considera lista con el flujo de cocina de siempre MÁS el surtido confirmado. Es idempotente: marcarlo dos veces deja la primera hora.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      marketPickedAt: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      await requireKitchenAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("El pedido ya no existe.");
+      await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
+      if ((row.marketSubtotal ?? 0) <= 0) {
+        throw new Error("Este pedido no trae productos de Mariachi Market.");
+      }
+      if (row.marketPickedAt) {
+        return {
+          ok: true as const,
+          marketPickedAt: row.marketPickedAt.toISOString(),
+        };
+      }
+      const now = new Date();
+      const updated = await db
+        .update(schema.orders)
+        .set({ marketPickedAt: now })
+        .where(
+          and(
+            eq(schema.orders.id, args.id),
+            isNull(schema.orders.marketPickedAt),
+          ),
+        )
+        .returning();
+      ctx.invalidateQueries();
+      const pickedAt = updated[0]?.marketPickedAt ?? now;
+      return { ok: true as const, marketPickedAt: pickedAt.toISOString() };
+    },
+  }),
+
   advanceStage: defineAction({
     description:
       "Avanza un pedido de cocina a la siguiente etapa (Por preparar → En preparación → Listos/entregados), validando la etapa actual.",
@@ -24449,6 +25074,9 @@ export const Actions = {
       if (args.from === 1 && scheduledOutOfWindow(row)) {
         throw new Error(scheduledReadyBlockMessage(row));
       }
+      // Fusión del carrito: con productos del Market, el paso a
+      // «Listos» exige el surtido confirmado (setMarketPicking).
+      if (args.from === 1) assertMarketPickingDone(row);
       const next = args.from + 1;
       await db
         .update(schema.orders)
@@ -24548,6 +25176,9 @@ export const Actions = {
       if (scheduledOutOfWindow(row)) {
         throw new Error(scheduledReadyBlockMessage(row));
       }
+      // Fusión del carrito: con productos del Market, «Listo»
+      // exige el surtido del Market confirmado antes.
+      assertMarketPickingDone(row);
       // Atómico, como la aceptación: solo pasa a «Listos» si
       // sigue en preparación en este instante.
       const updated = await db
@@ -28284,6 +28915,10 @@ export const Actions = {
                 raw.livraisonExpresFacturee ?? 0,
               livraisonExpresCommandes:
                 raw.livraisonExpresCommandes ?? 0,
+              marketVentes: raw.marketVentes ?? 0,
+              marketTps: raw.marketTps ?? 0,
+              marketTvq: raw.marketTvq ?? 0,
+              marketCommandes: raw.marketCommandes ?? 0,
               formatVersion: raw.formatVersion ?? row.formatVersion,
             });
             if (parsed.success) figures = parsed.data;

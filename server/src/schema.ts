@@ -41,6 +41,19 @@ export const orders = sqliteTable("orders", {
   tps: integer("tps").notNull(),
   tvq: integer("tvq").notNull(),
   total: integer("total").notNull(),
+  // Parte de Mariachi Market DENTRO de la misma orden (fusión
+  // del carrito, migración 0072): subtotal e impuestos de SOLO
+  // las líneas del Market. `subtotal`/`tps`/`tvq`/`total` de
+  // arriba son los totales unificados (restaurante + Market);
+  // la parte del restaurante es la resta. 0 en pedidos sin
+  // productos del Market y en todos los anteriores a la fusión.
+  marketSubtotal: integer("market_subtotal").notNull().default(0),
+  marketTps: integer("market_tps").notNull().default(0),
+  marketTvq: integer("market_tvq").notNull().default(0),
+  // Cuándo el personal confirmó el surtido (picking) de la parte
+  // Market de la orden. Sin él, una orden con Market no puede
+  // pasar a «Listo». Null en pedidos sin Market.
+  marketPickedAt: integer("market_picked_at", { mode: "timestamp_ms" }),
   // 0 = Por preparar, 1 = En preparación, 2 = Listos,
   // 3 = cerrado: «Recogido» en recogida (lo marca la cocina al
   // entregar el pedido al cliente en el mostrador) o entregado en
@@ -822,10 +835,13 @@ export const marketStock = sqliteTable(
 // suma, la merma resta; en 'conteo' guarda la DIFERENCIA contra
 // el saldo anterior, para que el libro siempre cuadre sumando).
 // `unitCostCents`: el costo unitario de la recepción (los demás
-// tipos no lo llevan). El índice único (order_id, kind) hace
-// idempotentes la reserva y la venta ante webhooks repetidos
-// (Fase C): las filas con order_id NULL no chocan entre sí,
-// como manda SQLite con los NULL en índices únicos.
+// tipos no lo llevan). El índice único (order_id, kind,
+// product_id, branch) — migración 0072, antes era solo
+// (order_id, kind) — hace idempotente cada movimiento de una
+// orden por producto y sucursal (la «venta» al crearla y la
+// «devolucion» al anularla): las filas con order_id NULL no
+// chocan entre sí, como manda SQLite con los NULL en índices
+// únicos.
 export const marketStockMovements = sqliteTable(
   "market_stock_movements",
   {
@@ -847,9 +863,11 @@ export const marketStockMovements = sqliteTable(
       .$defaultFn(() => new Date()),
   },
   (table) => [
-    uniqueIndex("market_stock_movements_order_kind").on(
+    uniqueIndex("market_stock_movements_order_kind_product").on(
       table.orderId,
       table.kind,
+      table.productId,
+      table.branch,
     ),
     index("market_stock_movements_product_branch").on(
       table.productId,

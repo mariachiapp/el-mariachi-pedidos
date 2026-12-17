@@ -525,6 +525,47 @@ export interface PricedLine {
   // Cambio de artículo ofrecido por la cocina (migración 0038): el
   // estado vive en el JSON de la línea, junto a la foto.
   swap?: LineSwap;
+  // Línea de Mariachi Market dentro de la MISMA orden (fusión
+  // del carrito): `kind` la distingue de los platillos en la
+  // orden guardada (cocina, Portal, comanda y seguimiento la
+  // pintan en su propia sección), `marketProductId` la enlaza al
+  // producto y `taxClass` congela la clase fiscal con la que se
+  // cobró («gravada» | «tasa_cero»). Las líneas del restaurante
+  // no traen ninguno de los tres campos: su lectura no cambia.
+  kind?: "market";
+  marketProductId?: number;
+  taxClass?: string;
+  // Total EXACTO de la línea en centavos cuando no es
+  // cents × count: los productos del Market por PESO guardan en
+  // `count` los gramos y en `cents` el precio por kilo; su total
+  // es round(cents × gramos / 1000). Las líneas por pieza y las
+  // del restaurante no lo traen (su total es cents × count).
+  totalCents?: number;
+}
+
+// El total de UNA línea ya cotizada, en centavos exactos: el
+// total guardado si la línea lo trae (peso del Market) o
+// cents × count como siempre.
+export function pricedLineTotalCents(line: PricedLine): number {
+  return line.totalCents ?? line.cents * line.count;
+}
+
+// Los impuestos de la parte GRAVADA del Market, a centavos
+// exactos con la misma fórmula del restaurante: TPS = 5% y
+// TVQ = 9.975% redondeados al centavo. La parte «tasa_cero» no
+// entra aquí: aporta $0. El redondeo es por CUBETA (todo lo
+// gravado del Market junto), igual que el restaurante redondea
+// sobre su base completa — así una orden mixta cuadra al centavo
+// con la suma de sus dos motores.
+export function marketTaxesCents(gravadaCents: number): {
+  tps: number;
+  tvq: number;
+} {
+  const base = Math.max(0, Math.round(gravadaCents));
+  return {
+    tps: Math.round(base / 20),
+    tvq: Math.round((base * 399) / 4000),
+  };
 }
 
 // Una opción elegida de una línea, con su grupo. `index` es la

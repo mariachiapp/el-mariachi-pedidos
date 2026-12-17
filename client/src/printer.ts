@@ -295,6 +295,9 @@ export interface OrderTicketStrings {
   deliveryExpress: string; // «Delivery Exprés»
   noteLabel: string; // «NOTAS»
   totalLabel: string; // «Total»
+  // Encabezado del bloque de Mariachi Market (fusión del
+  // carrito); opcional para no tocar los tickets de siempre.
+  marketTitle?: string; // «MARIACHI MARKET»
 }
 
 export interface OrderTicketLine {
@@ -313,6 +316,10 @@ export interface OrderTicketData {
   deliveryMode?: string | null; // «basico» | «expres»
   whenLabel: string; // «Lo antes posible» / «Recoger a las 18:30» / «Listo hacia las 18:45»
   lines: OrderTicketLine[];
+  // Los productos de Mariachi Market del pedido (fusión), en su
+  // propio bloque de la comanda. Opcional y vacío en los pedidos
+  // de siempre.
+  marketLines?: { count: number; dish: string }[];
   note?: string | null; // Notas de la entrega, si las hay
   totalLabel?: string | null; // «Total $25.50 · Pagado en línea»
   dateLabel: string; // Fecha y hora del ticket ya formateadas
@@ -350,6 +357,13 @@ export function buildOrderTicket(
     }
     for (const [field, value] of line.details) {
       t.wrapped(`${field}: ${value}`, "  ");
+    }
+  }
+  if (data.marketLines && data.marketLines.length > 0) {
+    t.rule();
+    t.bold(true).line(strings.marketTitle ?? "MARIACHI MARKET").bold(false);
+    for (const line of data.marketLines) {
+      t.bold(true).wrapped(`${line.count} x ${line.dish}`).bold(false);
     }
   }
   if (data.note && data.note.trim() !== "") {

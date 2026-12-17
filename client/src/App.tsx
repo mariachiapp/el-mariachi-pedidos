@@ -72,6 +72,8 @@ const MarketView = lazy(
 );
 import {
   MarketCartSection,
+  marketCartTotals,
+  type MarketAddFlight,
   type MarketCartLine,
   type MarketProduct,
 } from "./market-view";
@@ -4148,6 +4150,7 @@ export function CreditCoinFlight({
 
 export function ReceiptBreakdown({
   subtotal,
+  marketSubtotal = 0,
   discount = 0,
   couponCode = null,
   discountSource = null,
@@ -4169,6 +4172,13 @@ export function ReceiptBreakdown({
   animate = false,
 }: {
   subtotal: number;
+  // La parte de Mariachi Market del pedido (fusión del carrito):
+  // cuando es > 0, el desglose separa «Subtotal restaurante» y
+  // «Mariachi Market» y los impuestos de los renglones TPS/TVQ
+  // son los TOTALES (restaurante + Market, cada uno con su
+  // motor). En 0 (o ausente) el desglose es el de siempre, renglón
+  // por renglón. `subtotal` sigue siendo SOLO el del restaurante.
+  marketSubtotal?: number;
   discount?: number;
   couponCode?: string | null;
   // "welcome" cuando el descuento es el 30% de bienvenida del
@@ -4230,7 +4240,21 @@ export function ReceiptBreakdown({
     // los negativos): solo se usan cuando `animate` está activo.
     cents?: number;
     prefix?: string;
-  }[] = [{ label: t("Subtotal"), value: money(subtotal), cents: subtotal }];
+  }[] = [
+    {
+      label:
+        marketSubtotal > 0 ? t("Subtotal restaurante") : t("Subtotal"),
+      value: money(subtotal),
+      cents: subtotal,
+    },
+  ];
+  if (marketSubtotal > 0) {
+    rows.push({
+      label: "Mariachi Market",
+      value: money(marketSubtotal),
+      cents: marketSubtotal,
+    });
+  }
   if (discount > 0) {
     rows.push({
       label:
@@ -4265,7 +4289,7 @@ export function ReceiptBreakdown({
       cents: deliveryFeeNode == null ? deliveryCents : undefined,
     });
   }
-  if (deliveryFee > 0 || discount > 0 || creditUsed > 0) {
+  if ((deliveryFee > 0 || discount > 0 || creditUsed > 0) && marketSubtotal === 0) {
     rows.push({
       label: t("Base de impuestos (subtotal{d}{c}{e})", {
         d: discount > 0 ? t(" − descuento") : "",
@@ -4309,15 +4333,20 @@ export function ReceiptBreakdown({
     cents: total - itemRemovals,
     isTotal: true,
   });
-  const taxNote = t(
-    "Impuestos calculados sobre {money} (subtotal{d}{c}{e}). La propina no lleva impuestos.",
-    {
-      money: money(taxable),
-      d: discount > 0 ? t(" − descuento") : "",
-      c: creditUsed > 0 ? t(" − crédito") : "",
-      e: deliveryFee > 0 && !expressPassThrough ? t(" + envío") : "",
-    },
-  );
+  const taxNote =
+    marketSubtotal > 0
+      ? t(
+          "Impuestos: el restaurante sobre su base de siempre; en Mariachi Market cada producto paga según su clase fiscal (los de tasa cero no llevan impuesto). La propina no lleva impuestos.",
+        )
+      : t(
+          "Impuestos calculados sobre {money} (subtotal{d}{c}{e}). La propina no lleva impuestos.",
+          {
+            money: money(taxable),
+            d: discount > 0 ? t(" − descuento") : "",
+            c: creditUsed > 0 ? t(" − crédito") : "",
+            e: deliveryFee > 0 && !expressPassThrough ? t(" + envío") : "",
+          },
+        );
   // Crédito ganado con este pedido: renglón informativo tras el
   // total (no suma al total: es saldo que entra a su cuenta).
   const earnedRow =
@@ -4396,6 +4425,43 @@ export function ReceiptBreakdown({
 // Fila de estrellas de solo lectura: doradas hasta la calificación y
 // grises después. La usa el resumen de la opinión del cliente y la
 // sección «Opiniones» del Portal.
+// Las líneas de Mariachi Market de un pedido ya hecho, en su
+// propia sección (fusión del carrito): el seguimiento y el
+// historial las separan de los platillos como lo hacen la
+// comanda y el Portal. Sin líneas del Market no pinta nada.
+export function MarketOrderLines({ lines }: { lines: Order["lines"] }) {
+  const { t } = useLang();
+  const market = lines.filter((line) => line.kind === "market");
+  if (market.length === 0) return null;
+  return (
+    <div className="mt-4">
+      <h5 className="text-sm font-bold">Mariachi Market</h5>
+      <div className="mt-2 space-y-3">
+        {market.map((line, i) => (
+          <div key={i} className="flex gap-3 text-sm">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--space-surface-alt)] font-bold">
+              {line.count}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="flex items-baseline justify-between gap-3">
+                <b>{line.label}</b>
+                <span className="shrink-0">
+                  {money(line.totalCents ?? line.cents * line.count)}
+                </span>
+              </p>
+              {line.taxClass === "tasa_cero" ? (
+                <p className="mt-0.5 text-xs text-[var(--dim)]">
+                  {t("Sin impuesto (tasa cero)")}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function FeedbackStars({
   value,
   className = "h-5 w-5",
@@ -10769,8 +10835,9 @@ function CartPanel({
   setGuestEmail: (value: string) => void;
   fieldErrors: { name?: string; phone?: string; address?: string };
   clearFieldError: (field: "name" | "phone" | "address") => void;
-  // Carrito de Mariachi Market (Etapa 7): sección informativa
-  // aparte; NO suma al total del pedido ni entra a su payload.
+  // Carrito de Mariachi Market (fusión): las líneas del Market
+  // del carrito ÚNICO — se pintan en su sección, se suman al
+  // mismo total y viajan en el mismo pedido (marketItems).
   marketLines: MarketCartLine[];
   onMarketQty: (productId: number, qty: number) => void;
   onMarketRemove: (productId: number) => void;
@@ -10797,9 +10864,15 @@ function CartPanel({
     (sum, line, i) => sum + (line ? line.cents * (cart[i]?.count ?? 0) : 0),
     0,
   );
-  // Propina sobre el subtotal, antes de impuestos; el servidor la
-  // recalcula igual y la valida contra las opciones ofrecidas.
-  const tip = tipCentsFor(subtotal, tipPercent);
+  // La parte Market del carrito único, con la fórmula del
+  // servidor (marketCartTotals): subtotal y sus impuestos por
+  // clase fiscal.
+  const marketTotals = marketCartTotals(marketLines);
+  // Propina sobre el subtotal COMBINADO (restaurante + Market:
+  // el Market es un artículo más del carrito fusionado), antes
+  // de impuestos; el servidor la recalcula igual y la valida
+  // contra las opciones ofrecidas.
+  const tip = tipCentsFor(subtotal + marketTotals.subtotal, tipPercent);
   // Envío cotizado por el servidor ($1.49/km desde la sucursal). Sin
   // cotización vigente el total no lo incluye y el envío no se puede
   // completar; al enviar, el servidor recalcula el costo.
@@ -11064,6 +11137,19 @@ function CartPanel({
     return 0;
   };
   const totals = orderTotals(subtotal, tip, deliveryFee, discount, creditRequested, expressSelected);
+  // Los totales UNIFICADOS que el cliente paga (fusión): el
+  // motor del restaurante (arriba, con el crédito y el descuento
+  // recortados SOLO contra su parte, como manda el servidor) más
+  // la parte Market con sus impuestos por línea. Sin líneas del
+  // Market, totalsAll ES totals.
+  const totalsAll = {
+    ...totals,
+    subtotal: subtotal + marketTotals.subtotal,
+    tps: totals.tps + marketTotals.tps,
+    tvq: totals.tvq + marketTotals.tvq,
+    total:
+      totals.total + marketTotals.subtotal + marketTotals.tps + marketTotals.tvq,
+  };
   // Crédito que de verdad se aplica en este resumen (orderTotals lo
   // recorta a lo útil del pedido) y lo que el pedido va a ganar al
   // completarse: 3% de los productos ya con descuentos y con el
@@ -11218,18 +11304,8 @@ function CartPanel({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-6">
-          {cart.length === 0 ? (
+          {cart.length === 0 && marketLines.length === 0 ? (
             <>
-              {/* Con el carrito del restaurante vacío, la sección
-                  del Market SÍ se ve si trae líneas: es un apartado
-                  aparte que no depende del pedido. */}
-              <div className="mt-4">
-                <MarketCartSection
-                  lines={marketLines}
-                  onSetQty={onMarketQty}
-                  onRemove={onMarketRemove}
-                />
-              </div>
               <div className="mt-16 text-center">
               <p className="text-lg font-semibold">{t("Tu carrito está vacío")}</p>
               <p className="mt-1 text-sm text-[var(--dim)]">
@@ -11532,7 +11608,12 @@ function CartPanel({
                             ? t("Sin propina")
                             : t("Propina del {percent}%: {amount}", {
                                 percent,
-                                amount: money(tipCentsFor(subtotal, percent)),
+                                amount: money(
+                                  tipCentsFor(
+                                    subtotal + marketTotals.subtotal,
+                                    percent,
+                                  ),
+                                ),
                               })
                         }
                         disabled={busy}
@@ -11549,7 +11630,9 @@ function CartPanel({
                         </span>
                         {percent > 0 ? (
                           <span className={"block text-xs " + (selected ? "text-white/70" : "text-[var(--dim)]")}>
-                            {money(tipCentsFor(subtotal, percent))}
+                            {money(
+                              tipCentsFor(subtotal + marketTotals.subtotal, percent),
+                            )}
                           </span>
                         ) : null}
                       </button>
@@ -11558,6 +11641,7 @@ function CartPanel({
                 </div>
               </fieldset>
 
+              {cart.length > 0 ? (
               <div className="mt-6">
                 <h3 className="text-base font-bold">{t("Cupón de descuento")}</h3>
                 {appliedPromo ? (
@@ -11667,6 +11751,7 @@ function CartPanel({
                   </>
                 )}
               </div>
+              ) : null}
 
               <div className="mt-6 border-t border-[var(--border)] pt-4">
                 <h3 className="text-base font-bold">
@@ -11705,7 +11790,7 @@ function CartPanel({
                         )}
                   </p>
                 ) : null}
-                {checkoutAccount && creditAvailable > 0 ? (
+                {cart.length > 0 && checkoutAccount && creditAvailable > 0 ? (
                   <div
                     ref={creditCardRef}
                     className="mt-3 rounded-[18px] bg-white p-4 shadow-[0_2px_14px_rgba(0,0,0,0.07)] ring-1 ring-black/5"
@@ -11798,7 +11883,7 @@ function CartPanel({
                         })}
                       </p>
                     ) : null}
-                    {creditApplied > 0 && totals.total === 0 ? (
+                    {creditApplied > 0 && totalsAll.total === 0 ? (
                       <p className="mt-2 text-sm font-semibold text-[#0a6b38]">
                         {t(
                           "Tu crédito cubre todo el pedido: no necesitas pagar nada más.",
@@ -11810,7 +11895,8 @@ function CartPanel({
                 <div className="mt-3">
                   <ReceiptBreakdown
                   animate
-                  subtotal={totals.subtotal}
+                  subtotal={subtotal}
+                  marketSubtotal={marketTotals.subtotal}
                   discount={totals.discount}
                   couponCode={discountIsWelcome ? null : (appliedPromo?.code ?? null)}
                   discountSource={discountIsWelcome ? "welcome" : null}
@@ -11825,14 +11911,14 @@ function CartPanel({
                         ? t("Calculando…")
                         : t("Por calcular")
                   }
-                  tps={totals.tps}
-                  tvq={totals.tvq}
+                  tps={totalsAll.tps}
+                  tvq={totalsAll.tvq}
                   tip={totals.tip}
                   tipPercent={tipPercent}
-                  total={totals.total}
+                  total={totalsAll.total}
                   totalValue={
                     <span id="cart-credit-total" className="inline-block tabular-nums">
-                      <AnimatedMoney value={totals.total} />
+                      <AnimatedMoney value={totalsAll.total} />
                     </span>
                   }
                   creditUsed={creditApplied}
@@ -12596,7 +12682,7 @@ function CartPanel({
                       <EmbeddedPaymentSection
                         publishableKey={embeddedPublishableKey}
                         returnBaseUrl={embeddedReturnBaseUrl ?? undefined}
-                        amountCents={totals.total}
+                        amountCents={totalsAll.total}
                         lang={lang}
                         payRef={embeddedPayRef}
                         onPaid={onEmbeddedPaid}
@@ -12695,7 +12781,7 @@ function CartPanel({
           )}
         </div>
 
-        {cart.length > 0 ? (
+        {cart.length > 0 || marketLines.length > 0 ? (
           <div className="shrink-0 border-t border-[var(--border)] bg-[var(--surface)] px-5 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
             <button
               type="button"
@@ -12722,7 +12808,7 @@ function CartPanel({
                       : t("Ordenar ahora")}
               </span>
               <span className="tabular-nums">
-                <AnimatedMoney value={totals.total} />
+                <AnimatedMoney value={totalsAll.total} />
               </span>
             </button>
             <p className="mt-2 text-center text-xs text-[var(--dim)]">
@@ -12748,7 +12834,7 @@ function CartPanel({
           cartCount={cartCount}
           cartTotalText={
             <span className="tabular-nums">
-              <AnimatedMoney value={totals.total} />
+              <AnimatedMoney value={totalsAll.total} />
             </span>
           }
           onClose={() => setMenuPanelOpen(false)}
@@ -16268,25 +16354,37 @@ export function App() {
   const [category, setCategory] = useState("Tacos");
   const [query, setQuery] = useState("");
   const [cart, setCart] = useState<LineInput[]>([]);
-  // Carrito de Mariachi Market (Etapa 7): líneas APARTE del carrito
-  // del restaurante — no entran al pedido ni a su total; solo se
-  // guardan en el dispositivo para que el cliente vaya apartando
-  // sus productos mientras el Market abre al público.
+  // Carrito de Mariachi Market: desde la FUSIÓN (2026-12-17) es
+  // parte del carrito ÚNICO — sus líneas se guardan aparte en el
+  // dispositivo (con su clase fiscal y unidad para pintar el
+  // mismo desglose que cobra el servidor), pero al ordenar viajan
+  // con el pedido del restaurante (marketItems) y entran a la
+  // misma orden y al mismo total.
   const [marketCart, setMarketCart] = useState<MarketCartLine[]>(() => {
     try {
       const raw = window.localStorage.getItem("mariachi.marketCart.v1");
       if (!raw) return [];
       const parsed: unknown = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
-      return parsed.filter(
-        (line): line is MarketCartLine =>
-          typeof line === "object" &&
-          line != null &&
-          typeof (line as MarketCartLine).productId === "number" &&
-          typeof (line as MarketCartLine).qty === "number" &&
-          typeof (line as MarketCartLine).priceCents === "number" &&
-          typeof (line as MarketCartLine).maxQty === "number",
-      );
+      return parsed
+        .filter(
+          (line): line is MarketCartLine =>
+            typeof line === "object" &&
+            line != null &&
+            typeof (line as MarketCartLine).productId === "number" &&
+            typeof (line as MarketCartLine).qty === "number" &&
+            typeof (line as MarketCartLine).priceCents === "number" &&
+            typeof (line as MarketCartLine).maxQty === "number",
+        )
+        .map((line) => ({
+          ...line,
+          // Las líneas guardadas antes de la fusión no traen
+          // clase fiscal ni unidad: se leen «gravada»/«pieza»
+          // (el servidor recalcula todo desde su catálogo al
+          // ordenar; esto solo pinta el desglose del carrito).
+          taxClass: line.taxClass ?? "gravada",
+          unit: line.unit ?? "pieza",
+        }));
     } catch {
       return [];
     }
@@ -16302,12 +16400,27 @@ export function App() {
       // en esta sesión.
     }
   }, [marketCart]);
-  const addMarketLine = (product: MarketProduct, qty: number) => {
+  const addMarketLine = (
+    product: MarketProduct,
+    qty: number,
+    flight?: MarketAddFlight,
+  ) => {
     const maxQty = Math.max(
       0,
       Math.min(product.stockQty, product.orderLimit ?? product.stockQty),
     );
     if (maxQty <= 0 || qty <= 0) return;
+    // El mismo vuelo a la bolsa que los platillos: la foto del
+    // producto vuela desde su tarjeta/ficha y la bolsa rebota al
+    // aterrizar (launchBagFlight ya respeta «movimiento
+    // reducido» y la existencia del botón de la bolsa).
+    if (flight) {
+      launchBagFlight(
+        flight.photo,
+        flight.rect,
+        (product.name ?? "•").trim().charAt(0).toUpperCase() || "•",
+      );
+    }
     setMarketCart((prev) => {
       const existing = prev.find((line) => line.productId === product.id);
       if (existing) {
@@ -16316,6 +16429,9 @@ export function App() {
             ? {
                 ...line,
                 maxQty,
+                priceCents: product.effectivePriceCents,
+                taxClass: product.taxClass,
+                unit: product.unit,
                 qty: Math.min(maxQty, line.qty + qty),
               }
             : line,
@@ -16331,6 +16447,8 @@ export function App() {
           photoUrl: product.cardPhotoUrl ?? product.photoUrl,
           qty: Math.min(maxQty, qty),
           maxQty,
+          taxClass: product.taxClass,
+          unit: product.unit,
         },
       ];
     });
@@ -17677,6 +17795,7 @@ export function App() {
           .join(",");
       if (keysAt(branch) !== keysAt(next)) {
         setCart([]);
+        setMarketCart([]);
         setDraft(null);
         setCartOpen(false);
         setMenuNotice(
@@ -18590,6 +18709,7 @@ export function App() {
       name: string;
       phone: string;
       items: LineInput[];
+      marketItems?: { productId: number; qty: number }[];
       pickupTime: string;
       tipPercent: number;
       fulfillment: Fulfillment;
@@ -18619,6 +18739,7 @@ export function App() {
       setTrackingKey(variables.key);
       localStorage.setItem("mariachi.tracking", variables.key);
       setCart([]);
+      setMarketCart([]);
       setAppliedPromo(null);
       setTipPercent(0);
       resetQuote();
@@ -18648,6 +18769,7 @@ export function App() {
       name: string;
       phone: string;
       items: LineInput[];
+      marketItems?: { productId: number; qty: number }[];
       pickupTime: string;
       tipPercent: number;
       fulfillment: Fulfillment;
@@ -18680,6 +18802,7 @@ export function App() {
       setTrackingKey(variables.key);
       localStorage.setItem("mariachi.tracking", variables.key);
       setCart([]);
+      setMarketCart([]);
       setAppliedPromo(null);
       setTipPercent(0);
       resetQuote();
@@ -18712,6 +18835,7 @@ export function App() {
       name: string;
       phone: string;
       items: LineInput[];
+      marketItems?: { productId: number; qty: number }[];
       pickupTime: string;
       tipPercent: number;
       fulfillment: Fulfillment;
@@ -18748,6 +18872,7 @@ export function App() {
       setTrackingKey(variables.key);
       localStorage.setItem("mariachi.tracking", variables.key);
       setCart([]);
+      setMarketCart([]);
       setAppliedPromo(null);
       setTipPercent(0);
       resetQuote();
@@ -18780,6 +18905,7 @@ export function App() {
       name: string;
       phone: string;
       items: LineInput[];
+      marketItems?: { productId: number; qty: number }[];
       pickupTime: string;
       tipPercent: number;
       fulfillment: Fulfillment;
@@ -18833,6 +18959,7 @@ export function App() {
         // seguimiento, igual que en el pago con página.
         setCheckoutLink({ url: data.checkoutUrl, livemode: data.livemode });
         setCart([]);
+        setMarketCart([]);
         setAppliedPromo(null);
         setTipPercent(0);
         resetQuote();
@@ -18847,6 +18974,7 @@ export function App() {
         // cualquier pago confirmado.
         playPurchaseSuccessChimeOnce(variables.key);
         setCart([]);
+        setMarketCart([]);
         setAppliedPromo(null);
         setTipPercent(0);
         resetQuote();
@@ -18880,6 +19008,7 @@ export function App() {
       api.confirmEmbeddedCardPayment(args),
     onSuccess: () => {
       setCart([]);
+      setMarketCart([]);
       setAppliedPromo(null);
       setTipPercent(0);
       resetQuote();
@@ -18892,6 +19021,7 @@ export function App() {
     },
     onError: () => {
       setCart([]);
+      setMarketCart([]);
       setAppliedPromo(null);
       setTipPercent(0);
       resetQuote();
@@ -18903,7 +19033,14 @@ export function App() {
     },
   });
 
-  const cartQuantity = cart.reduce((sum, line) => sum + line.count, 0);
+  // La bolsa cuenta TODO el carrito único: platillos + productos
+  // del Market (por peso, la línea cuenta como un artículo).
+  const cartQuantity =
+    cart.reduce((sum, line) => sum + line.count, 0) +
+    marketCart.reduce(
+      (sum, line) => sum + (line.unit === "peso" ? 1 : line.qty),
+      0,
+    );
   const cartSubtotal = useMemo(
     () =>
       cart.reduce((sum, line) => {
@@ -18915,6 +19052,11 @@ export function App() {
       }, 0),
     [cart, menu],
   );
+  // La parte Market del carrito, con la fórmula del servidor.
+  const marketTotals = useMemo(
+    () => marketCartTotals(marketCart),
+    [marketCart],
+  );
   // Contador de «latido» del carrito: cada vez que cambia la cantidad
   // o el subtotal, el distintivo y la pastilla del total del grupo
   // flotante se remontan con este número como llave y laten una
@@ -18922,7 +19064,7 @@ export function App() {
   const [cartPopKey, setCartPopKey] = useState(0);
   const cartPopSeen = useRef<string>("");
   useEffect(() => {
-    const signature = `${cartQuantity}:${cartSubtotal}`;
+    const signature = `${cartQuantity}:${cartSubtotal}:${marketTotals.subtotal}`;
     if (cartPopSeen.current === "") {
       cartPopSeen.current = signature;
       return;
@@ -18931,7 +19073,7 @@ export function App() {
       cartPopSeen.current = signature;
       setCartPopKey((value) => value + 1);
     }
-  }, [cartQuantity, cartSubtotal]);
+  }, [cartQuantity, cartSubtotal, marketTotals.subtotal]);
 
   // Los vuelos del platillo a la bolsa: a lo más DOS clones en el
   // aire (un agregado rápido tras otro descarta el más viejo, que
@@ -19067,7 +19209,7 @@ export function App() {
         // servidor valida la disponibilidad al crear el pedido.
       }
     }
-    if (createOrder.isPending || startCardPayment.isPending || payWithSavedCard.isPending || startEmbeddedCardPayment.isPending || confirmEmbeddedCardPayment.isPending || !cart.length) return;
+    if (createOrder.isPending || startCardPayment.isPending || payWithSavedCard.isPending || startEmbeddedCardPayment.isPending || confirmEmbeddedCardPayment.isPending || (cart.length === 0 && marketCart.length === 0)) return;
     const isDelivery = fulfillment === "entrega";
     // Estado de la sucursal según el portal: en pausa o desactivada no
     // recibe pedidos; hoy cerrada tampoco; y fuera de horario solo
@@ -19205,8 +19347,21 @@ export function App() {
         ? deliveryNotes.trim() || undefined
         : undefined,
       // Cupón de Marketing aplicado en el carrito: viaja solo el
-      // código; el servidor lo valida y calcula el descuento.
-      couponCode: appliedPromo?.code,
+      // código; el servidor lo valida y calcula el descuento. El
+      // cupón SOLO descuenta platillos: en un pedido solo del
+      // Market no viaja (el Market no entra a cupones en esta
+      // versión).
+      couponCode: cart.length > 0 ? appliedPromo?.code : undefined,
+      // Productos de Mariachi Market del carrito único (fusión):
+      // viajan producto y cantidad; el servidor cotiza precio,
+      // clase fiscal y existencia desde su catálogo.
+      marketItems:
+        marketCart.length > 0
+          ? marketCart.map((line) => ({
+              productId: line.productId,
+              qty: line.qty,
+            }))
+          : undefined,
       // Crédito Mariachi elegido (solo cuentas con saldo): viaja
       // el monto que el cliente pidió usar; el servidor lo recorta
       // a su disponible real y a lo útil del pedido.
@@ -19244,11 +19399,16 @@ export function App() {
         pickupTime === PICKUP_ASAP
           ? t("Lo antes posible")
           : t("Hoy a las {time}", { time: pickupTime }),
-      items: cart.slice(0, 3).map((line) => ({
-        count: line.count,
-        name: tx(menu[line.product]?.name ?? ""),
-      })),
-      extraCount: Math.max(0, cart.length - 3),
+      items: [
+        ...cart.slice(0, 3).map((line) => ({
+          count: line.count,
+          name: tx(menu[line.product]?.name ?? ""),
+        })),
+        ...marketCart
+          .slice(0, Math.max(0, 3 - cart.length))
+          .map((line) => ({ count: line.qty, name: line.name })),
+      ],
+      extraCount: Math.max(0, cart.length + marketCart.length - 3),
       payLine:
         isDelivery || payMethod === "tarjeta"
           ? flowCard
@@ -19483,6 +19643,21 @@ export function App() {
   // presente, las etiquetas se retiran salvo la de la sección
   // activa: quedan los iconos, que es lo que el ojo reconoce.
   const cartTotalVisible = cartQuantity > 0 && !cartOpen && !draft;
+  // El total de la pastilla de la bolsa: el del restaurante con
+  // la regla de siempre MÁS la parte Market con la suya (un solo
+  // total del carrito único).
+  const bagTotalCents =
+    orderTotals(
+      cartSubtotal,
+      0,
+      selectedDeliveryFee,
+      0,
+      0,
+      selectedExpress,
+    ).total +
+    marketTotals.subtotal +
+    marketTotals.tps +
+    marketTotals.tvq;
   const compactNavLabels = navItems.length >= 4 && cartTotalVisible;
   const navLabelSizeClass =
     navItems.length >= 5
@@ -19694,7 +19869,7 @@ export function App() {
                 cuenta. Mientras el saldo carga la primera vez no se
                 pinta nada: jamás un $0.00 falso ni el anuncio de
                 invitado para quien sí tiene cuenta. */}
-            {view === "menu" || view === "pedido" || view === "perfil" ? (
+            {view === "menu" || view === "pedido" || view === "perfil" || view === "market" ? (
               headerCredit ? (
                 <button
                   type="button"
@@ -20635,7 +20810,7 @@ export function App() {
                 />
                 <h4 className="mt-6 text-base font-bold">{t("Recibo detallado")}</h4>
                 <div className="mt-3 space-y-3 border-t border-[var(--border)] pt-4">
-                  {trackedOrder.lines.map((line, i) => {
+                  {trackedOrder.lines.filter((line) => line.kind !== "market").map((line, i) => {
                     const { dish, details } = ticketLine(line);
                     return (
                       <div key={i} className="flex gap-3 text-sm">
@@ -20662,9 +20837,11 @@ export function App() {
                     );
                   })}
                 </div>
+                <MarketOrderLines lines={trackedOrder.lines} />
                 <div className="mt-4 border-t border-[var(--border)] pt-4">
                   <ReceiptBreakdown
-                    subtotal={trackedOrder.subtotal}
+                    subtotal={trackedOrder.subtotal - trackedOrder.marketSubtotal}
+                    marketSubtotal={trackedOrder.marketSubtotal}
                     discount={trackedOrder.discount}
                     couponCode={trackedOrder.couponCode}
                     discountSource={trackedOrder.discountSource}
@@ -21048,7 +21225,7 @@ export function App() {
                 })()}
                 <h4 className="mt-6 text-base font-bold">{t("Recibo detallado")}</h4>
                 <div className="mt-3 space-y-3 border-t border-[var(--border)] pt-4">
-                  {trackedOrder.lines.map((line, i) => {
+                  {trackedOrder.lines.filter((line) => line.kind !== "market").map((line, i) => {
                     const { dish, details } = ticketLine(line);
                     return (
                       <div key={i} className="flex gap-3 text-sm">
@@ -21082,9 +21259,11 @@ export function App() {
                     );
                   })}
                 </div>
+                <MarketOrderLines lines={trackedOrder.lines} />
                 <div className="mt-4 border-t border-[var(--border)] pt-4">
                   <ReceiptBreakdown
-                    subtotal={trackedOrder.subtotal}
+                    subtotal={trackedOrder.subtotal - trackedOrder.marketSubtotal}
+                    marketSubtotal={trackedOrder.marketSubtotal}
                     discount={trackedOrder.discount}
                     couponCode={trackedOrder.couponCode}
                     discountSource={trackedOrder.discountSource}
@@ -21423,7 +21602,7 @@ export function App() {
                           <div className="overflow-hidden">
                             <div className="border-t border-[var(--border)] px-4 py-4">
                               <div className="space-y-3">
-                                {order.lines.map((line, i) => {
+                                {order.lines.filter((line) => line.kind !== "market").map((line, i) => {
                                   const { dish, details } = ticketLine(line);
                                   return (
                                     <div key={i} className="flex gap-3 text-sm">
@@ -21474,9 +21653,11 @@ export function App() {
                                   );
                                 })}
                               </div>
+                              <MarketOrderLines lines={order.lines} />
                               <div className="mt-4 border-t border-[var(--border)] pt-4">
                                 <ReceiptBreakdown
-                                  subtotal={order.subtotal}
+                                  subtotal={order.subtotal - order.marketSubtotal}
+                                  marketSubtotal={order.marketSubtotal}
                                   discount={order.discount}
                                   couponCode={order.couponCode}
                                   discountSource={order.discountSource}
@@ -21669,20 +21850,6 @@ export function App() {
               branch={branch}
               staffToken={marketStaffToken}
               preview={!(content?.marketEnabled) && staffRoles.size > 0}
-              locationLabel={
-                fulfillment === "entrega"
-                  ? t("Entrega en {branch}", { branch })
-                  : t("Recoger en {branch}", { branch })
-              }
-              onOpenLocation={() => setLocationOpen(true)}
-              creditLabel={
-                headerCredit
-                  ? headerCreditEarnedTotal === 0
-                    ? t("Gana 3%")
-                    : money(Math.max(0, headerCredit.available))
-                  : t("Gana 3%")
-              }
-              onOpenCredit={() => openCredit("market")}
               cartLines={marketCart}
               onAddLine={addMarketLine}
               onSetQty={setMarketQty}
@@ -21948,16 +22115,7 @@ export function App() {
               onClick={() => setCartOpen(true)}
               aria-label={t("Ver el carrito, {n} artículos, total {total}", {
                 n: cartQuantity,
-                total: money(
-                  orderTotals(
-                    cartSubtotal,
-                    0,
-                    selectedDeliveryFee,
-                    0,
-                    0,
-                    selectedExpress,
-                  ).total,
-                ),
+                total: money(bagTotalCents),
               })}
               className="cart-pop flex h-[52px] shrink-0 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 font-bold text-white shadow-[0_8px_24px_rgba(0,0,0,0.18)]"
             >
@@ -21966,16 +22124,7 @@ export function App() {
                 <path d="M8.5 10V6.5a3.5 3.5 0 0 1 7 0V10" />
               </svg>
               <span className="whitespace-nowrap text-[15px] tabular-nums">
-                {money(
-                  orderTotals(
-                    cartSubtotal,
-                    0,
-                    selectedDeliveryFee,
-                    0,
-                    0,
-                    selectedExpress,
-                  ).total,
-                )}
+                {money(bagTotalCents)}
               </span>
             </button>
           ) : null}

@@ -516,8 +516,18 @@ export function quickCreateMarketProduct(
     qty: number;
     photoBlobKey: string | null;
     staffUserId: number | null;
+    // Clase fiscal elegida en el control «Sin impuesto / Con
+    // impuesto» de la captura rápida (orden del dueño,
+    // 2026-12-17): el formulario la preselecciona en «Sin
+    // impuesto» (tasa_cero). Sin valor, nace tasa_cero.
+    taxClass?: string;
   },
 ): { product: MarketProductRow; balance: number } {
+  const taxClass = (MARKET_TAX_CLASSES as readonly string[]).includes(
+    input.taxClass ?? "",
+  )
+    ? (input.taxClass as string)
+    : "tasa_cero";
   let result: { product: MarketProductRow; balance: number } | null = null;
   db.transaction((tx) => {
     const skuRows = tx
@@ -535,7 +545,7 @@ export function quickCreateMarketProduct(
         presentation: "",
         unit: "pieza",
         priceCents: input.priceCents,
-        taxClass: "gravada",
+        taxClass,
         costCents: null,
         photoBlobKey: input.photoBlobKey,
         categoryId: input.categoryId,
@@ -757,6 +767,10 @@ function txInsertMarketMovement(
     delta: number;
     staffUserId?: number | null;
     note?: string;
+    // Orden del restaurante a la que pertenece el movimiento
+    // (la «venta» y la «devolucion» de la fusión del carrito);
+    // null en los movimientos de administración y transferencias.
+    orderId?: number | null;
   },
 ): void {
   tx.insert(schema.marketStockMovements)
@@ -766,7 +780,7 @@ function txInsertMarketMovement(
       kind: input.kind,
       qty: input.delta,
       unitCostCents: null,
-      orderId: null,
+      orderId: input.orderId ?? null,
       staffUserId: input.staffUserId ?? null,
       note: input.note ?? "",
     })
@@ -1127,4 +1141,112 @@ export function cancelMarketTransfer(
   });
   if (!result) throw new Error("No se pudo cancelar la transferencia.");
   return result;
+}
+
+// ---------- Venta y devolución de una orden (fusión del carrito) ----------
+//
+// La orden del restaurante consume el inventario del Market AL
+// CREARSE, dentro de la MISMA transacción que la inserta: si
+// alguna línea no alcanza, la excepción deshace todo y no nace
+// ni la orden ni medio movimiento. El pool vendible es el de la
+// vitrina de la Etapa 7: lo vendible de la sucursal del pedido
+// (saldo − apartados de transferencias) MÁS lo vendible de la
+// bodega central Bélanger. El consumo se cobra primero de la
+// sucursal del pedido y el resto de Bélanger, y cada movimiento
+// «venta» guarda la sucursal de la que salió, para que la
+// devolución regrese cada pieza a SU sucursal.
+export function txConsumeMarketStockForOrder(
+  tx: MarketTx,
+  input: {
+    orderId: number;
+    orderBranch: string;
+    lines: { productId: number; qty: number; name: string }[];
+  },
+): void {
+  for (const line of input.lines) {
+    if (!Number.isInteger(line.qty) || line.qty <= 0) continue;
+    const branches =
+      input.orderBranch === MARKET_CENTRAL_BRANCH
+        ? [MARKET_CENTRAL_BRANCH]
+        : [input.orderBranch, MARKET_CENTRAL_BRANCH];
+    let remaining = line.qty;
+    for (const branch of branches) {
+      if (remaining <= 0) break;
+      const position = txMarketStockPosition(tx, line.productId, branch);
+      const sellable = Math.max(0, position.qty - position.reserved);
+      const draw = Math.min(remaining, sellable);
+      if (draw <= 0) continue;
+      txApplyMarketStockDelta(tx, line.productId, branch, -draw);
+      txInsertMarketMovement(tx, {
+        productId: line.productId,
+        branch,
+        kind: "venta",
+        delta: -draw,
+        orderId: input.orderId,
+        note: `Venta · Pedido ${input.orderId}`,
+      });
+      remaining -= draw;
+    }
+    if (remaining > 0) {
+      throw new Error(
+        `No hay existencia suficiente de «${line.name}» en Mariachi Market. Quita ese producto o baja la cantidad y vuelve a intentarlo.`,
+      );
+    }
+  }
+}
+
+// La devolución de una orden anulada o reembolsada: por cada
+// movimiento «venta» de la orden sin su «devolucion», regresa la
+// cantidad a la MISMA sucursal de la que salió y asienta la
+// devolución enlazada a la orden. Idempotente: correrla dos
+// veces no duplica nada (la segunda no encuentra ventas sin
+// devolver). Corre en su propia transacción; quien la llama la
+// envuelve en try/catch para que un fallo del libro jamás
+// bloquee la anulación misma.
+export function returnMarketStockForOrder(
+  db: AppDatabase,
+  orderId: number,
+): void {
+  db.transaction((tx) => {
+    const sales = tx
+      .select()
+      .from(schema.marketStockMovements)
+      .where(
+        and(
+          eq(schema.marketStockMovements.orderId, orderId),
+          eq(schema.marketStockMovements.kind, "venta"),
+        ),
+      )
+      .all();
+    if (sales.length === 0) return;
+    const returns = tx
+      .select()
+      .from(schema.marketStockMovements)
+      .where(
+        and(
+          eq(schema.marketStockMovements.orderId, orderId),
+          eq(schema.marketStockMovements.kind, "devolucion"),
+        ),
+      )
+      .all();
+    const returnedKeys = new Set(
+      returns.map((row) => `${row.productId}|${row.branch}`),
+    );
+    for (const sale of sales) {
+      const key = `${sale.productId}|${sale.branch}`;
+      if (returnedKeys.has(key)) continue;
+      const back = -sale.qty;
+      if (back <= 0) continue;
+      txApplyMarketStockDelta(tx, sale.productId, sale.branch, back);
+      txInsertMarketMovement(tx, {
+        productId: sale.productId,
+        branch: sale.branch,
+        kind: "devolucion",
+        delta: back,
+        orderId,
+        note: `Devolución por anulación · Pedido ${orderId}`,
+      });
+      returnedKeys.add(key);
+    }
+  });
 }

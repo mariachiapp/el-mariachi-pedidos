@@ -601,6 +601,10 @@ export const privileged = definePrivilegedContracts({
         differencesAbsorbees: z.number().int(),
         livraisonExpresFacturee: z.number().int(),
         livraisonExpresCommandes: z.number().int().nonnegative(),
+        marketVentes: z.number().int(),
+        marketTps: z.number().int(),
+        marketTvq: z.number().int(),
+        marketCommandes: z.number().int().nonnegative(),
         totalNet: z.number().int(),
       }),
       days: z.array(
@@ -2767,6 +2771,38 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       );
     }
     y -= 4;
+    // Mariachi Market (fusión del carrito): la separación
+    // restaurante / Market del mes, solo cuando hubo ventas del
+    // Market. Las cifras de arriba INCLUYEN las dos partes; aquí
+    // se reparte cada una (la del restaurante es la resta).
+    if ((figures.marketCommandes ?? 0) > 0) {
+      section("Répartition restaurant / Mariachi Market");
+      row(
+        "Ventes — restaurant",
+        money(figures.ventes - (figures.marketVentes ?? 0)),
+        { indent: true },
+      );
+      row(
+        "Ventes — Mariachi Market (" +
+          figures.marketCommandes +
+          " commandes)",
+        money(figures.marketVentes ?? 0),
+        { indent: true },
+      );
+      row("TPS — restaurant", money(figures.tps - (figures.marketTps ?? 0)), {
+        indent: true,
+      });
+      row("TPS — Mariachi Market", money(figures.marketTps ?? 0), {
+        indent: true,
+      });
+      row("TVQ — restaurant", money(figures.tvq - (figures.marketTvq ?? 0)), {
+        indent: true,
+      });
+      row("TVQ — Mariachi Market", money(figures.marketTvq ?? 0), {
+        indent: true,
+      });
+      y -= 4;
+    }
     section("Remises");
     row("Codes promotionnels", money(-figures.remisesCoupons), {
       indent: true,
