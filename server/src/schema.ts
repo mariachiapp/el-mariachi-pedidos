@@ -1357,6 +1357,14 @@ export const branchSettings = sqliteTable("branch_settings", {
   // el portal, en la misma tarjeta de estado y horarios.
   whatsappPhone: text("whatsapp_phone"),
   hoursJson: text("hours_json").notNull().default("[]"),
+  // Horarios especiales por fecha (migración 0075):
+  // [{date, closed, open, close}] con fechas de Montréal. Una fecha
+  // con horario especial manda entera sobre su día de la semana
+  // (ver branchHoursForDate en catalog.ts); el dueño los edita en la
+  // misma tarjeta del Portal. La migración sembró las fiestas de
+  // 2026-27 que Brian definió, con la apertura que cada sucursal ya
+  // tenía guardada para ese día de la semana.
+  specialHoursJson: text("special_hours_json").notNull().default("[]"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

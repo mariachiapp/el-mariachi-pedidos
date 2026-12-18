@@ -114,6 +114,7 @@ PROMO_KIND_BOGO,
 PROMO_KIND_PERCENT,
 TIP_PERCENTS,
 VARIANT_OPTION_GROUP,
+branchHoursForDate,
 branchStatusAt,
 defaultWeekHours,
 deliveryFeeCents,
@@ -140,7 +141,7 @@ resolveEntryPrices,
 scheduledMenuActiveAt,
 selectionsForLine,
 tipCentsFor,
-torontoDayIndex,
+torontoParts,
 validatePickupTimeFor,
 type ChoiceGroupDef,
 type ChoiceOptionDef,
@@ -153,6 +154,7 @@ type MenuTimeBand,
 type PricedLine,
 type PromoPriceDef,
 type ScheduledMenuDef,
+type SpecialDayHours,
 type UnavailableOption,
 type WeekHours,
 } from "./catalog";
@@ -4179,7 +4181,7 @@ async function buildDemandForecast(
   let endHour = 22;
   if (branch) {
     const settings = await loadBranchSettings(ctx, branch);
-    const today = settings.hours[todayWeekday];
+    const { hours: today } = branchHoursForDate(settings, todayStr, todayWeekday);
     if (today && !today.closed) {
       if (today.allDay) {
         startHour = 0;
@@ -10126,7 +10128,8 @@ async function soldOutExpiry(
   }
   // mode === "close"
   const settings = await loadBranchSettings(ctx, branch);
-  const today = settings.hours[torontoDayIndex(now)];
+  const parts = torontoParts(now);
+  const { hours: today } = branchHoursForDate(settings, parts.dateStr, parts.dayIndex);
   if (!today || today.closed || today.allDay) {
     return new Date(nextTorontoMidnightMs(now));
   }
@@ -12471,6 +12474,16 @@ const branchSettingsSchema = z.object({
   // código de país); "" cuando el dueño no lo ha configurado.
   whatsappPhone: z.string(),
   hours: z.array(dayHoursSchema),
+  // Fechas especiales de la sucursal (feriados): mandan sobre la
+  // semana ese día y el cliente las ve avisadas con anticipación.
+  specialHours: z.array(
+    z.object({
+      date: z.string(),
+      closed: z.boolean(),
+      open: z.string(),
+      close: z.string(),
+    }),
+  ),
 });
 
 interface BranchSettingsData {
@@ -12479,6 +12492,7 @@ interface BranchSettingsData {
   busy: boolean;
   whatsappPhone: string;
   hours: WeekHours;
+  specialHours: SpecialDayHours[];
 }
 
 type BranchSettingsRow = typeof schema.branchSettings.$inferSelect;
@@ -12511,6 +12525,61 @@ function parseWeekHours(json: string): WeekHours {
   });
 }
 
+// Lee las fechas especiales guardadas: cualquier entrada dañada
+// (fecha u horas sin forma, fecha repetida) se descarta en vez de
+// tumbar el horario entero de la sucursal, y la lista sale en
+// orden de fecha.
+function parseSpecialHours(json: string): SpecialDayHours[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set<string>();
+  const result: SpecialDayHours[] = [];
+  for (const raw of parsed) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const record = raw as Partial<SpecialDayHours>;
+    if (
+      typeof record.date !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(record.date) ||
+      seen.has(record.date)
+    ) {
+      continue;
+    }
+    const time = (value: unknown, keep: string) =>
+      typeof value === "string" && /^\d{2}:\d{2}$/.test(value) ? value : keep;
+    seen.add(record.date);
+    result.push({
+      date: record.date,
+      closed: record.closed === true,
+      open: time(record.open, "11:00"),
+      close: time(record.close, "22:00"),
+    });
+  }
+  return result.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 60);
+}
+
+// Las fiestas que Brian definió el 2026-12-18, para una sucursal que
+// nazca DESPUÉS de la migración 0075 (la migración sembró las filas
+// que ya existían, que son las de producción): 24 y 31 dic con la
+// apertura normal de ese día de la semana (jueves) y cierre 20:00,
+// 25 dic y 1 ene cerrados. Si las fechas ya pasaron, no se siembra
+// nada: una instalación futura no hereda feriados viejos.
+function seededSpecialHours(hours: WeekHours, now: Date = new Date()): SpecialDayHours[] {
+  if (torontoParts(now).dateStr > "2027-01-01") return [];
+  const thursday = hours[4] ?? hours[0];
+  const friday = hours[5] ?? hours[0];
+  return [
+    { date: "2026-12-24", closed: false, open: thursday?.open ?? "11:00", close: "20:00" },
+    { date: "2026-12-25", closed: true, open: friday?.open ?? "11:00", close: friday?.close ?? "22:00" },
+    { date: "2026-12-31", closed: false, open: thursday?.open ?? "11:00", close: "20:00" },
+    { date: "2027-01-01", closed: true, open: friday?.open ?? "11:00", close: friday?.close ?? "22:00" },
+  ];
+}
+
 function rowToSettings(row: BranchSettingsRow): BranchSettingsData {
   return {
     active: row.active === 1,
@@ -12518,6 +12587,7 @@ function rowToSettings(row: BranchSettingsRow): BranchSettingsData {
     busy: row.busy === 1,
     whatsappPhone: row.whatsappPhone ?? "",
     hours: parseWeekHours(row.hoursJson),
+    specialHours: parseSpecialHours(row.specialHoursJson ?? "[]"),
   };
 }
 
@@ -12544,6 +12614,7 @@ async function loadBranchRows(ctx: Ctx): Promise<BranchSettingsRow[]> {
       active: 1,
       paused: 0,
       hoursJson: JSON.stringify(defaultWeekHours()),
+      specialHoursJson: JSON.stringify(seededSpecialHours(defaultWeekHours())),
     }),
   );
   const [first, ...rest] = statements;
@@ -12570,6 +12641,7 @@ async function loadBranchSettings(
       busy: false,
       whatsappPhone: "",
       hours: defaultWeekHours(),
+      specialHours: seededSpecialHours(defaultWeekHours()),
     };
   }
   return rowToSettings(row);
@@ -13072,8 +13144,17 @@ async function validateOrderRequest(
     );
   }
   if (status.today.closed) {
+    // En un feriado de la casa cierran las tres: mandar al cliente a
+    // «otra sucursal» sería mandarlo a otra puerta cerrada.
+    const rows = await loadBranchRows(ctx);
+    const allClosed = BRANCHES.every((branch) => {
+      const row = rows.find((candidate) => candidate.branch === branch);
+      return row ? branchStatusAt(rowToSettings(row)).today.closed : false;
+    });
     throw new Error(
-      "Hoy esta sucursal está cerrada. Elige otra sucursal o vuelve otro día.",
+      allClosed
+        ? "Hoy todas las sucursales están cerradas. Vuelve otro día."
+        : "Hoy esta sucursal está cerrada. Elige otra sucursal o vuelve otro día.",
     );
   }
   const pickupTime = validatePickupTimeFor(args.pickupTime, status.today);
@@ -18878,7 +18959,7 @@ export const Actions = {
 
   getBranchSettings: defineAction({
     description:
-      "Devuelve el estado y el horario de las tres sucursales tal como los dejó el dueño en el portal del restaurante: si cada una está activa, si está cerrada por el momento (en pausa), su número de WhatsApp para avisos (vacío si no lo ha configurado) y su hora de apertura y cierre por día de la semana. La primera vez siembra las sucursales activas con el horario de siempre (11:00–22:00 todos los días).",
+      "Devuelve el estado y el horario de las tres sucursales tal como los dejó el dueño en el portal del restaurante: si cada una está activa, si está cerrada por el momento (en pausa), su número de WhatsApp para avisos (vacío si no lo ha configurado) su hora de apertura y cierre por día de la semana y sus fechas especiales (feriados por fecha concreta: ese día manda la fecha especial sobre la semana, cerrada o con su propia apertura y cierre). La primera vez siembra las sucursales activas con el horario de siempre (11:00–22:00 todos los días).",
     request: z.object({}),
     response: z.object({ branches: z.array(branchSettingsSchema) }),
     async handler(ctx) {
@@ -18894,6 +18975,7 @@ export const Actions = {
                 busy: false,
                 whatsappPhone: "",
                 hours: defaultWeekHours(),
+                specialHours: seededSpecialHours(defaultWeekHours()),
               };
           return { branch, ...data };
         }),
@@ -18920,6 +19002,7 @@ export const Actions = {
               busy: false,
               whatsappPhone: "",
               hours: defaultWeekHours(),
+              specialHours: seededSpecialHours(defaultWeekHours()),
             };
         estimates.push(
           await buildKitchenEstimate(ctx, branch, settings, now),
@@ -19014,7 +19097,7 @@ export const Actions = {
 
   updateBranchSettings: defineAction({
     description:
-      "Guarda el estado y el horario de una sucursal desde el portal del restaurante: la activa o la desactiva, la marca cerrada por el momento (pausa) o la reabre, guarda su número de WhatsApp para avisos (los clientes lo usan desde su seguimiento para avisar al restaurante por WhatsApp con el resumen de su pedido; vacío = sin WhatsApp) y guarda la hora de apertura y de cierre de cada día de la semana (o el día cerrado, o el día abierto las 24 horas). Desde ese momento, los clientes solo pueden pedir de esa sucursal dentro de lo que la configuración permite.",
+      "Guarda el estado y el horario de una sucursal desde el portal del restaurante: la activa o la desactiva, la marca cerrada por el momento (pausa) o la reabre, guarda su número de WhatsApp para avisos (los clientes lo usan desde su seguimiento para avisar al restaurante por WhatsApp con el resumen de su pedido; vacío = sin WhatsApp) guarda la hora de apertura y de cierre de cada día de la semana (o el día cerrado, o el día abierto las 24 horas) y, si viaja, la lista completa de fechas especiales de la sucursal (feriados: una por fecha real de calendario, cerrada o con cierre después de la apertura; sin el campo, las guardadas no se tocan). Desde ese momento, los clientes solo pueden pedir de esa sucursal dentro de lo que la configuración permite.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       branch: z.enum(BRANCHES),
@@ -19060,6 +19143,21 @@ export const Actions = {
           }),
         )
         .length(7),
+      // Fechas especiales completas de la sucursal. OPCIONAL a
+      // propósito: un cliente viejo que no las mande NO las borra
+      // (se quedan las guardadas); el Portal siempre manda la lista
+      // entera, así que quitar una fecha es mandarla sin ella.
+      specialHours: z
+        .array(
+          z.object({
+            date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha inválida"),
+            closed: z.boolean(),
+            open: z.string().regex(/^\d{2}:\d{2}$/, "Hora inválida"),
+            close: z.string().regex(/^\d{2}:\d{2}$/, "Hora inválida"),
+          }),
+        )
+        .max(60)
+        .optional(),
     }),
     response: z.object({ settings: branchSettingsSchema }),
     async handler(ctx, args) {
@@ -19071,6 +19169,47 @@ export const Actions = {
             "Revisa el horario: en cada día abierto, la hora de cierre debe ser después de la de apertura.",
           );
         }
+      }
+      // Fechas especiales: fecha de calendario de verdad, una por
+      // fecha y, si el día abre, cierre después de la apertura. Las
+      // horas se validan también en un día cerrado porque se
+      // conservan para cuando el dueño lo reabra.
+      let specialHours: SpecialDayHours[] | undefined;
+      if (args.specialHours) {
+        const seen = new Set<string>();
+        specialHours = [];
+        for (const special of args.specialHours) {
+          const [year, month, day] = special.date.split("-").map(Number);
+          const real = new Date(Date.UTC(year ?? 0, (month ?? 1) - 1, day ?? 0));
+          if (real.toISOString().slice(0, 10) !== special.date) {
+            throw new Error(
+              "Revisa las fechas especiales: «" + special.date + "» no es una fecha real.",
+            );
+          }
+          if (seen.has(special.date)) {
+            throw new Error(
+              "Revisa las fechas especiales: la fecha " + special.date + " está repetida, deja una sola.",
+            );
+          }
+          seen.add(special.date);
+          const open = hhmmToMinutes(special.open);
+          const close = hhmmToMinutes(special.close);
+          if (
+            !Number.isFinite(open) || !Number.isFinite(close) ||
+            open < 0 || open >= 24 * 60 || close < 0 || close >= 24 * 60
+          ) {
+            throw new Error(
+              "Revisa las fechas especiales: la fecha " + special.date + " trae una hora que no es real.",
+            );
+          }
+          if (!special.closed && open >= close) {
+            throw new Error(
+              "Revisa las fechas especiales: el " + special.date + " el cierre debe ser después de la apertura, o marca el día cerrado.",
+            );
+          }
+          specialHours.push({ ...special });
+        }
+        specialHours.sort((a, b) => a.date.localeCompare(b.date));
       }
       // El WhatsApp para avisos se guarda en solo dígitos: un número
       // de Canadá/EE. UU. son 10 (u 11 con el 1); con código de país
@@ -19094,6 +19233,9 @@ export const Actions = {
           paused: args.paused ? 1 : 0,
           whatsappPhone: whatsappDigits ? whatsappDigits : null,
           hoursJson: JSON.stringify(args.hours),
+          ...(specialHours
+            ? { specialHoursJson: JSON.stringify(specialHours) }
+            : {}),
         })
         .where(eq(schema.branchSettings.branch, args.branch));
       ctx.invalidateQueries();

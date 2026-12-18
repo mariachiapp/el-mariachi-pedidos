@@ -117,6 +117,8 @@ PROMO_KIND_PERCENT,
 TIP_PERCENTS,
 VARIANT_OPTION_GROUP,
 branchStatusAt,
+torontoParts,
+upcomingSpecialHours,
 choiceGroupMax,
 choiceGroupMin,
 choiceGroups,
@@ -15974,6 +15976,70 @@ function OrderFlowOverlay({
   );
 }
 
+// Aviso de horarios especiales en Inicio: las fechas especiales de
+// la sucursal elegida que vienen dentro de la ventana de aviso (hoy
+// incluido, ver SPECIAL_HOURS_NOTICE_DAYS), cada una con su día en
+// el idioma del cliente y si cierra o a qué hora abre y cierra. Sin
+// fechas que vengan no pinta nada: Inicio queda exactamente como
+// estaba. Es solo el aviso — el pedido mismo ya lo frena el
+// servidor, que resuelve hoy contra estas mismas fechas.
+export function SpecialHoursNotice({
+  settings,
+}: {
+  settings: BranchSettingsData | null;
+}) {
+  const { t, lang } = useLang();
+  const upcoming = useMemo(
+    () => (settings ? upcomingSpecialHours(settings.specialHours) : []),
+    [settings],
+  );
+  if (upcoming.length === 0) return null;
+  const todayStr = torontoParts(new Date()).dateStr;
+  const dateLabel = (dateStr: string) => {
+    const label = new Date(dateStr + "T12:00:00Z").toLocaleDateString(
+      localeFor(lang),
+      { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" },
+    );
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  };
+  return (
+    <section
+      data-special-hours="1"
+      aria-label={t("Horarios especiales que vienen")}
+      className="mt-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3"
+    >
+      <h2 className="text-sm font-bold text-[#a31621]">
+        {t("Horarios especiales que vienen")}
+      </h2>
+      <ul className="mt-1.5 divide-y divide-[var(--border)]">
+        {upcoming.map((special) => (
+          <li
+            key={special.date}
+            className="flex items-baseline justify-between gap-3 py-1.5 text-sm"
+          >
+            <span className="font-semibold">
+              {special.date === todayStr
+                ? t("Hoy, {date}", { date: dateLabel(special.date) })
+                : dateLabel(special.date)}
+            </span>
+            <span
+              className={
+                special.closed
+                  ? "shrink-0 font-bold text-[#a31621]"
+                  : "shrink-0 font-semibold text-[var(--dim)]"
+              }
+            >
+              {special.closed
+                ? t("Cerrado")
+                : special.open + "–" + special.close}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function App() {
   // Páginas legales públicas (/privacidad y /terminos): documentos
   // sueltos que se sirven sin cuenta y sin la app — Meta pide la
@@ -20300,9 +20366,16 @@ export function App() {
                 {branchStatus?.state === "fuera-de-horario" &&
                 !branchStatus.today.closed
                   ? t("Puedes programar tu recogida o tu entrega dentro del horario.")
-                  : t("Prueba con otra sucursal.")}
+                  : branchStatus?.today.closed &&
+                      (branchSettingsQuery.data?.branches ?? []).length > 0 &&
+                      (branchSettingsQuery.data?.branches ?? []).every(
+                        (settings) => branchStatusAt(settings).today.closed,
+                      )
+                    ? t("Las tres sucursales cierran hoy; vuelve otro día.")
+                    : t("Prueba con otra sucursal.")}
               </p>
             ) : null}
+            <SpecialHoursNotice settings={currentBranchSettings} />
             {menuQuery.isError ? (
               <p className="mt-4 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]" role="alert">
                 {t("No se pudo cargar el menú.")}{" "}

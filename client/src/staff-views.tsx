@@ -67,6 +67,7 @@ import {
   type MenuEntry,
   type MenuSchedule,
   type MenuTimeBand,
+  type SpecialDayHours,
 } from "../../server/src/catalog";
 import {
   useLang,
@@ -9247,6 +9248,9 @@ function AdminBranchCard({
   const [hours, setHours] = useState<DayHours[]>(() =>
     settings.hours.map((day) => ({ ...day })),
   );
+  const [specialHours, setSpecialHours] = useState<SpecialDayHours[]>(() =>
+    settings.specialHours.map((special) => ({ ...special })),
+  );
   const [error, setError] = useState("");
 
   // Si el servidor trae otra configuración (otro dispositivo guardó),
@@ -9262,9 +9266,10 @@ function AdminBranchCard({
     setPaused(settings.paused);
     setWhatsappPhone(settings.whatsappPhone);
     setHours(settings.hours.map((day) => ({ ...day })));
+    setSpecialHours(settings.specialHours.map((special) => ({ ...special })));
   }, [settings]);
 
-  const status = branchStatusAt({ active, paused, hours });
+  const status = branchStatusAt({ active, paused, hours, specialHours });
   // «Abierto 24 horas» de la sucursal: está encendido cuando los 7
   // días están en modo 24 horas. El interruptor lo aplica a toda la
   // semana de una vez, sin tener que marcar día por día.
@@ -9273,7 +9278,8 @@ function AdminBranchCard({
     active !== settings.active ||
     paused !== settings.paused ||
     whatsappPhone.replace(/[^0-9]/g, "") !== settings.whatsappPhone ||
-    JSON.stringify(hours) !== JSON.stringify(settings.hours);
+    JSON.stringify(hours) !== JSON.stringify(settings.hours) ||
+    JSON.stringify(specialHours) !== JSON.stringify(settings.specialHours);
 
   const save = useMutation({
     mutationFn: (args: {
@@ -9282,6 +9288,7 @@ function AdminBranchCard({
       paused: boolean;
       whatsappPhone: string;
       hours: DayHours[];
+      specialHours: SpecialDayHours[];
     }) => api.updateBranchSettings({ ...args, staffToken }),
     onSuccess: (_data, variables) => {
       // Lo recién guardado es la nueva base: la recarga que sigue no
@@ -9292,6 +9299,9 @@ function AdminBranchCard({
         paused: variables.paused,
         whatsappPhone: variables.whatsappPhone.replace(/[^0-9]/g, ""),
         hours: variables.hours,
+        specialHours: [...variables.specialHours].sort((a, b) =>
+          a.date.localeCompare(b.date),
+        ),
       });
       void queryClient.invalidateQueries({ queryKey: ["branch-settings"] });
       setError("");
@@ -9317,6 +9327,14 @@ function AdminBranchCard({
   const setDay = (index: number, patch: Partial<DayHours>) => {
     setHours((current) =>
       current.map((day, i) => (i === index ? { ...day, ...patch } : day)),
+    );
+  };
+
+  const setSpecial = (index: number, patch: Partial<SpecialDayHours>) => {
+    setSpecialHours((current) =>
+      current.map((special, i) =>
+        i === index ? { ...special, ...patch } : special,
+      ),
     );
   };
 
@@ -9348,6 +9366,30 @@ function AdminBranchCard({
         return;
       }
     }
+    const seenDates = new Set<string>();
+    for (const special of specialHours) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(special.date)) {
+        setError(t("Revisa las fechas especiales: cada fecha necesita su día del calendario."));
+        return;
+      }
+      if (seenDates.has(special.date)) {
+        setError(
+          t("Revisa las fechas especiales: la fecha {date} está repetida, deja una sola.", {
+            date: special.date,
+          }),
+        );
+        return;
+      }
+      seenDates.add(special.date);
+      if (!special.closed && special.open >= special.close) {
+        setError(
+          t("Revisa las fechas especiales: el {date} el cierre debe ser después de la apertura, o marca el día cerrado.", {
+            date: special.date,
+          }),
+        );
+        return;
+      }
+    }
     setError("");
     save.mutate({
       branch: settings.branch as Branch,
@@ -9355,6 +9397,7 @@ function AdminBranchCard({
       paused,
       whatsappPhone,
       hours,
+      specialHours,
     });
   };
 
@@ -9580,6 +9623,119 @@ function AdminBranchCard({
             );
           })}
         </div>
+      </fieldset>
+
+      <fieldset className="mt-4" data-special-hours-editor="1">
+        <legend className="text-base font-bold">
+          {t("Fechas especiales y feriados")}
+        </legend>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          {t("Una fecha de aquí manda entera sobre el horario de la semana ese día: cerrada no recibe ningún pedido, y con horario propio los pedidos «lo antes posible» y los programados de ese día se quedan dentro de esa apertura y ese cierre. El cliente ve las fechas que vienen avisadas en Inicio con dos semanas de anticipación.")}
+        </p>
+        {specialHours.length === 0 ? (
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            {t("Esta sucursal no tiene fechas especiales: corre siempre con su horario de la semana.")}
+          </p>
+        ) : (
+          <div className="mt-2 divide-y divide-[var(--border)]">
+            {specialHours.map((special, index) => (
+              <div
+                key={index}
+                className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5"
+              >
+                <label
+                  className="sr-only"
+                  htmlFor={"special-date-" + settings.branch + "-" + index}
+                >
+                  {t("Fecha especial {n}", { n: index + 1 })}
+                </label>
+                <input
+                  id={"special-date-" + settings.branch + "-" + index}
+                  type="date"
+                  value={special.date}
+                  onChange={(event) =>
+                    setSpecial(index, { date: event.target.value })
+                  }
+                  className="min-h-10 rounded-lg bg-[var(--space-surface-alt)] px-2 py-1 font-semibold outline-none focus:ring-2 focus:ring-black"
+                />
+                <label className="flex cursor-pointer items-center gap-1.5 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={special.closed}
+                    onChange={(event) =>
+                      setSpecial(index, { closed: event.target.checked })
+                    }
+                    aria-label={t("Cerrada el {date}", { date: special.date })}
+                    className="h-5 w-5 shrink-0 accent-black"
+                  />
+                  {t("Cerrado")}
+                </label>
+                {!special.closed ? (
+                  <span className="flex items-center gap-1.5">
+                    <label
+                      className="sr-only"
+                      htmlFor={"special-open-" + settings.branch + "-" + index}
+                    >
+                      {t("Apertura del {date}", { date: special.date })}
+                    </label>
+                    <input
+                      id={"special-open-" + settings.branch + "-" + index}
+                      type="time"
+                      value={special.open}
+                      onChange={(event) =>
+                        setSpecial(index, { open: event.target.value })
+                      }
+                      className="min-h-10 rounded-lg bg-[var(--space-surface-alt)] px-2 py-1 outline-none focus:ring-2 focus:ring-black"
+                    />
+                    <span aria-hidden="true" className="text-[var(--dim)]">
+                      –
+                    </span>
+                    <label
+                      className="sr-only"
+                      htmlFor={"special-close-" + settings.branch + "-" + index}
+                    >
+                      {t("Cierre del {date}", { date: special.date })}
+                    </label>
+                    <input
+                      id={"special-close-" + settings.branch + "-" + index}
+                      type="time"
+                      value={special.close}
+                      onChange={(event) =>
+                        setSpecial(index, { close: event.target.value })
+                      }
+                      className="min-h-10 rounded-lg bg-[var(--space-surface-alt)] px-2 py-1 outline-none focus:ring-2 focus:ring-black"
+                    />
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSpecialHours((current) =>
+                      current.filter((_, i) => i !== index),
+                    )
+                  }
+                  aria-label={t("Quitar la fecha {date}", { date: special.date })}
+                  className="ml-auto min-h-10 rounded-full border border-[var(--border)] px-3 text-sm font-semibold text-[#a31621]"
+                >
+                  {t("Quitar")}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <button
+          type="button"
+          disabled={specialHours.length >= 60}
+          onClick={() =>
+            setSpecialHours((current) => [
+              ...current,
+              { date: "", closed: true, open: "11:00", close: "22:00" },
+            ])
+          }
+          className="mt-2 min-h-10 rounded-full border-2 border-black px-4 text-sm font-bold disabled:opacity-40"
+        >
+          {t("+ Agregar fecha especial")}
+        </button>
       </fieldset>
 
       {error ? (

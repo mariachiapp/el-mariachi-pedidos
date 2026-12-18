@@ -50,6 +50,9 @@ export const FIELDS = {
         "required": true,
         "type": "checkbox"
       }
+    },
+    "specialHours": {
+      "name": "specialHours"
     }
   },
   "setKitchenPaused": {

@@ -1214,6 +1214,30 @@ export function translateServerMessage(lang: Lang, message: string): string {
       ["group"],
       true,
     ],
+    [
+      /^Revisa las fechas especiales: «(.+)» no es una fecha real\.$/,
+      "Revisa las fechas especiales: «{date}» no es una fecha real.",
+      ["date"],
+      false,
+    ],
+    [
+      /^Revisa las fechas especiales: la fecha (.+) está repetida, deja una sola\.$/,
+      "Revisa las fechas especiales: la fecha {date} está repetida, deja una sola.",
+      ["date"],
+      false,
+    ],
+    [
+      /^Revisa las fechas especiales: la fecha (.+) trae una hora que no es real\.$/,
+      "Revisa las fechas especiales: la fecha {date} trae una hora que no es real.",
+      ["date"],
+      false,
+    ],
+    [
+      /^Revisa las fechas especiales: el (.+) el cierre debe ser después de la apertura, o marca el día cerrado\.$/,
+      "Revisa las fechas especiales: el {date} el cierre debe ser después de la apertura, o marca el día cerrado.",
+      ["date"],
+      false,
+    ],
   ];
   for (const [pattern, key, names, groupIsMenu] of polishPatterns) {
     const match = message.match(pattern);
@@ -11395,5 +11419,73 @@ Object.assign(STRINGS, {
   "Entregada a las {time} · {branch}": {
     fr: "Livrée à {time} · {branch}",
     en: "Delivered at {time} · {branch}",
+  },
+});
+
+Object.assign(STRINGS, {
+  // Horarios especiales por fecha (2026-12-18): el aviso que ve el
+  // cliente en Inicio y el editor de feriados del Portal.
+  "Horarios especiales que vienen": {
+    fr: "Horaires spéciaux à venir",
+    en: "Upcoming special hours",
+  },
+  "Hoy, {date}": { fr: "Aujourd'hui, {date}", en: "Today, {date}" },
+  "Fechas especiales y feriados": {
+    fr: "Dates spéciales et jours fériés",
+    en: "Special dates and holidays",
+  },
+  "Una fecha de aquí manda entera sobre el horario de la semana ese día: cerrada no recibe ningún pedido, y con horario propio los pedidos «lo antes posible» y los programados de ese día se quedan dentro de esa apertura y ese cierre. El cliente ve las fechas que vienen avisadas en Inicio con dos semanas de anticipación.":
+    {
+      fr: "Une date d'ici remplace entièrement l'horaire de la semaine ce jour-là : fermée, elle ne reçoit aucune commande; avec son propre horaire, les commandes « le plus tôt possible » et celles programmées ce jour-là restent dans cette ouverture et cette fermeture. Le client voit les dates à venir annoncées à l'accueil deux semaines à l'avance.",
+      en: "A date here replaces the weekly hours entirely that day: closed, it takes no orders at all; with its own hours, that day's “as soon as possible” and scheduled orders stay within that opening and closing. Customers see upcoming dates announced on Home two weeks ahead.",
+    },
+  "Esta sucursal no tiene fechas especiales: corre siempre con su horario de la semana.":
+    {
+      fr: "Cette succursale n'a pas de dates spéciales : elle suit toujours son horaire de la semaine.",
+      en: "This branch has no special dates: it always runs on its weekly hours.",
+    },
+  "Fecha especial {n}": { fr: "Date spéciale {n}", en: "Special date {n}" },
+  "Cerrada el {date}": { fr: "Fermée le {date}", en: "Closed on {date}" },
+  "Apertura del {date}": { fr: "Ouverture du {date}", en: "Opening on {date}" },
+  "Cierre del {date}": { fr: "Fermeture du {date}", en: "Closing on {date}" },
+  "Quitar la fecha {date}": {
+    fr: "Retirer la date {date}",
+    en: "Remove the date {date}",
+  },
+  "+ Agregar fecha especial": {
+    fr: "+ Ajouter une date spéciale",
+    en: "+ Add a special date",
+  },
+  "Revisa las fechas especiales: cada fecha necesita su día del calendario.":
+    {
+      fr: "Vérifie les dates spéciales : chaque date a besoin de son jour du calendrier.",
+      en: "Check the special dates: each one needs its calendar day.",
+    },
+  "Revisa las fechas especiales: «{date}» no es una fecha real.": {
+    fr: "Vérifie les dates spéciales : « {date} » n'est pas une vraie date.",
+    en: "Check the special dates: “{date}” isn't a real date.",
+  },
+  "Revisa las fechas especiales: la fecha {date} está repetida, deja una sola.":
+    {
+      fr: "Vérifie les dates spéciales : la date {date} est en double, laisse-en une seule.",
+      en: "Check the special dates: {date} appears twice, keep just one.",
+    },
+  "Revisa las fechas especiales: la fecha {date} trae una hora que no es real.":
+    {
+      fr: "Vérifie les dates spéciales : la date {date} a une heure qui n'est pas réelle.",
+      en: "Check the special dates: {date} has a time that isn't real.",
+    },
+  "Revisa las fechas especiales: el {date} el cierre debe ser después de la apertura, o marca el día cerrado.":
+    {
+      fr: "Vérifie les dates spéciales : le {date}, la fermeture doit être après l'ouverture, ou marque le jour fermé.",
+      en: "Check the special dates: on {date} closing must be after opening, or mark the day closed.",
+    },
+  "Hoy todas las sucursales están cerradas. Vuelve otro día.": {
+    fr: "Toutes les succursales sont fermées aujourd'hui. Reviens un autre jour.",
+    en: "All branches are closed today. Come back another day.",
+  },
+  "Las tres sucursales cierran hoy; vuelve otro día.": {
+    fr: "Toutes les succursales sont fermées aujourd'hui. Reviens un autre jour.",
+    en: "All branches are closed today. Come back another day.",
   },
 });
