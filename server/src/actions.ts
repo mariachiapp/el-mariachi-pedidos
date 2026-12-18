@@ -29,7 +29,7 @@ import {
 } from "./email";
 import {
   notifyCouriersDeliveryPush,
-  notifyKitchenNewOrderPush,
+  notifyNewOrderPush,
   notifyKitchenPrepWindowPush,
   notifyKitchenSwapPush,
   pushConfigured,
@@ -15154,12 +15154,13 @@ export async function notifyOrderSms(
 ): Promise<void> {
   // Avisos push al personal en los mismos momentos que el SMS al
   // cliente, pero independientes de Twilio: «recibido» avisa a la
-  // cocina de la sucursal (el timbre de la página no suena con la
-  // pantalla bloqueada; el push sí) y «listo» en una entrega a
+  // cocina de la sucursal y a los aparatos del dueño, de las tres
+  // sucursales (el timbre de la página no suena con la pantalla
+  // bloqueada; el push sí) y «listo» en una entrega a
   // domicilio avisa a los repartidores. Cada aviso se protege
   // solo: un push jamás detiene el pedido ni el SMS.
   if (event === "recibido") {
-    await notifyKitchenNewOrderPush(ctx, order);
+    await notifyNewOrderPush(ctx, order);
   } else if (
     event === "listo" &&
     (order.fulfillment ?? FULFILLMENT_PICKUP) === FULFILLMENT_DELIVERY &&
@@ -16366,6 +16367,28 @@ async function requireAdminAccess(
     );
   }
 }
+// Sesión de admin DE VERDAD para el aviso del dueño (cada pedido
+// de las tres sucursales en su teléfono). A propósito no usa el
+// patrón de arranque de requireAdminAccess, que deja el Portal
+// abierto mientras no exista un admin: suscribir un aparato a
+// todos los pedidos del restaurante exige una cuenta de admin
+// vigente siempre, sin sesión no sale nada y una cuenta de
+// cocina o de repartidor no puede llegar a las tres sucursales
+// por esta vía. Devuelve la cuenta, para asentar quién suscribió
+// el aparato.
+async function requireOwnerAdminSession(
+  ctx: Ctx,
+  token: string | undefined,
+) {
+  const user = token ? await findStaffBySession(ctx, token) : null;
+  if (!user || user.role !== "admin") {
+    throw new Error(
+      "Solo el administrador puede activar los avisos de todas las sucursales. Inicia sesión como administrador para hacerlo.",
+    );
+  }
+  return user;
+}
+
 // Candado de las acciones de cocina (tablero de pedidos, aceptar,
 // marcar listo/recogido/impreso, asignar repartidor): en cuanto
 // existe una cuenta de cocina o un admin, exigen su sesión; antes
@@ -33321,10 +33344,20 @@ export const Actions = {
         userAgent: args.userAgent,
         lastSeenAt: now,
       };
+      // Solo la fila de cocina/repartidor se re-escribe aquí: la
+      // fila «dueno» del mismo aparato ni se mira. Abrir Cocina
+      // en cualquier sucursal guarda esa sucursal en ESTA fila,
+      // como siempre, y el aviso del dueño de las tres
+      // sucursales sigue intacto al lado.
       const existing = await db
         .select()
         .from(schema.pushSubscriptions)
-        .where(eq(schema.pushSubscriptions.endpoint, args.endpoint))
+        .where(
+          and(
+            eq(schema.pushSubscriptions.endpoint, args.endpoint),
+            ne(schema.pushSubscriptions.role, "dueno"),
+          ),
+        )
         .limit(1);
       if (existing[0]) {
         await db
@@ -33342,19 +33375,126 @@ export const Actions = {
 
   unsubscribePush: defineAction({
     description:
-      "Quita la suscripción push de este aparato del personal: deja de sonar con los avisos de pedidos y entregas. Exige una sesión vigente del personal, como las demás lecturas compartidas de sus áreas.",
+      "Quita la suscripción push de cocina o repartidor de este aparato: deja de sonar con los avisos de esa área. La fila del dueño del mismo aparato no se toca, y la respuesta dice si queda alguna suscripción viva en el aparato, para que el cliente no dé de baja la suscripción del navegador mientras otra área la sigue necesitando. Exige una sesión vigente del personal, como las demás lecturas compartidas de sus áreas.",
     request: z.object({
       staffToken: z.string().min(1).max(200).optional(),
       endpoint: z.string().min(10).max(1000),
     }),
-    response: z.object({ ok: z.literal(true) }),
+    response: z.object({ ok: z.literal(true), remaining: z.boolean() }),
     async handler(ctx, args) {
       await requireStaffAccess(ctx, args.staffToken);
       const db = ctx.db<typeof schema>();
       await db
         .delete(schema.pushSubscriptions)
+        .where(
+          and(
+            eq(schema.pushSubscriptions.endpoint, args.endpoint),
+            ne(schema.pushSubscriptions.role, "dueno"),
+          ),
+        );
+      const left = await db
+        .select({ id: schema.pushSubscriptions.id })
+        .from(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.endpoint, args.endpoint))
+        .limit(1);
+      return { ok: true as const, remaining: left.length > 0 };
+    },
+  }),
+
+  getPushDeviceStatus: defineAction({
+    description:
+      "Dice qué avisos tiene activos ESTE aparato (los roles guardados para su endpoint: cocina, repartidor o dueno). El control de cada área lo pregunta antes de pintarse, para no confundir «el navegador dio permiso» con «esta área está suscrita»: sin esto, abrir Cocina inscribía solo cualquier aparato con permiso — también el teléfono del dueño — y apagar un área no la apagaba de verdad, porque al volver a abrirla se re-suscribía sola. Exige una sesión vigente del personal y solo responde por el endpoint que el propio aparato presenta.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      endpoint: z.string().min(10).max(1000),
+    }),
+    response: z.object({ roles: z.array(z.string()) }),
+    async handler(ctx, args) {
+      await requireStaffAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select({ role: schema.pushSubscriptions.role })
+        .from(schema.pushSubscriptions)
         .where(eq(schema.pushSubscriptions.endpoint, args.endpoint));
+      return { roles: rows.map((row) => row.role) };
+    },
+  }),
+
+  subscribeOwnerPush: defineAction({
+    description:
+      "Suscribe el teléfono del dueño a cada pedido nuevo de las tres sucursales (St Michel, Frontenac y Bélanger): código del pedido, sucursal, recoger o entrega y total, con el programado anunciado como programado y su hora. Es un registro separado (role «dueno», sin sucursal), así que abrir Cocina en cualquier sucursal no lo mueve ni lo borra. Exige una sesión de admin vigente siempre — sin el patrón de arranque del Portal — de modo que sin sesión no se suscribe nada y una cuenta de cocina no puede llegar a las tres sucursales por esta vía.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      endpoint: z.string().min(10).max(1000),
+      p256dh: z.string().min(10).max(200),
+      auth: z.string().min(8).max(100),
+      userAgent: z.string().max(300).default(""),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args) {
+      const user = await requireOwnerAdminSession(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const values = {
+        endpoint: args.endpoint,
+        p256dh: args.p256dh,
+        auth: args.auth,
+        role: "dueno",
+        branch: null,
+        staffUserId: user.id,
+        driverId: null,
+        userAgent: args.userAgent,
+        lastSeenAt: now,
+      };
+      const existing = await db
+        .select()
+        .from(schema.pushSubscriptions)
+        .where(
+          and(
+            eq(schema.pushSubscriptions.endpoint, args.endpoint),
+            eq(schema.pushSubscriptions.role, "dueno"),
+          ),
+        )
+        .limit(1);
+      if (existing[0]) {
+        await db
+          .update(schema.pushSubscriptions)
+          .set(values)
+          .where(eq(schema.pushSubscriptions.id, existing[0].id));
+      } else {
+        await db
+          .insert(schema.pushSubscriptions)
+          .values({ ...values, createdAt: now });
+      }
       return { ok: true as const };
+    },
+  }),
+
+  unsubscribeOwnerPush: defineAction({
+    description:
+      "Apaga el aviso del dueño en este aparato: deja de sonar con cada pedido de las tres sucursales. Solo borra la fila «dueno» — si el aparato también es cocina o repartidor, eso sigue igual — y la respuesta dice si queda alguna suscripción viva, para que el cliente conserve la suscripción del navegador mientras otra área la necesite. Exige una sesión de admin vigente, como la suscripción.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      endpoint: z.string().min(10).max(1000),
+    }),
+    response: z.object({ ok: z.literal(true), remaining: z.boolean() }),
+    async handler(ctx, args) {
+      await requireOwnerAdminSession(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.pushSubscriptions)
+        .where(
+          and(
+            eq(schema.pushSubscriptions.endpoint, args.endpoint),
+            eq(schema.pushSubscriptions.role, "dueno"),
+          ),
+        );
+      const left = await db
+        .select({ id: schema.pushSubscriptions.id })
+        .from(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.endpoint, args.endpoint))
+        .limit(1);
+      return { ok: true as const, remaining: left.length > 0 };
     },
   }),
 } satisfies ActionsModule;

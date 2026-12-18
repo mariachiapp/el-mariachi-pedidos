@@ -5467,6 +5467,67 @@ Object.assign(STRINGS, {
     fr: "Impossible d'activer les alertes. Vérifie la connexion et réessaie.",
     en: "Couldn't turn on the alerts. Check the connection and try again.",
   },
+  // Aviso del dueño (cada pedido de las tres sucursales)
+  "Avisarme de cada pedido — todas las sucursales": {
+    fr: "M'avertir de chaque commande — toutes les succursales",
+    en: "Alert me about every order — all branches",
+  },
+  "Activar avisos de las 3 sucursales": {
+    fr: "Activer les alertes des 3 succursales",
+    en: "Turn on alerts for all 3 branches",
+  },
+  "Apagar este aviso": {
+    fr: "Éteindre cette alerte",
+    en: "Turn off this alert",
+  },
+  "En este aparato: no activo.": {
+    fr: "Sur cet appareil : pas actif.",
+    en: "On this device: not on.",
+  },
+  "Tu teléfono suena con cada pedido nuevo de St Michel, Frontenac y Bélanger, aunque la pantalla esté bloqueada o la app cerrada. La notificación dice el código del pedido, la sucursal, si es para recoger o entrega y el total; al tocarla se abre el tablero de esa sucursal.": {
+    fr: "Ton téléphone sonne à chaque nouvelle commande de St Michel, Frontenac et Bélanger, même si l'écran est verrouillé ou l'app fermée. La notification dit le code de la commande, la succursale, si c'est pour emporter ou en livraison, et le total ; la toucher ouvre le tableau de cette succursale.",
+    en: "Your phone rings with every new order from St Michel, Frontenac and Bélanger, even if the screen is locked or the app is closed. The notification shows the order code, the branch, whether it's pickup or delivery, and the total; tapping it opens that branch's board.",
+  },
+  "Activo en este aparato: suena con cada pedido nuevo de St Michel, Frontenac y Bélanger, aunque la pantalla esté bloqueada.": {
+    fr: "Actif sur cet appareil : il sonne à chaque nouvelle commande de St Michel, Frontenac et Bélanger, même si l'écran est verrouillé.",
+    en: "On for this device: it rings with every new order from St Michel, Frontenac and Bélanger, even if the screen is locked.",
+  },
+  "Agrega la app a tu pantalla de inicio para recibir avisos: iPhone solo manda los avisos a la app instalada, no a Safari.": {
+    fr: "Ajoute l'app à ton écran d'accueil pour recevoir les alertes : l'iPhone n'envoie les alertes qu'à l'app installée, pas à Safari.",
+    en: "Add the app to your home screen to get alerts: iPhone only sends alerts to the installed app, not to Safari.",
+  },
+  "Toca Compartir en Safari (el cuadro con la flecha hacia arriba).": {
+    fr: "Touche Partager dans Safari (le carré avec la flèche vers le haut).",
+    en: "Tap Share in Safari (the square with the arrow pointing up).",
+  },
+  "Elige «Agregar a pantalla de inicio» y toca Agregar.": {
+    fr: "Choisis « Ajouter à l'écran d'accueil » et touche Ajouter.",
+    en: "Choose “Add to Home Screen” and tap Add.",
+  },
+  "Abre la app desde el icono nuevo, entra al Portal y activa el aviso aquí.": {
+    fr: "Ouvre l'app depuis la nouvelle icône, entre dans le Portail et active l'alerte ici.",
+    en: "Open the app from the new icon, go to the Portal and turn the alert on here.",
+  },
+  "Los avisos están bloqueados en este aparato, así que la app no puede pedirlos otra vez. En iPhone, ve a Configuración → Notificaciones → Mariachi Delivery y permite las notificaciones; en otro navegador, permítelas en los ajustes del sitio. Después vuelve aquí y activa el aviso.": {
+    fr: "Les alertes sont bloquées sur cet appareil, alors l'app ne peut pas les redemander. Sur iPhone, va dans Réglages → Notifications → Mariachi Delivery et autorise les notifications ; dans un autre navigateur, autorise-les dans les réglages du site. Reviens ensuite ici pour activer l'alerte.",
+    en: "Alerts are blocked on this device, so the app can't ask for them again. On iPhone, go to Settings → Notifications → Mariachi Delivery and allow notifications; in another browser, allow them in the site settings. Then come back here and turn the alert on.",
+  },
+  "Este navegador no puede recibir avisos con la pantalla bloqueada. Ábrelo desde tu teléfono, con la app agregada a la pantalla de inicio, y actívalo ahí.": {
+    fr: "Ce navigateur ne peut pas recevoir d'alertes avec l'écran verrouillé. Ouvre-le depuis ton téléphone, avec l'app ajoutée à l'écran d'accueil, et active-la là.",
+    en: "This browser can't get locked-screen alerts. Open it on your phone, with the app added to the home screen, and turn it on there.",
+  },
+  "No se pudo comprobar el estado de los avisos en este aparato. Revisa la conexión.": {
+    fr: "Impossible de vérifier l'état des alertes sur cet appareil. Vérifie la connexion.",
+    en: "Couldn't check the alert status on this device. Check the connection.",
+  },
+  "No se pudo apagar el aviso. Revisa la conexión e inténtalo de nuevo.": {
+    fr: "Impossible d'éteindre l'alerte. Vérifie la connexion et réessaie.",
+    en: "Couldn't turn the alert off. Check the connection and try again.",
+  },
+  "Solo el administrador puede activar los avisos de todas las sucursales. Inicia sesión como administrador para hacerlo.": {
+    fr: "Seul l'administrateur peut activer les alertes de toutes les succursales. Connecte-toi comme administrateur pour le faire.",
+    en: "Only the administrator can turn on alerts for all branches. Sign in as the administrator to do it.",
+  },
   "Pantalla siempre encendida mientras Cocina está abierta": {
     fr: "Écran toujours allumé pendant que la Cuisine est ouverte",
     en: "Screen stays on while the Kitchen board is open",

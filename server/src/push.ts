@@ -17,6 +17,17 @@
 // Reglas de siempre de esta casa: un aviso jamás detiene un pedido
 // (todo va envuelto y nunca lanza), y las suscripciones muertas
 // (el servicio responde 404 o 410) se borran solas.
+//
+// El aviso del DUEÑO (2026-12-17) vive en su propia fila por
+// aparato (role «dueno», sin sucursal): la re-escritura de Cocina
+// — que guarda la última sucursal vista cada vez que su tablero
+// se abre — solo toca la fila de cocina/repartidor, así que nunca
+// mueve, borra ni degrada el aviso de las tres sucursales. El
+// aviso de pedido nuevo reclama orders.new_order_push_sent_at
+// antes de mandar nada (una sola vez por pedido aunque el pago se
+// confirme por varios caminos) y agrupa por endpoint: un aparato
+// suscrito como dueño Y como cocina recibe UNA notificación, la
+// del dueño, que trae código, sucursal, tipo y total.
 
 import { and, eq, isNull, or } from "drizzle-orm";
 import {
@@ -35,6 +46,11 @@ export type PushOrderInfo = {
   branch: string;
   fulfillment: string | null;
   total: number;
+  // Solo los usa el aviso del dueño: el código público que ve el
+  // cliente («C9D8E») y la hora elegida («HH:MM», «ASAP» o null
+  // en pedidos viejos) para anunciar el programado como tal.
+  code?: string | null;
+  pickupTime?: string | null;
 };
 
 let vapidConfigured = false;
@@ -99,11 +115,15 @@ async function sendPushToRows(
           error instanceof WebPushError ? error.statusCode : null;
         if (status === 404 || status === 410) {
           // Suscripción muerta (app desinstalada, permisos
-          // quitados, navegador renovado): se borra sola.
+          // quitados, navegador renovado): se borran TODAS las
+          // filas de ese endpoint, porque la suscripción del
+          // navegador es una sola aunque el aparato tenga fila de
+          // cocina y fila de dueño — dejar la otra sería insistir
+          // contra una dirección que ya no existe.
           try {
             await db
               .delete(schema.pushSubscriptions)
-              .where(eq(schema.pushSubscriptions.id, row.id));
+              .where(eq(schema.pushSubscriptions.endpoint, row.endpoint));
           } catch {
             // Borrar es limpieza: nunca bloquea.
           }
@@ -118,19 +138,92 @@ async function sendPushToRows(
   );
 }
 
-// Aviso a la cocina de la sucursal del pedido: entró un pedido
-// nuevo (o quedó confirmado su pago en línea, que es cuando la
-// cocina lo ve). Lo llaman los mismos puntos que mandan el SMS de
-// «recibido» al cliente, para que ambos avisos coincidan siempre.
-// Nunca lanza.
-export async function notifyKitchenNewOrderPush(
+// Nombre corto de la sucursal para la notificación del dueño:
+// «8390 boulevard St Michel» → «St Michel» (misma regla que el
+// Portal usa en sus textos compactos).
+function branchShortName(branch: string): string {
+  return branch.replace(/^\d+\s+(boulevard|rue|avenue|chemin)\s+/i, "");
+}
+
+// El texto del aviso del dueño: código del pedido, sucursal,
+// recoger o entrega y total. Un programado se anuncia COMO
+// programado, con su hora, sin fingir la urgencia de un «lo antes
+// posible» — el dueño decide si mira ahora o a su hora. Al tocar
+// la notificación, la app abre el tablero de ESA sucursal
+// (?vista=cocina&sucursal=…, que App.tsx consume al arrancar).
+function ownerNewOrderPayload(
+  order: PushOrderInfo,
+): Record<string, unknown> {
+  const code = order.code ?? `#${order.id}`;
+  const branch = branchShortName(order.branch);
+  const scheduled =
+    order.pickupTime && order.pickupTime !== "ASAP"
+      ? order.pickupTime
+      : null;
+  const kind =
+    order.fulfillment === "entrega"
+      ? "Entrega a domicilio"
+      : order.fulfillment === "sala"
+        ? "Comer aquí"
+        : "Para recoger";
+  const total = "$" + (order.total / 100).toFixed(2);
+  return {
+    title: scheduled
+      ? `Pedido programado ${code} · ${branch} · ${scheduled}`
+      : `Pedido nuevo ${code} · ${branch}`,
+    body: scheduled
+      ? `${kind} a las ${scheduled} · ${total} · toca para abrir el tablero`
+      : `${kind} · ${total} · toca para abrir el tablero`,
+    // La misma etiqueta que el aviso de cocina: si alguna vez las
+    // dos vías llegaran al mismo aparato, el sistema reemplaza la
+    // notificación en vez de apilar dos del mismo pedido.
+    tag: `pedido-nuevo-${order.id}`,
+    url: `/?vista=cocina&sucursal=${encodeURIComponent(order.branch)}`,
+  };
+}
+
+// Aviso de pedido nuevo: entró un pedido (o quedó confirmado su
+// pago en línea, que es cuando la cocina lo ve). Lo llaman los
+// mismos puntos que mandan el SMS de «recibido» al cliente, para
+// que ambos avisos coincidan siempre. Salen dos audiencias en un
+// solo envío agrupado por aparato:
+//
+// - La cocina de la sucursal del pedido, con el texto, la
+//   etiqueta y la dirección de SIEMPRE: nada cambia para las
+//   tablets de cocina.
+// - Los aparatos del dueño (role «dueno»), de las tres
+//   sucursales, con código, sucursal, tipo y total.
+//
+// Una sola vez por pedido: orders.new_order_push_sent_at se
+// reclama con una actualización condicionada antes de mandar
+// nada, como la ventana de los programados. Hacía falta de
+// verdad — el webhook de Stripe reclama el pago de forma atómica,
+// pero las confirmaciones de la página leen «procesando» y luego
+// actualizan sin condición, así que un pago que entra por dos
+// caminos a la vez podía avisar dos veces. Sin claves VAPID no se
+// reclama nada: la marca no se quema por un aviso que no pudo
+// salir. Y un endpoint que está en las dos audiencias recibe una
+// sola notificación, la del dueño (es la que más dice). Nunca
+// lanza.
+export async function notifyNewOrderPush(
   ctx: Ctx,
   order: PushOrderInfo,
 ): Promise<void> {
   try {
     if (!pushConfigured()) return;
     const db = ctx.db<typeof schema>();
-    const rows = await db
+    const claimed = await db
+      .update(schema.orders)
+      .set({ newOrderPushSentAt: new Date() })
+      .where(
+        and(
+          eq(schema.orders.id, order.id),
+          isNull(schema.orders.newOrderPushSentAt),
+        ),
+      )
+      .returning();
+    if (claimed.length === 0) return;
+    const kitchenRows = await db
       .select()
       .from(schema.pushSubscriptions)
       .where(
@@ -142,12 +235,24 @@ export async function notifyKitchenNewOrderPush(
           ),
         ),
       );
-    await sendPushToRows(ctx, rows, {
-      title: `Pedido nuevo #${order.id}`,
-      body: `${order.branch} · toca para abrir la cocina`,
-      tag: `pedido-nuevo-${order.id}`,
-      url: "/?vista=cocina",
-    });
+    const ownerRows = await db
+      .select()
+      .from(schema.pushSubscriptions)
+      .where(eq(schema.pushSubscriptions.role, "dueno"));
+    const ownerEndpoints = new Set(ownerRows.map((row) => row.endpoint));
+    await Promise.all([
+      sendPushToRows(
+        ctx,
+        kitchenRows.filter((row) => !ownerEndpoints.has(row.endpoint)),
+        {
+          title: `Pedido nuevo #${order.id}`,
+          body: `${order.branch} · toca para abrir la cocina`,
+          tag: `pedido-nuevo-${order.id}`,
+          url: "/?vista=cocina",
+        },
+      ),
+      sendPushToRows(ctx, ownerRows, ownerNewOrderPayload(order)),
+    ]);
   } catch (error) {
     console.error("[push] aviso de pedido nuevo falló:", error);
   }

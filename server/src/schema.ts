@@ -262,6 +262,16 @@ export const orders = sqliteTable("orders", {
   windowPushSentAt: integer("window_push_sent_at", {
     mode: "timestamp_ms",
   }),
+  // Aviso push de pedido nuevo (migración 0074): cuándo salió el
+  // aviso de llegada a la cocina de la sucursal y a los aparatos
+  // del dueño. Es la marca de «una sola vez por pedido», con el
+  // mismo patrón de reclamo de windowPushSentAt: sin ella, un
+  // pago confirmado por dos caminos a la vez (la página y el
+  // webhook de Stripe, p. ej.) podía hacer sonar dos veces el
+  // mismo pedido. Null en los pedidos anteriores a la función.
+  newOrderPushSentAt: integer("new_order_push_sent_at", {
+    mode: "timestamp_ms",
+  }),
   // Marca manual de PRUEBA (migración 0048): el dueño la pone en
   // el detalle del pedido del Portal («Marcar como prueba») a los
   // pedidos que él o el personal hicieron para probar. El cierre
@@ -1849,14 +1859,23 @@ export const smsLog = sqliteTable("sms_log", {
 });
 
 // Suscripciones de avisos push (Web Push) de los aparatos del
-// personal: la tablet de cocina y el teléfono de cada repartidor.
-// El sonido de la página no puede sonar con la pantalla bloqueada
-// (el navegador congela la página), así que el aviso de pedido
-// nuevo / entrega lista también sale como notificación push, que
-// sí suena con la pantalla bloqueada. El endpoint es único por
-// aparato y navegador: al volver a suscribirse se actualiza la
-// misma fila. Las suscripciones muertas (el servicio de avisos
-// responde 404/410) se borran solas al intentar mandar.
+// personal: la tablet de cocina, el teléfono de cada repartidor
+// y, desde la migración 0074, el teléfono del dueño. El sonido
+// de la página no puede sonar con la pantalla bloqueada (el
+// navegador congela la página), así que el aviso de pedido nuevo
+// / entrega lista también sale como notificación push, que sí
+// suena con la pantalla bloqueada.
+//
+// La unicidad es (endpoint, role), no el endpoint solo: Cocina
+// re-guarda su fila con la última sucursal vista cada vez que su
+// tablero se abre, y con una sola fila por aparato esa
+// re-escritura se habría llevado por delante el aviso del dueño
+// (un aparato de cocina nunca cubre las tres sucursales). La
+// fila «dueno» es un registro separado, sin sucursal, que solo
+// escriben las acciones del dueño; la de cocina/repartidor sigue
+// siendo una sola y se actualiza al volver a suscribirse. Las
+// suscripciones muertas (el servicio responde 404/410) se borran
+// solas al intentar mandar, con todas las filas de su endpoint.
 export const pushSubscriptions = sqliteTable(
   "push_subscriptions",
   {
@@ -1868,10 +1887,12 @@ export const pushSubscriptions = sqliteTable(
     // servidor no puede mandar nada legible a ese aparato.
     p256dh: text("p256dh").notNull(),
     auth: text("auth").notNull(),
-    // cocina | repartidor
+    // cocina | repartidor | dueno (el aviso de cada pedido de
+    // las tres sucursales; solo lo crea una sesión de admin)
     role: text("role").notNull(),
     // Sucursal que atiende el aparato de cocina; null en
-    // repartidores y en cocinas que atienden todas.
+    // repartidores, en el dueño (atiende todas por definición) y
+    // en cocinas que atienden todas.
     branch: text("branch"),
     // Cuenta del personal dueña de la sesión con que se suscribió
     // (null en el arranque, cuando aún no hay cuentas).
@@ -1888,7 +1909,10 @@ export const pushSubscriptions = sqliteTable(
       .$defaultFn(() => new Date()),
   },
   (table) => [
-    uniqueIndex("push_subscriptions_endpoint").on(table.endpoint),
+    uniqueIndex("push_subscriptions_endpoint_role").on(
+      table.endpoint,
+      table.role,
+    ),
   ],
 );
 
