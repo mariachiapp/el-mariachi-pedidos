@@ -4519,5 +4519,43 @@ export const FIELDS = {
       "name": "endpoint",
       "required": true
     }
+  },
+  "getPushDeviceStatus": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "endpoint": {
+      "name": "endpoint",
+      "required": true
+    }
+  },
+  "subscribeOwnerPush": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "endpoint": {
+      "name": "endpoint",
+      "required": true
+    },
+    "p256dh": {
+      "name": "p256dh",
+      "required": true
+    },
+    "auth": {
+      "name": "auth",
+      "required": true
+    },
+    "userAgent": {
+      "name": "userAgent"
+    }
+  },
+  "unsubscribeOwnerPush": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "endpoint": {
+      "name": "endpoint",
+      "required": true
+    }
   }
 } as const;
