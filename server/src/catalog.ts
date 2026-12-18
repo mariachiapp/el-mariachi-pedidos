@@ -1866,6 +1866,80 @@ export function validatePickupTimeFor(
   return value;
 }
 
+// Horario especial de UNA fecha concreta de Montréal (feriado,
+// Navidad, Año Nuevo…), por sucursal y editable desde el Portal
+// sin tocar código. Cuando una fecha trae horario especial, ESE
+// manda entero sobre el día de la semana: `closed` cierra el día
+// completo y, si no, la sucursal abre de `open` a `close` aunque
+// su semana diga otra cosa (incluido el modo 24 horas: un recorte
+// de feriado recorta también una sucursal 24 horas).
+export interface SpecialDayHours {
+  // Fecha de Montréal "YYYY-MM-DD".
+  date: string;
+  closed: boolean;
+  // "HH:MM"; se conservan aunque el día esté cerrado, para que
+  // reabrir la fecha en el Portal no pierda lo capturado.
+  open: string;
+  close: string;
+}
+
+// Cuántos días antes empieza el cliente a ver el aviso de los
+// horarios especiales que vienen (hoy incluido).
+export const SPECIAL_HOURS_NOTICE_DAYS = 14;
+
+// El horario con el que una sucursal corre en una fecha de
+// Montréal: el especial de esa fecha si existe, o el de su día de
+// la semana. Cliente y servidor comparten ESTA resolución.
+export function branchHoursForDate(
+  settings: { hours: WeekHours; specialHours?: SpecialDayHours[] },
+  dateStr: string,
+  dayIndex: number,
+): { hours: DayHours; special: SpecialDayHours | null } {
+  const special =
+    settings.specialHours?.find((candidate) => candidate.date === dateStr) ??
+    null;
+  if (special) {
+    return {
+      hours: {
+        open: special.open,
+        close: special.close,
+        closed: special.closed,
+        allDay: false,
+      },
+      special,
+    };
+  }
+  return { hours: settings.hours[dayIndex] ?? DEFAULT_DAY_HOURS, special: null };
+}
+
+// Los horarios especiales que el cliente debe ver avisados: los de
+// hoy (fecha de Montréal) en adelante dentro de la ventana de
+// aviso, en orden de fecha. La distancia se cuenta con aritmética
+// de calendario, no restando instantes (los días de cambio de hora
+// duran 23 o 25 horas).
+export function upcomingSpecialHours(
+  specialHours: SpecialDayHours[] | undefined,
+  now: Date = new Date(),
+  withinDays: number = SPECIAL_HOURS_NOTICE_DAYS,
+): SpecialDayHours[] {
+  if (!specialHours || specialHours.length === 0) return [];
+  const dayNumber = (dateStr: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+    if (!match) return NaN;
+    return (
+      Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) /
+      86400000
+    );
+  };
+  const today = dayNumber(torontoParts(now).dateStr);
+  return specialHours
+    .filter((special) => {
+      const distance = dayNumber(special.date) - today;
+      return Number.isFinite(distance) && distance >= 0 && distance <= withinDays;
+    })
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
 export type BranchState =
   | "abierta"
   | "pausada"
@@ -1874,23 +1948,36 @@ export type BranchState =
 
 export interface BranchStatus {
   state: BranchState;
-  // Horario de hoy según el portal (para mensajes y horas de recogida).
+  // Horario de hoy según el portal (para mensajes y horas de recogida):
+  // el especial de la fecha si hoy trae uno, o el de la semana.
   today: DayHours;
+  // El horario especial de hoy, si hoy es una fecha especial.
+  special: SpecialDayHours | null;
 }
 
 // Estado de una sucursal en un instante: desactivada y en pausa mandan
 // sobre el horario; si está activa y sin pausa, manda el horario de
 // hoy (día cerrado o fuera de la apertura–cierre = fuera de horario).
+// El horario de hoy ya viene resuelto contra las fechas especiales,
+// así que TODO lo que cuelga de aquí —«lo antes posible», las horas
+// programadas de recogida y entrega (que en esta app son siempre de
+// hoy), «comer aquí», Exprés y la estimación de cocina— respeta el
+// cierre o el recorte del feriado sin reglas aparte.
 export function branchStatusAt(
-  settings: { active: boolean; paused: boolean; hours: WeekHours },
+  settings: {
+    active: boolean;
+    paused: boolean;
+    hours: WeekHours;
+    specialHours?: SpecialDayHours[];
+  },
   now: Date = new Date(),
 ): BranchStatus {
-  const today = settings.hours[torontoDayIndex(now)] ?? DEFAULT_DAY_HOURS;
-  if (!settings.active) return { state: "desactivada", today };
-  if (settings.paused) return { state: "pausada", today };
-  if (today.closed) return { state: "fuera-de-horario", today };
-  if (today.allDay) return { state: "abierta", today };
-  const minutes = torontoMinutesOfDay(now);
+  const { dateStr, dayIndex, minutes } = torontoParts(now);
+  const { hours: today, special } = branchHoursForDate(settings, dateStr, dayIndex);
+  if (!settings.active) return { state: "desactivada", today, special };
+  if (settings.paused) return { state: "pausada", today, special };
+  if (today.closed) return { state: "fuera-de-horario", today, special };
+  if (today.allDay) return { state: "abierta", today, special };
   const open = hhmmToMinutes(today.open);
   const close = hhmmToMinutes(today.close);
   if (
@@ -1899,9 +1986,9 @@ export function branchStatusAt(
     minutes < open ||
     minutes >= close
   ) {
-    return { state: "fuera-de-horario", today };
+    return { state: "fuera-de-horario", today, special };
   }
-  return { state: "abierta", today };
+  return { state: "abierta", today, special };
 }
 
 // ---------- Menús programados con horario (Etapa 5) ----------
