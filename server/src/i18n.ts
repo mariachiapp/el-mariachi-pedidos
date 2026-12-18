@@ -9500,6 +9500,28 @@ Object.assign(STRINGS, {
     fr: "Commandes que le client a annulées et qui n'ont pas été des ventes (sans paiement ou remboursées) : elles ne comptent pas dans le résumé, mais en les touchant on voit tout le détail. Les Express chargées sont déjà plus haut comme ventes.",
     en: "Orders the customer cancelled that weren't sales (not paid or refunded): they don't count in the summary, but tapping one shows the full detail. Charged Express orders are already above as sales.",
   },
+  // Cocina: pestañas del Historial (2026-12-17, los cancelados
+  // quedaban enterrados bajo toda la lista de ventas)
+  "Todos": {
+    fr: "Toutes",
+    en: "All",
+  },
+  "Ventas": {
+    fr: "Ventes",
+    en: "Sales",
+  },
+  "Ver todos los pedidos o solo los cancelados": {
+    fr: "Voir toutes les commandes ou seulement les annulées",
+    en: "See all orders or only the cancelled ones",
+  },
+  "Sin cancelados en este periodo.": {
+    fr: "Aucune annulée dans cette période.",
+    en: "No cancelled orders in this period.",
+  },
+  "Sin pago o reembolsados: no cuentan en el resumen de ventas. Toca uno para ver todo su detalle.": {
+    fr: "Sans paiement ou remboursées : elles ne comptent pas dans le résumé des ventes. Touche-en une pour voir tout son détail.",
+    en: "Not paid or refunded: they don't count in the sales summary. Tap one to see its full detail.",
+  },
   "Toca uno para ver todo su detalle.": {
     fr: "Touche-en une pour voir tout son détail.",
     en: "Tap one to see its full detail.",
