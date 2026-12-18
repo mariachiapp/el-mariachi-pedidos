@@ -19833,6 +19833,18 @@ export function App() {
             asoma por arriba (cuando la otra superficie quedó a otra
             profundidad) quede detrás y nunca se le encima. No es
             una barra permanente: en scroll normal se va como hoy. */}
+        {/* El área del repartidor NO hereda esta cabecera (decisión
+            de Brian, 2026-12-17: «sin cabecera de cliente»): abrirla
+            enseñaba la tienda — recogida o entrega, sucursal, chip
+            de cocina y «Pon tu ubicación» — y en la primera pantalla
+            de su iPhone no se veía ni un solo pedido. Esa área trae
+            la suya, con su saludo y su punto de avisos. Es la única
+            vista que se sale: Cocina, Portal y la tienda conservan
+            esta cabecera exactamente como estaba, y el gesto
+            Inicio ↔ Market solo vive en esas dos superficies, así
+            que su referencia al encabezado simplemente queda vacía
+            mientras el repartidor mira lo suyo. */}
+        {view !== "repartidor" ? (
         <header
           ref={swipe.headerRef}
           className="relative z-20 -mx-4 bg-[var(--bg)] px-4 pt-4"
@@ -20144,6 +20156,7 @@ export function App() {
             </svg>
           </button>
         </header>
+        ) : null}
 
         {/* La hoja continua Inicio ↔ Market. La ventana recorta a lo
             ancho con overflow-x: clip (en theme.css), que a
