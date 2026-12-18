@@ -16233,6 +16233,20 @@ export function App() {
       ) {
         setView(targetView);
       }
+      // La notificación del dueño trae la sucursal del pedido
+      // (?vista=cocina&sucursal=…): el tablero abre en ESA
+      // sucursal, no en la última que la tienda tuviera elegida,
+      // que es todo el punto de tocar el aviso. Una cuenta de
+      // cocina atada a su sucursal sigue mandando sobre esto en
+      // el tablero, como siempre.
+      const pushBranch = params.get("sucursal");
+      if (
+        targetView === "cocina" &&
+        pushBranch &&
+        (BRANCHES as readonly string[]).includes(pushBranch)
+      ) {
+        changeBranch(pushBranch as Branch);
+      }
       if (params.has("billetera")) {
         setView("perfil");
         void queryClient.invalidateQueries({ queryKey: ["wallet"] });

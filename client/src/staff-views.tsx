@@ -2426,11 +2426,17 @@ function StaffPushControl({
   branch,
   driverId,
 }: {
-  area: "cocina" | "repartidor";
+  // «dueno» es el aviso del dueño en el Portal: cada pedido de
+  // las tres sucursales, en su propio registro del servidor. La
+  // máquina de estados es la misma que Cocina y Repartidor — el
+  // permiso, iOS sin instalar y el permiso denegado se explican
+  // igual de bien en las tres — y solo cambian la sesión, las
+  // acciones y los textos.
+  area: "cocina" | "repartidor" | "dueno";
   branch?: Branch;
   driverId?: number | null;
 }) {
-  const { t } = useLang();
+  const { t, terr } = useLang();
   const [state, setState] = useState<StaffPushState>("checking");
   const [error, setError] = useState("");
   const supported =
@@ -2438,11 +2444,22 @@ function StaffPushControl({
     "serviceWorker" in navigator &&
     "PushManager" in window &&
     "Notification" in window;
+  const tokenArea = area === "dueno" ? "admin" : area;
 
   const syncToServer = async (sub: PushSubscription): Promise<void> => {
     const json = sub.toJSON();
     if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
       throw new Error("Suscripción incompleta.");
+    }
+    if (area === "dueno") {
+      await api.subscribeOwnerPush({
+        staffToken: loadStaffToken("admin") ?? undefined,
+        endpoint: json.endpoint,
+        p256dh: json.keys.p256dh,
+        auth: json.keys.auth,
+        userAgent: navigator.userAgent.slice(0, 300),
+      });
+      return;
     }
     await api.subscribePush({
       staffToken: loadStaffToken(area) ?? undefined,
@@ -2457,20 +2474,28 @@ function StaffPushControl({
     });
   };
 
-  // Al abrir la vista: si el aparato ya dio permiso y tiene
-  // suscripción, se re-guarda en el servidor (la fila se mantiene
-  // al día con la sucursal y el repartidor elegidos, y revive si
-  // el navegador renovó el endpoint). Sin permiso no se pide nada:
-  // el navegador solo lo deja pedir tras un toque del usuario.
+  // Al abrir la vista se pregunta al servidor qué avisos tiene
+  // activos ESTE aparato, y solo se re-guarda el de esta área si
+  // ya estaba suscrito a ella (la fila se mantiene al día con la
+  // sucursal y el repartidor elegidos). El permiso del navegador
+  // por sí solo ya no inscribe a nadie: antes, cualquier aparato
+  // con permiso que abriera Cocina quedaba suscrito como cocina
+  // de esa sucursal sin tocar nada — el teléfono del dueño
+  // incluido — y apagar un área tampoco la apagaba, porque al
+  // volver a abrirla se re-suscribía sola. Sin permiso no se
+  // pide nada: el navegador solo lo deja pedir tras un toque.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      // iOS primero, antes de mirar el soporte: en Safari sin
+      // instalar PushManager ni existe, y lo que la persona
+      // necesita no es un botón muerto sino el paso de instalar.
+      if (isIosDevice() && !isStandaloneApp()) {
+        if (!cancelled) setState("ios-install");
+        return;
+      }
       if (!supported) {
-        if (!cancelled) {
-          setState(
-            isIosDevice() && !isStandaloneApp() ? "ios-install" : "hidden",
-          );
-        }
+        if (!cancelled) setState("hidden");
         return;
       }
       if (Notification.permission === "denied") {
@@ -2482,12 +2507,30 @@ function StaffPushControl({
         const existing = await registration.pushManager.getSubscription();
         if (Notification.permission === "granted" && existing) {
           try {
-            await syncToServer(existing);
+            const status = await api.getPushDeviceStatus({
+              staffToken: loadStaffToken(tokenArea) ?? undefined,
+              endpoint: existing.endpoint,
+            });
+            if (status.roles.includes(area)) {
+              try {
+                await syncToServer(existing);
+              } catch {
+                // Re-guardar es mantenimiento: el aviso ya está
+                // activo en el servidor y así se pinta.
+              }
+              if (!cancelled) setState("subscribed");
+              return;
+            }
           } catch {
-            // El servidor no respondió: el estado local manda.
+            // El servidor no respondió: no se afirma que el aviso
+            // esté activo sin saberlo. Queda el botón de activar,
+            // que lo vuelve a intentar con el toque.
+            if (!cancelled) {
+              setError(
+                t("No se pudo comprobar el estado de los avisos en este aparato. Revisa la conexión."),
+              );
+            }
           }
-          if (!cancelled) setState("subscribed");
-          return;
         }
       } catch {
         // Sin registro de service worker utilizable: se ofrece
@@ -2525,100 +2568,218 @@ function StaffPushControl({
       }
       await syncToServer(subscription);
       setState("subscribed");
-    } catch {
+    } catch (err) {
+      // El rechazo del servidor se dice tal cual (p. ej. el aviso
+      // del dueño sin sesión de admin); un fallo del navegador o
+      // de la red no se pinta en técnico.
+      const message = err instanceof Error ? err.message : "";
       setError(
-        t("No se pudieron activar los avisos. Revisa la conexión e inténtalo de nuevo."),
+        message.includes("administrador") ||
+          message.includes("Inicia sesión")
+          ? terr(message)
+          : t("No se pudieron activar los avisos. Revisa la conexión e inténtalo de nuevo."),
       );
       setState("prompt");
     }
   };
 
   const disable = async () => {
+    setError("");
     setState("working");
     try {
       const registration = await navigator.serviceWorker.ready;
       const subscription = await registration.pushManager.getSubscription();
       if (subscription) {
-        try {
-          await api.unsubscribePush({
-            staffToken: loadStaffToken(area) ?? undefined,
-            endpoint: subscription.endpoint,
-          });
-        } catch {
-          // Aunque el servidor no responda, la baja local manda.
-        }
-        await subscription.unsubscribe();
+        // Primero el servidor, y la suscripción del navegador
+        // solo se da de baja si ninguna otra área la sigue
+        // usando: es una sola para todo el aparato, y quitarla
+        // al apagar Cocina habría apagado también el aviso del
+        // dueño sin decirlo.
+        const result =
+          area === "dueno"
+            ? await api.unsubscribeOwnerPush({
+                staffToken: loadStaffToken("admin") ?? undefined,
+                endpoint: subscription.endpoint,
+              })
+            : await api.unsubscribePush({
+                staffToken: loadStaffToken(tokenArea) ?? undefined,
+                endpoint: subscription.endpoint,
+              });
+        if (!result.remaining) await subscription.unsubscribe();
       }
+      setState("prompt");
     } catch {
-      // La baja es mejor esfuerzo: el estado vuelve a «activar».
+      // No se finge el apagado: si el servidor no lo confirmó, el
+      // aviso sigue activo y así se queda pintado.
+      setError(
+        t("No se pudo apagar el aviso. Revisa la conexión e inténtalo de nuevo."),
+      );
+      setState("subscribed");
     }
-    setState("prompt");
   };
 
-  if (state === "checking" || state === "hidden") return null;
-  if (state === "ios-install") {
+  const ownerTitle = t("Avisarme de cada pedido — todas las sucursales");
+  const content = (() => {
+    if (state === "checking") return null;
+    if (state === "hidden") {
+      // Cocina y Repartidor se callan en un navegador sin avisos,
+      // como siempre; el aviso del dueño lo explica, porque es
+      // una tarjeta que él vino a buscar al Portal.
+      return area === "dueno" ? (
+        <div className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3">
+          <p className="text-sm font-bold">{ownerTitle}</p>
+          <p className="mt-1 text-sm font-semibold text-[#8a5a00]">
+            {t("Este navegador no puede recibir avisos con la pantalla bloqueada. Ábrelo desde tu teléfono, con la app agregada a la pantalla de inicio, y actívalo ahí.")}
+          </p>
+        </div>
+      ) : null;
+    }
+    if (state === "ios-install") {
+      if (area !== "dueno") {
+        return (
+          <p className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
+            {t("Para que este aparato suene con la pantalla bloqueada, agrega la app a la pantalla de inicio (Compartir y luego «Agregar a inicio») y ábrela desde ahí: iOS solo manda los avisos a la app instalada.")}
+          </p>
+        );
+      }
+      return (
+        <div className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3">
+          <p className="text-sm font-bold">{ownerTitle}</p>
+          <p className="mt-1 text-sm font-semibold text-[#8a5a00]">
+            {t("Agrega la app a tu pantalla de inicio para recibir avisos: iPhone solo manda los avisos a la app instalada, no a Safari.")}
+          </p>
+          <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm font-semibold text-[#8a5a00]">
+            <li>
+              {t("Toca Compartir en Safari (el cuadro con la flecha hacia arriba).")}
+            </li>
+            <li>
+              {t("Elige «Agregar a pantalla de inicio» y toca Agregar.")}
+            </li>
+            <li>
+              {t("Abre la app desde el icono nuevo, entra al Portal y activa el aviso aquí.")}
+            </li>
+          </ol>
+        </div>
+      );
+    }
+    if (state === "off-server") {
+      return (
+        <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm font-semibold">
+          {t("Los avisos con pantalla bloqueada aún no están encendidos en el servidor.")}
+        </p>
+      );
+    }
+    if (state === "denied") {
+      if (area !== "dueno") {
+        return (
+          <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]">
+            {t("Este navegador bloqueó los avisos. Actívalos en los ajustes del sitio para que el aparato suene con la pantalla bloqueada.")}
+          </p>
+        );
+      }
+      return (
+        <div className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3">
+          <p className="text-sm font-bold">{ownerTitle}</p>
+          <p className="mt-1 text-sm font-semibold text-[#a31621]">
+            {t("Los avisos están bloqueados en este aparato, así que la app no puede pedirlos otra vez. En iPhone, ve a Configuración → Notificaciones → Mariachi Delivery y permite las notificaciones; en otro navegador, permítelas en los ajustes del sitio. Después vuelve aquí y activa el aviso.")}
+          </p>
+        </div>
+      );
+    }
+    if (state === "subscribed") {
+      if (area === "dueno") {
+        return (
+          <div className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3">
+            <p className="text-sm font-bold">{ownerTitle}</p>
+            <p className="mt-1 flex items-center gap-2 text-sm font-semibold">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full bg-[#06c167]"
+                aria-hidden="true"
+              />
+              {t("Activo en este aparato: suena con cada pedido nuevo de St Michel, Frontenac y Bélanger, aunque la pantalla esté bloqueada.")}
+            </p>
+            {error ? (
+              <p role="alert" className="mt-2 text-sm font-semibold text-[#a31621]">
+                {error}
+              </p>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => void disable()}
+              className="mt-3 min-h-11 rounded-full bg-white px-4 text-sm font-semibold"
+            >
+              {t("Apagar este aviso")}
+            </button>
+          </div>
+        );
+      }
+      return (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span className="flex items-center gap-2 text-sm font-semibold">
+            <span
+              className="h-2 w-2 shrink-0 rounded-full bg-[#06c167]"
+              aria-hidden="true"
+            />
+            {t("Avisos con pantalla bloqueada: activados")}
+          </span>
+          <button
+            type="button"
+            onClick={() => void disable()}
+            className="min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold"
+          >
+            {t("Desactivar")}
+          </button>
+          {error ? (
+            <p role="alert" className="w-full text-sm font-semibold text-[#a31621]">
+              {error}
+            </p>
+          ) : null}
+        </div>
+      );
+    }
     return (
-      <p className="mt-3 rounded-lg bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
-        {t("Para que este aparato suene con la pantalla bloqueada, agrega la app a la pantalla de inicio (Compartir y luego «Agregar a inicio») y ábrela desde ahí: iOS solo manda los avisos a la app instalada.")}
-      </p>
-    );
-  }
-  if (state === "off-server") {
-    return (
-      <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm font-semibold">
-        {t("Los avisos con pantalla bloqueada aún no están encendidos en el servidor.")}
-      </p>
-    );
-  }
-  if (state === "denied") {
-    return (
-      <p className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]">
-        {t("Este navegador bloqueó los avisos. Actívalos en los ajustes del sitio para que el aparato suene con la pantalla bloqueada.")}
-      </p>
-    );
-  }
-  if (state === "subscribed") {
-    return (
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <span className="flex items-center gap-2 text-sm font-semibold">
-          <span
-            className="h-2 w-2 shrink-0 rounded-full bg-[#06c167]"
-            aria-hidden="true"
-          />
-          {t("Avisos con pantalla bloqueada: activados")}
-        </span>
+      <div className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3">
+        <p className="text-sm font-bold">
+          {area === "dueno"
+            ? ownerTitle
+            : t("Avisos con pantalla bloqueada")}
+        </p>
+        <p className="mt-1 text-sm">
+          {area === "dueno"
+            ? t("Tu teléfono suena con cada pedido nuevo de St Michel, Frontenac y Bélanger, aunque la pantalla esté bloqueada o la app cerrada. La notificación dice el código del pedido, la sucursal, si es para recoger o entrega y el total; al tocarla se abre el tablero de esa sucursal.")
+            : area === "cocina"
+              ? t("Activa los avisos para que esta tablet suene cuando entre un pedido nuevo, aunque la pantalla esté bloqueada o la app cerrada.")
+              : t("Activa los avisos para que tu teléfono suene cuando una entrega esté lista o te la asignen, aunque la pantalla esté bloqueada o la app cerrada.")}
+        </p>
+        {area === "dueno" ? (
+          <p className="mt-1 text-sm font-semibold text-[var(--dim)]">
+            {t("En este aparato: no activo.")}
+          </p>
+        ) : null}
+        {error ? (
+          <p role="alert" className="mt-2 text-sm font-semibold text-[#a31621]">
+            {error}
+          </p>
+        ) : null}
         <button
           type="button"
-          onClick={() => void disable()}
-          className="min-h-9 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-semibold"
+          disabled={state === "working"}
+          onClick={() => void enable()}
+          className="mt-3 min-h-11 w-full rounded-full bg-black px-4 font-bold text-white disabled:opacity-50"
         >
-          {t("Desactivar")}
+          {state === "working"
+            ? t("Un momento…")
+            : area === "dueno"
+              ? t("Activar avisos de las 3 sucursales")
+              : t("Activar avisos")}
         </button>
       </div>
     );
-  }
-  return (
-    <div className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3">
-      <p className="text-sm font-bold">{t("Avisos con pantalla bloqueada")}</p>
-      <p className="mt-1 text-sm">
-        {area === "cocina"
-          ? t("Activa los avisos para que esta tablet suene cuando entre un pedido nuevo, aunque la pantalla esté bloqueada o la app cerrada.")
-          : t("Activa los avisos para que tu teléfono suene cuando una entrega esté lista o te la asignen, aunque la pantalla esté bloqueada o la app cerrada.")}
-      </p>
-      {error ? (
-        <p role="alert" className="mt-2 text-sm font-semibold text-[#a31621]">
-          {error}
-        </p>
-      ) : null}
-      <button
-        type="button"
-        disabled={state === "working"}
-        onClick={() => void enable()}
-        className="mt-3 min-h-11 w-full rounded-full bg-black px-4 font-bold text-white disabled:opacity-50"
-      >
-        {state === "working" ? t("Un momento…") : t("Activar avisos")}
-      </button>
-    </div>
+  })();
+  return area === "dueno" ? (
+    <section data-testid="aviso-dueno">{content}</section>
+  ) : (
+    content
   );
 }
 
@@ -22204,6 +22365,13 @@ function AdminPortal({
               title={t("Inicio")}
               subtitle={t("El estado de tus restaurantes en este momento.")}
             />
+
+            {/* El aviso del dueño vive en Inicio, arriba de todo:
+                es lo que él viene a encender en su teléfono y no
+                debe buscarlo entre secciones. Solo una sesión de
+                admin puede activarlo (el servidor lo exige); el
+                Portal entero ya está tras esa puerta. */}
+            <StaffPushControl area="dueno" />
 
             {settingsQuery.isPending ? (
               <SkeletonRows className="mt-4" count={3} />
