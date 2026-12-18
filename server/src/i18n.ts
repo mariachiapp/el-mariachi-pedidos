@@ -11252,3 +11252,148 @@ Object.assign(STRINGS, {
     en: "Mariachi Market products can't be ordered yet: they'll be available very soon. They are not included in this order or its total.",
   },
 });
+
+// Área del repartidor, rediseño aprobado 2026-12-17: su propia
+// cabecera, la entrega en curso arriba, tarjetas-ruta, llamada al
+// cliente de un toque y la alarma verde con la misma tarjeta de la
+// lista. Las claves que ya existían («Aceptar entrega», «Entregas
+// disponibles», «Entregadas hoy», «Llegué al restaurante», «Recogí
+// el pedido», «Entregado», «En vivo», «Ver detalles», «Clave de
+// acceso», «Total (ya pagado en línea)»…) se reutilizan tal cual:
+// los pasos conservan su nombre y su significado.
+Object.assign(STRINGS, {
+  "En línea · avisos activados": {
+    fr: "En ligne · alertes activées",
+    en: "Online · alerts on",
+  },
+  "En línea · activa los avisos": {
+    fr: "En ligne · active les alertes",
+    en: "Online · turn on alerts",
+  },
+  "En línea · avisos bloqueados": {
+    fr: "En ligne · alertes bloquées",
+    en: "Online · alerts blocked",
+  },
+  "En línea · instala la app para los avisos": {
+    fr: "En ligne · installe l'app pour les alertes",
+    en: "Online · install the app for alerts",
+  },
+  "Ver el estado de los avisos": {
+    fr: "Voir l'état des alertes",
+    en: "See alert status",
+  },
+  "Entregadas": { fr: "Livrées", en: "Delivered" },
+  "Recorridos": { fr: "Parcourus", en: "Driven" },
+  "En curso": { fr: "En cours", en: "In progress" },
+  "Tu entrega en curso": {
+    fr: "Ta livraison en cours",
+    en: "Your delivery in progress",
+  },
+  "Tus entregas en curso": {
+    fr: "Tes livraisons en cours",
+    en: "Your deliveries in progress",
+  },
+  "Lista {elapsed}": { fr: "Prête {elapsed}", en: "Ready {elapsed}" },
+  "A recoger": { fr: "À récupérer", en: "Pickup" },
+  "A entregar": { fr: "À livrer", en: "Drop-off" },
+  "app. {unit}": { fr: "app. {unit}", en: "unit {unit}" },
+  "{total} pagado": { fr: "{total} payé", en: "{total} paid" },
+  "En camino al cliente": {
+    fr: "En route vers le client",
+    en: "On the way to the customer",
+  },
+  "En camino al restaurante": {
+    fr: "En route vers le restaurant",
+    en: "On the way to the restaurant",
+  },
+  "Aceptada": { fr: "Acceptée", en: "Accepted" },
+  "En el restaurante": { fr: "Au restaurant", en: "At the restaurant" },
+  "Ver la entrega": { fr: "Voir la livraison", en: "See the delivery" },
+  "Entrega {code}": { fr: "Livraison {code}", en: "Delivery {code}" },
+  "Vas aquí": { fr: "Tu vas ici", en: "You're headed here" },
+  "{km} km desde {branch}": {
+    fr: "{km} km depuis {branch}",
+    en: "{km} km from {branch}",
+  },
+  "El pedido ya está listo en la cocina": {
+    fr: "La commande est prête en cuisine",
+    en: "The order is ready in the kitchen",
+  },
+  "Abrir la ruta en Google Maps": {
+    fr: "Ouvrir l'itinéraire dans Google Maps",
+    en: "Open directions in Google Maps",
+  },
+  "Ya llegué: avisar por SMS": {
+    fr: "Je suis arrivé : prévenir par SMS",
+    en: "I'm here: send a text",
+  },
+  "Foto de confirmación": {
+    fr: "Photo de confirmation",
+    en: "Confirmation photo",
+  },
+  "Al llegar, toma la foto del pedido entregado: es ella la que cierra la entrega.": {
+    fr: "En arrivant, prends la photo du sac déposé : c'est elle qui ferme la livraison.",
+    en: "When you arrive, take a photo of the delivered order: it's what closes the delivery.",
+  },
+  "Tomar la foto de confirmación": {
+    fr: "Prendre la photo",
+    en: "Take the photo",
+  },
+  "El botón se enciende en cuanto tomas la foto": {
+    fr: "Le bouton s'allume dès que la photo est prise",
+    en: "The button lights up as soon as the photo is taken",
+  },
+  "Todo tranquilo, {name}": {
+    fr: "Tout est calme, {name}",
+    en: "All quiet, {name}",
+  },
+  "Ahora mismo ninguna entrega espera repartidor. En cuanto una cocina marque un pedido listo, tu teléfono suena solo: no tienes que refrescar nada.": {
+    fr: "Aucune livraison n'attend de livreur pour le moment. Dès qu'une cuisine marque une commande prête, ton téléphone sonne — tu n'as rien à rafraîchir.",
+    en: "No delivery is waiting for a courier right now. As soon as a kitchen marks an order ready, your phone rings on its own — nothing to refresh.",
+  },
+  "Estoy vigilando las tres sucursales": {
+    fr: "Je surveille les trois succursales",
+    en: "I'm watching all three branches",
+  },
+  "Área del repartidor": { fr: "Espace livreur", en: "Courier area" },
+  "Elige tu nombre para ver tus entregas. Este teléfono se acordará y no tendrás que hacerlo otra vez.": {
+    fr: "Choisis ton nom pour voir tes livraisons. Ce téléphone s'en souviendra, tu n'auras pas à le refaire.",
+    en: "Pick your name to see your deliveries. This phone will remember it, so you won't have to do it again.",
+  },
+  "¿Tu nombre no está aquí? El dueño lo agrega en Portal → Repartidores.": {
+    fr: "Ton nom n'est pas là ? Le patron l'ajoute dans Portail → Livreurs.",
+    en: "Your name isn't here? The owner adds it in Portal → Couriers.",
+  },
+  "Entrega nueva · {branch}": {
+    fr: "Nouvelle livraison · {branch}",
+    en: "New delivery · {branch}",
+  },
+  "{n} entregas nuevas · {branch}": {
+    fr: "{n} nouvelles livraisons · {branch}",
+    en: "{n} new deliveries · {branch}",
+  },
+  "Entrega asignada · {branch}": {
+    fr: "Livraison assignée · {branch}",
+    en: "Assigned delivery · {branch}",
+  },
+  "Lista para recoger": {
+    fr: "Prête à récupérer",
+    en: "Ready for pickup",
+  },
+  "La cocina te la asignó": {
+    fr: "La cuisine te l'a assignée",
+    en: "The kitchen assigned it to you",
+  },
+  "Volver a mis entregas": {
+    fr: "Retour à mes livraisons",
+    en: "Back to my deliveries",
+  },
+  "Mascota de El Mariachi en su coche de entregas": {
+    fr: "La mascotte d'El Mariachi dans sa voiture de livraison",
+    en: "The El Mariachi mascot in its delivery car",
+  },
+  "Entregada a las {time} · {branch}": {
+    fr: "Livrée à {time} · {branch}",
+    en: "Delivered at {time} · {branch}",
+  },
+});
