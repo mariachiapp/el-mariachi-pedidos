@@ -82,6 +82,7 @@ import {
   translateTicketPart,
 } from "../../server/src/i18n";
 import logoImg from "./assets/logo-wordmark.jpg";
+import mascotCaminoImg from "./assets/mascot-camino.webp";
 import {
   BRANCH_STATE_LABELS,
   BranchStatusBadge,
@@ -2201,10 +2202,17 @@ function StaffGate({
   area,
   title,
   children,
+  sessionAtEnd,
 }: {
   area: StaffArea;
   title: string;
   children: ReactNode;
+  // Solo el repartidor rediseñado: su primera pantalla es su
+  // entrega en curso, no la caja gris de sesión (era la mitad de lo
+  // descuidado que señaló el mockup). La sesión y su cierre bajan
+  // al final del área, en voz baja; Cocina y Portal conservan su
+  // caja arriba, exactamente como estaba.
+  sessionAtEnd?: boolean;
 }) {
   const { t, terr } = useLang();
   const [token, setToken] = useState<string | null>(() =>
@@ -2348,6 +2356,24 @@ function StaffGate({
       : session.role === "cocina"
         ? t("Cocina (tablet)")
         : t("Repartidores");
+  if (sessionAtEnd) {
+    return (
+      <>
+        {children}
+        <div className="rep-session -mx-4">
+          <span>
+            {t("Sesión: {username} ({role})", {
+              username: session.username,
+              role: roleLabel,
+            })}
+          </span>
+          <button type="button" onClick={() => logout.mutate()}>
+            {t("Cerrar sesión")}
+          </button>
+        </div>
+      </>
+    );
+  }
   return (
     <>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2 text-sm">
@@ -2425,6 +2451,8 @@ function StaffPushControl({
   area,
   branch,
   driverId,
+  quietSubscribed,
+  onStateChange,
 }: {
   // «dueno» es el aviso del dueño en el Portal: cada pedido de
   // las tres sucursales, en su propio registro del servidor. La
@@ -2435,6 +2463,14 @@ function StaffPushControl({
   area: "cocina" | "repartidor" | "dueno";
   branch?: Branch;
   driverId?: number | null;
+  // El repartidor rediseñado guarda los avisos en el punto de
+  // estado de su cabecera: con `quietSubscribed` la línea de «ya
+  // está activo» no se pinta como caja permanente (vuelve al abrir
+  // el panel, con su botón de apagar), y `onStateChange` le dice a
+  // la cabecera qué punto pintar. Cocina y el aviso del dueño no
+  // pasan ninguna de las dos y se ven exactamente como siempre.
+  quietSubscribed?: boolean;
+  onStateChange?: (state: StaffPushState) => void;
 }) {
   const { t, terr } = useLang();
   const [state, setState] = useState<StaffPushState>("checking");
@@ -2445,6 +2481,10 @@ function StaffPushControl({
     "PushManager" in window &&
     "Notification" in window;
   const tokenArea = area === "dueno" ? "admin" : area;
+  useEffect(() => {
+    onStateChange?.(state);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state]);
 
   const syncToServer = async (sub: PushSubscription): Promise<void> => {
     const json = sub.toJSON();
@@ -2713,6 +2753,7 @@ function StaffPushControl({
           </div>
         );
       }
+      if (quietSubscribed) return null;
       return (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="flex items-center gap-2 text-sm font-semibold">
@@ -7461,485 +7502,842 @@ function courierDirectionsUrl(order: Order): string | null {
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(address)}&travelmode=driving`;
 }
 
-function CourierDeliveryCard({
+// ---------- Rediseño del área (2026-12-17, aprobado por Brian) ----------
+//
+// «Apruebo con llamada al cliente y sin cabecera de cliente». Esta
+// sección pinta el mockup aprobado pantalla por pantalla — cabecera
+// propia, la entrega en curso arriba de todo, tarjetas-ruta que se
+// leen de un vistazo, disponibles, entregadas hoy, identidad,
+// avisos, alarma verde y estado vacío — sin cambiar ningún flujo:
+// mismos pasos con el mismo significado, mismas reglas de quién ve
+// qué (las mismas dos consultas autenticadas de siempre), mismo
+// push y misma alarma. Lo único funcional nuevo es llamar al cliente
+// de un toque, con el teléfono que el pedido ya traía en esa misma
+// consulta del repartidor. La ruta de Google Maps apunta al destino
+// del paso actual — la sucursal cuando va por el pedido, el cliente
+// cuando ya lo trae —, que es lo que la tarjeta «Vas aquí» promete.
+
+function RepIcon({ name }: { name: string }) {
+  const common = {
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.9,
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": true,
+  } as const;
+  if (name === "nav")
+    return (
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <polygon points="3 11 22 2 13 21 11 13 3 11" />
+      </svg>
+    );
+  if (name === "phone")
+    return (
+      <svg {...common}>
+        <path d="M5 3h4l2 5-2.5 1.5a12 12 0 0 0 6 6L16 13l5 2v4a2 2 0 0 1-2 2A17 17 0 0 1 3 5a2 2 0 0 1 2-2z" />
+      </svg>
+    );
+  if (name === "sms")
+    return (
+      <svg {...common}>
+        <path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      </svg>
+    );
+  if (name === "door")
+    return (
+      <svg {...common}>
+        <path d="M5 21V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v17" />
+        <path d="M3 21h18" />
+        <circle cx="13" cy="12" r="1.1" fill="currentColor" />
+      </svg>
+    );
+  if (name === "key")
+    return (
+      <svg {...common}>
+        <rect x="4" y="10" width="16" height="10" rx="2.5" />
+        <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+      </svg>
+    );
+  if (name === "note")
+    return (
+      <svg {...common}>
+        <path d="M5 4h11l3 3v13H5z" />
+        <path d="M9 9h6M9 13h6M9 17h4" />
+      </svg>
+    );
+  if (name === "cam")
+    return (
+      <svg {...common} strokeWidth={1.8}>
+        <path d="M4 8h2.5L8.5 5h7L17.5 8H20a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z" />
+        <circle cx="12" cy="14" r="3.5" />
+      </svg>
+    );
+  if (name === "check")
+    return (
+      <svg {...common} strokeWidth={2.6}>
+        <path d="M4 12.5l5 5L20 6.5" />
+      </svg>
+    );
+  if (name === "chevL")
+    return (
+      <svg {...common} strokeWidth={2.2}>
+        <path d="M15 5l-7 7 7 7" />
+      </svg>
+    );
+  if (name === "chevD")
+    return (
+      <svg {...common} strokeWidth={2.2}>
+        <path d="M6 9l6 6 6-6" />
+      </svg>
+    );
+  return (
+    <svg {...common} strokeWidth={2.2}>
+      <path d="M9 5l7 7-7 7" />
+    </svg>
+  );
+}
+
+// Kilómetros como se leen aquí: un decimal y la coma del idioma
+// («3,2» en francés y español, «3.2» en inglés).
+function courierKmText(km: number, lang: string): string {
+  return new Intl.NumberFormat(localeFor(lang as "es" | "fr" | "en"), {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).format(km);
+}
+
+// «514 555-0139» en vez del 5145550139 pegado de antes. Un número
+// que no sea norteamericano de 10 dígitos se pinta tal como vino:
+// inventarle un formato sería peor que no tocarlo.
+function formatCourierPhone(phone: string): string {
+  const digits = phone.replace(/[^0-9]/g, "");
+  const local =
+    digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+  if (local.length !== 10) return phone;
+  return `${local.slice(0, 3)} ${local.slice(3, 6)}-${local.slice(6)}`;
+}
+
+// La llamada de un toque: tel: con el teléfono del pedido. Diez
+// dígitos son Canadá/EE. UU. y llevan el +1; lo demás viaja con sus
+// dígitos tal cual. Sin teléfono utilizable no hay botón.
+function courierTelHref(phone: string): string | null {
+  const digits = phone.replace(/[^0-9]/g, "");
+  if (digits.length === 10) return "tel:+1" + digits;
+  if (digits.length >= 11 && digits.length <= 15) return "tel:+" + digits;
+  return null;
+}
+
+// La dirección guardada trae ciudad («7375 rue Garnier, Montréal»):
+// la tarjeta manda la calle y la ciudad baja a la línea secundaria,
+// donde no compite con lo que el repartidor busca de un vistazo.
+function courierStreet(address: string | null | undefined): string {
+  return (address ?? "").split(",")[0]?.trim() ?? "";
+}
+function courierCity(address: string | null | undefined): string {
+  return (address ?? "").split(",")[1]?.trim() ?? "";
+}
+function courierBranchAddr(branch: string): string {
+  return branch.replace(/\bboulevard\b/i, "boul.");
+}
+function courierFirstName(name: string): string {
+  return name.trim().split(/\s+/)[0] ?? name;
+}
+function courierInitial(name: string): string {
+  return (name.trim().charAt(0) || "?").toUpperCase();
+}
+
+// La etiqueta de espera cambia de color con el rato que lleva lista:
+// verde recién lista, ámbar cuando ya esperó, roja si lleva rato.
+// Es la señal que ordena el ojo sin tocar el orden de la lista
+// (ordenarla por cercanía o espera quedó para después, a propósito).
+function courierWaitChip(
+  order: Order,
+  L: LangApi,
+): { text: string; tone: string } | null {
+  if (!order.readyAt) return null;
+  const minutes = minutesSince(order.readyAt, Date.now());
+  return {
+    text: L.t("Lista {elapsed}", {
+      elapsed: elapsedLabel(order.readyAt, Date.now(), L),
+    }),
+    tone: minutes >= 15 ? "rep-red" : minutes >= 10 ? "rep-amber" : "rep-green",
+  };
+}
+
+function courierWhenText(order: Order, t: LangApi["t"]): string {
+  return order.pickupTime !== PICKUP_ASAP
+    ? t("Entrega a las {time}", { time: order.pickupTime ?? "" })
+    : t("Lo antes posible");
+}
+
+function courierStatusChip(order: Order, t: LangApi["t"], long: boolean): string {
+  if (order.courierStatus === COURIER_STATUS.PICKED_UP)
+    return long ? t("En camino al cliente") : t("En camino");
+  if (order.courierStatus === COURIER_STATUS.ARRIVED)
+    return t("En el restaurante");
+  return long ? t("En camino al restaurante") : t("Aceptada");
+}
+
+// La ruta al destino del paso ACTUAL. Yendo por el pedido, Google
+// Maps lleva a la sucursal; con el pedido en la mano, al domicilio
+// exacto del cliente (el pin geocodificado, como siempre).
+function courierCurrentDirectionsUrl(order: Order): string | null {
+  if (order.courierStatus === COURIER_STATUS.PICKED_UP)
+    return courierDirectionsUrl(order);
+  return mapsDirectionsUrl(
+    { address: order.branch + ", Montréal" },
+    { travelmode: "driving" },
+  );
+}
+
+function CourierKm({ order }: { order: Order }) {
+  const { lang } = useLang();
+  if (order.deliveryKm == null) return null;
+  return (
+    <div className="rep-km">
+      <b>{courierKmText(order.deliveryKm, lang)}</b> <span>km</span>
+    </div>
+  );
+}
+
+// La ruta dibujada: punto rojo en la sucursal con nombre corto,
+// línea punteada y el destino con su departamento.
+function CourierRoute({ order }: { order: Order }) {
+  const { t } = useLang();
+  return (
+    <div className="rep-route">
+      <div className="rep-stop">
+        <span className="rep-pin rep-a" aria-hidden="true" />
+        <div className="rep-lbl">{t("A recoger")}</div>
+        <div className="rep-val">
+          {expressBranchShort(order.branch)}{" "}
+          <small>· {courierBranchAddr(order.branch)}</small>
+        </div>
+      </div>
+      <div className="rep-stop">
+        <span className="rep-pin rep-b" aria-hidden="true" />
+        <div className="rep-lbl">{t("A entregar")}</div>
+        <div className="rep-val">
+          {courierStreet(order.deliveryAddress)}
+          {order.deliveryUnit ? (
+            <>
+              {" "}
+              <small>· {t("app. {unit}", { unit: order.deliveryUnit })}</small>
+            </>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CourierMeta({ order }: { order: Order }) {
+  const { t } = useLang();
+  const itemCount = order.lines.reduce((sum, line) => sum + line.count, 0);
+  return (
+    <div className="rep-meta">
+      <span>
+        {itemCount === 1 ? (
+          t("1 artículo")
+        ) : (
+          <>
+            <b>{itemCount}</b>{" "}
+            {t("{n} artículos", { n: itemCount }).replace(/^\d+\s*/, "")}
+          </>
+        )}
+      </span>
+      <span className="rep-sep" aria-hidden="true">·</span>
+      <span>{courierWhenText(order, t)}</span>
+      <span className="rep-pay">
+        <RepIcon name="check" />
+        {t("{total} pagado", { total: money(order.total) })}
+      </span>
+    </div>
+  );
+}
+
+// El cuerpo de la tarjeta-ruta (código, espera, km, ruta y meta):
+// lo comparten la lista de disponibles y la alarma verde, que ya no
+// grita el número interno del pedido sino que dice a dónde va.
+function CourierRouteCardBody({ order }: { order: Order }) {
+  const L = useLang();
+  const wait = courierWaitChip(order, L);
+  return (
+    <>
+      <div className="rep-top">
+        <span className="rep-code">{orderCodeLabel(order)}</span>
+        {wait ? <span className={"rep-chip " + wait.tone}>{wait.text}</span> : null}
+        <CourierKm order={order} />
+      </div>
+      <CourierRoute order={order} />
+      <CourierMeta order={order} />
+    </>
+  );
+}
+
+// Cliente, puerta/clave/notas y comanda: el mismo detalle de
+// siempre, en filas con icono y cantidades en chip en vez de un
+// párrafo gris. El teléfono por fin se puede tocar para llamar, y
+// el sobre de al lado es el mismo aviso «ya llegué» por SMS de
+// siempre (solo existe cuando ese aviso existe: en camino).
+function CourierClientBlock({
   order,
-  mode,
+  onArrivedNotice,
+  arrivedBusy,
+}: {
+  order: Order;
+  onArrivedNotice?: ((order: Order) => void) | null;
+  arrivedBusy?: boolean;
+}) {
+  const { t, lang } = useLang();
+  const tel = courierTelHref(order.phone);
+  const handoff = order.deliveryHandoff
+    ? (HANDOFF_LABELS_I18N[lang][order.deliveryHandoff] ?? order.deliveryHandoff)
+    : HANDOFF_LABELS_I18N[lang][HANDOFF_DOOR];
+  return (
+    <>
+      <div className="rep-client">
+        <div className="rep-ava" aria-hidden="true">{courierInitial(order.name)}</div>
+        <div style={{ minWidth: 0 }}>
+          <b>{order.name}</b>
+          <span>{formatCourierPhone(order.phone)}</span>
+        </div>
+        <div className="rep-acts">
+          {tel ? (
+            <a
+              className="rep-round"
+              href={tel}
+              data-testid={"courier-call-" + order.id}
+              aria-label={t("Llamar a {name}", { name: order.name })}
+            >
+              <RepIcon name="phone" />
+            </a>
+          ) : null}
+          {onArrivedNotice ? (
+            <button
+              type="button"
+              className="rep-round"
+              disabled={arrivedBusy}
+              onClick={() => onArrivedNotice(order)}
+              aria-label={t(
+                "Avisar por SMS que ya llegué al domicilio del pedido {code}",
+                { code: orderCodeLabel(order) },
+              )}
+            >
+              <RepIcon name="sms" />
+            </button>
+          ) : null}
+        </div>
+      </div>
+      <div className="rep-notes">
+        <div className="rep-r">
+          <RepIcon name="door" />
+          <div><b>{handoff}</b></div>
+        </div>
+        {order.deliveryAccessCode ? (
+          <div className="rep-r">
+            <RepIcon name="key" />
+            <div>
+              {t("Clave de acceso")} <b>{order.deliveryAccessCode}</b>
+            </div>
+          </div>
+        ) : null}
+        {order.deliveryNotes ? (
+          <div className="rep-r">
+            <RepIcon name="note" />
+            <div className="rep-dim">{order.deliveryNotes}</div>
+          </div>
+        ) : null}
+      </div>
+      <div className="rep-items">
+        {order.lines.map((line, index) => (
+          <div className="rep-i" key={index}>
+            <span className="rep-q">{line.count}×</span>
+            <span>{translateTicketPart(lang, "dish", ticketLine(line).dish)}</span>
+            <span className="rep-p">{money(line.cents * line.count)}</span>
+          </div>
+        ))}
+        <div className="rep-tot">
+          <span>{t("Total (ya pagado en línea)")}</span>
+          <span>{money(order.total)}</span>
+        </div>
+      </div>
+    </>
+  );
+}
+
+// Los cuatro pasos con nombre y el actual en rojo; en la tarjeta
+// compacta de la lista van solo las barras, como el mockup.
+function CourierSteps({ order, labels }: { order: Order; labels?: boolean }) {
+  const { t } = useLang();
+  const steps = [
+    COURIER_STATUS.ASSIGNED,
+    COURIER_STATUS.ARRIVED,
+    COURIER_STATUS.PICKED_UP,
+    COURIER_STATUS.DELIVERED,
+  ];
+  const names = [
+    t("Aceptada"),
+    t("En el restaurante"),
+    t("En camino"),
+    t("Entregada"),
+  ];
+  const status = order.courierStatus;
+  return (
+    <div className="rep-steps" style={labels ? { marginTop: 2 } : undefined}>
+      <div className="rep-bars" aria-hidden="true">
+        {steps.map((step) => (
+          <i
+            key={step}
+            className={
+              status > step || status === COURIER_STATUS.DELIVERED
+                ? "rep-done"
+                : status === step
+                  ? "rep-on"
+                  : ""
+            }
+          />
+        ))}
+      </div>
+      {labels ? (
+        <div className="rep-steplbls">
+          {names.map((name, index) => (
+            <span
+              key={name}
+              className={status === steps[index] ? "rep-cur" : ""}
+            >
+              {name}
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function CourierAvailableCard({
+  order,
+  busy,
+  onClaim,
+}: {
+  order: Order;
+  busy: boolean;
+  onClaim: (order: Order) => void;
+}) {
+  const { t } = useLang();
+  // «Ver detalles» no salía en el mockup y no se borra en silencio:
+  // queda como enlace discreto bajo la meta, y despliega el mismo
+  // cliente, notas y comanda de siempre antes de aceptar.
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <article className="rep-card" data-testid={"courier-available-" + order.id}>
+      <CourierRouteCardBody order={order} />
+      <button
+        type="button"
+        className="rep-details-link"
+        aria-expanded={expanded}
+        aria-label={t(
+          expanded
+            ? "Ocultar la información del pedido {code}"
+            : "Ver toda la información del pedido {code}",
+          { code: orderCodeLabel(order) },
+        )}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        {expanded ? t("Ocultar detalles") : t("Ver detalles")}
+        <RepIcon name="chevD" />
+      </button>
+      {expanded ? <CourierClientBlock order={order} /> : null}
+      <button
+        type="button"
+        className="rep-cta"
+        disabled={busy}
+        onClick={() => onClaim(order)}
+      >
+        {t("Aceptar entrega")}
+      </button>
+    </article>
+  );
+}
+
+// Su entrega en curso, arriba de todo: borde rojo, barra de pasos,
+// el destino del paso actual y el itinerario sin abrir nada.
+function CourierLiveCard({
+  order,
+  onOpen,
+}: {
+  order: Order;
+  onOpen: (order: Order) => void;
+}) {
+  const { t } = useLang();
+  const picked = order.courierStatus === COURIER_STATUS.PICKED_UP;
+  const mapsUrl = courierCurrentDirectionsUrl(order);
+  return (
+    <article className="rep-card rep-live" data-testid={"courier-live-" + order.id}>
+      <div className="rep-top">
+        <span className="rep-code">{orderCodeLabel(order)}</span>
+        <span className="rep-chip rep-red">{courierStatusChip(order, t, true)}</span>
+        <CourierKm order={order} />
+      </div>
+      <CourierSteps order={order} />
+      <div className="rep-route rep-one">
+        <div className="rep-stop">
+          <span
+            className={"rep-pin " + (picked ? "rep-b" : "rep-a")}
+            aria-hidden="true"
+          />
+          <div className="rep-lbl">
+            {picked
+              ? t("A entregar") + " · " + order.name
+              : t("A recoger") + " · " + expressBranchShort(order.branch)}
+          </div>
+          <div className="rep-val" style={{ fontSize: 17 }}>
+            {picked ? (
+              <>
+                {courierStreet(order.deliveryAddress)}
+                {order.deliveryUnit ? (
+                  <>
+                    {" "}
+                    <small>· {t("app. {unit}", { unit: order.deliveryUnit })}</small>
+                  </>
+                ) : null}
+              </>
+            ) : (
+              courierBranchAddr(order.branch)
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="rep-duo">
+        {mapsUrl ? (
+          <a
+            className="rep-cta"
+            style={{ flex: 1.5 }}
+            href={mapsUrl}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={t(
+              "Abrir en Google Maps la ruta a la dirección del pedido {code}",
+              { code: orderCodeLabel(order) },
+            )}
+          >
+            <RepIcon name="nav" /> {t("Cómo llegar")}
+          </a>
+        ) : null}
+        <button
+          type="button"
+          className="rep-cta rep-ghost"
+          onClick={() => onOpen(order)}
+        >
+          {t("Ver la entrega")}
+        </button>
+      </div>
+    </article>
+  );
+}
+
+// La entrega abierta: pasos nombrados, «Vas aquí» con la dirección
+// del paso actual en grande y Google Maps justo debajo, cliente con
+// llamada de un toque, y el cierre de siempre — SMS, foto que
+// enciende «Entregado» y la ubicación compartida.
+function CourierDeliveryDetail({
+  order,
   busy,
   photoBusy,
   sharingNote,
   arrivedBusy,
   arrivedNotice,
-  onClaim,
   onStep,
   onPhoto,
   onArrivedNotice,
 }: {
   order: Order;
-  mode: "disponible" | "mia";
   busy: boolean;
   photoBusy?: boolean;
   sharingNote?: string | null;
   arrivedBusy?: boolean;
   arrivedNotice?: string | null;
-  onClaim?: (order: Order) => void;
-  onStep?: (order: Order, step: number) => void;
-  onPhoto?: (order: Order, file: File) => void;
-  onArrivedNotice?: (order: Order) => void;
+  onStep: (order: Order, step: number) => void;
+  onPhoto: (order: Order, file: File) => void;
+  onArrivedNotice: (order: Order) => void;
 }) {
   const L = useLang();
   const { t, lang } = L;
   const status = order.courierStatus;
+  const picked = status === COURIER_STATUS.PICKED_UP;
   const photoInputRef = useRef<HTMLInputElement>(null);
   const hasPhoto = order.deliveryPhotoUrl != null;
-  // Ruta a Google Maps al domicilio del cliente: solo en las
-  // entregas del propio repartidor que aún no se entregan (desde que
-  // la acepta; es el botón clave cuando ya recogió el pedido).
-  const mapsUrl =
-    mode === "mia" && status !== COURIER_STATUS.DELIVERED
-      ? courierDirectionsUrl(order)
-      : null;
-  // Tarjeta comprimida, como en cocina: las entregas disponibles
-  // (listas, esperando repartidor) y las ya entregadas se ven
-  // resumidas — número, cliente, dirección, artículos, total y
-  // estado — para que la lista se vea limpia y quepan muchas de un
-  // vistazo; al tocar «Ver detalles» se despliega la tarjeta
-  // completa con la dirección detallada, las notas, la comanda y la
-  // foto, como siempre. El botón «Aceptar entrega» queda visible
-  // también en la vista comprimida: es el toque que más se usa con
-  // una entrega disponible. Las entregas en curso (asignada, en el
-  // restaurante, en camino) se ven completas desde el principio:
-  // son las que el repartidor está trabajando y sus botones de paso
-  // y la ruta deben estar a la vista sin desplegar nada.
-  const compactable =
-    mode === "disponible" || status === COURIER_STATUS.DELIVERED;
-  const [expanded, setExpanded] = useState(false);
-  const showDetails = !compactable || expanded;
-  const itemCount = order.lines.reduce((sum, line) => sum + line.count, 0);
-  // Línea de estado de la vista comprimida: a qué hora se entregó
-  // (entregadas) o para qué hora es la entrega (disponibles).
-  const compactStatus =
-    status === COURIER_STATUS.DELIVERED
-      ? order.deliveredAt
-        ? t("Entregada a las {time}", {
-            time: clockTime(order.deliveredAt, lang),
-          })
-        : t("Entregada")
-      : order.pickupTime !== PICKUP_ASAP
-        ? t("Entrega a las {time}", { time: order.pickupTime ?? "" })
-        : t("Lo antes posible");
-  // Destino de la etapa ACTUAL de la entrega propia: si el
-  // repartidor va al restaurante (asignada o ya llegó), la dirección
-  // que manda es la sucursal; si ya recogió el pedido, manda el
-  // domicilio del cliente. Esa dirección se pinta resaltada y en
-  // letra grande para leerla de un vistazo desde el celular.
-  const goingToRestaurant =
-    mode === "mia" &&
-    (status === COURIER_STATUS.ASSIGNED ||
-      status === COURIER_STATUS.ARRIVED);
-  const goingToCustomer =
-    mode === "mia" && status === COURIER_STATUS.PICKED_UP;
-  return (
-    <article
-      className={
-        "rounded-2xl border-2 border-[var(--border)] bg-[var(--surface)] " +
-        (showDetails ? "p-4" : "p-3")
-      }
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <p
-          className={
-            "font-extrabold leading-none " +
-            (showDetails ? "text-3xl" : "text-2xl")
-          }
-        >
-          {orderCodeLabel(order)}
-        </p>
-        <span className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-          <span className="rounded-full bg-[var(--accent)] px-3 py-1.5 text-sm font-bold text-white">
-            {t("Entrega a domicilio")}
-          </span>
-          {compactable ? (
-            <button
-              type="button"
-              aria-expanded={expanded}
-              aria-label={t(
-                expanded
-                  ? "Ocultar la información del pedido {code}"
-                  : "Ver toda la información del pedido {code}",
-                { code: orderCodeLabel(order) },
-              )}
-              onClick={() => setExpanded((value) => !value)}
-              className="flex min-h-12 items-center gap-1 rounded-full bg-[var(--space-surface-alt)] px-3 text-sm font-bold"
-            >
-              {expanded ? t("Ocultar detalles") : t("Ver detalles")}
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                className={
-                  "h-4 w-4 transition-transform " +
-                  (expanded ? "rotate-180" : "")
-                }
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-            </button>
-          ) : null}
-        </span>
-      </div>
-      {mode === "mia" ? (
-        // Progreso de la entrega de un vistazo: cuatro tramos
-        // (asignada, en el restaurante, en camino, entregada) que se
-        // van llenando con el estado que ya trae el pedido.
-        <div aria-hidden="true" className="mt-3 flex gap-1.5">
-          {[
-            COURIER_STATUS.ASSIGNED,
-            COURIER_STATUS.ARRIVED,
-            COURIER_STATUS.PICKED_UP,
-            COURIER_STATUS.DELIVERED,
-          ].map((step) => (
-            <span
-              key={step}
-              className={
-                "h-1.5 flex-1 rounded-full " +
-                (status >= step
-                  ? "bg-[var(--accent)]"
-                  : "bg-[var(--border)]")
-              }
-            />
-          ))}
-        </div>
-      ) : null}
-      {compactable && !expanded ? (
-        <>
-          <h3 className="mt-2 text-lg font-bold leading-tight">
-            {order.name}
-          </h3>
-          <p className="mt-1 text-sm font-medium text-[var(--dim)]">
-            {order.deliveryAddress ?? ""}
-          </p>
-          <p className="mt-1 text-sm font-medium text-[var(--dim)]">
-            {itemCount === 1
-              ? t("1 artículo")
-              : t("{n} artículos", { n: itemCount })}
-            {" · "}
-            {t("Total")}{" "}
-            <b className="text-[var(--text)]">{money(order.total)}</b>
-          </p>
-          <p className="mt-2 text-sm font-semibold text-[var(--dim)]">
-            {mode === "disponible" ? (
-              <>
-                {t("Recoger en")}{" "}
-                <b className="text-[var(--text)]">{order.branch}</b>
-                {order.readyAt
-                  ? t(" · listo {elapsed}", {
-                      elapsed: elapsedLabel(order.readyAt, Date.now(), L),
-                    })
-                  : ""}
-                {" · "}
-                {compactStatus}
-              </>
-            ) : (
-              compactStatus
-            )}
-          </p>
-        </>
-      ) : null}
-      {showDetails ? (
-        <>
-      <p
-        className={
-          goingToRestaurant
-            ? "mt-3 rounded-xl bg-[var(--space-surface-alt)] px-3 py-2.5 text-base font-semibold"
-            : "mt-2 text-sm font-medium text-[var(--dim)]"
-        }
-      >
-        {t("Recoger en")}{" "}
-        <b className={goingToRestaurant ? "" : "text-[var(--text)]"}>
-          {order.branch}
-        </b>
-        {order.readyAt
-          ? t(" · listo {elapsed}", {
-              elapsed: elapsedLabel(order.readyAt, Date.now(), L),
+  const mapsUrl = courierCurrentDirectionsUrl(order);
+  const wait = courierWaitChip(order, L);
+  const when =
+    order.pickupTime !== PICKUP_ASAP
+      ? courierWhenText(order, t)
+      : t("Lo antes posible").charAt(0).toLowerCase() +
+        t("Lo antes posible").slice(1);
+  const sub = picked
+    ? [
+        courierCity(order.deliveryAddress) || "Montréal",
+        order.deliveryKm != null
+          ? t("{km} km desde {branch}", {
+              km: courierKmText(order.deliveryKm, lang),
+              branch: expressBranchShort(order.branch),
             })
-          : ""}
-      </p>
-      <p className="mt-2">
-        <span
-          className={
-            "inline-block rounded-full px-3 py-1 text-sm font-bold " +
-            (order.pickupTime !== PICKUP_ASAP
-              ? "bg-black text-white"
-              : "bg-[var(--space-surface-alt)]")
-          }
-        >
-          {order.pickupTime !== PICKUP_ASAP
-            ? t("Entrega a las {time}", { time: order.pickupTime ?? "" })
-            : t("Lo antes posible")}
-        </span>
-      </p>
-      <div className="mt-3 text-sm">
-        <p>
-          <span className="font-semibold">{t("Cliente")}:</span> {order.name} ·{" "}
-          {order.phone}
-        </p>
-        <p
-          className={
-            goingToCustomer
-              ? "mt-2 rounded-xl bg-[var(--space-surface-alt)] px-3 py-2.5 text-base leading-snug"
-              : "mt-1"
-          }
-        >
-          <span className="font-semibold">{t("Dirección")}:</span>{" "}
-          {goingToCustomer ? (
-            <b>{order.deliveryAddress ?? ""}</b>
-          ) : (
-            (order.deliveryAddress ?? "")
-          )}
-          {order.deliveryUnit ? (
-            <span className="block">
-              <span className="font-semibold">{t("Depto:")}</span>{" "}
-              {order.deliveryUnit}
-            </span>
-          ) : null}
-          {order.deliveryKm != null ? (
-            <span className="block text-xs font-medium text-[var(--dim)]">
-              {t("{km} km desde la sucursal · envío {fee}", {
-                km: order.deliveryKm.toFixed(1),
-                fee: money(order.deliveryFee),
-              })}
-            </span>
-          ) : null}
-        </p>
-        <p className="mt-1.5 rounded-lg bg-[var(--space-surface-alt)] px-3 py-2">
-          <span className="font-semibold">
-            {order.deliveryHandoff
-              ? (HANDOFF_LABELS_I18N[lang][order.deliveryHandoff] ??
-                order.deliveryHandoff)
-              : HANDOFF_LABELS_I18N[lang][HANDOFF_DOOR]}
-          </span>
-          {order.deliveryAccessCode ? (
-            <span className="block">
-              {t("Clave de acceso")}: <b>{order.deliveryAccessCode}</b>
-            </span>
-          ) : null}
-          {order.deliveryNotes ? (
-            <span className="block">
-              {t("Notas")}: {order.deliveryNotes}
-            </span>
-          ) : null}
-        </p>
+          : null,
+        when,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : ["Montréal", wait?.text ?? t("El pedido ya está listo en la cocina"), when]
+        .filter(Boolean)
+        .join(" · ");
+  return (
+    <article className="rep-card rep-live" style={{ marginBottom: 0 }} data-testid={"courier-detail-" + order.id}>
+      <CourierSteps order={order} labels />
+      <div className="rep-now">
+        <div className="rep-lbl">{t("Vas aquí")}</div>
+        <div className="rep-addr">
+          {picked
+            ? courierStreet(order.deliveryAddress) +
+              (order.deliveryUnit
+                ? ", " + t("app. {unit}", { unit: order.deliveryUnit })
+                : "")
+            : order.branch}
+        </div>
+        <div className="rep-sub">{sub}</div>
       </div>
       {mapsUrl ? (
         <a
+          className="rep-cta"
           href={mapsUrl}
           target="_blank"
           rel="noreferrer"
-          aria-label={t("Abrir en Google Maps la ruta a la dirección del pedido {code}", {
-            code: orderCodeLabel(order),
-          })}
-          className={
-            "pressable mt-3 flex w-full items-center justify-center gap-2 rounded-xl px-4 font-bold " +
-            (status === COURIER_STATUS.PICKED_UP
-              ? "min-h-14 bg-[var(--accent)] text-lg text-white"
-              : "min-h-12 border-2 border-black")
-          }
+          aria-label={t(
+            "Abrir en Google Maps la ruta a la dirección del pedido {code}",
+            { code: orderCodeLabel(order) },
+          )}
         >
-          <svg
-            viewBox="0 0 24 24"
-            fill="currentColor"
-            aria-hidden="true"
-            className="h-5 w-5 shrink-0"
-          >
-            <polygon points="3 11 22 2 13 21 11 13 3 11" />
-          </svg>
-          {t("Ir a la dirección en Google Maps")}
+          <RepIcon name="nav" /> {t("Abrir la ruta en Google Maps")}
         </a>
       ) : null}
-      <div className="mt-3 space-y-1.5 border-t border-dashed border-[var(--border)] pt-3 text-sm">
-        {order.lines.map((line, index) => (
-          <p key={index} className="flex justify-between gap-3">
-            <span>
-              {line.count} × {translateTicketPart(lang, "dish", ticketLine(line).dish)}
-            </span>
-            <span className="shrink-0 font-medium">
-              {money(line.cents * line.count)}
-            </span>
-          </p>
-        ))}
-        <p className="flex justify-between gap-3 border-t border-[var(--border)] pt-1.5 font-bold">
-          <span>{t("Total (ya pagado en línea)")}</span>
-          <span>{money(order.total)}</span>
-        </p>
-      </div>
-        </>
-      ) : null}
-      {mode === "disponible" ? (
+      {status === COURIER_STATUS.ASSIGNED ? (
         <button
           type="button"
+          className="rep-cta rep-black"
           disabled={busy}
-          onClick={() => onClaim?.(order)}
-          className="mt-3 min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
+          onClick={() => onStep(order, 1)}
         >
-          {t("Aceptar entrega")}
+          {t("Llegué al restaurante")}
         </button>
-      ) : status === COURIER_STATUS.DELIVERED ? (
-        showDetails ? (
-          <div className="mt-3">
-            <p className="rounded-xl bg-[#e8f7ee] px-4 py-3 text-center font-bold text-[#0d6e35]">
+      ) : null}
+      {status === COURIER_STATUS.ARRIVED ? (
+        <button
+          type="button"
+          className="rep-cta rep-black"
+          disabled={busy}
+          onClick={() => onStep(order, 2)}
+        >
+          {t("Recogí el pedido")}
+        </button>
+      ) : null}
+      {!picked ? (
+        // El mockup solo dibuja el paso «en camino»; yendo por el
+        // pedido, el destino final no puede desaparecer de la
+        // tarjeta, así que queda como parada de la ruta.
+        <div className="rep-route rep-one">
+          <div className="rep-stop">
+            <span className="rep-pin rep-b" aria-hidden="true" />
+            <div className="rep-lbl">{t("A entregar") + " · " + order.name}</div>
+            <div className="rep-val">
+              {courierStreet(order.deliveryAddress)}
+              {order.deliveryUnit ? (
+                <>
+                  {" "}
+                  <small>· {t("app. {unit}", { unit: order.deliveryUnit })}</small>
+                </>
+              ) : null}
+              {order.deliveryKm != null ? (
+                <small> · {courierKmText(order.deliveryKm, lang)} km</small>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+      <CourierClientBlock
+        order={order}
+        onArrivedNotice={picked ? onArrivedNotice : null}
+        arrivedBusy={arrivedBusy}
+      />
+      {picked ? (
+        <>
+          <button
+            type="button"
+            className="rep-cta rep-ghost"
+            style={{ marginTop: 18 }}
+            disabled={busy || arrivedBusy}
+            onClick={() => onArrivedNotice(order)}
+            aria-label={t(
+              "Avisar por SMS que ya llegué al domicilio del pedido {code}",
+              { code: orderCodeLabel(order) },
+            )}
+          >
+            <RepIcon name="sms" />
+            {arrivedBusy ? t("Enviando el aviso…") : t("Ya llegué: avisar por SMS")}
+          </button>
+          {arrivedNotice ? (
+            <p role="status" className="rep-hintc">{arrivedNotice}</p>
+          ) : null}
+          <div className="rep-photo">
+            {hasPhoto ? (
+              <>
+                <img
+                  src={order.deliveryPhotoUrl ?? ""}
+                  alt={t("Foto de confirmación de la entrega del pedido {code}", {
+                    code: orderCodeLabel(order),
+                  })}
+                />
+                <b>
+                  {t("Foto lista")}
+                  {order.deliveryPhotoAt
+                    ? " · " + clockTime(order.deliveryPhotoAt, lang)
+                    : ""}
+                </b>
+                <p>{t("Ya puedes marcar «Entregado».")}</p>
+              </>
+            ) : (
+              <>
+                <div className="rep-cam"><RepIcon name="cam" /></div>
+                <b>{t("Foto de confirmación")}</b>
+                <p>
+                  {t("Al llegar, toma la foto del pedido entregado: es ella la que cierra la entrega.")}
+                </p>
+              </>
+            )}
+            <button
+              type="button"
+              className="rep-cta rep-black"
+              disabled={busy || photoBusy}
+              onClick={() => photoInputRef.current?.click()}
+              aria-label={t(
+                "{action} de confirmación de la entrega del pedido {code}",
+                {
+                  action: hasPhoto ? t("Cambiar la foto") : t("Tomar la foto"),
+                  code: orderCodeLabel(order),
+                },
+              )}
+            >
+              {photoBusy
+                ? t("Subiendo la foto…")
+                : hasPhoto
+                  ? t("Cambiar foto")
+                  : t("Tomar la foto de confirmación")}
+            </button>
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              capture="environment"
+              aria-label={t(
+                "Elegir la foto de confirmación de la entrega del pedido {code}",
+                { code: orderCodeLabel(order) },
+              )}
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) onPhoto(order, file);
+              }}
+            />
+          </div>
+          <button
+            type="button"
+            className="rep-cta"
+            disabled={busy || photoBusy || !hasPhoto}
+            onClick={() => onStep(order, 3)}
+          >
+            {t("Entregado")}
+          </button>
+          <p className="rep-hintc">
+            {[
+              hasPhoto ? null : t("El botón se enciende en cuanto tomas la foto"),
+              sharingNote,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        </>
+      ) : null}
+    </article>
+  );
+}
+
+// Las entregadas hoy como filas compactas con palomita, hora y km.
+// Tocarla despliega el detalle de siempre (cliente, comanda y foto),
+// que el mockup no dibuja pero el repartidor sí consulta.
+function CourierDeliveredRow({ order }: { order: Order }) {
+  const { t, lang } = useLang();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        className="rep-done-row"
+        data-testid={"courier-delivered-" + order.id}
+        aria-expanded={expanded}
+        aria-label={t(
+          expanded
+            ? "Ocultar la información del pedido {code}"
+            : "Ver toda la información del pedido {code}",
+          { code: orderCodeLabel(order) },
+        )}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <div className="rep-ck"><RepIcon name="check" /></div>
+        <div style={{ minWidth: 0 }}>
+          <b>{order.name}</b>
+          <span>
+            {orderCodeLabel(order)} · {courierStreet(order.deliveryAddress)}
+          </span>
+        </div>
+        <div className="rep-when">
+          <b>{order.deliveredAt ? clockTime(order.deliveredAt, lang) : ""}</b>
+          <span>
+            {order.deliveryKm != null
+              ? courierKmText(order.deliveryKm, lang) + " km"
+              : ""}
+          </span>
+        </div>
+      </button>
+      {expanded ? (
+        <article className="rep-card" style={{ marginTop: -2 }}>
+          <div className="rep-top">
+            <span className="rep-code">{orderCodeLabel(order)}</span>
+            <span className="rep-chip rep-green">
               {order.deliveredAt
-                ? t("Entregada a las {time}", {
+                ? t("Entregada a las {time} · {branch}", {
                     time: clockTime(order.deliveredAt, lang),
+                    branch: expressBranchShort(order.branch),
                   })
                 : t("Entregada")}
-            </p>
-            {order.deliveryPhotoUrl ? (
+            </span>
+            <CourierKm order={order} />
+          </div>
+          <CourierRoute order={order} />
+          <CourierClientBlock order={order} />
+          {order.deliveryPhotoUrl ? (
+            <div className="rep-photo" style={{ padding: 10 }}>
               <img
                 src={order.deliveryPhotoUrl}
                 alt={t("Foto de confirmación de la entrega del pedido {code}", {
                   code: orderCodeLabel(order),
                 })}
-                className="mt-2 w-full rounded-xl border border-[var(--border)] object-cover"
               />
-            ) : null}
-          </div>
-        ) : null
-      ) : (
-        <div className="mt-3 space-y-2">
-          {status === COURIER_STATUS.ASSIGNED ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onStep?.(order, 1)}
-              className="min-h-14 w-full rounded-xl bg-black px-4 text-lg font-bold text-white disabled:opacity-50"
-            >
-              {t("Llegué al restaurante")}
-            </button>
+            </div>
           ) : null}
-          {status === COURIER_STATUS.ARRIVED ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onStep?.(order, 2)}
-              className="min-h-14 w-full rounded-xl bg-black px-4 text-lg font-bold text-white disabled:opacity-50"
-            >
-              {t("Recogí el pedido")}
-            </button>
-          ) : null}
-          {status === COURIER_STATUS.PICKED_UP ? (
-            <>
-              <div>
-                <button
-                  type="button"
-                  disabled={busy || arrivedBusy}
-                  onClick={() => onArrivedNotice?.(order)}
-                  aria-label={t("Avisar por SMS que ya llegué al domicilio del pedido {code}", {
-                    code: orderCodeLabel(order),
-                  })}
-                  className="min-h-12 w-full rounded-xl border-2 border-black px-4 font-bold disabled:opacity-50"
-                >
-                  {arrivedBusy
-                    ? t("Enviando el aviso…")
-                    : t("Ya llegué: avisar al cliente por SMS")}
-                </button>
-                {arrivedNotice ? (
-                  <p
-                    role="status"
-                    className="mt-1.5 text-center text-xs font-semibold text-[var(--dim)]"
-                  >
-                    {arrivedNotice}
-                  </p>
-                ) : null}
-              </div>
-              <div className="rounded-xl bg-[var(--space-surface-alt)] px-3 py-3">
-                <p className="text-sm font-bold">
-                  {t("Foto de confirmación de la entrega")}
-                </p>
-                {hasPhoto ? (
-                  <div className="mt-2 flex items-center gap-3">
-                    <img
-                      src={order.deliveryPhotoUrl ?? ""}
-                      alt={t("Foto de confirmación de la entrega del pedido {code}", {
-                        code: orderCodeLabel(order),
-                      })}
-                      className="h-16 w-16 shrink-0 rounded-lg object-cover"
-                    />
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#0d6e35]">
-                        {t("Foto lista")}
-                        {order.deliveryPhotoAt
-                          ? " · " + clockTime(order.deliveryPhotoAt, lang)
-                          : ""}
-                      </p>
-                      <p className="text-xs text-[var(--dim)]">
-                        {t("Ya puedes marcar «Entregado».")}
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="mt-1 text-sm text-[var(--dim)]">
-                    {t("Al llegar al domicilio, toma la foto del pedido entregado: es la confirmación de la entrega y sin ella no se puede cerrar.")}
-                  </p>
-                )}
-                <button
-                  type="button"
-                  disabled={busy || photoBusy}
-                  onClick={() => photoInputRef.current?.click()}
-                  aria-label={t("{action} de confirmación de la entrega del pedido {code}", {
-                    action: hasPhoto ? t("Cambiar la foto") : t("Tomar la foto"),
-                    code: orderCodeLabel(order),
-                  })}
-                  className="mt-2.5 min-h-12 w-full rounded-xl bg-black px-4 font-bold text-white disabled:opacity-50"
-                >
-                  {photoBusy
-                    ? t("Subiendo la foto…")
-                    : hasPhoto
-                      ? t("Cambiar foto")
-                      : t("Tomar foto de confirmación")}
-                </button>
-                <input
-                  ref={photoInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  capture="environment"
-                  aria-label={t("Elegir la foto de confirmación de la entrega del pedido {code}", {
-                    code: orderCodeLabel(order),
-                  })}
-                  className="hidden"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    event.target.value = "";
-                    if (file) onPhoto?.(order, file);
-                  }}
-                />
-              </div>
-              <button
-                type="button"
-                disabled={busy || photoBusy || !hasPhoto}
-                onClick={() => onStep?.(order, 3)}
-                className="min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
-              >
-                {t("Entregado")}
-              </button>
-              {!hasPhoto ? (
-                <p className="text-center text-xs font-medium text-[var(--dim)]">
-                  {t("Primero toma la foto de confirmación para poder marcar «Entregado».")}
-                </p>
-              ) : null}
-              {sharingNote ? (
-                <p className="text-center text-xs font-medium text-[var(--dim)]">
-                  {sharingNote}
-                </p>
-              ) : null}
-            </>
-          ) : null}
-        </div>
-      )}
-    </article>
+        </article>
+      ) : null}
+    </>
   );
 }
 
@@ -7970,6 +8368,10 @@ function CourierDisplay({ sharing }: { sharing: CourierSharingState }) {
   const [courierId, setCourierId] = useState<number | null>(() =>
     loadSavedCourierId(),
   );
+  // La entrega abierta (la pantalla «en curso» del mockup). Aceptar
+  // una entrega la abre sola; al entregarla deja de estar en curso
+  // y la lista vuelve sola, con la fila nueva en «Entregadas hoy».
+  const [openOrderId, setOpenOrderId] = useState<number | null>(null);
 
   const couriersQuery = useQuery({
     queryKey: ["couriers"],
@@ -7993,6 +8395,7 @@ function CourierDisplay({ sharing }: { sharing: CourierSharingState }) {
     }
   };
   const changeCourier = () => {
+    setOpenOrderId(null);
     setCourierId(null);
     try {
       localStorage.removeItem(COURIER_STORAGE_KEY);
@@ -8272,6 +8675,10 @@ function CourierDisplay({ sharing }: { sharing: CourierSharingState }) {
       setDeliveryAlerts((previous) =>
         previous.filter((alert) => alert.order.id !== order.id),
       );
+      // Aceptarla la abre: el paso siguiente (ir a la sucursal) está
+      // en esa pantalla, no hay que buscar la tarjeta en la lista.
+      setOpenOrderId(order.id);
+      window.scrollTo(0, 0);
       void queryClient.invalidateQueries({ queryKey: ["available-deliveries"] });
       void queryClient.invalidateQueries({ queryKey: ["courier-deliveries"] });
       void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
@@ -8374,282 +8781,446 @@ function CourierDisplay({ sharing }: { sharing: CourierSharingState }) {
 
   const busy = claim.isPending || advance.isPending;
   const courierAlertHeadline = deliveryAlerts[deliveryAlerts.length - 1];
+  const openOrder =
+    inProgress.find((order) => order.id === openOrderId) ?? null;
+  // Los avisos viven en el punto de estado de la cabecera: el panel
+  // se abre tocándolo, y sin abrirlo solo aparece lo que está mal
+  // o falta por activar. El estado del push lo reporta el propio
+  // control de siempre, que no cambia su máquina de estados.
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [pushState, setPushState] = useState<StaffPushState>("checking");
+  const openDelivery = (order: Order) => {
+    setOpenOrderId(order.id);
+    window.scrollTo(0, 0);
+  };
+  const dayKm = deliveredToday.reduce(
+    (sum, order) => sum + (order.deliveryKm ?? 0),
+    0,
+  );
+  const statusLine =
+    pushState === "subscribed"
+      ? { text: t("En línea · avisos activados"), warn: false }
+      : pushState === "denied"
+        ? { text: t("En línea · avisos bloqueados"), warn: true }
+        : pushState === "ios-install"
+          ? { text: t("En línea · instala la app para los avisos"), warn: true }
+          : pushState === "prompt" || pushState === "working"
+            ? { text: t("En línea · activa los avisos"), warn: true }
+            : { text: t("En línea"), warn: false };
 
-  return (
-    <main className="mt-5" onPointerDown={unlockCourierAudio}>
-      <h2 className="text-3xl font-extrabold tracking-tight">{t("Repartidor")}</h2>
-      {couriersQuery.isPending ? (
-        <SkeletonRows className="mt-4" count={4} />
-      ) : couriersQuery.isError ? (
-        <p className="mt-4 text-[var(--dim)]">
-          {t("No se pudo cargar la lista de repartidores.")}{" "}
-          <button
-            type="button"
-            className="font-bold underline"
-            onClick={() => void couriersQuery.refetch()}
-          >
-            {t("Reintentar")}
-          </button>
-        </p>
-      ) : couriers.length === 0 ? (
-        <p className="mt-4 rounded-xl bg-[var(--space-surface-alt)] px-4 py-4 text-sm font-medium">
-          {t("Todavía no hay repartidores registrados. El dueño los agrega en Portal → Repartidores con su nombre y teléfono; en cuanto haya uno, aquí podrá elegir su nombre y empezar a entregar.")}
-        </p>
-      ) : !me ? (
-        <section className="mt-4" aria-label={t("Elegir repartidor")}>
-          <h3 className="text-lg font-bold">{t("¿Quién eres?")}</h3>
-          <p className="mt-1 text-sm text-[var(--dim)]">
-            {t("Elige tu nombre para ver las entregas. Tu elección se guarda en este teléfono.")}
-          </p>
-          <div className="mt-3 space-y-2">
-            {couriers.map((courier) => (
-              <button
-                key={courier.id}
-                type="button"
-                disabled={!courier.active}
-                onClick={() => chooseCourier(courier)}
-                aria-label={
-                  t("Soy {name}", { name: courier.name }) +
-                  (courier.active ? "" : t(" (desactivado)"))
-                }
-                className="flex min-h-14 w-full items-center justify-between gap-3 rounded-xl border-2 border-[var(--border)] px-4 text-left font-bold disabled:opacity-50"
-              >
-                <span>{courier.name}</span>
-                <span className="text-sm font-medium text-[var(--dim)]">
-                  {courier.active ? courier.phone : t("Desactivado")}
-                </span>
-              </button>
-            ))}
-          </div>
-        </section>
-      ) : (
-        <div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-lg">
-              {t("Hola, {name}", { name: me.name })}
-            </p>
+  const header = me ? (
+    <>
+      <div className="rep-hd">
+        <img src={logoImg} alt={t("Logotipo de El Mariachi")} />
+        <button
+          type="button"
+          className="rep-icob"
+          onClick={toggleCourierSound}
+          aria-pressed={courierSoundOn}
+          aria-label={courierSoundOn ? t("Sonido activado") : t("Sonido silenciado")}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M11 5L6.5 9H3v6h3.5L11 19z" />
+            {courierSoundOn ? (
+              <path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" />
+            ) : (
+              <path d="M15 9l6 6M21 9l-6 6" />
+            )}
+          </svg>
+          {courierSoundOn && courierAudioReady ? (
+            <span className="rep-dot" aria-hidden="true" />
+          ) : null}
+        </button>
+      </div>
+      <div className="rep-greet">
+        <div className="rep-who">
+          <div className="rep-ava" aria-hidden="true">{courierInitial(me.name)}</div>
+          <div style={{ minWidth: 0 }}>
+            <h1>{t("Hola, {name}", { name: courierFirstName(me.name) })}</h1>
             <button
               type="button"
-              onClick={changeCourier}
-              className="min-h-10 rounded-full bg-[var(--space-surface-alt)] px-4 text-sm font-bold"
+              className="rep-st"
+              aria-expanded={alertsOpen}
+              aria-label={t("Ver el estado de los avisos")}
+              onClick={() => setAlertsOpen((value) => !value)}
             >
-              {t("Cambiar")}
+              <i className={statusLine.warn ? "rep-warn" : ""} aria-hidden="true" />
+              {statusLine.text}
+              <RepIcon name="chevD" />
             </button>
           </div>
-          <div className="mt-3">
-            <button
-              type="button"
-              onClick={toggleCourierSound}
-              aria-pressed={courierSoundOn}
+        </div>
+        <button type="button" className="rep-chg" onClick={changeCourier}>
+          {t("Cambiar")}
+        </button>
+      </div>
+      {courierSoundOn && !courierAudioReady ? (
+        <p className="mt-3 rounded-2xl bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
+          {t("Toca la pantalla una vez para activar el sonido: cuando haya una entrega nueva, tu teléfono suena hasta que la aceptes.")}
+        </p>
+      ) : null}
+      <StaffPushControl
+        area="repartidor"
+        driverId={courierId}
+        quietSubscribed={!alertsOpen}
+        onStateChange={setPushState}
+      />
+      {alertsOpen ? (
+        <div className="mt-3 space-y-2">
+          <p className="flex items-center gap-2 text-sm font-semibold text-[#6f675f]">
+            <span
               className={
-                "flex min-h-11 items-center gap-2 rounded-full px-4 font-bold " +
-                (courierSoundOn
-                  ? "bg-[var(--accent)] text-white"
-                  : "bg-[var(--space-surface-alt)] text-[var(--dim)]")
+                "h-2 w-2 shrink-0 rounded-full " +
+                (courierSoundOn ? "bg-[#06c167]" : "bg-[#c9bcb0]")
               }
-            >
-              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M11 5L6.5 9H3v6h3.5L11 19z" />
-                {courierSoundOn ? (
-                  <path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" />
-                ) : (
-                  <path d="M15 9l6 6M21 9l-6 6" />
-                )}
-              </svg>
-              {courierSoundOn ? t("Sonido activado") : t("Sonido silenciado")}
-            </button>
-            {courierSoundOn && !courierAudioReady ? (
-              <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm font-semibold">
-                {t("Toca la pantalla una vez para activar el sonido: cuando haya una entrega nueva, tu teléfono suena hasta que la aceptes.")}
-              </p>
-            ) : null}
-            {courierWakeLockOn ? (
-              <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-[var(--dim)]">
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full bg-[#06c167]"
-                  aria-hidden="true"
-                />
-                {t("Pantalla siempre encendida mientras Repartidor está abierta")}
-              </p>
-            ) : null}
-            <StaffPushControl area="repartidor" driverId={courierId} />
-          </div>
-          {!me.active ? (
-            <p
-              role="alert"
-              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
-            >
-              {t("Estás desactivado: no puedes tomar entregas nuevas. El dueño puede activarte en Portal → Repartidores.")}
+              aria-hidden="true"
+            />
+            {courierSoundOn ? t("Sonido activado") : t("Sonido silenciado")}
+          </p>
+          {courierWakeLockOn ? (
+            <p className="flex items-center gap-2 text-sm font-semibold text-[#6f675f]">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-[#06c167]" aria-hidden="true" />
+              {t("Pantalla siempre encendida mientras Repartidor está abierta")}
             </p>
           ) : null}
-          {failure ? (
-            <p
-              role="alert"
-              className="mt-3 rounded-lg bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]"
-            >
-              {terr(failure)}
-            </p>
-          ) : null}
-          {sharingNote && enCamino.length > 0 ? (
-            <p className="mt-3 rounded-lg bg-[var(--space-surface-alt)] px-4 py-3 text-sm font-semibold">
+          {sharingNote ? (
+            <p className="flex items-center gap-2 text-sm font-semibold text-[#6f675f]">
+              <span
+                className={
+                  "h-2 w-2 shrink-0 rounded-full " +
+                  (sharing === "on" ? "bg-[#06c167]" : "bg-[#e8a33d]")
+                }
+                aria-hidden="true"
+              />
               {sharingNote}
             </p>
           ) : null}
+        </div>
+      ) : null}
+      {!me.active ? (
+        <p role="alert" className="mt-3 rounded-2xl bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]">
+          {t("Estás desactivado: no puedes tomar entregas nuevas. El dueño puede activarte en Portal → Repartidores.")}
+        </p>
+      ) : null}
+      {failure ? (
+        <p role="alert" className="mt-3 rounded-2xl bg-[#fdecea] px-4 py-3 text-sm font-semibold text-[#a31621]">
+          {terr(failure)}
+        </p>
+      ) : null}
+      {sharingNote && sharing === "denied" && enCamino.length > 0 ? (
+        <p className="mt-3 rounded-2xl bg-[#fdf3e3] px-4 py-3 text-sm font-semibold text-[#8a5a00]">
+          {sharingNote}
+        </p>
+      ) : null}
+    </>
+  ) : null;
 
-          <section className="mt-6" aria-label={t("Entregas disponibles")}>
-            <h3 className="text-xl font-extrabold">
-              {t("Entregas disponibles")}{" "}
-              <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold">
-                {available.length}
-              </span>
-            </h3>
-            <div className="mt-3 space-y-3">
-              {availableQuery.isPending ? (
-                <SkeletonBar className="h-28 w-full rounded-2xl" />
-              ) : available.length > 0 ? (
-                available.map((order) => (
-                  <CourierDeliveryCard
-                    key={order.id}
-                    order={order}
-                    mode="disponible"
-                    busy={busy || !me.active}
-                    onClaim={(target) => claim.mutate(target)}
-                  />
-                ))
-              ) : (
-                <p className="text-sm text-[var(--dim)]">
-                  {t("No hay entregas listas esperando repartidor ahora. Esta lista se actualiza sola cada pocos segundos.")}
-                </p>
-              )}
+  const stats = (
+    <div className="rep-stats">
+      <div className="rep-s">
+        <b>{deliveredToday.length}</b>
+        <span>{t("Entregadas")}</span>
+      </div>
+      <div className="rep-s">
+        <b>{courierKmText(dayKm, lang)} km</b>
+        <span>{t("Recorridos")}</span>
+      </div>
+      <div className="rep-s">
+        <b className="rep-gold">{inProgress.length}</b>
+        <span>{t("En curso")}</span>
+      </div>
+    </div>
+  );
+
+  const deliveredSection =
+    deliveredToday.length > 0 ? (
+      <section aria-label={t("Entregadas hoy")}>
+        <div className="rep-sec">
+          <h3>{t("Entregadas hoy")}</h3>
+          <span className="rep-n" style={{ background: "#067647" }}>
+            {deliveredToday.length}
+          </span>
+        </div>
+        {deliveredToday.map((order) => (
+          <CourierDeliveredRow key={order.id} order={order} />
+        ))}
+      </section>
+    ) : null;
+
+  return (
+    <main
+      className="rep -mx-4 px-4"
+      style={{ minHeight: "100dvh", marginBottom: "-10rem", paddingBottom: "11rem" }}
+      onPointerDown={unlockCourierAudio}
+    >
+      <div className="rep-inner">
+        {couriersQuery.isPending ? (
+          <>
+            <div className="rep-hd">
+              <img src={logoImg} alt={t("Logotipo de El Mariachi")} />
             </div>
-          </section>
-
-          <section className="mt-8" aria-label={t("Mis entregas")}>
-            <h3 className="text-xl font-extrabold">
-              {t("Mis entregas")}{" "}
-              <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold">
-                {inProgress.length}
-              </span>
-            </h3>
-            <div className="mt-3 space-y-3">
-              {mineQuery.isPending ? (
-                <SkeletonBar className="h-28 w-full rounded-2xl" />
-              ) : inProgress.length > 0 ? (
-                inProgress.map((order) => (
-                  <CourierDeliveryCard
-                    key={order.id}
-                    order={order}
-                    mode="mia"
-                    busy={busy}
-                    photoBusy={uploadDeliveryPhoto.isPending}
-                    sharingNote={sharingNote}
-                    arrivedBusy={
-                      arrivedNoticeMutation.isPending &&
-                      arrivedNoticeMutation.variables?.id === order.id
-                    }
-                    arrivedNotice={arrivedNotices[order.id] ?? null}
-                    onStep={(target, step) => advance.mutate({ order: target, step })}
-                    onPhoto={(target, file) =>
-                      uploadDeliveryPhoto.mutate({ order: target, file })
-                    }
-                    onArrivedNotice={(target) =>
-                      arrivedNoticeMutation.mutate(target)
-                    }
-                  />
-                ))
-              ) : (
-                <p className="text-sm text-[var(--dim)]">
-                  {t("No tienes entregas en curso. Toma una de «Entregas disponibles» cuando haya.")}
-                </p>
-              )}
+            <SkeletonRows className="mt-6" count={4} />
+          </>
+        ) : couriersQuery.isError ? (
+          <>
+            <div className="rep-hd">
+              <img src={logoImg} alt={t("Logotipo de El Mariachi")} />
             </div>
-          </section>
-
-          {deliveredToday.length > 0 ? (
-            <section className="mt-8" aria-label={t("Entregadas hoy")}>
-              <h3 className="text-xl font-extrabold">{t("Entregadas hoy")}</h3>
-              <div className="mt-3 space-y-3">
-                {deliveredToday.map((order) => (
-                  <CourierDeliveryCard
-                    key={order.id}
-                    order={order}
-                    mode="mia"
-                    busy={busy}
-                  />
-                ))}
+            <p className="rep-card" style={{ marginTop: 22 }}>
+              {t("No se pudo cargar la lista de repartidores.")}{" "}
+              <button
+                type="button"
+                className="font-bold underline"
+                onClick={() => void couriersQuery.refetch()}
+              >
+                {t("Reintentar")}
+              </button>
+            </p>
+          </>
+        ) : couriers.length === 0 ? (
+          <>
+            <div className="rep-hd">
+              <img src={logoImg} alt={t("Logotipo de El Mariachi")} />
+            </div>
+            <p className="rep-card text-sm font-medium" style={{ marginTop: 22 }}>
+              {t("Todavía no hay repartidores registrados. El dueño los agrega en Portal → Repartidores con su nombre y teléfono; en cuanto haya uno, aquí podrá elegir su nombre y empezar a entregar.")}
+            </p>
+          </>
+        ) : !me ? (
+          <section aria-label={t("Elegir repartidor")}>
+            <div className="rep-hd">
+              <img src={logoImg} alt={t("Logotipo de El Mariachi")} />
+            </div>
+            <div style={{ marginTop: 34 }}>
+              <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".12em", textTransform: "uppercase", color: "#a31621" }}>
+                {t("Área del repartidor")}
               </div>
-            </section>
-          ) : null}
-
-          {courierAlertActive && courierAlertHeadline ? (
-            <div
-              className="fixed inset-0 z-50 flex items-center justify-center bg-[#067647] p-5"
-              role="alertdialog"
-              aria-modal="true"
-              aria-label={t("Entrega nueva")}
+              <h1 style={{ fontSize: 30, fontWeight: 800, letterSpacing: "-.025em", margin: "8px 0 0" }}>
+                {t("¿Quién eres?")}
+              </h1>
+              <p style={{ fontSize: 14, color: "#6f675f", fontWeight: 500, lineHeight: 1.55, margin: "10px 30px 0 0" }}>
+                {t("Elige tu nombre para ver tus entregas. Este teléfono se acordará y no tendrás que hacerlo otra vez.")}
+              </p>
+            </div>
+            <div style={{ marginTop: 26 }}>
+              {couriers.map((courier, index) => (
+                <button
+                  key={courier.id}
+                  type="button"
+                  className="rep-person"
+                  disabled={!courier.active}
+                  onClick={() => chooseCourier(courier)}
+                  aria-label={
+                    t("Soy {name}", { name: courier.name }) +
+                    (courier.active ? "" : t(" (desactivado)"))
+                  }
+                >
+                  <div
+                    className="rep-ava"
+                    aria-hidden="true"
+                    style={{ background: ["#a31621", "#171212", "#96600c"][index % 3] }}
+                  >
+                    {courierInitial(courier.name)}
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <b>{courier.name}</b>
+                    <span>
+                      {courier.active
+                        ? formatCourierPhone(courier.phone)
+                        : t("Desactivado")}
+                    </span>
+                  </div>
+                  <div className="rep-go"><RepIcon name="chevR" /></div>
+                </button>
+              ))}
+            </div>
+            <p className="rep-hintc" style={{ marginTop: 18, textAlign: "left", padding: "0 4px" }}>
+              {t("¿Tu nombre no está aquí? El dueño lo agrega en Portal → Repartidores.")}
+            </p>
+          </section>
+        ) : openOrder ? (
+          <div>
+            {header}
+            <button
+              type="button"
+              className="rep-back"
+              onClick={() => {
+                setOpenOrderId(null);
+                window.scrollTo(0, 0);
+              }}
             >
-              <div className="w-full max-w-lg rounded-3xl bg-white p-6 text-center shadow-2xl motion-safe:animate-pulse">
-                <p className="text-lg font-bold uppercase tracking-widest text-[#067647]">
-                  {courierAlertHeadline.kind === "asignada"
-                    ? t("¡Entrega asignada!")
-                    : deliveryAlerts.length > 1
-                      ? t("¡{n} entregas nuevas!", {
-                          n: deliveryAlerts.length,
-                        })
-                      : t("¡Entrega nueva!")}
+              <RepIcon name="chevL" /> {t("Volver a mis entregas")}
+            </button>
+            <div className="rep-sec" style={{ marginTop: 6 }}>
+              <h2>{t("Entrega {code}", { code: orderCodeLabel(openOrder) })}</h2>
+              <span className="rep-chip rep-red">
+                {courierStatusChip(openOrder, t, false)}
+              </span>
+              <span className="rep-hint">
+                {expressBranchShort(openOrder.branch)}
+                {openOrder.deliveryKm != null
+                  ? " · " + courierKmText(openOrder.deliveryKm, lang) + " km"
+                  : ""}
+              </span>
+            </div>
+            <CourierDeliveryDetail
+              order={openOrder}
+              busy={busy}
+              photoBusy={uploadDeliveryPhoto.isPending}
+              sharingNote={sharingNote}
+              arrivedBusy={
+                arrivedNoticeMutation.isPending &&
+                arrivedNoticeMutation.variables?.id === openOrder.id
+              }
+              arrivedNotice={arrivedNotices[openOrder.id] ?? null}
+              onStep={(target, step) => advance.mutate({ order: target, step })}
+              onPhoto={(target, file) =>
+                uploadDeliveryPhoto.mutate({ order: target, file })
+              }
+              onArrivedNotice={(target) => arrivedNoticeMutation.mutate(target)}
+            />
+          </div>
+        ) : (
+          <div>
+            {header}
+            {stats}
+            {mineQuery.isPending || availableQuery.isPending ? (
+              <SkeletonBar className="mt-6 h-28 w-full rounded-2xl" />
+            ) : inProgress.length === 0 && available.length === 0 ? (
+              <div className="rep-empty">
+                <img
+                  src={mascotCaminoImg}
+                  alt={t("Mascota de El Mariachi en su coche de entregas")}
+                />
+                <h2>
+                  {t("Todo tranquilo, {name}", {
+                    name: courierFirstName(me.name),
+                  })}
+                </h2>
+                <p>
+                  {t("Ahora mismo ninguna entrega espera repartidor. En cuanto una cocina marque un pedido listo, tu teléfono suena solo: no tienes que refrescar nada.")}
                 </p>
-                <p className="mt-3 text-6xl font-extrabold">
-                  #{courierAlertHeadline.order.id}
-                </p>
-                <p className="mt-2 text-xl font-bold">
-                  {t("Recoger en")} {courierAlertHeadline.order.branch}
-                </p>
-                <p className="mt-1 font-medium text-[var(--dim)]">
-                  {courierAlertHeadline.order.deliveryAddress ?? ""}
-                  {" · "}
-                  {courierAlertHeadline.order.pickupTime !== PICKUP_ASAP
-                    ? t("Entrega a las {time}", {
-                        time: courierAlertHeadline.order.pickupTime ?? "",
+                <div className="rep-watch">
+                  <i aria-hidden="true" />
+                  {t("Estoy vigilando las tres sucursales")}
+                </div>
+              </div>
+            ) : (
+              <>
+                {inProgress.length > 0 ? (
+                  <section aria-label={t("Mis entregas")}>
+                    <div className="rep-sec">
+                      <h3>
+                        {inProgress.length === 1
+                          ? t("Tu entrega en curso")
+                          : t("Tus entregas en curso")}
+                      </h3>
+                      {inProgress.length > 1 ? (
+                        <span className="rep-n">{inProgress.length}</span>
+                      ) : null}
+                    </div>
+                    {inProgress.map((order) => (
+                      <CourierLiveCard
+                        key={order.id}
+                        order={order}
+                        onOpen={openDelivery}
+                      />
+                    ))}
+                  </section>
+                ) : null}
+                {available.length > 0 ? (
+                  <section aria-label={t("Entregas disponibles")}>
+                    <div className="rep-sec">
+                      <h3>{t("Entregas disponibles")}</h3>
+                      <span className="rep-n">{available.length}</span>
+                      <span className="rep-hint">
+                        <i aria-hidden="true" />
+                        {t("En vivo")}
+                      </span>
+                    </div>
+                    {available.map((order) => (
+                      <CourierAvailableCard
+                        key={order.id}
+                        order={order}
+                        busy={busy || !me.active}
+                        onClaim={(target) => claim.mutate(target)}
+                      />
+                    ))}
+                  </section>
+                ) : null}
+              </>
+            )}
+            {deliveredSection}
+          </div>
+        )}
+
+        {me && courierAlertActive && courierAlertHeadline ? (
+          <div
+            className="rep-alert"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label={t("Entrega nueva")}
+          >
+            <div className="rep-alert-inner">
+              <div className="rep-kicker">
+                <i aria-hidden="true" />
+                {courierAlertHeadline.kind === "asignada"
+                  ? t("Entrega asignada · {branch}", {
+                      branch: expressBranchShort(courierAlertHeadline.order.branch),
+                    })
+                  : deliveryAlerts.length > 1
+                    ? t("{n} entregas nuevas · {branch}", {
+                        n: deliveryAlerts.length,
+                        branch: expressBranchShort(courierAlertHeadline.order.branch),
                       })
-                    : t("Lo antes posible")}
-                  {" · "}
-                  {money(courierAlertHeadline.order.total)}
-                </p>
-                <p className="mt-2 text-sm font-medium text-[var(--dim)]">
-                  {courierAlertHeadline.kind === "asignada"
-                    ? t("La cocina te asignó esta entrega: ve al restaurante por el pedido.")
-                    : t("Hay una entrega lista esperando repartidor.")}
-                </p>
+                    : t("Entrega nueva · {branch}", {
+                        branch: expressBranchShort(courierAlertHeadline.order.branch),
+                      })}
+              </div>
+              <div className="rep-big">
+                {courierAlertHeadline.kind === "asignada"
+                  ? t("La cocina te la asignó")
+                  : t("Lista para recoger")}
+              </div>
+              <div className="rep-card">
+                <CourierRouteCardBody order={courierAlertHeadline.order} />
+              </div>
+              <div style={{ marginTop: "auto", paddingTop: 26 }}>
                 {courierAlertHeadline.kind === "disponible" ? (
                   <button
                     type="button"
+                    className="rep-cta"
+                    style={{ height: 62, minHeight: 62, fontSize: 17.5, borderRadius: 18, marginTop: 0 }}
                     disabled={busy || !me.active}
                     onClick={() => acceptFromAlert(courierAlertHeadline.order)}
-                    className="mt-5 min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white disabled:opacity-50"
                   >
                     {t("Aceptar entrega")}
                   </button>
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setDeliveryAlerts([])}
-                    className="mt-5 min-h-14 w-full rounded-xl bg-[var(--accent)] px-4 text-lg font-bold text-white"
+                    className="rep-cta"
+                    style={{ height: 62, minHeight: 62, fontSize: 17.5, borderRadius: 18, marginTop: 0 }}
+                    onClick={() => {
+                      setDeliveryAlerts([]);
+                      openDelivery(courierAlertHeadline.order);
+                    }}
                   >
                     {t("Voy por el pedido")}
                   </button>
                 )}
                 <button
                   type="button"
+                  className="rep-later"
                   onClick={() => setDeliveryAlerts([])}
-                  className="mt-2 min-h-11 w-full rounded-xl bg-[var(--space-surface-alt)] px-4 font-bold"
                 >
                   {t("Ver después")}
                 </button>
               </div>
             </div>
-          ) : null}
-        </div>
-      )}
+          </div>
+        ) : null}
+      </div>
     </main>
   );
 }
@@ -31699,7 +32270,7 @@ export function PortalArea({
 export function CourierArea({ sharing }: { sharing: CourierSharingState }) {
   const { t } = useLang();
   return (
-    <StaffGate area="repartidor" title={t("Repartidor")}>
+    <StaffGate area="repartidor" title={t("Repartidor")} sessionAtEnd>
       <CourierDisplay sharing={sharing} />
     </StaffGate>
   );

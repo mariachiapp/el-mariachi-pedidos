@@ -995,3 +995,237 @@
     0 1px 0 var(--border),
     0 10px 18px -14px rgba(0, 0, 0, 0.22);
 }
+
+/* ---- Área del repartidor (rediseño aprobado 2026-12-17) ----
+   La misma familia que Inicio, Market y Cocina — blanco limpio
+   sobre fondo apenas cálido, tarjetas con sombra sutil, rojo
+   #a31621 solo en la acción principal, negro para lo secundario
+   fuerte, verde para «listo/pagado», dorado como acento mínimo —
+   pero con su propia cabecera: esta área ya no hereda la del
+   cliente. Todas las clases llevan el prefijo rep- y solo se usan
+   dentro de CourierDisplay; Cocina, Portal y la tienda no las
+   conocen. Los valores vienen del mockup que Brian aprobó a 390px
+   (repartidor-mockup-*.png), no de una reinterpretación. */
+.rep {
+  background: #f7f5f3;
+  color: #141110;
+  -webkit-font-smoothing: antialiased;
+}
+.rep-inner { max-width: 480px; margin: 0 auto; padding: 14px 0 8px; }
+.rep-hd { display: flex; align-items: center; justify-content: space-between; padding: 2px 0 0; }
+.rep-hd img { height: 30px; display: block; mix-blend-mode: multiply; }
+.rep-icob {
+  width: 42px; height: 42px; min-height: 42px; border-radius: 999px; background: #fff;
+  border: 1px solid #ece7e2; display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 1px 3px rgba(30,20,15,.06); color: #141110; position: relative; flex: none;
+}
+.rep-icob svg { width: 20px; height: 20px; }
+.rep-icob .rep-dot {
+  position: absolute; top: 9px; right: 10px; width: 8px; height: 8px;
+  border-radius: 99px; background: #06c167; border: 2px solid #fff;
+}
+.rep-greet { margin-top: 14px; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.rep-greet .rep-who { display: flex; gap: 12px; align-items: center; min-width: 0; }
+.rep-ava {
+  width: 50px; height: 50px; border-radius: 999px; background: #a31621; color: #fff;
+  font-weight: 800; font-size: 19px; display: flex; align-items: center; justify-content: center;
+  flex: none; box-shadow: 0 4px 12px rgba(163,22,33,.28);
+}
+.rep-greet h1 { font-size: 23px; font-weight: 800; letter-spacing: -.02em; line-height: 1.08; margin: 0; }
+.rep-st {
+  display: flex; align-items: center; gap: 6px; margin-top: 4px; padding: 0;
+  font-size: 12.5px; font-weight: 600; color: #6f675f; background: none; border: 0;
+  min-height: 0; text-align: left; cursor: pointer;
+}
+.rep-st i { width: 8px; height: 8px; border-radius: 99px; background: #06c167; display: block; box-shadow: 0 0 0 3px #d9f4e4; flex: none; }
+.rep-st i.rep-warn { background: #e8a33d; box-shadow: 0 0 0 3px #fdf2e0; }
+.rep-st svg { width: 13px; height: 13px; color: #b3a69a; flex: none; }
+.rep-chg {
+  font-size: 12.5px; font-weight: 700; color: #6f675f; background: #fff;
+  border: 1px solid #ece7e2; padding: 8px 13px; border-radius: 999px; flex: none; min-height: 0;
+}
+.rep-stats {
+  margin-top: 16px; background: #171212; color: #fff; border-radius: 20px; padding: 16px 18px;
+  display: flex; align-items: center; box-shadow: 0 10px 24px rgba(20,12,10,.18);
+}
+.rep-stats .rep-s { flex: 1; min-width: 0; }
+.rep-stats .rep-s + .rep-s { border-left: 1px solid rgba(255,255,255,.13); padding-left: 16px; }
+.rep-stats b { font-size: 21px; font-weight: 800; letter-spacing: -.02em; display: block; line-height: 1; }
+.rep-stats span {
+  font-size: 10.5px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
+  color: #b9ada3; display: block; margin-top: 5px;
+}
+.rep-stats .rep-gold { color: #e8a33d; }
+.rep-sec { display: flex; align-items: center; gap: 9px; margin: 22px 2px 12px; }
+.rep-sec h2, .rep-sec h3 { font-size: 17px; font-weight: 800; letter-spacing: -.015em; margin: 0; }
+.rep-sec .rep-n {
+  background: #a31621; color: #fff; font-size: 11.5px; font-weight: 800; min-width: 22px;
+  height: 22px; padding: 0 7px; border-radius: 999px; display: flex; align-items: center; justify-content: center;
+}
+.rep-sec .rep-hint { margin-left: auto; font-size: 11.5px; font-weight: 600; color: #9a8f85; display: flex; gap: 5px; align-items: center; white-space: nowrap; }
+.rep-sec .rep-hint i { width: 6px; height: 6px; border-radius: 99px; background: #06c167; display: block; }
+.rep-card {
+  background: #fff; border: 1px solid #efe9e4; border-radius: 22px; padding: 17px;
+  box-shadow: 0 2px 6px rgba(30,20,15,.05), 0 12px 28px rgba(30,20,15,.05); margin-bottom: 13px;
+}
+.rep-card.rep-live { border: 1.5px solid #a31621; box-shadow: 0 2px 6px rgba(163,22,33,.08), 0 16px 34px rgba(163,22,33,.13); }
+.rep-top { display: flex; align-items: center; gap: 8px; }
+.rep-code { font-size: 15px; font-weight: 800; letter-spacing: .01em; }
+.rep-chip { font-size: 11px; font-weight: 700; padding: 5px 10px; border-radius: 999px; background: #f4f0ec; color: #6f675f; white-space: nowrap; }
+.rep-chip.rep-red { background: #fbecec; color: #a31621; }
+.rep-chip.rep-amber { background: #fdf2e0; color: #96600c; }
+.rep-chip.rep-green { background: #e2f6ea; color: #067647; }
+.rep-top .rep-km { margin-left: auto; text-align: right; line-height: 1; white-space: nowrap; }
+.rep-top .rep-km b { font-size: 19px; font-weight: 800; letter-spacing: -.02em; }
+.rep-top .rep-km span { font-size: 11px; font-weight: 600; color: #9a8f85; }
+.rep-route { margin-top: 15px; position: relative; padding-left: 26px; }
+.rep-route:before { content: ""; position: absolute; left: 6px; top: 14px; bottom: 14px; border-left: 2px dashed #ddd2c8; }
+.rep-route.rep-one:before { display: none; }
+.rep-stop { position: relative; padding: 1px 0; }
+.rep-stop + .rep-stop { margin-top: 13px; }
+.rep-stop .rep-pin { position: absolute; left: -26px; top: 2px; width: 14px; height: 14px; border-radius: 999px; }
+.rep-stop .rep-pin.rep-a { background: #a31621; box-shadow: 0 0 0 3.5px #fbe3e5; }
+.rep-stop .rep-pin.rep-b { background: #fff; border: 3.5px solid #171212; }
+.rep-stop .rep-lbl { font-size: 10px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: #a3968a; }
+.rep-stop .rep-val { font-size: 15.5px; font-weight: 700; letter-spacing: -.01em; line-height: 1.25; margin-top: 1px; }
+.rep-stop .rep-val small { font-weight: 600; color: #6f675f; font-size: 13px; }
+.rep-meta {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 15px; padding-top: 13px;
+  border-top: 1px solid #f3eee9; font-size: 12.5px; font-weight: 600; color: #6f675f;
+}
+.rep-meta b { color: #141110; }
+.rep-meta .rep-sep { color: #d8cec4; }
+.rep-meta .rep-pay { margin-left: auto; display: flex; align-items: center; gap: 5px; color: #067647; font-weight: 700; white-space: nowrap; }
+.rep-meta .rep-pay svg { width: 13px; height: 13px; }
+.rep-cta {
+  margin-top: 14px; height: 54px; min-height: 54px; width: 100%; border: 0; border-radius: 16px;
+  background: #a31621; color: #fff; font-size: 15.5px; font-weight: 800; letter-spacing: -.02em; white-space: nowrap;
+  display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 8px;
+  box-shadow: 0 8px 18px rgba(163,22,33,.26); text-decoration: none; cursor: pointer;
+}
+.rep-cta.rep-black { background: #171212; box-shadow: 0 8px 18px rgba(20,12,10,.2); }
+.rep-cta.rep-ghost { background: #fff; color: #141110; border: 1.5px solid #e3dbd3; box-shadow: none; height: 52px; min-height: 52px; font-size: 14.5px; }
+.rep-cta:disabled { background: #ece5de; color: #a3968a; box-shadow: none; cursor: default; }
+.rep-cta.rep-ghost:disabled { background: #fff; color: #a3968a; }
+.rep-cta svg { width: 19px; height: 19px; flex: none; }
+.rep-duo { display: flex; gap: 10px; margin-top: 14px; }
+.rep-duo .rep-cta { margin-top: 0; flex: 1; width: auto; }
+.rep-details-link {
+  margin-top: 10px; padding: 4px 2px; min-height: 0; background: none; border: 0; cursor: pointer;
+  font-size: 12.5px; font-weight: 700; color: #9a8f85; display: inline-flex; align-items: center; gap: 4px;
+}
+.rep-details-link svg { width: 14px; height: 14px; transition: transform .18s ease; }
+.rep-details-link[aria-expanded="true"] svg { transform: rotate(180deg); }
+.rep-steps { margin-top: 16px; }
+.rep-bars { display: flex; gap: 5px; }
+.rep-bars i { flex: 1; height: 6px; border-radius: 99px; background: #ede5dd; display: block; }
+.rep-bars i.rep-on { background: #a31621; }
+.rep-bars i.rep-done { background: #171212; }
+.rep-steplbls { display: flex; margin-top: 8px; }
+.rep-steplbls span { flex: 1; font-size: 10px; font-weight: 700; color: #b3a69a; letter-spacing: .01em; }
+.rep-steplbls span:nth-child(2), .rep-steplbls span:nth-child(3) { text-align: center; }
+.rep-steplbls span:last-child { text-align: right; }
+.rep-steplbls span.rep-cur { color: #a31621; }
+.rep-now { margin-top: 16px; background: #fdf6f4; border: 1px solid #f3ddd8; border-radius: 18px; padding: 15px 16px; }
+.rep-now .rep-lbl { font-size: 10px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: #a31621; }
+.rep-now .rep-addr { font-size: 21px; font-weight: 800; letter-spacing: -.02em; line-height: 1.18; margin-top: 6px; }
+.rep-now .rep-sub { font-size: 13px; font-weight: 600; color: #6f675f; margin-top: 4px; line-height: 1.4; }
+.rep-client { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+.rep-client .rep-ava { width: 44px; height: 44px; background: #171212; box-shadow: none; font-size: 16px; }
+.rep-client b { font-size: 15.5px; font-weight: 800; display: block; line-height: 1.15; }
+.rep-client span { font-size: 12.5px; font-weight: 600; color: #6f675f; }
+.rep-client .rep-acts { margin-left: auto; display: flex; gap: 8px; flex: none; }
+.rep-round {
+  width: 46px; height: 46px; min-height: 46px; border-radius: 999px; border: 1.5px solid #e3dbd3;
+  display: flex; align-items: center; justify-content: center; background: #fff; color: #141110;
+  text-decoration: none; cursor: pointer; padding: 0;
+}
+.rep-round svg { width: 20px; height: 20px; }
+.rep-round:disabled { color: #c9bcb0; cursor: default; }
+.rep-notes { margin-top: 14px; background: #f8f5f2; border-radius: 16px; padding: 13px 15px; font-size: 13.5px; line-height: 1.45; }
+.rep-notes .rep-r { display: flex; gap: 9px; align-items: flex-start; }
+.rep-notes .rep-r + .rep-r { margin-top: 9px; padding-top: 9px; border-top: 1px solid #eee6de; }
+.rep-notes svg { width: 17px; height: 17px; flex: none; color: #a31621; margin-top: 1px; }
+.rep-notes b { font-weight: 800; }
+.rep-notes .rep-dim { color: #6f675f; font-weight: 500; }
+.rep-items { margin-top: 16px; }
+.rep-items .rep-i { display: flex; gap: 10px; font-size: 13.5px; font-weight: 600; padding: 5px 0; align-items: flex-start; }
+.rep-items .rep-i .rep-q { background: #f4f0ec; border-radius: 7px; font-size: 11.5px; font-weight: 800; padding: 2px 7px; height: fit-content; flex: none; }
+.rep-items .rep-i .rep-p { margin-left: auto; font-weight: 700; color: #6f675f; white-space: nowrap; }
+.rep-items .rep-tot { display: flex; margin-top: 8px; padding-top: 11px; border-top: 1px dashed #e6ded5; font-size: 14px; font-weight: 800; gap: 10px; }
+.rep-items .rep-tot span:last-child { margin-left: auto; white-space: nowrap; }
+.rep-photo { margin-top: 16px; border: 1.5px dashed #ddd0c3; border-radius: 18px; padding: 16px; text-align: center; background: #fdfbf9; }
+.rep-photo .rep-cam { width: 52px; height: 52px; margin: 0 auto; border-radius: 999px; background: #f4ece4; display: flex; align-items: center; justify-content: center; color: #a31621; }
+.rep-photo .rep-cam svg { width: 24px; height: 24px; }
+.rep-photo b { display: block; font-size: 14.5px; font-weight: 800; margin-top: 10px; }
+.rep-photo p { font-size: 12.5px; color: #6f675f; font-weight: 500; line-height: 1.45; margin: 4px 14px 0; }
+.rep-photo img { width: 100%; max-height: 190px; object-fit: cover; border-radius: 14px; display: block; }
+.rep-hintc { text-align: center; font-size: 11.5px; font-weight: 600; color: #a3968a; margin-top: 9px; line-height: 1.45; }
+.rep-done-row {
+  display: flex; align-items: center; gap: 12px; background: #fff; border: 1px solid #efe9e4;
+  border-radius: 18px; padding: 13px 15px; margin-bottom: 9px; box-shadow: 0 1px 4px rgba(30,20,15,.04);
+  width: 100%; text-align: left; cursor: pointer; min-height: 0; color: #141110;
+}
+.rep-done-row .rep-ck { width: 34px; height: 34px; flex: none; border-radius: 999px; background: #e2f6ea; color: #067647; display: flex; align-items: center; justify-content: center; }
+.rep-done-row .rep-ck svg { width: 17px; height: 17px; }
+.rep-done-row b { font-size: 14px; font-weight: 800; display: block; line-height: 1.2; }
+.rep-done-row span { font-size: 12px; font-weight: 600; color: #9a8f85; display: block; }
+.rep-done-row .rep-when { margin-left: auto; text-align: right; flex: none; }
+.rep-done-row .rep-when b { font-size: 13.5px; }
+.rep-empty { text-align: center; padding: 26px 18px 8px; }
+.rep-empty img { width: 210px; border-radius: 24px; display: block; margin: 0 auto; mix-blend-mode: multiply; }
+.rep-empty h2 { font-size: 21px; font-weight: 800; letter-spacing: -.02em; margin: 16px 0 0; }
+.rep-empty p { font-size: 13.5px; color: #6f675f; font-weight: 500; line-height: 1.55; margin: 8px 22px 0; }
+.rep-watch {
+  display: inline-flex; gap: 8px; align-items: center; margin-top: 16px; background: #fff;
+  border: 1px solid #ece7e2; border-radius: 999px; padding: 9px 16px; font-size: 12.5px;
+  font-weight: 700; box-shadow: 0 2px 8px rgba(30,20,15,.06);
+}
+.rep-watch i { width: 8px; height: 8px; border-radius: 99px; background: #06c167; box-shadow: 0 0 0 4px #d9f4e4; display: block; }
+.rep-person {
+  display: flex; align-items: center; gap: 13px; background: #fff; border: 1px solid #efe9e4;
+  border-radius: 20px; padding: 15px 16px; margin-bottom: 11px; box-shadow: 0 2px 8px rgba(30,20,15,.05);
+  width: 100%; text-align: left; cursor: pointer; min-height: 0; color: #141110;
+}
+.rep-person:disabled { opacity: .5; cursor: default; }
+.rep-person .rep-ava { width: 50px; height: 50px; box-shadow: none; }
+.rep-person b { font-size: 16px; font-weight: 800; display: block; }
+.rep-person span { font-size: 12.5px; font-weight: 600; color: #9a8f85; }
+.rep-person .rep-go { margin-left: auto; width: 38px; height: 38px; border-radius: 999px; background: #f4f0ec; display: flex; align-items: center; justify-content: center; color: #6f675f; flex: none; }
+.rep-person .rep-go svg { width: 17px; height: 17px; }
+.rep-back {
+  margin-top: 18px; padding: 4px 2px; min-height: 0; background: none; border: 0; cursor: pointer;
+  font-size: 13px; font-weight: 700; color: #6f675f; display: inline-flex; align-items: center; gap: 3px;
+}
+.rep-back svg { width: 16px; height: 16px; }
+.rep-alert {
+  position: fixed; inset: 0; background: #067647; z-index: 50; display: flex; flex-direction: column;
+  padding: calc(64px + env(safe-area-inset-top, 0px)) 20px calc(34px + env(safe-area-inset-bottom, 0px));
+  color: #fff; overflow-y: auto;
+}
+.rep-alert-inner { width: 100%; max-width: 480px; margin: 0 auto; display: flex; flex-direction: column; flex: 1; }
+.rep-alert .rep-kicker { display: flex; align-items: center; gap: 9px; font-size: 11.5px; font-weight: 800; letter-spacing: .13em; text-transform: uppercase; }
+.rep-alert .rep-kicker i { width: 9px; height: 9px; border-radius: 99px; background: #fff; box-shadow: 0 0 0 5px rgba(255,255,255,.25); display: block; flex: none; }
+.rep-alert .rep-big { font-size: 40px; font-weight: 800; letter-spacing: -.03em; line-height: 1.05; margin-top: 18px; }
+.rep-alert .rep-card { margin-top: 26px; text-align: left; color: #141110; }
+.rep-alert .rep-later {
+  height: 54px; min-height: 54px; width: 100%; display: flex; align-items: center; justify-content: center;
+  font-size: 15px; font-weight: 700; color: rgba(255,255,255,.85); background: none; border: 0; cursor: pointer;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rep-cta, .rep-round, .rep-person, .rep-done-row, .rep-icob, .rep-chg { transition: transform .12s ease; }
+  .rep-cta:active, .rep-round:active, .rep-person:active, .rep-done-row:active { transform: scale(.985); }
+}
+
+/* La sesión del repartidor, al final y en voz baja: la caja gris
+   que abría el área era la mitad del problema del mockup, pero
+   cerrar sesión no puede desaparecer. */
+.rep-session {
+  background: #f7f5f3; color: #9a8f85; font-size: 12.5px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding: 18px 16px 8px; flex-wrap: wrap; text-align: center;
+}
+.rep-session button {
+  min-height: 0; background: #fff; border: 1px solid #ece7e2; color: #6f675f;
+  font-size: 12.5px; font-weight: 700; padding: 7px 13px; border-radius: 999px; cursor: pointer;
+}
