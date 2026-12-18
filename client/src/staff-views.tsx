@@ -4537,6 +4537,27 @@ function KitchenHistory({
   // igual que el historial del Portal; el resumen de arriba es
   // del periodo COMPLETO, no de lo visible.
   const visibleOrders = orders.slice(-200);
+  // «Todos» o solo «Cancelados». PR #105 sí traía los cancelados,
+  // pero los pintaba DESPUÉS de toda la lista de ventas (hasta 200
+  // filas en «Este mes») y, en un día sin ventas, la cabecera de la
+  // tienda empujaba la sección hasta detrás de la barra flotante:
+  // en el teléfono de Brian el Historial decía «0 pedidos» y los
+  // cancelados no se veían. Ahora el conteo vive en una pestaña
+  // junto al resumen y, en «Todos», los cancelados van PRIMERO.
+  const [historyView, setHistoryView] = useState<"todos" | "cancelados">(
+    "todos",
+  );
+  const customerCancelled = history.data?.customerCancelled ?? [];
+  const annulled = history.data?.annulled ?? [];
+  const cancelledCount = customerCancelled.length + annulled.length;
+  // Al entrar al Historial desde el cajón del teléfono, la pantalla
+  // se queda arriba de todo (cabecera de la tienda + sesión, más de
+  // 300 px) y el Historial empieza fuera de la vista. La sección se
+  // trae sola al principio, una vez, al montarse.
+  const historyRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    historyRef.current?.scrollIntoView({ block: "start" });
+  }, []);
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [detailEmail, setDetailEmail] = useState<string | null>(null);
   const [detailError, setDetailError] = useState("");
@@ -4570,7 +4591,7 @@ function KitchenHistory({
     ).format(asDate);
   };
   return (
-    <section className="mt-4" aria-label={t("Historial")}>
+    <section ref={historyRef} className="mt-4 scroll-mt-3" aria-label={t("Historial")}>
       {lockedBranch ? (
         <p className="flex flex-wrap items-center gap-2 text-sm font-bold">
           {t("Sucursal")}: {branch}
@@ -4681,6 +4702,51 @@ function KitchenHistory({
           {money(history.data.totalSold)}
         </p>
       ) : null}
+      {history.data ? (
+        <div
+          role="group"
+          aria-label={t("Ver todos los pedidos o solo los cancelados")}
+          className="mt-3 grid grid-cols-2 gap-1 rounded-2xl bg-[var(--space-surface-alt)] p-1"
+        >
+          {(
+            [
+              { value: "todos", label: "Todos" },
+              { value: "cancelados", label: "Cancelados" },
+            ] as const
+          ).map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              data-testid={"kitchen-history-view-" + option.value}
+              onClick={() => setHistoryView(option.value)}
+              aria-pressed={historyView === option.value}
+              className={
+                "flex min-h-11 items-center justify-center gap-2 rounded-xl text-sm font-bold " +
+                (historyView === option.value
+                  ? "bg-black text-white"
+                  : "text-[var(--text)]")
+              }
+            >
+              {t(option.label)}
+              {option.value === "cancelados" ? (
+                <span
+                  data-testid="kitchen-history-cancelled-count"
+                  className={
+                    "rounded-full px-2 py-0.5 text-xs font-extrabold tabular-nums " +
+                    (cancelledCount > 0
+                      ? "bg-[#a31621] text-white"
+                      : historyView === "cancelados"
+                        ? "bg-white/25 text-white"
+                        : "bg-[var(--space-surface)] text-[var(--dim)]")
+                  }
+                >
+                  {cancelledCount}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {history.isPending && !history.data ? (
         <SkeletonRows count={5} />
       ) : history.isError && !history.data ? (
@@ -4694,47 +4760,35 @@ function KitchenHistory({
             {t("Reintentar")}
           </button>
         </p>
-      ) : orders.length === 0 &&
-        (history.data?.annulled.length ?? 0) === 0 &&
-        (history.data?.customerCancelled.length ?? 0) === 0 ? (
+      ) : historyView === "cancelados" && cancelledCount === 0 ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("Sin cancelados en este periodo.")}
+        </p>
+      ) : orders.length === 0 && cancelledCount === 0 ? (
         <p className="mt-4 text-[var(--dim)]">
           {t("Sin pedidos en este periodo.")}
         </p>
       ) : (
         <>
-          {orders.length > 0 ? (
-            <GroupedReportOrders
-              key={branch + "|" + range.from + "|" + range.to}
-              orders={visibleOrders}
-              dayLabel={dayLabel}
-              onOpenOrder={(id) => detailMutation.mutate(id)}
-            />
-          ) : null}
-          {orders.length > visibleOrders.length ? (
-            <p className="mt-2 text-sm text-[var(--dim)]">
-              {t("…y {n} pedidos más en este periodo.", {
-                n: orders.length - visibleOrders.length,
-              })}
-            </p>
-          ) : null}
-          {history.data && history.data.customerCancelled.length > 0 ? (
+          {customerCancelled.length > 0 ? (
             <div className="mt-5" data-testid="kitchen-history-customer-cancelled">
               <h4 className="flex items-center gap-2 text-base font-extrabold">
                 {t("Cancelados por el cliente")}
-                <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold tabular-nums text-[var(--text)]">
-                  {history.data.customerCancelled.length}
+                <span className="rounded-full bg-[#a31621] px-2.5 py-0.5 text-sm font-extrabold tabular-nums text-white">
+                  {customerCancelled.length}
                 </span>
               </h4>
               <p className="mt-1 text-sm text-[var(--dim)]">
                 {t(
-                  "Pedidos que el cliente canceló y que no fueron venta (sin pago o reembolsados): no cuentan en el resumen, pero al tocarlos se ve todo el detalle. Los cobrados Exprés ya van arriba como venta.",
+                  "Sin pago o reembolsados: no cuentan en el resumen de ventas. Toca uno para ver todo su detalle.",
                 )}
               </p>
               <ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)]">
-                {history.data.customerCancelled.map((order) => (
+                {[...customerCancelled].reverse().map((order) => (
                   <li key={order.id}>
                     <ReportOrderCompactRow
                       order={order}
+                      showDate
                       onOpen={() => detailMutation.mutate(order.id)}
                     />
                   </li>
@@ -4742,12 +4796,12 @@ function KitchenHistory({
               </ul>
             </div>
           ) : null}
-          {history.data && history.data.annulled.length > 0 ? (
-            <div className="mt-5">
+          {annulled.length > 0 ? (
+            <div className="mt-5" data-testid="kitchen-history-annulled">
               <h4 className="flex items-center gap-2 text-base font-extrabold">
                 {t("Anulados automáticamente")}
                 <span className="rounded-full bg-[var(--space-surface-alt)] px-2.5 py-0.5 text-sm font-bold tabular-nums text-[var(--text)]">
-                  {history.data.annulled.length}
+                  {annulled.length}
                 </span>
               </h4>
               <p className="mt-1 text-sm text-[var(--dim)]">
@@ -4756,15 +4810,38 @@ function KitchenHistory({
                 )}
               </p>
               <ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)]">
-                {history.data.annulled.map((order) => (
+                {[...annulled].reverse().map((order) => (
                   <li key={order.id}>
                     <ReportOrderCompactRow
                       order={order}
+                      showDate
                       onOpen={() => detailMutation.mutate(order.id)}
                     />
                   </li>
                 ))}
               </ul>
+            </div>
+          ) : null}
+          {historyView === "todos" && orders.length > 0 ? (
+            <div className={cancelledCount > 0 ? "mt-6" : undefined}>
+              {cancelledCount > 0 ? (
+                <h4 className="mb-1 text-base font-extrabold">
+                  {t("Ventas")}
+                </h4>
+              ) : null}
+              <GroupedReportOrders
+                key={branch + "|" + range.from + "|" + range.to}
+                orders={visibleOrders}
+                dayLabel={dayLabel}
+                onOpenOrder={(id) => detailMutation.mutate(id)}
+              />
+              {orders.length > visibleOrders.length ? (
+                <p className="mt-2 text-sm text-[var(--dim)]">
+                  {t("…y {n} pedidos más en este periodo.", {
+                    n: orders.length - visibleOrders.length,
+                  })}
+                </p>
+              ) : null}
             </div>
           ) : null}
         </>
@@ -9668,11 +9745,21 @@ function fullOrderPaymentText(
 function ReportOrderCompactRow({
   order,
   onOpen,
+  showDate,
 }: {
   order: ReportOrderRowData;
   onOpen: () => void;
+  // Las secciones de cancelados no van agrupadas por día, así que
+  // en «Esta semana» o «Este mes» la hora sola no decía de cuándo
+  // era el pedido: la fila trae también su fecha corta.
+  showDate?: boolean;
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const [y = 0, m = 0, d = 0] = order.date.split("-").map(Number);
+  const shortDate = new Intl.DateTimeFormat(
+    lang === "fr" ? "fr-CA" : lang === "en" ? "en-CA" : "es-MX",
+    { day: "numeric", month: "short", timeZone: "UTC" },
+  ).format(new Date(Date.UTC(y, m - 1, d, 12)));
   const code = order.code ?? "#" + order.id;
   return (
     <button
@@ -9680,18 +9767,24 @@ function ReportOrderCompactRow({
       data-testid={"report-order-row-" + order.id}
       aria-label={t("Ver el detalle del pedido {code}", { code })}
       onClick={onOpen}
-      className="pressable flex w-full items-center gap-3 px-3 py-2.5 text-left"
+      className="pressable flex w-full items-center gap-2 px-3 py-2.5 text-left"
     >
-      <span className="w-[4.5rem] shrink-0 font-extrabold tracking-wide">
+      <span className="w-16 shrink-0 font-extrabold tracking-wide">
         {code}
       </span>
-      <span className="w-14 shrink-0 text-sm font-semibold text-[var(--dim)]">
+      <span className="w-12 shrink-0 text-sm font-semibold text-[var(--dim)]">
         {order.time}
+        {showDate ? (
+          <span className="block text-xs font-medium">{shortDate}</span>
+        ) : null}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate font-bold">{order.name}</span>
-        <span className="block truncate text-xs font-medium text-[var(--dim)]">
-          {order.branch} ·{" "}
+        <span className={"block text-xs font-medium text-[var(--dim)] " + (showDate ? "leading-snug" : "truncate")}>
+          {/* En los cancelados la sucursal ya la dice el selector
+              de arriba, y su nombre largo dejaba el estado del
+              dinero fuera de la fila («8390 boulevard…»). */}
+          {showDate ? null : order.branch + " · "}
           {order.fulfillment === "entrega"
             ? t("A domicilio")
             : t("Para recoger")}
