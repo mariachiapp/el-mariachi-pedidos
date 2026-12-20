@@ -2822,6 +2822,89 @@ function newKey(): string {
   return "pedido-" + Date.now().toString(36) + "-" + Math.floor(Math.random() * 1e9).toString(36);
 }
 
+// ---------- Clave de idempotencia del checkout, persistente ----------
+//
+// El incidente del 2026-12-19: la clave vivía solo en memoria
+// (useState), así que recargar la página o volver de Stripe y
+// reintentar el MISMO pedido generaba una clave nueva y otro
+// pedido en «procesando» — cuatro idénticos, uno pagado. Ahora la
+// clave vive en este dispositivo (localStorage), atada a la firma
+// del pedido: el mismo carrito con los mismos datos reutiliza la
+// misma clave y el servidor devuelve el pedido que ya existe, con
+// su misma página o intento de Stripe. Un carrito distinto firma
+// distinto y nace con clave propia.
+//
+// De la firma se guarda solo su huella, no el texto: la firma trae
+// nombre, teléfono y dirección, y eso no tiene por qué quedarse
+// escrito en el teléfono para reconocer un reintento.
+//
+// La clave se limpia cuando el pedido se completa (pagado o «paga
+// al recoger» confirmado, lo diga la respuesta del checkout o el
+// seguimiento), y además vence sola a los 25 minutos: el servidor
+// caduca el intento sin pagar a los 30, y reutilizar la clave de
+// un pedido ya anulado dejaría al cliente atado a un pedido
+// muerto. Vencida la clave, el mismo carrito parte de cero.
+const CHECKOUT_KEY_STORAGE = "mariachi.checkoutRequestKey";
+const CHECKOUT_KEY_TTL_MS = 25 * 60 * 1000;
+
+interface CheckoutRequestKey {
+  signature: string;
+  key: string;
+  savedAt: number;
+}
+
+// Huella corta y estable (dos FNV-1a con semillas distintas) de
+// la firma del pedido: suficiente para reconocer «es el mismo
+// pedido» sin guardar los datos del cliente.
+function checkoutSignature(details: unknown): string {
+  const text = JSON.stringify(details);
+  const hash = (seed: number) => {
+    let value = seed >>> 0;
+    for (let i = 0; i < text.length; i += 1) {
+      value ^= text.charCodeAt(i);
+      value = Math.imul(value, 0x01000193) >>> 0;
+    }
+    return value.toString(36);
+  };
+  return hash(0x811c9dc5) + "-" + hash(0x9e3779b1) + "-" + text.length;
+}
+
+function initialCheckoutRequestKey(): CheckoutRequestKey | null {
+  try {
+    const raw = window.localStorage.getItem(CHECKOUT_KEY_STORAGE);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CheckoutRequestKey>;
+    if (
+      typeof parsed.signature !== "string" ||
+      typeof parsed.key !== "string" ||
+      typeof parsed.savedAt !== "number" ||
+      Date.now() - parsed.savedAt > CHECKOUT_KEY_TTL_MS
+    ) {
+      window.localStorage.removeItem(CHECKOUT_KEY_STORAGE);
+      return null;
+    }
+    return {
+      signature: parsed.signature,
+      key: parsed.key,
+      savedAt: parsed.savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistCheckoutRequestKey(value: CheckoutRequestKey | null): void {
+  try {
+    if (value) {
+      window.localStorage.setItem(CHECKOUT_KEY_STORAGE, JSON.stringify(value));
+    } else {
+      window.localStorage.removeItem(CHECKOUT_KEY_STORAGE);
+    }
+  } catch {
+    // Sin almacenamiento: la clave vale por esta sesión, como antes.
+  }
+}
+
 // Clave del perfil del cliente en ESTE dispositivo: con ella el
 // servidor encuentra su perfil y su billetera (sus datos de contacto
 // y las tarjetas que guardó en Stripe). Como los favoritos y las
@@ -17053,7 +17136,14 @@ export function App() {
   // Aviso de «Volver a pedir» (qué se agregó al carrito y qué ya no
   // está disponible), visible sobre la pestaña «Pedidos».
   const [reorderNotice, setReorderNotice] = useState("");
-  const [requestKey, setRequestKey] = useState<{ signature: string; key: string } | null>(null);
+  const [requestKey, setRequestKey] = useState<CheckoutRequestKey | null>(
+    () => initialCheckoutRequestKey(),
+  );
+  // La clave se guarda en el aparato en cuanto cambia: una recarga
+  // o el regreso de Stripe la encuentran puesta.
+  useEffect(() => {
+    persistCheckoutRequestKey(requestKey);
+  }, [requestKey]);
 
   useLockPageScroll(
     draft !== null || cartOpen || checkoutLink !== null || bankRedirect !== null || shareTarget !== null,
@@ -17075,6 +17165,18 @@ export function App() {
     trackedOrder && trackedIsDelivery
       ? deliveryHeadline(trackedOrder, L)
       : null;
+  // La clave de idempotencia se limpia cuando su pedido se
+  // completa, lo confirme quien lo confirme (la página de Stripe,
+  // el banco o el webhook): el seguimiento ya sondea el pedido,
+  // así que aquí se entera sin pedir nada más. Un pedido anulado
+  // también la suelta, para que el cliente pueda pedir lo mismo
+  // de cero.
+  useEffect(() => {
+    if (!trackedOrder || !requestKey || requestKey.key !== trackingKey) return;
+    if (trackedOrder.paymentStatus !== "procesando" || trackedOrder.cancelledAt) {
+      setRequestKey(null);
+    }
+  }, [trackedOrder, requestKey, trackingKey]);
   // El recuadro del inicio solo vive mientras el pedido sigue activo:
   // en recogida, hasta «Listo para recoger»; en entrega, hasta que el
   // repartidor lo entrega de verdad (sigue visible en «Listo» y en
@@ -18987,7 +19089,8 @@ export function App() {
       accountToken?: string;
     }) => api.startCardPayment(args),
     onSuccess: (data, variables) => {
-      // El pedido ya existe en cocina con el pago en proceso. El enlace de
+      // El pedido ya existe con el pago en proceso (a Cocina entra
+      // cuando Stripe confirme). El enlace de
       // Stripe se ofrece como botón para que el cliente lo toque: nada de
       // window.open, que la app bloquea tras su aviso de «Permitir».
       if (data.checkoutUrl) {
@@ -19006,7 +19109,12 @@ export function App() {
       setAppliedPromo(null);
       setTipPercent(0);
       resetQuote();
-      setRequestKey(null);
+      // La clave de idempotencia se queda mientras el pago sigue
+      // en proceso: volver de Stripe o recargar y reintentar el
+      // mismo pedido reutiliza ESTE pedido. Se limpia al
+      // completarse (aquí, si nació pagado; si no, el seguimiento
+      // la limpia cuando el pago se confirma).
+      if (data.order.paymentStatus !== "procesando") setRequestKey(null);
       setCartMessage("");
       setCartOpen(false);
       setView("pedido");
@@ -19076,7 +19184,7 @@ export function App() {
       setAppliedPromo(null);
       setTipPercent(0);
       resetQuote();
-      setRequestKey(null);
+      if (data.outcome === "paid") setRequestKey(null);
       setCartMessage("");
       setCartOpen(false);
       setView("pedido");
@@ -19163,7 +19271,7 @@ export function App() {
         setAppliedPromo(null);
         setTipPercent(0);
         resetQuote();
-        setRequestKey(null);
+        // Sigue en proceso: la clave se queda (ver arriba).
         setCartMessage("");
         setCartOpen(false);
         setView("pedido");
@@ -19206,13 +19314,15 @@ export function App() {
   const confirmEmbeddedCardPayment = useMutation({
     mutationFn: (args: { key: string }) =>
       api.confirmEmbeddedCardPayment(args),
-    onSuccess: () => {
+    onSuccess: (data) => {
       setCart([]);
       setMarketCart([]);
       setAppliedPromo(null);
       setTipPercent(0);
       resetQuote();
-      setRequestKey(null);
+      if (data.order && data.order.paymentStatus !== "procesando") {
+        setRequestKey(null);
+      }
       setCartMessage("");
       setCartOpen(false);
       setView("pedido");
@@ -19225,7 +19335,9 @@ export function App() {
       setAppliedPromo(null);
       setTipPercent(0);
       resetQuote();
-      setRequestKey(null);
+      // Sin respuesta no se sabe si el cargo cerró: la clave se
+      // queda y el seguimiento la limpia cuando el pedido se
+      // confirme.
       setCartMessage("");
       setCartOpen(false);
       setView("pedido");
@@ -19569,10 +19681,25 @@ export function App() {
       // El idioma elegido: los SMS y la página de pago salen en él.
       lang,
     };
-    const signature = JSON.stringify(details);
-    const key =
-      requestKey?.signature === signature ? requestKey.key : newKey();
-    if (requestKey?.signature !== signature) setRequestKey({ signature, key });
+    const signature = checkoutSignature(details);
+    // La misma firma dentro de su vigencia reutiliza la clave —
+    // venga de esta sesión, de una recarga o del regreso de
+    // Stripe — y el servidor devuelve el pedido que ya existe en
+    // vez de crear un duplicado. Otra firma (otro carrito) o una
+    // clave vencida parten con clave nueva.
+    const reusable =
+      requestKey?.signature === signature &&
+      Date.now() - requestKey.savedAt <= CHECKOUT_KEY_TTL_MS
+        ? requestKey
+        : null;
+    const key = reusable ? reusable.key : newKey();
+    if (!reusable) {
+      const fresh = { signature, key, savedAt: Date.now() };
+      setRequestKey(fresh);
+      // También directo al almacenamiento, sin esperar al efecto:
+      // el salto a Stripe puede pasar antes del siguiente pintado.
+      persistCheckoutRequestKey(fresh);
+    }
     // Con la sesión abierta viaja también su token: el servidor
     // liga el pedido a la cuenta dueña del token aunque la clave
     // de perfil de este teléfono sea otra (historial garantizado).

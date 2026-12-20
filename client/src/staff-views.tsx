@@ -730,6 +730,33 @@ function isScheduledOutOfWindow(order: Order, now: number): boolean {
   return new Date(order.prepWindowStartAt).getTime() > now;
 }
 
+// Pedidos sin pagar (2026-12-19): el servidor ya no manda los
+// intentos de tarjeta sin confirmar al tablero, y aquí queda la
+// guarda del cliente por si una respuesta vieja o un camino nuevo
+// dejara pasar uno — un «procesando» en etapa 0 jamás entra a la
+// alarma, a la impresión automática ni al timbre de ventana. El
+// «procesando» que la cocina ya avanzó (heredado) sí sigue en el
+// tablero: esconder trabajo en curso sería peor que el ruido.
+function isUnpaidCardAttempt(order: Order): boolean {
+  return (
+    order.paymentStatus === "procesando" &&
+    order.stage === 0 &&
+    !order.acceptedAt
+  );
+}
+
+// Cuándo el pedido LLEGÓ de verdad a la cocina: su confirmación
+// (el pago de Stripe, o el nacimiento del «paga al recoger»), no
+// la apertura del intento. La ventana de 15 minutos de la
+// primera carga se mide desde aquí, así un pago confirmado 25
+// minutos después de abrir el intento igual suena una vez al
+// abrir o recargar el tablero, en vez de quedar callado por
+// «viejo». Sin marca (pedidos de antes de la migración que
+// siguieran en proceso) manda la creación, como siempre.
+function kitchenArrivalMs(order: Order): number {
+  return new Date(order.confirmedAt ?? order.createdAt).getTime();
+}
+
 function KitchenCard({
   order,
   now,
@@ -4602,6 +4629,7 @@ function KitchenHistory({
   }, []);
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [detailEmail, setDetailEmail] = useState<string | null>(null);
+  const [detailTrace, setDetailTrace] = useState<PaymentTrace | null>(null);
   const [detailError, setDetailError] = useState("");
   const detailMutation = useMutation({
     mutationFn: (id: number) =>
@@ -4609,6 +4637,7 @@ function KitchenHistory({
     onSuccess: (data) => {
       setDetailOrder(data.order);
       setDetailEmail(data.customerEmail);
+      setDetailTrace(data.paymentTrace);
       setDetailError("");
     },
     onError: (err) =>
@@ -4900,6 +4929,7 @@ function KitchenHistory({
         <AdminOrderDetailModal
           order={detailOrder}
           customerEmail={detailEmail}
+          paymentTrace={detailTrace}
           readOnly
           onClose={() => setDetailOrder(null)}
         />
@@ -5506,6 +5536,13 @@ function KitchenDisplay({
   // o en otra vista cuando entró el pedido, al abrir el tablero ese
   // pedido sigue siendo nuevo para la cocina y debe avisar igual.
   const seenIdsRef = useRef<Set<number> | null>(null);
+  // Sucursal cuyos pedidos ya están sembrados en `seenIdsRef`.
+  // El camino que re-alarmó 9FTBT a las 20:10 (2026-12-19) fue
+  // justo no tener esto: la siembra con su límite de 15 minutos
+  // corría una sola vez por sesión, así que al cambiar de
+  // sucursal todos sus sin aceptar — tuvieran la edad que
+  // tuvieran — entraban por el sondeo como recién llegados.
+  const seenBranchRef = useRef<string | null>(null);
   // Avisos de ventana de preparación de los programados: el
   // rastreador anota si cada programado estaba FUERA de su
   // ventana entre un sondeo y el siguiente; al ENTRAR a la
@@ -5584,26 +5621,49 @@ function KitchenDisplay({
 
   // Detección de pedidos nuevos al refrescar el tablero.
   useEffect(() => {
-    if (!kitchen.data) return;
-    if (seenIdsRef.current === null) {
-      seenIdsRef.current = new Set(orders.map((order) => order.id));
+    if (!kitchen.data || kitchen.isPlaceholderData) return;
+    if (seenIdsRef.current === null || seenBranchRef.current !== effectiveBranch) {
+      // Carga inicial Y cada cambio de sucursal siembran igual:
+      // lo que ya existía queda visto y solo avisa lo reciente
+      // (<15 min desde que se volvió real) que esta sesión no
+      // había visto. Un pedido que llegue DESPUÉS del cambio no
+      // está en la siembra, así que suena por el sondeo.
+      const seenBefore = seenIdsRef.current ?? new Set<number>();
+      seenIdsRef.current = new Set([...seenBefore, ...orders.map((order) => order.id)]);
+      seenBranchRef.current = effectiveBranch;
       // Primera carga: avisan solo los pedidos sin aceptar que
       // llegaron hace menos de 15 minutos (p. ej. mientras la tablet
       // dormía o el tablero estaba cerrado). Los más viejos ya están
       // a la vista en la columna «Nuevos», sin aviso a pantalla
       // completa.
+      // «Llegaron» = se volvieron reales (kitchenArrivalMs): un
+      // pago confirmado tarde cuenta desde su confirmación.
       const cutoff = Date.now() - 15 * 60 * 1000;
       const recent = orders.filter(
         (order) =>
           order.stage === 0 &&
-          new Date(order.createdAt).getTime() >= cutoff,
+          !seenBefore.has(order.id) &&
+          !isUnpaidCardAttempt(order) &&
+          kitchenArrivalMs(order) >= cutoff,
       );
-      if (recent.length > 0) setAlertOrders(recent);
+      if (recent.length > 0)
+        setAlertOrders((previous) => [
+          ...previous,
+          ...recent.filter((order) => !previous.some((alert) => alert.id === order.id)),
+        ]);
       return;
     }
     const seen = seenIdsRef.current;
+    // Un pedido que aparece por primera vez en un sondeo es nuevo
+    // para esta cocina, tenga la edad que tenga su intento: así
+    // el pago que se confirma con el tablero abierto suena en el
+    // sondeo siguiente, y como entra a `seen` en el mismo pase,
+    // ningún sondeo posterior lo vuelve a anunciar.
     const fresh = orders.filter(
-      (order) => order.stage === 0 && !seen.has(order.id),
+      (order) =>
+        order.stage === 0 &&
+        !isUnpaidCardAttempt(order) &&
+        !seen.has(order.id),
     );
     for (const order of orders) seen.add(order.id);
     if (fresh.length > 0) {
@@ -5614,7 +5674,7 @@ function KitchenDisplay({
         ),
       ]);
     }
-  }, [kitchen.data, orders]);
+  }, [kitchen.data, kitchen.isPlaceholderData, orders, effectiveBranch]);
 
   // Impresión automática de comandas en la térmica Bluetooth: el
   // mismo camino de detección de pedidos nuevos que el timbre.
@@ -5629,15 +5689,17 @@ function KitchenDisplay({
   const printerStateForBoard = usePrinterState();
   const [printWarning, setPrintWarning] = useState("");
   const printHandledRef = useRef<Set<number> | null>(null);
+  const printBranchRef = useRef<string | null>(null);
   // Reconexión silenciosa al abrir Cocina: si este aparato ya
   // tenía una impresora concedida, se intenta conectar sola.
   useEffect(() => {
     void printerManager.tryReconnect();
   }, []);
   useEffect(() => {
-    if (!kitchen.data) return;
-    if (printHandledRef.current === null) {
-      printHandledRef.current = new Set(loadPrintedIds());
+    if (!kitchen.data || kitchen.isPlaceholderData) return;
+    if (printHandledRef.current === null || printBranchRef.current !== effectiveBranch) {
+      printHandledRef.current ??= new Set(loadPrintedIds());
+      printBranchRef.current = effectiveBranch;
       const handled = printHandledRef.current;
       // Primera carga: como el aviso a pantalla completa, solo
       // cuentan como nuevos los sin aceptar de hace <15 minutos;
@@ -5646,14 +5708,18 @@ function KitchenDisplay({
       for (const order of orders) {
         const isRecentNew =
           order.stage === 0 &&
-          new Date(order.createdAt).getTime() >= cutoff;
+          !isUnpaidCardAttempt(order) &&
+          kitchenArrivalMs(order) >= cutoff;
         if (!isRecentNew) handled.add(order.id);
       }
       savePrintedIds([...handled]);
     }
     const handled = printHandledRef.current;
     const fresh = orders.filter(
-      (order) => order.stage === 0 && !handled.has(order.id),
+      (order) =>
+        order.stage === 0 &&
+        !isUnpaidCardAttempt(order) &&
+        !handled.has(order.id),
     );
     if (fresh.length === 0) return;
     for (const order of fresh) handled.add(order.id);
@@ -5942,6 +6008,7 @@ function KitchenDisplay({
     const pending = (order: Order) =>
       order.prepWindowStartAt != null &&
       !order.cancelledAt &&
+      !isUnpaidCardAttempt(order) &&
       order.stage < 2;
     const nowMs = Date.now();
     if (scheduledWindowRef.current === null) {
@@ -6308,6 +6375,7 @@ function KitchenDisplay({
   const [cancelledDetail, setCancelledDetail] = useState<{
     order: Order;
     customerEmail: string | null;
+    paymentTrace: PaymentTrace;
   } | null>(null);
   const [cancelledDetailError, setCancelledDetailError] = useState("");
   const cancelledDetailMutation = useMutation({
@@ -6317,6 +6385,7 @@ function KitchenDisplay({
       setCancelledDetail({
         order: data.order,
         customerEmail: data.customerEmail,
+        paymentTrace: data.paymentTrace,
       });
       setCancelledDetailError("");
     },
@@ -6345,6 +6414,16 @@ function KitchenDisplay({
       previous.filter((alert) => alert.id !== alertHeadline.id),
     );
     setDetailOrderId(alertHeadline.id);
+  };
+  // «Descartar»: calla ESTE aviso sin abrir ni aceptar el pedido.
+  // Ya está en `seenIdsRef` desde que apareció, así que ningún
+  // sondeo de esta sesión lo vuelve a anunciar; el pedido sigue
+  // en «Nuevos» como cualquier sin aceptar.
+  const dismissAlert = () => {
+    if (!alertHeadline) return;
+    setAlertOrders((previous) =>
+      previous.filter((alert) => alert.id !== alertHeadline.id),
+    );
   };
 
   // ---------- Navegación por secciones, como la del Portal ----------
@@ -7380,6 +7459,7 @@ function KitchenDisplay({
         <AdminOrderDetailModal
           order={cancelledDetail.order}
           customerEmail={cancelledDetail.customerEmail}
+          paymentTrace={cancelledDetail.paymentTrace}
           readOnly
           onClose={() => setCancelledDetail(null)}
         />
@@ -7387,7 +7467,7 @@ function KitchenDisplay({
 
       {alertActive && alertHeadline && detailOrderId == null && cancelledDetail == null && section === "pedidos" ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#a31621] p-5"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#a31621] p-5"
           role="alertdialog"
           aria-modal="true"
           aria-label={t("Pedido nuevo")}
@@ -7450,6 +7530,17 @@ function KitchenDisplay({
               {t("Toca para ver el pedido")}
             </p>
           </button>
+          <button
+            type="button"
+            onClick={dismissAlert}
+            data-testid="alert-dismiss"
+            className="mt-5 min-h-14 w-full max-w-sm rounded-full border-2 border-white/80 px-4 py-3 text-lg font-extrabold text-white"
+          >
+            {t("Descartar aviso")}
+          </button>
+          <p className="mt-2 text-center text-sm font-semibold text-white/80">
+            {t("El pedido sigue en «Nuevos»; solo se calla este aviso.")}
+          </p>
         </div>
       ) : null}
 
@@ -10706,9 +10797,13 @@ function GroupedReportOrders({
 // con el token de cocina el servidor ya los rechazaba (se veían
 // y no guardaban) — mientras el Portal conserva sus marcas tal
 // cual, también en un cancelado que el dueño busque por código.
+type PaymentTrace =
+  ApiResponse<typeof api, "getAdminOrderDetail">["paymentTrace"];
+
 function AdminOrderDetailModal({
   order,
   customerEmail = null,
+  paymentTrace = null,
   readOnly = false,
   onClose,
 }: {
@@ -10717,6 +10812,10 @@ function AdminOrderDetailModal({
   // getAdminOrderDetail solo para el personal. Null en
   // invitados y en perfiles sin correo: la fila no se pinta.
   customerEmail?: string | null;
+  // Hora e id del cobro de Stripe, solo de la respuesta de
+  // personal. Sin dato (pedido viejo o nunca cobrado en línea)
+  // la línea dice «—» o no se pinta: nada inventado.
+  paymentTrace?: PaymentTrace | null;
   readOnly?: boolean;
   onClose: () => void;
 }) {
@@ -10943,6 +11042,43 @@ function AdminOrderDetailModal({
             </dt>
             <dd>{fullOrderPaymentText(order, t)}</dd>
           </div>
+          {paymentTrace && (paymentTrace.paymentIntentId || paymentTrace.sessionId) ? (
+            <>
+              <div className="flex gap-2" data-testid="order-detail-paid-at">
+                <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+                  {t("Cobro confirmado")}
+                </dt>
+                <dd>{paymentTrace.paidAt ? dateTimeLabel(paymentTrace.paidAt) : "—"}</dd>
+              </div>
+              <div className="flex gap-2" data-testid="order-detail-stripe-id">
+                <dt className="w-28 shrink-0 font-semibold text-[var(--dim)]">
+                  Stripe
+                </dt>
+                <dd className="min-w-0 break-all">
+                  {paymentTrace.paymentIntentId ? (
+                    <a
+                      href={
+                        "https://dashboard.stripe.com/" +
+                        (paymentTrace.livemode ? "" : "test/") +
+                        "payments/" +
+                        paymentTrace.paymentIntentId
+                      }
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-mono text-xs font-semibold text-[#a31621] underline underline-offset-2"
+                    >
+                      {paymentTrace.paymentIntentId}
+                    </a>
+                  ) : null}
+                  {paymentTrace.sessionId ? (
+                    <span className="block font-mono text-xs text-[var(--dim)]">
+                      {paymentTrace.sessionId}
+                    </span>
+                  ) : null}
+                </dd>
+              </div>
+            </>
+          ) : null}
           {isDelivery ? (
             <>
               <div className="flex gap-2">
@@ -11266,6 +11402,7 @@ function AdminReports() {
   const [searchError, setSearchError] = useState("");
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [detailEmail, setDetailEmail] = useState<string | null>(null);
+  const [detailTrace, setDetailTrace] = useState<PaymentTrace | null>(null);
   const [detailError, setDetailError] = useState("");
   const searchMutation = useMutation({
     mutationFn: (query: string) =>
@@ -11285,6 +11422,7 @@ function AdminReports() {
     onSuccess: (data) => {
       setDetailOrder(data.order);
       setDetailEmail(data.customerEmail);
+      setDetailTrace(data.paymentTrace);
       setDetailError("");
     },
     onError: (err) => setDetailError(terr(err.message)),
@@ -11838,6 +11976,7 @@ function AdminReports() {
                 <AdminOrderDetailModal
                   order={detailOrder}
                   customerEmail={detailEmail}
+                  paymentTrace={detailTrace}
                   onClose={() => setDetailOrder(null)}
                 />
               ) : null}
@@ -21128,6 +21267,7 @@ type PortalSection =
   | "sucursal"
   | "menu"
   | "repartidores"
+  | "sinpagar"
   | "reportes"
   | "opiniones"
   | "quejas"
@@ -21199,6 +21339,15 @@ const PORTAL_ICON_BIKE = (
     <path d="M9 9L7.5 5.5H5" />
     <path d="M12.5 5.5h3L18.5 17" />
     <path d="M9 9h6.5" />
+  </>
+);
+
+// Pedidos sin pagar: una tarjeta con su banda.
+const PORTAL_ICON_CARD = (
+  <>
+    <rect x="3" y="5.5" width="18" height="13" rx="2" />
+    <path d="M3 10h18" />
+    <path d="M6.5 15h4" />
   </>
 );
 
@@ -22690,6 +22839,246 @@ function PortalSectionHeader({
 }
 
 
+// ---------- Pedidos sin pagar (2026-12-19) ----------
+//
+// El lugar del encargado para los pedidos que no se pagaron: los
+// intentos de tarjeta sin confirmar — que ya no salen en Cocina
+// ni la alarman, y caducan solos a los 30 minutos — y los de
+// «paga al recoger» que siguen vivos. Cada uno se puede anular
+// con confirmación en la propia tarjeta; el servidor pone la
+// guarda dura (jamás un pagado, jamás un cobro de Stripe que ya
+// pasó), así que un toque equivocado aquí no puede tocar dinero.
+function AdminUnpaidOrders() {
+  const staffToken = loadStaffToken("admin") ?? undefined;
+  const L = useLang();
+  const { t, terr } = L;
+  const queryClient = useQueryClient();
+  const [confirmingId, setConfirmingId] = useState<number | null>(null);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 20000);
+    return () => clearInterval(timer);
+  }, []);
+  const query = useQuery({
+    queryKey: ["unpaid-orders"],
+    queryFn: () => api.listUnpaidOrders({ staffToken }),
+    // La lista se refresca sola: un intento puede pagarse o
+    // caducar mientras el encargado la está mirando.
+    refetchInterval: 15000,
+    gcTime: STAFF_GC_TIME,
+  });
+  const annul = useMutation({
+    mutationFn: (order: Order) =>
+      api.annulUnpaidOrder({ staffToken, id: order.id }),
+    onSuccess: (_data, order) => {
+      setConfirmingId(null);
+      setError("");
+      setNotice(
+        t("El pedido {code} quedó anulado. No se cobró nada.", {
+          code: orderCodeLabel(order),
+        }),
+      );
+      void queryClient.invalidateQueries({ queryKey: ["unpaid-orders"] });
+      void queryClient.invalidateQueries({ queryKey: ["kitchen"] });
+    },
+    onError: (err) => {
+      setNotice("");
+      setError(terr(err instanceof Error ? err.message : ""));
+      void queryClient.invalidateQueries({ queryKey: ["unpaid-orders"] });
+    },
+  });
+
+  const renderOrder = (order: Order, kind: "tarjeta" | "recoger") => {
+    const code = orderCodeLabel(order);
+    const items = order.lines.reduce((sum, line) => sum + line.count, 0);
+    const confirming = confirmingId === order.id;
+    return (
+      <li
+        key={order.id}
+        data-testid={"unpaid-order-" + order.id}
+        className="rounded-2xl border border-[var(--border)] bg-white p-4"
+      >
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span className="text-lg font-extrabold tracking-wide">{code}</span>
+          <span
+            className={
+              "rounded-full px-2.5 py-1 text-xs font-bold " +
+              (kind === "tarjeta"
+                ? "bg-[#fdecec] text-[#a31621]"
+                : "bg-[var(--space-surface-alt)] text-[#4d4d4d]")
+            }
+          >
+            {kind === "tarjeta"
+              ? t("Tarjeta sin confirmar")
+              : t("Paga al recoger")}
+          </span>
+          <span className="ml-auto font-extrabold">{money(order.total)}</span>
+        </div>
+        <p className="mt-1 font-semibold">
+          {order.name}
+          {order.phone ? (
+            <>
+              {" · "}
+              <a className="text-[#a31621] underline" href={"tel:" + order.phone}>
+                {order.phone}
+              </a>
+            </>
+          ) : null}
+        </p>
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          {order.branch}
+          {" · "}
+          {order.fulfillment === "entrega"
+            ? t("Entrega a domicilio")
+            : order.fulfillment === "sala"
+              ? t("Comer aquí")
+              : t("Para recoger")}
+          {order.pickupTime !== PICKUP_ASAP
+            ? " · " + t("Programado {time}", { time: order.pickupTime })
+            : ""}
+          {" · "}
+          {items === 1 ? t("1 artículo") : t("{n} artículos", { n: items })}
+          {" · "}
+          {elapsedLabel(order.createdAt, now, L)}
+        </p>
+        {kind === "tarjeta" && order.stage > 0 ? (
+          <p className="mt-1 text-sm font-semibold text-[#a31621]">
+            {t("Ojo: la cocina ya lo avanzó, así que sigue visible en el tablero.")}
+          </p>
+        ) : null}
+        {confirming ? (
+          <div className="mt-3 rounded-xl bg-[#fdecec] p-3">
+            <p className="text-sm font-semibold">
+              {kind === "tarjeta"
+                ? t("¿Anular el pedido {code} de {name}? Su tarjeta no se cobró: se cierra su página de pago y se libera lo que apartó. No se le manda ningún mensaje al cliente.", {
+                    code,
+                    name: order.name,
+                  })
+                : t("¿Anular el pedido {code} de {name}? Este sí está en Cocina y saldrá del tablero al instante. No se le manda ningún mensaje al cliente.", {
+                    code,
+                    name: order.name,
+                  })}
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid={"unpaid-annul-confirm-" + order.id}
+                className="min-h-11 rounded-full bg-[#a31621] px-5 font-semibold text-white disabled:opacity-40"
+                disabled={annul.isPending}
+                onClick={() => annul.mutate(order)}
+              >
+                {annul.isPending ? t("Anulando…") : t("Sí, anular")}
+              </button>
+              <button
+                type="button"
+                className="min-h-11 rounded-full border border-[var(--border)] bg-white px-5 font-semibold"
+                disabled={annul.isPending}
+                onClick={() => setConfirmingId(null)}
+              >
+                {t("Volver")}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            data-testid={"unpaid-annul-" + order.id}
+            className="mt-3 min-h-11 rounded-full border border-[#a31621] px-5 font-semibold text-[#a31621]"
+            onClick={() => {
+              setNotice("");
+              setError("");
+              setConfirmingId(order.id);
+            }}
+          >
+            {t("Anular este pedido")}
+          </button>
+        )}
+      </li>
+    );
+  };
+
+  const attempts = query.data?.cardAttempts ?? [];
+  const pickup = query.data?.payAtPickup ?? [];
+  const ttl = query.data?.attemptTtlMinutes ?? 30;
+  return (
+    <div data-testid="unpaid-orders">
+      {notice ? (
+        <p
+          aria-live="polite"
+          className="mt-3 rounded-lg bg-[#e8f7ee] px-4 py-3 text-sm font-semibold text-[#0d6e35]"
+        >
+          {notice}
+        </p>
+      ) : null}
+      {error ? (
+        <p
+          aria-live="polite"
+          className="mt-3 rounded-lg bg-[#fdecec] px-4 py-3 text-sm font-semibold text-[#a31621]"
+        >
+          {error}
+        </p>
+      ) : null}
+      {query.isPending ? (
+        <SkeletonRows className="mt-4" count={3} />
+      ) : query.isError ? (
+        <p className="mt-4 text-[var(--dim)]">
+          {t("No se pudieron cargar los pedidos sin pagar.")}{" "}
+          <button
+            type="button"
+            className="font-bold underline"
+            onClick={() => void query.refetch()}
+          >
+            {t("Reintentar")}
+          </button>
+        </p>
+      ) : (
+        <>
+          <h3 className="mt-5 text-lg font-bold">
+            {t("Tarjeta sin confirmar")}
+            {attempts.length > 0 ? " · " + attempts.length : ""}
+          </h3>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {t("Estos no salen en Cocina ni hacen sonar nada: el cliente abrió el pago y todavía no se confirma. Si se paga, el pedido entra al tablero y suena una vez; si no, caduca solo a los {n} minutos de creado. Anula aquí un duplicado sin esperar.", {
+              n: ttl,
+            })}
+          </p>
+          {attempts.length === 0 ? (
+            <p className="mt-3 rounded-2xl border border-[var(--border)] bg-white p-4 text-sm text-[var(--dim)]">
+              {t("Ahora mismo no hay ningún intento de tarjeta sin confirmar.")}
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-3">
+              {attempts.map((order) => renderOrder(order, "tarjeta"))}
+            </ul>
+          )}
+
+          <h3 className="mt-7 text-lg font-bold">
+            {t("Paga al recoger")}
+            {pickup.length > 0 ? " · " + pickup.length : ""}
+          </h3>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {t("Estos son pedidos reales y sí están en Cocina. Anula uno solo si es un duplicado o el cliente ya avisó que no viene.")}
+          </p>
+          {pickup.length === 0 ? (
+            <p className="mt-3 rounded-2xl border border-[var(--border)] bg-white p-4 text-sm text-[var(--dim)]">
+              {t("No hay pedidos de «paga al recoger» vivos.")}
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-3">
+              {pickup.map((order) => renderOrder(order, "recoger"))}
+            </ul>
+          )}
+          <p className="mt-5 text-xs text-[var(--dim)]">
+            {t("Un pedido ya pagado nunca se anula desde aquí: si hay que devolver el dinero, eso va por el reembolso.")}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 function AdminPortal({
   items,
   loading,
@@ -22740,6 +23129,11 @@ function AdminPortal({
   };
   const goCouriers = () => {
     setSection("repartidores");
+    setNotice("");
+    setDrawerOpen(false);
+  };
+  const goUnpaid = () => {
+    setSection("sinpagar");
     setNotice("");
     setDrawerOpen(false);
   };
@@ -22812,6 +23206,8 @@ function AdminPortal({
         ? "Menú"
         : section === "repartidores"
           ? "Repartidores"
+          : section === "sinpagar"
+            ? "Pedidos sin pagar"
           : section === "reportes"
             ? "Reportes"
               : section === "opiniones"
@@ -22947,6 +23343,17 @@ function AdminPortal({
           >
             <PortalNavIcon>{PORTAL_ICON_RECEIPT}</PortalNavIcon>
             {t("Pedidos")}
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            onClick={goUnpaid}
+            aria-current={section === "sinpagar" ? "page" : undefined}
+            className={itemClass(section === "sinpagar")}
+          >
+            <PortalNavIcon>{PORTAL_ICON_CARD}</PortalNavIcon>
+            {t("Pedidos sin pagar")}
           </button>
         </li>
         <li>
@@ -23302,6 +23709,25 @@ function AdminPortal({
               <li>
                 <button
                   type="button"
+                  onClick={goUnpaid}
+                  aria-label={t("Abrir Pedidos sin pagar: intentos de tarjeta sin confirmar y duplicados por anular")}
+                  className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span className="text-[#4d4d4d]">
+                    <PortalNavIcon>{PORTAL_ICON_CARD}</PortalNavIcon>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-bold leading-snug">{t("Pedidos sin pagar")}</span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {t("Intentos de tarjeta sin confirmar y duplicados por anular; Cocina no los ve")}
+                    </span>
+                  </span>
+                  {PORTAL_ICON_CHEVRON_RIGHT}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
                   onClick={goCouriers}
                   aria-label={t("Abrir Repartidores: dar de alta y activar repartidores")}
                   className="flex min-h-16 w-full items-center gap-3 py-3 text-left"
@@ -23533,6 +23959,16 @@ function AdminPortal({
               </p>
             ) : null}
             <AdminCouriers onNotice={setNotice} />
+          </div>
+        ) : null}
+
+        {section === "sinpagar" ? (
+          <div>
+            <PortalSectionHeader
+              title={t("Pedidos sin pagar")}
+              subtitle={t("Intentos de tarjeta sin confirmar y pedidos de «paga al recoger»: anula un duplicado sin que Cocina se entere")}
+            />
+            <AdminUnpaidOrders />
           </div>
         ) : null}
 
