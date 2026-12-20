@@ -51,6 +51,10 @@ export type PushOrderInfo = {
   // en pedidos viejos) para anunciar el programado como tal.
   code?: string | null;
   pickupTime?: string | null;
+  // Estado de pago cuando quien llama lo trae (la fila completa):
+  // el aviso de pedido nuevo lo usa como guarda final para no
+  // anunciar jamás un intento de tarjeta sin confirmar.
+  paymentStatus?: string | null;
 };
 
 let vapidConfigured = false;
@@ -210,6 +214,14 @@ export async function notifyNewOrderPush(
   order: PushOrderInfo,
 ): Promise<void> {
   try {
+    // Guarda final (2026-12-19): un intento de tarjeta sin
+    // confirmar no avisa ni a la cocina ni al dueño. Hoy ningún
+    // camino llama aquí con «procesando» — el aviso sale al
+    // confirmarse el pago o al nacer el «paga al recoger» — y
+    // esta línea lo deja así aunque mañana alguien agregue otro
+    // camino. Tampoco reclama la marca: al pagarse, el aviso
+    // sale normal, una sola vez.
+    if (order.paymentStatus === "procesando") return;
     if (!pushConfigured()) return;
     const db = ctx.db<typeof schema>();
     const claimed = await db

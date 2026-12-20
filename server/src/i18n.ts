@@ -11489,3 +11489,124 @@ Object.assign(STRINGS, {
     en: "All branches are closed today. Come back another day.",
   },
 });
+
+Object.assign(STRINGS, {
+  // Pedidos sin pagar (2026-12-19): la sección del Portal donde el
+  // encargado ve los intentos de tarjeta que Cocina ya no muestra.
+  "Pedidos sin pagar": { fr: "Commandes non payées", en: "Unpaid orders" },
+  "Intentos de tarjeta sin confirmar y pedidos de «paga al recoger»: anula un duplicado sin que Cocina se entere":
+    {
+      fr: "Tentatives de carte non confirmées et commandes « paie à la récupération » : annule un doublon sans que la cuisine le voie",
+      en: "Unconfirmed card attempts and pay-at-pickup orders: void a duplicate without the kitchen ever seeing it",
+    },
+  "Abrir Pedidos sin pagar: intentos de tarjeta sin confirmar y duplicados por anular":
+    {
+      fr: "Ouvrir les commandes non payées : tentatives de carte non confirmées et doublons à annuler",
+      en: "Open unpaid orders: unconfirmed card attempts and duplicates to void",
+    },
+  "Intentos de tarjeta sin confirmar y duplicados por anular; Cocina no los ve":
+    {
+      fr: "Tentatives de carte non confirmées et doublons à annuler; la cuisine ne les voit pas",
+      en: "Unconfirmed card attempts and duplicates to void; the kitchen doesn't see them",
+    },
+  "Tarjeta sin confirmar": { fr: "Carte non confirmée", en: "Card not confirmed" },
+  "Programado {time}": { fr: "Programmé {time}", en: "Scheduled {time}" },
+  "Ojo: la cocina ya lo avanzó, así que sigue visible en el tablero.": {
+    fr: "Attention : la cuisine l'a déjà fait avancer, donc il reste visible sur le tableau.",
+    en: "Careful: the kitchen already moved it along, so it's still on the board.",
+  },
+  "¿Anular el pedido {code} de {name}? Su tarjeta no se cobró: se cierra su página de pago y se libera lo que apartó. No se le manda ningún mensaje al cliente.":
+    {
+      fr: "Annuler la commande {code} de {name}? Sa carte n'a pas été débitée : sa page de paiement se ferme et ce qu'elle réservait est libéré. Aucun message n'est envoyé au client.",
+      en: "Void order {code} from {name}? Their card wasn't charged: the payment page closes and anything it held is released. The customer gets no message.",
+    },
+  "¿Anular el pedido {code} de {name}? Este sí está en Cocina y saldrá del tablero al instante. No se le manda ningún mensaje al cliente.":
+    {
+      fr: "Annuler la commande {code} de {name}? Celle-ci est bien en cuisine et elle quittera le tableau tout de suite. Aucun message n'est envoyé au client.",
+      en: "Void order {code} from {name}? This one is in the kitchen and will leave the board right away. The customer gets no message.",
+    },
+  "Anulando…": { fr: "Annulation…", en: "Voiding…" },
+  "Sí, anular": { fr: "Oui, annuler", en: "Yes, void it" },
+  "Anular este pedido": { fr: "Annuler cette commande", en: "Void this order" },
+  "El pedido {code} quedó anulado. No se cobró nada.": {
+    fr: "La commande {code} est annulée. Rien n'a été débité.",
+    en: "Order {code} is voided. Nothing was charged.",
+  },
+  "No se pudieron cargar los pedidos sin pagar.": {
+    fr: "Impossible de charger les commandes non payées.",
+    en: "The unpaid orders couldn't be loaded.",
+  },
+  "Estos no salen en Cocina ni hacen sonar nada: el cliente abrió el pago y todavía no se confirma. Si se paga, el pedido entra al tablero y suena una vez; si no, caduca solo a los {n} minutos de creado. Anula aquí un duplicado sin esperar.":
+    {
+      fr: "Celles-ci n'apparaissent pas en cuisine et ne font rien sonner : le client a ouvert le paiement et il n'est pas encore confirmé. Si le paiement passe, la commande entre sur le tableau et sonne une fois; sinon, elle expire seule {n} minutes après sa création. Annule un doublon ici sans attendre.",
+      en: "These don't show up in the kitchen and don't ring anything: the customer opened the payment and it still isn't confirmed. If it gets paid, the order joins the board and rings once; if not, it expires on its own {n} minutes after it was created. Void a duplicate here without waiting.",
+    },
+  "Ahora mismo no hay ningún intento de tarjeta sin confirmar.": {
+    fr: "Il n'y a aucune tentative de carte non confirmée en ce moment.",
+    en: "There are no unconfirmed card attempts right now.",
+  },
+  "Estos son pedidos reales y sí están en Cocina. Anula uno solo si es un duplicado o el cliente ya avisó que no viene.":
+    {
+      fr: "Celles-ci sont de vraies commandes et elles sont bien en cuisine. Annule-en une seulement si c'est un doublon ou si le client a déjà dit qu'il ne viendra pas.",
+      en: "These are real orders and they are in the kitchen. Void one only if it's a duplicate or the customer already said they aren't coming.",
+    },
+  "No hay pedidos de «paga al recoger» vivos.": {
+    fr: "Aucune commande « paie à la récupération » en cours.",
+    en: "No pay-at-pickup orders are live.",
+  },
+  "Un pedido ya pagado nunca se anula desde aquí: si hay que devolver el dinero, eso va por el reembolso.":
+    {
+      fr: "Une commande déjà payée ne s'annule jamais d'ici : s'il faut rendre l'argent, ça passe par le remboursement.",
+      en: "An order that's already paid is never voided from here: if money has to go back, that goes through a refund.",
+    },
+  "El estado de tu pedido acaba de cambiar. Actualiza la pantalla e inténtalo de nuevo.":
+    {
+      fr: "L'état de ta commande vient de changer. Actualise l'écran et réessaie.",
+      en: "Your order's status just changed. Refresh the screen and try again.",
+    },
+});
+
+Object.assign(STRINGS, {
+  // Trazabilidad del pago (2026-12-19).
+  "Pedido El Mariachi {code} · {branch}": {
+    fr: "Commande El Mariachi {code} · {branch}",
+    en: "El Mariachi order {code} · {branch}",
+  },
+  "Cobro confirmado": { fr: "Paiement confirmé", en: "Charge confirmed" },
+});
+
+Object.assign(STRINGS, {
+  "Descartar aviso": { fr: "Ignorer l'alerte", en: "Dismiss alert" },
+  "El pedido sigue en «Nuevos»; solo se calla este aviso.": {
+    fr: "La commande reste dans « Nouvelles »; seule cette alerte se tait.",
+    en: "The order stays in “New”; only this alert goes quiet.",
+  },
+});
+
+Object.assign(STRINGS, {
+  "El pago con tarjeta de este pedido todavía no se confirma: no entra a cocina hasta que Stripe lo confirme.": {
+    fr: "Le paiement par carte de cette commande n'est pas encore confirmé : elle n'entre pas en cuisine avant la confirmation de Stripe.",
+    en: "This order's card payment isn't confirmed yet: it doesn't enter the kitchen until Stripe confirms it.",
+  },
+  "Este pedido ya está anulado o cancelado.": { fr: "Cette commande est déjà annulée.", en: "This order is already voided or cancelled." },
+  "Este pedido ya está pagado: desde aquí nunca se anula un pago. Si hay que devolver el dinero, eso va por el reembolso.": {
+    fr: "Cette commande est déjà payée : on n'annule jamais un paiement d'ici. Si l'argent doit revenir, ça passe par le remboursement.",
+    en: "This order is already paid: a payment is never voided from here. If money has to go back, that goes through a refund.",
+  },
+  "Este pedido no es un pedido sin pagar (su pago ya se resolvió), así que esta vía no lo toca.": {
+    fr: "Cette commande n'est pas non payée (son paiement est déjà réglé), donc cette voie n'y touche pas.",
+    en: "This isn't an unpaid order (its payment is already settled), so this path won't touch it.",
+  },
+  "Este pedido ya se completó y no se puede anular desde aquí.": {
+    fr: "Cette commande est déjà terminée et ne peut pas être annulée d'ici.",
+    en: "This order is already completed and can't be voided from here.",
+  },
+  "Stripe ya cobró este pedido y su confirmación viene en camino: no se anuló nada. En unos segundos aparecerá pagado en Cocina.": {
+    fr: "Stripe a déjà débité cette commande et sa confirmation arrive : rien n'a été annulé. Elle apparaîtra payée en cuisine dans quelques secondes.",
+    en: "Stripe already charged this order and its confirmation is on the way: nothing was voided. It'll show up paid in the kitchen in a few seconds.",
+  },
+  "El estado del pedido acaba de cambiar (pudo pagarse o anularse en este instante). Actualiza la lista antes de intentarlo otra vez.": {
+    fr: "L'état de la commande vient de changer (elle a pu être payée ou annulée à l'instant). Actualise la liste avant de réessayer.",
+    en: "The order's status just changed (it may have been paid or voided this instant). Refresh the list before trying again.",
+  },
+});

@@ -402,6 +402,10 @@ const orderSchema = z.object({
   // así): el sistema lo anuló solo porque la cocina no lo
   // aceptó en 2 horas. cancelledAt trae el mismo instante.
   autoCancelledAt: z.string().nullable(),
+  // Cuándo el pedido se volvió real para la cocina (confirmado el
+  // pago, o al nacer si paga al recoger); null en un intento de
+  // tarjeta sin confirmar. La alarma del tablero mide desde aquí.
+  confirmedAt: z.string().nullable(),
   // Idioma en que el cliente pidió ("es" | "fr" | "en").
   lang: z.string(),
   checkoutUrl: z.string().nullable(),
@@ -2369,6 +2373,217 @@ export async function runAutoAnnulSweep(ctx: Ctx): Promise<number> {
   return annulled;
 }
 
+
+// ---------- Intentos de tarjeta sin pagar (2026-12-19) ----------
+//
+// El incidente: cuatro pedidos idénticos en Saint-Michel, uno
+// pagado y tres en «Pago en línea en proceso» alarmando en rojo
+// cada sondeo. La regla desde entonces es una sola y vive aquí:
+//
+//   Un INTENTO sin pagar es un pedido en «procesando» que la
+//   cocina todavía no tocó (etapa 0, sin aceptar, sin recoger ni
+//   entregar). No existe para la cocina: no sale en el tablero
+//   ni en sus cancelados de hoy, no suena, no imprime, no manda
+//   push de ventana y no cuenta en contadores. Se ve solo en el
+//   Portal («Pedidos sin pagar»), donde el encargado puede
+//   anularlo, y caduca solo a los 30 minutos de creado.
+//
+//   Un «procesando» HEREDADO que la cocina ya avanzó (etapa > 0
+//   o aceptado, de cuando el tablero sí los mostraba) NO se
+//   esconde ni caduca: alguien ya lo está preparando o ya lo
+//   entregó, y esconderlo perdería trabajo real. Sigue visible
+//   con su sello «Pago en línea en proceso» hasta que se
+//   confirme o se resuelva a mano.
+//
+// El «paga al recoger» («pendiente») nunca entra aquí: es un
+// pedido real desde que nace y suena como siempre.
+function isUnpaidCardAttempt(row: OrderRow): boolean {
+  return (
+    row.paymentStatus === "procesando" &&
+    row.stage === 0 &&
+    !row.acceptedAt &&
+    !row.pickedUpAt &&
+    !row.deliveredAt
+  );
+}
+
+// La misma regla como filtro de consulta, para que el tope de
+// filas del tablero tampoco se lo coman los intentos.
+function notUnpaidCardAttempt() {
+  return or(
+    ne(schema.orders.paymentStatus, "procesando"),
+    ne(schema.orders.stage, 0),
+    isNotNull(schema.orders.acceptedAt),
+    isNotNull(schema.orders.pickedUpAt),
+    isNotNull(schema.orders.deliveredAt),
+  );
+}
+
+// ¿Stripe ya cobró este intento aunque la base todavía diga
+// «procesando» (el webhook o la confirmación vienen en camino)?
+// Se pregunta antes de caducar o anular a mano: un cobro que ya
+// pasó jamás se anula por estas vías. Si Stripe no responde, se
+// anota y se sigue con la expiración de la sesión, que es el
+// freno de verdad en Checkout; en un intento incrustado sin
+// respuesta de Stripe no se anula en el barrido (mejor esperar
+// al siguiente sondeo que anular un cobro a ciegas).
+async function stripeAttemptState(
+  ctx: Ctx,
+  row: OrderRow,
+): Promise<"paid" | "unpaid" | "unknown"> {
+  try {
+    if (row.stripeSessionId) {
+      const session = await ctx.executePrivileged(
+        privileged.stripeGetCheckout,
+        { sessionId: row.stripeSessionId },
+      );
+      return session.paymentStatus === "paid" ? "paid" : "unpaid";
+    }
+    if (row.stripePaymentIntentId) {
+      const intent = await ctx.executePrivileged(
+        privileged.stripeGetPaymentIntent,
+        { paymentIntentId: row.stripePaymentIntentId },
+      );
+      return intent.status === "succeeded" ? "paid" : "unpaid";
+    }
+  } catch (error) {
+    console.error(
+      "[sin-pagar] Stripe no respondió por el pedido #" + row.id + ":",
+      error,
+    );
+    return "unknown";
+  }
+  return "unpaid";
+}
+
+// La anulación SIN dinero de siempre (la rama «sin pagar» de
+// cancelOrder), compartida por la cancelación del cliente, la
+// caducidad de los 30 minutos y el botón del Portal para que
+// ninguna vía se salte un paso: expira la sesión de Stripe si
+// quedó abierta (mejor esfuerzo), reclama la anulación con una
+// actualización condicionada — solo si el pedido sigue vivo y
+// con el mismo estado de pago que se revisó, así un pago que se
+// confirma en el último segundo gana la carrera y esta vía no
+// anula nada —, libera el código impreso de un solo uso y
+// devuelve el inventario del Market. El Crédito Mariachi
+// apartado vuelve solo al saldo: su reserva se deriva de los
+// pedidos vivos. Devuelve el pedido anulado, o null si otra vía
+// ganó la carrera.
+async function cancelUnpaidOrderRow(
+  ctx: Ctx,
+  row: OrderRow,
+  options: { auto?: boolean; onlyUnpaidAttempt?: boolean } = {},
+): Promise<OrderRow | null> {
+  const db = ctx.db<typeof schema>();
+  const now = new Date();
+  if (row.stripeSessionId) {
+    try {
+      await ctx.executePrivileged(privileged.stripeExpireCheckout, {
+        sessionId: row.stripeSessionId,
+      });
+    } catch (error) {
+      // Mejor esfuerzo: la sesión pudo ya expirar sola o
+      // haberse completado en el último segundo (ese cargo lo
+      // revisa el restaurante); la anulación sigue, protegida
+      // por el reclamo condicionado de abajo.
+      console.error(
+        "No se pudo expirar la sesión de Stripe del pedido #" +
+          row.id +
+          " al anularlo sin pagar:",
+        error,
+      );
+    }
+  }
+  const conditions = [
+    eq(schema.orders.id, row.id),
+    isNull(schema.orders.cancelledAt),
+    eq(schema.orders.paymentStatus, row.paymentStatus),
+  ];
+  if (options.onlyUnpaidAttempt) {
+    conditions.push(
+      eq(schema.orders.stage, 0),
+      isNull(schema.orders.acceptedAt),
+    );
+  }
+  const updated = await db
+    .update(schema.orders)
+    .set({
+      cancelledAt: now,
+      ...(options.auto ? { autoCancelledAt: now } : {}),
+    })
+    .where(and(...conditions))
+    .returning();
+  const cancelled = updated[0];
+  if (!cancelled) return null;
+  ctx.invalidateQueries();
+  await releaseUniquePromoCode(ctx, row);
+  returnMarketStockQuietly(ctx, row);
+  return cancelled;
+}
+
+// Barrido de caducidad de intentos sin pagar: «procesando» en
+// etapa 0 con más de UNPAID_CARD_ATTEMPT_TTL_MINUTES desde su
+// creación. Corre donde corre el de las 2 horas (cada sondeo del
+// tablero, el pase por horas del servidor y además al abrir
+// «Pedidos sin pagar» en el Portal), siempre DESPUÉS del de no
+// aceptación, para que un pedido vencido por las dos reglas
+// conserve su anulación de siempre con su SMS. Aquí no sale SMS
+// al cliente a propósito: el intento abandonado suele ser el
+// duplicado de un pedido que sí se pagó, y avisar «se anuló tu
+// pedido» asustaría a quien ya tiene el suyo confirmado. Queda
+// marcado «Anulado automático» en el Historial. Nunca lanza.
+export async function runUnpaidCardAttemptSweep(
+  ctx: Ctx,
+): Promise<number> {
+  const db = ctx.db<typeof schema>();
+  const cutoff = new Date(Date.now() - UNPAID_CARD_ATTEMPT_TTL_MS);
+  const candidates = await db
+    .select()
+    .from(schema.orders)
+    .where(
+      and(
+        eq(schema.orders.paymentStatus, "procesando"),
+        eq(schema.orders.stage, 0),
+        isNull(schema.orders.cancelledAt),
+        isNull(schema.orders.acceptedAt),
+        isNull(schema.orders.pickedUpAt),
+        isNull(schema.orders.deliveredAt),
+        lte(schema.orders.createdAt, cutoff),
+      ),
+    )
+    .orderBy(asc(schema.orders.id))
+    .limit(200);
+  let expired = 0;
+  for (const row of candidates) {
+    try {
+      const state = await stripeAttemptState(ctx, row);
+      if (state === "paid") {
+        // Stripe ya cobró y la confirmación viene en camino: no
+        // se toca. El webhook o el sondeo del cliente lo marcan
+        // pagado y aparece en Cocina sonando una vez.
+        console.error(
+          "[sin-pagar] El pedido #" +
+            row.id +
+            " lleva más de 30 minutos en «procesando» pero Stripe ya lo cobró: NO se caducó; su confirmación debe marcarlo pagado.",
+        );
+        continue;
+      }
+      if (state === "unknown" && !row.stripeSessionId) continue;
+      const cancelled = await cancelUnpaidOrderRow(ctx, row, {
+        auto: true,
+        onlyUnpaidAttempt: true,
+      });
+      if (cancelled) expired += 1;
+    } catch (error) {
+      console.error(
+        "[sin-pagar] No se pudo caducar el intento #" + row.id + ":",
+        error,
+      );
+    }
+  }
+  return expired;
+}
+
 // Barrido del respaldo automático (Mariachi Market, Etapa 2): lo
 // llama el pase por horas del servidor. Sin destino configurado
 // por variables de entorno no hace absolutamente nada (el
@@ -2418,6 +2633,11 @@ export async function runPrepWindowPushSweep(ctx: Ctx): Promise<number> {
         isNull(schema.orders.cancelledAt),
         isNull(schema.orders.windowPushSentAt),
         lt(schema.orders.stage, 2),
+        // Un programado cuyo pago con tarjeta no se confirmó no
+        // avisa a la cocina (2026-12-19): si se paga ya dentro de
+        // su ventana, la marca sigue sin reclamar y este mismo
+        // barrido lo anuncia en el siguiente sondeo.
+        notUnpaidCardAttempt(),
       ),
     )
     .orderBy(asc(schema.orders.id))
@@ -3173,6 +3393,7 @@ function toOrder(
     autoCancelledAt: row.autoCancelledAt
       ? row.autoCancelledAt.toISOString()
       : null,
+    confirmedAt: row.confirmedAt ? row.confirmedAt.toISOString() : null,
     lang: isLang(row.lang) ? row.lang : "fr",
     checkoutUrl: row.stripeCheckoutUrl ?? null,
     courierId: row.courierId ?? null,
@@ -13001,6 +13222,15 @@ const CANCEL_REFUND_WINDOW_MS = 5 * 60 * 1000;
 // casa, no del cliente). Un pedido ya aceptado jamás se toca.
 export const UNACCEPTED_ORDER_TTL_MINUTES = 120;
 const UNACCEPTED_ORDER_TTL_MS = UNACCEPTED_ORDER_TTL_MINUTES * 60 * 1000;
+// Caducidad de un intento de tarjeta sin pagar (Brian,
+// 2026-12-19): un pedido en «procesando» y etapa 0 que no se
+// confirmó en este plazo desde su CREACIÓN se anula solo (con su
+// sesión de Stripe expirada si aplica), sin tocar la regla
+// general de 2 horas para pedidos válidos. Nunca toca un pagado,
+// un «paga al recoger» ni un pedido que la cocina ya avanzó.
+export const UNPAID_CARD_ATTEMPT_TTL_MINUTES = 30;
+const UNPAID_CARD_ATTEMPT_TTL_MS =
+  UNPAID_CARD_ATTEMPT_TTL_MINUTES * 60 * 1000;
 // Teléfono de recogida cuando la sucursal no tiene un teléfono de
 // avisos configurado: el teléfono de pedidos del negocio.
 const EXPRESS_FALLBACK_PHONE = "+15149795528";
@@ -13977,6 +14207,23 @@ function ensureOrderCodesBackfilled(ctx: Ctx): Promise<void> {
   return orderCodesEnsured;
 }
 
+// La descripción que se ve en el dashboard de Stripe: el código
+// VISIBLE del pedido y su sucursal («Pedido El Mariachi NM2BW ·
+// 8390 boulevard St Michel»), no la clave interna de idempotencia
+// que nadie reconoce (incidente del 2026-12-19: cuatro cobros
+// idénticos sin forma de atarlos a su pedido). La clave sigue
+// viajando en la metadata, que es lo que el webhook usa.
+function stripeOrderDescription(
+  lang: "es" | "fr" | "en",
+  code: string,
+  branch: string,
+): string {
+  return translate(lang, "Pedido El Mariachi {code} · {branch}", {
+    code,
+    branch,
+  });
+}
+
 async function insertOrder(
   ctx: Ctx,
   args: OrderRequest,
@@ -14004,6 +14251,18 @@ async function insertOrder(
     // reserva vive en esta columna desde la creación y se asienta
     // como 'spend' al completarse el pedido.
     creditUsed?: number;
+    // Código público ya sorteado por el llamador: los caminos de
+    // tarjeta crean el cobro en Stripe ANTES de insertar (la
+    // página, el intento incrustado, la tarjeta guardada) y la
+    // descripción del cobro debe llevar el código visible del
+    // pedido, así que lo sortean primero y lo pasan aquí. Solo un
+    // choque simultáneo contra el índice único lo cambiaría por
+    // otro al reintentar (rarísimo, y el id de Stripe guardado
+    // sigue atando cobro y pedido).
+    code?: string;
+    // El cobro ya pasó antes de insertar (tarjeta guardada sin
+    // verificación del banco): su hora de confirmación es ahora.
+    paidAt?: Date;
   },
 ): Promise<OrderRow> {
   const db = ctx.db<typeof schema>();
@@ -14013,7 +14272,7 @@ async function insertOrder(
   // cliente no se toca: su error sigue subiendo tal cual).
   let row: OrderRow | undefined;
   for (let attempt = 0; attempt < 10 && !row; attempt += 1) {
-    const code = await generateOrderCode(ctx);
+    const code = attempt === 0 && payment.code ? payment.code : await generateOrderCode(ctx);
     try {
       const inserted = await db
         .insert(schema.orders)
@@ -14057,6 +14316,11 @@ async function insertOrder(
           deliveryNotes: details?.notes ?? null,
           lang: args.lang,
           paymentStatus: payment.paymentStatus,
+          // Real para la cocina desde que nace, salvo el intento
+          // de tarjeta sin confirmar (ver confirmedAt en schema).
+          confirmedAt:
+            payment.paymentStatus === "procesando" ? null : new Date(),
+          paidAt: payment.paidAt ?? null,
           stripeSessionId: payment.stripeSessionId ?? null,
           stripeCheckoutUrl: payment.stripeCheckoutUrl ?? null,
           stripeLivemode: payment.stripeLivemode ?? null,
@@ -23312,10 +23576,16 @@ export const Actions = {
         }
         return { order: toOrder(row), checkoutUrl: null, livemode };
       }
+      // El código visible se sortea ANTES de crear la página:
+      // la descripción del cobro en Stripe lo lleva, y el pedido
+      // nace con ese mismo código.
+      const checkoutCode =
+        existingRow?.code ?? (existingRow ? "#" + existingRow.id : await generateOrderCode(ctx));
       const session = await ctx.executePrivileged(
         privileged.stripeCreateCheckout,
         {
           orderKey: args.key,
+          description: stripeOrderDescription(args.lang, checkoutCode, args.branch),
           customerId: walletCustomer?.stripeCustomerId ?? null,
           lines: checkoutLines,
           // El descuento del cupón viaja aparte: el handler crea un
@@ -23355,6 +23625,7 @@ export const Actions = {
             stripeCheckoutUrl: session.url,
             stripeLivemode: session.livemode ? 1 : 0,
             paymentStatus: "procesando",
+            confirmedAt: null,
           })
           .where(eq(schema.orders.id, existingRow.id));
         ctx.invalidateQueries();
@@ -23374,6 +23645,7 @@ export const Actions = {
         couponCode: coupon.couponCode,
         discountSource: coupon.discountSource,
         creditUsed: priced.totals.creditApplied,
+        code: checkoutCode,
       });
       return { order: toOrder(row), checkoutUrl: session.url, livemode: session.livemode };
       };
@@ -23433,6 +23705,7 @@ export const Actions = {
         status: string;
         paymentStatus: string;
         amountTotal?: number;
+        paymentIntentId?: string | null;
       };
       try {
         session = await ctx.executePrivileged(privileged.stripeGetCheckout, {
@@ -23468,7 +23741,9 @@ export const Actions = {
       if (session.paymentStatus === "paid") {
         await db
           .update(schema.orders)
-          .set({ paymentStatus: "pagado" })
+          // El PaymentIntent del cargo queda guardado: es el
+            // id que el detalle de personal enlaza al dashboard.
+            .set({ paymentStatus: "pagado", confirmedAt: new Date(), paidAt: new Date(), stripePaymentIntentId: session.paymentIntentId ?? row.stripePaymentIntentId })
           .where(eq(schema.orders.id, row.id));
         ctx.invalidateQueries();
         const paidRow = { ...row, paymentStatus: "pagado" };
@@ -23491,9 +23766,21 @@ export const Actions = {
         if (row.fulfillment === FULFILLMENT_DELIVERY) {
           return { order: toOrder(row) };
         }
+        // Un intento que ya pasó su caducidad de 30 minutos no
+        // revive como «paga al recoger» (2026-12-19): la sesión
+        // expirada suele ser la que el propio barrido acaba de
+        // expirar, y voltearlo aquí lo metería a Cocina alarmando
+        // justo cuando iba a caducar. Se queda en «procesando» y
+        // el barrido lo anula en su siguiente pase.
+        if (
+          isUnpaidCardAttempt(row) &&
+          Date.now() - row.createdAt.getTime() > UNPAID_CARD_ATTEMPT_TTL_MS
+        ) {
+          return { order: toOrder(row) };
+        }
         await db
           .update(schema.orders)
-          .set({ paymentStatus: "pendiente" })
+          .set({ paymentStatus: "pendiente", confirmedAt: new Date() })
           .where(eq(schema.orders.id, row.id));
         ctx.invalidateQueries();
         return { order: toOrder({ ...row, paymentStatus: "pendiente" }) };
@@ -23531,9 +23818,6 @@ export const Actions = {
     async handler(ctx, args) {
       const { phone, pickupTime, delivery, details } =
         await validateOrderRequest(ctx, args);
-      const description = translate(args.lang, "Pedido El Mariachi #{key}", {
-        key: args.key.slice(0, 8),
-      });
       // Con perfil (billetera), el intento sale a nombre de su
       // cliente de Stripe: hace falta para poder guardar la tarjeta
       // si el cliente lo permite. Sin perfil, o si la billetera
@@ -23577,7 +23861,7 @@ export const Actions = {
           const dbResume = ctx.db<typeof schema>();
           await dbResume
             .update(schema.orders)
-            .set({ paymentStatus: "procesando" })
+            .set({ paymentStatus: "procesando", confirmedAt: null })
             .where(eq(schema.orders.id, existingRow.id));
           ctx.invalidateQueries();
           existingRow = { ...existingRow, paymentStatus: "procesando" };
@@ -23655,7 +23939,7 @@ export const Actions = {
             orderKey: args.key,
             customerId: walletCustomer?.stripeCustomerId ?? null,
             saveCard: args.saveCard,
-            description,
+            description: stripeOrderDescription(args.lang, existingRow.code ?? "#" + existingRow.id, args.branch),
           },
         );
         const db = ctx.db<typeof schema>();
@@ -23735,6 +24019,7 @@ export const Actions = {
             livemode,
           };
         }
+        const embeddedCode = await generateOrderCode(ctx);
         const created = await ctx.executePrivileged(
           privileged.stripeCreatePaymentIntent,
           {
@@ -23742,7 +24027,7 @@ export const Actions = {
             orderKey: args.key,
             customerId: walletCustomer?.stripeCustomerId ?? null,
             saveCard: args.saveCard,
-            description,
+            description: stripeOrderDescription(args.lang, embeddedCode, args.branch),
           },
         );
         const row = await insertOrder(ctx, args, phone, pickupTime, priced, delivery, details, {
@@ -23753,6 +24038,7 @@ export const Actions = {
           couponCode: coupon.couponCode,
           discountSource: coupon.discountSource,
           creditUsed: priced.totals.creditApplied,
+          code: embeddedCode,
         });
         return {
           order: toOrder(row),
@@ -23845,7 +24131,7 @@ export const Actions = {
         }
         await db
           .update(schema.orders)
-          .set({ paymentStatus: "pagado" })
+          .set({ paymentStatus: "pagado", confirmedAt: new Date(), paidAt: new Date() })
           .where(eq(schema.orders.id, row.id));
         ctx.invalidateQueries();
         const paidRow = { ...row, paymentStatus: "pagado" };
@@ -23867,7 +24153,7 @@ export const Actions = {
         }
         await db
           .update(schema.orders)
-          .set({ paymentStatus: "pendiente" })
+          .set({ paymentStatus: "pendiente", confirmedAt: new Date() })
           .where(eq(schema.orders.id, row.id));
         ctx.invalidateQueries();
         return { order: toOrder({ ...row, paymentStatus: "pendiente" }) };
@@ -24300,6 +24586,7 @@ export const Actions = {
         redirectUrl: string | null;
         livemode: boolean;
       };
+      const savedCode = await generateOrderCode(ctx);
       try {
         charge = await ctx.executePrivileged(
           privileged.stripePayWithSavedCard,
@@ -24308,9 +24595,7 @@ export const Actions = {
             paymentMethodId: args.paymentMethodId,
             amountCents: priced.totals.total,
             orderKey: args.key,
-            description: translate(args.lang, "Pedido El Mariachi #{key}", {
-              key: args.key.slice(0, 8),
-            }),
+            description: stripeOrderDescription(args.lang, savedCode, args.branch),
           },
         );
       } catch {
@@ -24343,6 +24628,8 @@ export const Actions = {
           couponCode: coupon.couponCode,
           discountSource: coupon.discountSource,
           creditUsed: priced.totals.creditApplied,
+          code: savedCode,
+          ...(paid ? { paidAt: new Date() } : {}),
         },
       );
       if (paid) {
@@ -24450,7 +24737,7 @@ export const Actions = {
       if (intent.status === "succeeded") {
         await db
           .update(schema.orders)
-          .set({ paymentStatus: "pagado" })
+          .set({ paymentStatus: "pagado", confirmedAt: new Date(), paidAt: new Date() })
           .where(eq(schema.orders.id, row.id));
         ctx.invalidateQueries();
         const paidRow = { ...row, paymentStatus: "pagado" };
@@ -24472,7 +24759,7 @@ export const Actions = {
         }
         await db
           .update(schema.orders)
-          .set({ paymentStatus: "pendiente" })
+          .set({ paymentStatus: "pendiente", confirmedAt: new Date() })
           .where(eq(schema.orders.id, row.id));
         ctx.invalidateQueries();
         return { order: toOrder({ ...row, paymentStatus: "pendiente" }) };
@@ -24582,34 +24869,23 @@ export const Actions = {
       // recoger/recibir): cancelar es gratis, a cualquier hora
       // mientras el pedido siga activo.
       if (row.paymentStatus !== "pagado") {
-        if (row.stripeSessionId) {
-          try {
-            await ctx.executePrivileged(privileged.stripeExpireCheckout, {
-              sessionId: row.stripeSessionId,
-            });
-          } catch (error) {
-            // Mejor esfuerzo: la sesión pudo ya expirar sola o
-            // haberse completado en el último segundo (ese cargo lo
-            // revisa el restaurante); la cancelación sigue.
-            console.error(
-              "No se pudo expirar la sesión de Stripe del pedido #" +
-                row.id +
-                " al cancelarlo:",
-              error,
-            );
-          }
+        // La misma maquinaria que usan la caducidad de intentos y
+        // el botón del Portal (cancelUnpaidOrderRow), con su
+        // reclamo condicionado: si el pago se confirmó entre la
+        // lectura y aquí, esta rama ya no anula a ciegas.
+        const cancelled = await cancelUnpaidOrderRow(ctx, row);
+        if (!cancelled) {
+          throw new Error(
+            translate(
+              lang,
+              "El estado de tu pedido acaba de cambiar. Actualiza la pantalla e inténtalo de nuevo.",
+            ),
+          );
         }
-        await db
-          .update(schema.orders)
-          .set({ cancelledAt: now })
-          .where(eq(schema.orders.id, row.id));
-        ctx.invalidateQueries();
-        await releaseUniquePromoCode(ctx, row);
-        returnMarketStockQuietly(ctx, row);
         return {
           cancelled: true as const,
           refund: "not-paid" as const,
-          order: toOrder({ ...row, cancelledAt: now }),
+          order: toOrder(cancelled),
         };
       }
 
@@ -24831,6 +25107,7 @@ export const Actions = {
     privileged: [
       privileged.stripeExpireCheckout,
       privileged.stripeGetCheckout,
+      privileged.stripeGetPaymentIntent,
       privileged.stripeRefundPayment,
     ],
     async handler(ctx, args) {
@@ -24850,6 +25127,18 @@ export const Actions = {
       } catch (error) {
         console.error(
           "[anulacion] El barrido al abrir el tablero falló:",
+          error,
+        );
+      }
+      // Caducidad de intentos de tarjeta sin pagar (30 minutos,
+      // 2026-12-19): después del barrido de las 2 horas, para
+      // que un pedido vencido por las dos reglas conserve su
+      // anulación de siempre. Tampoco bloquea el tablero.
+      try {
+        await runUnpaidCardAttemptSweep(ctx);
+      } catch (error) {
+        console.error(
+          "[sin-pagar] El barrido al abrir el tablero falló:",
           error,
         );
       }
@@ -24876,7 +25165,16 @@ export const Actions = {
       const rows = await db
         .select()
         .from(schema.orders)
-        .where(eq(schema.orders.branch, args.branch))
+        .where(
+          and(
+            eq(schema.orders.branch, args.branch),
+            // El intento de tarjeta sin confirmar no existe para
+            // la cocina (2026-12-19): fuera en la consulta, para
+            // que ni alarme ni se coma el tope de filas. El
+            // «procesando» que la cocina ya avanzó sigue dentro.
+            notUnpaidCardAttempt(),
+          ),
+        )
         .orderBy(desc(schema.orders.id))
         .limit(args.limit);
       rows.reverse();
@@ -24964,6 +25262,10 @@ export const Actions = {
           and(
             eq(schema.orders.branch, args.branch),
             isNotNull(schema.orders.cancelledAt),
+            // Los intentos de tarjeta caducados o anulados desde
+            // el Portal tampoco ensucian «Cancelados» de Cocina:
+            // viven en el Historial y en el Portal.
+            notUnpaidCardAttempt(),
             gte(
               schema.orders.cancelledAt,
               torontoDayStartUtc(todayStr),
@@ -25048,6 +25350,125 @@ export const Actions = {
         .orderBy(desc(schema.orders.id))
         .limit(25);
       return { orders: await toOrdersPublic(ctx, rows) };
+    },
+  }),
+
+
+  listUnpaidOrders: defineAction({
+    description:
+      "Los pedidos sin pagar de las tres sucursales para la sección «Pedidos sin pagar» del Portal, en dos listas: los intentos de tarjeta sin confirmar («procesando», que desde el 2026-12-19 ya no salen en Cocina y caducan solos a los 30 minutos) y los de «paga al recoger» todavía vivos, que sí están en el tablero. Es el único lugar donde el encargado ve los intentos para anular un duplicado sin esperar a que caduque. Abrir la sección barre primero la caducidad, así la lista no muestra intentos ya vencidos. Solo admin.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+    }),
+    response: z.object({
+      cardAttempts: z.array(orderSchema),
+      payAtPickup: z.array(orderSchema),
+      attemptTtlMinutes: z.number(),
+    }),
+    privileged: [
+      privileged.stripeExpireCheckout,
+      privileged.stripeGetCheckout,
+      privileged.stripeGetPaymentIntent,
+    ],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      await ensureOrderCodesBackfilled(ctx);
+      try {
+        await runUnpaidCardAttemptSweep(ctx);
+      } catch (error) {
+        console.error(
+          "[sin-pagar] El barrido al abrir el Portal falló:",
+          error,
+        );
+      }
+      const db = ctx.db<typeof schema>();
+      const alive = (status: string) =>
+        db
+          .select()
+          .from(schema.orders)
+          .where(
+            and(
+              eq(schema.orders.paymentStatus, status),
+              isNull(schema.orders.cancelledAt),
+              lt(schema.orders.stage, DELIVERY_FINAL_STAGE),
+              isNull(schema.orders.pickedUpAt),
+              isNull(schema.orders.deliveredAt),
+            ),
+          )
+          .orderBy(desc(schema.orders.id))
+          .limit(100);
+      const [attempts, pickup] = await Promise.all([
+        alive("procesando"),
+        alive("pendiente"),
+      ]);
+      return {
+        cardAttempts: await toOrdersPublic(ctx, attempts),
+        payAtPickup: await toOrdersPublic(ctx, pickup),
+        attemptTtlMinutes: UNPAID_CARD_ATTEMPT_TTL_MINUTES,
+      };
+    },
+  }),
+
+  annulUnpaidOrder: defineAction({
+    description:
+      "El encargado anula desde el Portal un pedido NO pagado (un intento de tarjeta duplicado o abandonado, o un «paga al recoger» que sobra). La guarda es dura y vive en el servidor: esta vía jamás anula un pedido pagado, reembolsado, ya cancelado o completado, y antes de tocar un intento le pregunta a Stripe — si el cobro ya pasó y la confirmación viene en camino, se rechaza en vez de anular un pago real. La anulación es la maquinaria de siempre (expira la sesión de Stripe, libera el código impreso, devuelve el inventario del Market y el Crédito apartado vuelve solo). No manda SMS al cliente: el duplicado suele acompañar a un pedido bueno y avisar «se anuló» solo asustaría. Solo admin.",
+    request: z.object({
+      staffToken: z.string().min(1).max(200).optional(),
+      id: z.number().int().positive(),
+    }),
+    response: z.object({ order: orderSchema }),
+    privileged: [
+      privileged.stripeExpireCheckout,
+      privileged.stripeGetCheckout,
+      privileged.stripeGetPaymentIntent,
+    ],
+    async handler(ctx, args) {
+      await requireAdminAccess(ctx, args.staffToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.id))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("El pedido ya no existe.");
+      if (row.cancelledAt) {
+        throw new Error("Este pedido ya está anulado o cancelado.");
+      }
+      if (row.paymentStatus === "pagado") {
+        throw new Error(
+          "Este pedido ya está pagado: desde aquí nunca se anula un pago. Si hay que devolver el dinero, eso va por el reembolso.",
+        );
+      }
+      if (row.paymentStatus !== "procesando" && row.paymentStatus !== "pendiente") {
+        throw new Error(
+          "Este pedido no es un pedido sin pagar (su pago ya se resolvió), así que esta vía no lo toca.",
+        );
+      }
+      if (
+        row.stage >= DELIVERY_FINAL_STAGE ||
+        row.pickedUpAt ||
+        row.deliveredAt
+      ) {
+        throw new Error(
+          "Este pedido ya se completó y no se puede anular desde aquí.",
+        );
+      }
+      if (row.paymentStatus === "procesando") {
+        const state = await stripeAttemptState(ctx, row);
+        if (state === "paid") {
+          throw new Error(
+            "Stripe ya cobró este pedido y su confirmación viene en camino: no se anuló nada. En unos segundos aparecerá pagado en Cocina.",
+          );
+        }
+      }
+      const cancelled = await cancelUnpaidOrderRow(ctx, row);
+      if (!cancelled) {
+        throw new Error(
+          "El estado del pedido acaba de cambiar (pudo pagarse o anularse en este instante). Actualiza la lista antes de intentarlo otra vez.",
+        );
+      }
+      return { order: await toOrderPublic(ctx, cancelled) };
     },
   }),
 
@@ -25203,6 +25624,16 @@ export const Actions = {
       // cuando el pedido es de invitado o el perfil no dejó
       // correo.
       customerEmail: z.string().nullable(),
+      // Trazabilidad del pago (2026-12-19), SOLO personal igual
+      // que el correo: cuándo Stripe confirmó el cobro y con qué
+      // id (PaymentIntent y/o sesión de Checkout, lo que la base
+      // guarde). El pedido público no lleva ninguno de los tres.
+      paymentTrace: z.object({
+        paidAt: z.string().nullable(),
+        paymentIntentId: z.string().nullable(),
+        sessionId: z.string().nullable(),
+        livemode: z.boolean(),
+      }),
     }),
     async handler(ctx, args) {
       await requireKitchenAccess(ctx, args.staffToken);
@@ -25226,7 +25657,16 @@ export const Actions = {
         const email = profiles[0]?.email?.trim() ?? "";
         customerEmail = email ? email : null;
       }
-      return { order: await toOrderPublic(ctx, row), customerEmail };
+      return {
+        order: await toOrderPublic(ctx, row),
+        customerEmail,
+        paymentTrace: {
+          paidAt: row.paidAt ? row.paidAt.toISOString() : null,
+          paymentIntentId: row.stripePaymentIntentId ?? null,
+          sessionId: row.stripeSessionId ?? null,
+          livemode: row.stripeLivemode === 1,
+        },
+      };
     },
   }),
 
@@ -25301,6 +25741,11 @@ export const Actions = {
       if (row.stage !== args.from) {
         throw new Error("La etapa ya cambió. Actualiza la cocina.");
       }
+      if (isUnpaidCardAttempt(row)) {
+        throw new Error(
+          "El pago con tarjeta de este pedido todavía no se confirma: no entra a cocina hasta que Stripe lo confirme.",
+        );
+      }
       // Avanzar a «Listos» (desde preparación) es el mismo paso
       // que markOrderReady: un programado fuera de su ventana de
       // preparación no puede darlo todavía.
@@ -25346,6 +25791,13 @@ export const Actions = {
       await assertKitchenBranchAccess(ctx, args.staffToken, row.branch);
       if (row.stage !== 0) {
         throw new Error("Este pedido ya fue aceptado. Actualiza la cocina.");
+      }
+      // Una tablet con el tablero viejo abierto tampoco puede
+      // aceptar un intento sin pagar (2026-12-19).
+      if (isUnpaidCardAttempt(row)) {
+        throw new Error(
+          "El pago con tarjeta de este pedido todavía no se confirma: no entra a cocina hasta que Stripe lo confirme.",
+        );
       }
       // Aceptación atómica: la actualización solo toca la fila si
       // sigue «Por preparar»; si otro aparato aceptó en el mismo
@@ -32606,9 +33058,9 @@ export const Actions = {
         {
           amountCents: args.amountCents,
           orderKey: "regalo-" + code,
+          description: "Tarjeta de regalo El Mariachi " + code,
           customerId: buyer.stripeCustomerId ?? null,
           saveCard: args.saveCard && !!buyer.stripeCustomerId,
-          description: "Tarjeta de regalo El Mariachi",
         },
       );
       await db
@@ -32696,6 +33148,7 @@ export const Actions = {
         privileged.stripeCreateCheckout,
         {
           orderKey: "regalo-" + code,
+          description: "Tarjeta de regalo El Mariachi " + code,
           lines: [
             {
               name:

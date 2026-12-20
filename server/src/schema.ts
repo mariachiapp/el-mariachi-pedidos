@@ -272,6 +272,25 @@ export const orders = sqliteTable("orders", {
   newOrderPushSentAt: integer("new_order_push_sent_at", {
     mode: "timestamp_ms",
   }),
+  // Cuándo el pedido se volvió REAL para la cocina (migración
+  // 0076, incidente del 2026-12-19): al nacer, si paga al recoger
+  // o nace pagado; al confirmarse Stripe, si nació en
+  // «procesando»; o al caer un intento rechazado/expirado de
+  // recogida a «pendiente». Null mientras el pago con tarjeta
+  // sigue sin confirmar. La alarma de Cocina mide su ventana de
+  // 15 minutos desde aquí, no desde la creación: un pago que se
+  // confirma 25 minutos después de abrir el intento igual suena
+  // una vez al abrir o recargar el tablero.
+  confirmedAt: integer("confirmed_at", { mode: "timestamp_ms" }),
+  // Cuándo Stripe confirmó el COBRO (migración 0076): solo lo
+  // llenan los caminos que ven el pago pasar (sondeo del cliente,
+  // webhook, tarjeta guardada y su 3-D Secure). Null en pedidos
+  // anteriores a la columna y en los que nunca se cobraron en
+  // línea: el detalle de personal muestra «—», nunca una hora
+  // inventada (por eso no se rellena con la creación, a
+  // diferencia de confirmedAt). Viaja SOLO en la respuesta de
+  // personal, junto al id de Stripe.
+  paidAt: integer("paid_at", { mode: "timestamp_ms" }),
   // Marca manual de PRUEBA (migración 0048): el dueño la pone en
   // el detalle del pedido del Portal («Marcar como prueba») a los
   // pedidos que él o el personal hicieron para probar. El cierre
