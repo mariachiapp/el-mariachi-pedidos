@@ -93,6 +93,10 @@ export const privileged = definePrivilegedContracts({
       // use queda guardada para la próxima. Null = pago de invitado,
       // como siempre.
       customerId: z.string().max(120).nullable().default(null),
+      // Descripción del cobro («Pedido El Mariachi NM2BW · 8390
+      // boulevard St Michel»): viaja al PaymentIntent que la
+      // sesión cree, para que el dashboard se lea sin adivinar.
+      description: z.string().max(200).default(""),
       successUrl: z.string().url().max(500),
       cancelUrl: z.string().url().max(500),
     }),
@@ -1311,6 +1315,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         // billetera para la próxima (setup_future_usage).
         ...(args.customerId ? { customer: args.customerId } : {}),
         payment_intent_data: {
+          ...(args.description ? { description: args.description } : {}),
           metadata: { app: "el-mariachi-pedidos", order_key: args.orderKey },
           ...(args.customerId
             ? { setup_future_usage: "off_session" }

@@ -21,6 +21,7 @@ import {
   Actions,
   backfillOrderCodes,
   runAutoAnnulSweep,
+  runUnpaidCardAttemptSweep,
   runPrepWindowPushSweep,
   runMenuScheduledPublishSweep,
   runBackupSweep,
@@ -311,7 +312,15 @@ async function handleStripeWebhook(request: Request): Promise<Response> {
       const eventObject = event.data.object as {
         amount_received?: number;
         amount_total?: number;
+        payment_intent?: string | null;
+        id?: string;
       };
+      // El id del cobro, para el detalle de personal: el propio
+      // intento, o el intento que la sesión de Checkout creó.
+      const webhookPaymentIntentId =
+        event.type === "payment_intent.succeeded"
+          ? (eventObject.id ?? null)
+          : (eventObject.payment_intent ?? null);
       const paidAmount =
         typeof eventObject.amount_received === "number"
           ? eventObject.amount_received
@@ -344,7 +353,14 @@ async function handleStripeWebhook(request: Request): Promise<Response> {
       }
       const updated = await db
         .update(schema.orders)
-        .set({ paymentStatus: "pagado" })
+        .set({
+          paymentStatus: "pagado",
+          confirmedAt: new Date(),
+          paidAt: new Date(),
+          ...(webhookPaymentIntentId
+            ? { stripePaymentIntentId: webhookPaymentIntentId }
+            : {}),
+        })
         .where(
           and(
             eq(schema.orders.orderKey, orderKey),
@@ -679,7 +695,14 @@ const runStatementSweep = () => {
   // (con su reembolso si ya estaban pagados). Entre semana el
   // tablero de cocina lo barre además en cada sondeo; este pase
   // por horas cubre las horas en que nadie abre el tablero.
-  void runAutoAnnulSweep(ctx).catch(() => undefined);
+  void runAutoAnnulSweep(ctx)
+    .catch(() => undefined)
+    // Caducidad de intentos de tarjeta sin pagar (30 minutos):
+    // después del barrido de las 2 horas, como en el tablero.
+    // Este pase cubre las horas en que nadie abre Cocina ni el
+    // Portal; entre semana el sondeo del tablero lo barre cada
+    // pocos segundos.
+    .then(() => runUnpaidCardAttemptSweep(ctx).catch(() => undefined));
   // Aviso push de ventana de preparación: el mismo pase por
   // horas avisa a la cocina de los programados que entraron a
   // su ventana mientras nadie abría el tablero (entre semana

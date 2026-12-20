@@ -2080,6 +2080,22 @@ export const FIELDS = {
       "required": true
     }
   },
+  "listUnpaidOrders": {
+    "staffToken": {
+      "name": "staffToken"
+    }
+  },
+  "annulUnpaidOrder": {
+    "staffToken": {
+      "name": "staffToken"
+    },
+    "id": {
+      "name": "id",
+      "required": true,
+      "type": "number",
+      "step": "any"
+    }
+  },
   "listKitchenHistory": {
     "staffToken": {
       "name": "staffToken"
