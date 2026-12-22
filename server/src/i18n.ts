@@ -7849,7 +7849,6 @@ Object.assign(STRINGS, {
   // App principal: encabezado, inicio y seguimiento
   "Recoger": { fr: "À récupérer", en: "Pickup" },
   "Pedir ahora": { fr: "Commander", en: "Order now" },
-  "Platillo destacado": { fr: "Plat vedette", en: "Featured dish" },
   "Resultados": { fr: "Résultats", en: "Results" },
   "Mi pedido": { fr: "Ma commande", en: "My order" },
   "Ver el carrito": { fr: "Voir le panier", en: "View cart" },
