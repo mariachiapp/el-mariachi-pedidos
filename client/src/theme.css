@@ -344,6 +344,25 @@
   object-fit: cover;
 }
 
+/* La foto que se expande a la ficha: un clon fijo de la foto de
+   la tarjeta que el JS mueve con WAAPI hasta la cabecera de la
+   ficha (como .fly-clone). Nunca recibe toques. */
+.dish-expand-clone {
+  position: fixed;
+  z-index: 70;
+  pointer-events: none;
+  overflow: hidden;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
+  will-change: transform, opacity;
+  transform-origin: top left;
+}
+.dish-expand-clone img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 /* La monedita del Crédito Mariachi que vuela de la tarjeta del
    crédito al renglón del Total cuando el cliente aplica su saldo:
    posición fija sobre todo, sin capturar toques; el movimiento lo

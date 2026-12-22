@@ -3302,6 +3302,7 @@ function BuilderDialog({
   onClose,
   onAdd,
   onAddFlight,
+  enteredViaPhoto = false,
   isFavorite,
   onToggleFavorite,
   onShare,
@@ -3333,6 +3334,10 @@ function BuilderDialog({
   // ficha se cierra al agregar, así que la posición se captura
   // antes). El padre anima el clon; el agregado nunca espera.
   onAddFlight?: (photo: string, fromRect: DOMRect) => void;
+  // La apertura vino de una foto (tarjeta o héroe): la foto ya se
+  // está expandiendo sobre la ficha, así que la hoja no hace su
+  // entrada sheet-in; su cabecera queda quieta bajo el clon.
+  enteredViaPhoto?: boolean;
   // «Me encanta» (guardar en Mis favoritos de este dispositivo) y
   // compartir la recomendación del platillo con los amigos.
   isFavorite: boolean;
@@ -3409,7 +3414,7 @@ function BuilderDialog({
   };
 
   return (
-    <div className="sheet-in fixed inset-0 z-40 bg-[var(--surface)]" role="dialog" aria-modal="true" aria-label={title}>
+    <div className={(enteredViaPhoto ? "" : "sheet-in ") + "fixed inset-0 z-40 bg-[var(--surface)]"} role="dialog" aria-modal="true" aria-label={title}>
       <div className="mx-auto flex h-full w-full max-w-2xl flex-col">
         <div className="relative h-52 shrink-0 overflow-hidden bg-white sm:h-64">
           {/* La foto va COMPLETA y centrada («contain») sobre el
@@ -14189,6 +14194,100 @@ export function FlyToBagClone({
   );
 }
 
+// ---- La foto que se expande a la ficha ----
+// Al abrir un platillo desde su foto (tarjeta del menú, favoritos
+// o la héroe de Inicio), un clon de esa foto se expande hasta el
+// rectángulo de la foto de la cabecera de la ficha y se desvanece
+// sobre ella: la apertura se siente un solo gesto, no un cambio
+// de página. Es puro adorno: la ficha ya abrió y nada espera a la
+// animación. Con movimiento reducido el padre ni lo lanza, y la
+// ficha conserva su entrada de siempre.
+export type DishFlight = {
+  id: number;
+  photo: string;
+  from: { x: number; y: number; w: number; h: number };
+};
+
+export function DishExpandClone({
+  flight,
+  onDone,
+}: {
+  flight: DishFlight;
+  onDone: (id: number) => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    const target = document.querySelector('[data-sheet-photo="main"]');
+    if (!el || !target) {
+      onDone(flight.id);
+      return;
+    }
+    const t = target.getBoundingClientRect();
+    if (t.width === 0 || flight.from.w === 0) {
+      onDone(flight.id);
+      return;
+    }
+    const dx = t.x - flight.from.x;
+    const dy = t.y - flight.from.y;
+    const sx = t.width / flight.from.w;
+    const sy = t.height / flight.from.h;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      onDone(flight.id);
+    };
+    const anim = el.animate(
+      [
+        {
+          transform: "translate(0px, 0px) scale(1, 1)",
+          borderRadius: "14px",
+          opacity: 1,
+        },
+        {
+          transform:
+            "translate(" + dx + "px, " + dy + "px) scale(" + sx + ", " + sy + ")",
+          borderRadius: "0px",
+          opacity: 1,
+          offset: 0.82,
+        },
+        {
+          transform:
+            "translate(" + dx + "px, " + dy + "px) scale(" + sx + ", " + sy + ")",
+          borderRadius: "0px",
+          opacity: 0,
+        },
+      ],
+      { duration: 340, easing: "cubic-bezier(.25,.7,.35,1)", fill: "forwards" },
+    );
+    anim.onfinish = finish;
+    const fallback = window.setTimeout(finish, 600);
+    return () => {
+      window.clearTimeout(fallback);
+      anim.onfinish = null;
+      anim.cancel();
+    };
+    // Solo al montar: la expansión es de una sola vez por clon.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <div
+      ref={ref}
+      aria-hidden="true"
+      className="dish-expand-clone"
+      style={{
+        left: flight.from.x,
+        top: flight.from.y,
+        width: flight.from.w,
+        height: flight.from.h,
+      }}
+    >
+      <img src={flight.photo} alt="" />
+    </div>
+  );
+}
+
 // Las etapas del tablero de cocina: las tres de trabajo (Nuevos,
 // En preparación, Listos para recoger) forman las columnas y las
 // pestañas del teléfono; «Recogidos» vive aparte, al final del
@@ -14670,23 +14769,29 @@ function MenuCard({
   menuName?: string;
   photo: string;
   photoAlt: string;
-  onOpen: () => void;
+  // Al abrir, la tarjeta entrega su foto: el padre la usa como
+  // origen de la expansión foto→ficha (continuidad al abrir el
+  // platillo). Quien no la necesita la ignora.
+  onOpen: (sourceImg: HTMLImageElement | null) => void;
   // Versión compacta (la vitrina de «Los favoritos» de Inicio):
   // misma tarjeta, más chica — botón «+» y letra menores.
   compact?: boolean;
 }) {
   const { t, tx } = useLang();
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const open = () => onOpen(imgRef.current);
   return (
     <article className="card-press min-w-0">
       <div className="relative">
         <button
           type="button"
-          onClick={onOpen}
+          onClick={open}
           aria-label={t("Ver {name}", { name: tx(name) })}
           className="block w-full cursor-pointer"
         >
           <span className="relative block aspect-square overflow-hidden rounded-[14px] bg-[#f7f5f1] ring-1 ring-black/5">
             <img
+              ref={imgRef}
               src={photo}
               alt={photoAlt}
               loading="lazy"
@@ -14710,7 +14815,7 @@ function MenuCard({
         <button
           type="button"
           aria-label={t("Agregar {name}", { name: tx(name) })}
-          onClick={onOpen}
+          onClick={open}
           className={
             "absolute flex items-center justify-center rounded-full bg-white text-black shadow-md ring-1 ring-black/10 " +
             (compact ? "-bottom-3 right-1.5 h-10 w-10" : "-bottom-4 right-2.5 h-11 w-11")
@@ -14723,7 +14828,7 @@ function MenuCard({
       </div>
       <button
         type="button"
-        onClick={onOpen}
+        onClick={open}
         aria-label={t("Ver {name}", { name: tx(name) })}
         className={
           "block w-full cursor-pointer text-left " + (compact ? "mt-4" : "mt-5")
@@ -15436,6 +15541,96 @@ function HeroCarousel({
           </div>
         </>
       ) : null}
+    </section>
+  );
+}
+
+// Tarjeta héroe de Inicio: UN platillo grande con su foto
+// dominando la tarjeta, su nombre en grande y el botón rojo de la
+// marca, justo bajo las historias y antes del menú. El platillo
+// sale del catálogo real de la sucursal (el pozole; si no hay, el
+// primer favorito del dueño) y el botón — y la foto — abren su
+// ficha normal, con la expansión foto→ficha desde esta misma
+// foto. Sin platillo disponible no se pinta nada. Es una tarjeta
+// insertada: ninguna sección de Inicio se quita ni se mueve por
+// ella.
+function HeroDishCard({
+  name,
+  description,
+  price,
+  oldPrice,
+  badge,
+  photo,
+  photoAlt,
+  onOpen,
+}: {
+  name: string;
+  description?: string;
+  price: string;
+  oldPrice?: string;
+  badge?: string;
+  photo: string;
+  photoAlt: string;
+  onOpen: (sourceImg: HTMLImageElement | null) => void;
+}) {
+  const { t, tx } = useLang();
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const open = () => onOpen(imgRef.current);
+  return (
+    <section aria-label={t("Platillo destacado")} className="mt-5">
+      <article className="card-press relative overflow-hidden rounded-3xl bg-[#f7f5f1] ring-1 ring-black/5">
+        <button
+          type="button"
+          onClick={open}
+          aria-label={t("Ver {name}", { name: tx(name) })}
+          className="block w-full cursor-pointer"
+        >
+          <img
+            ref={imgRef}
+            src={photo}
+            alt={photoAlt}
+            loading="eager"
+            decoding="async"
+            className="h-72 w-full object-cover object-center sm:h-80"
+          />
+        </button>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent"
+        />
+        {badge ? (
+          <span className="absolute left-4 top-4 rounded-full bg-[#a31621] px-2.5 py-1 text-xs font-extrabold text-white">
+            {badge}
+          </span>
+        ) : null}
+        <div className="absolute inset-x-0 bottom-0 p-5 text-white">
+          <h2 className="max-w-lg text-3xl font-extrabold leading-tight">
+            {tx(name)}
+          </h2>
+          {description ? (
+            <p className="mt-1 line-clamp-2 max-w-md text-sm text-white/85">
+              {tx(description)}
+            </p>
+          ) : null}
+          <div className="mt-3 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={open}
+              className="min-h-12 rounded-full bg-[#a31621] px-6 font-bold text-white shadow-lg"
+            >
+              {t("Pedir ahora")}
+            </button>
+            <p className="flex items-baseline gap-1.5">
+              <span className="text-lg font-extrabold">{price}</span>
+              {oldPrice ? (
+                <span className="text-sm font-medium text-white/70 line-through">
+                  {oldPrice}
+                </span>
+              ) : null}
+            </p>
+          </div>
+        </div>
+      </article>
     </section>
   );
 }
@@ -19419,7 +19614,46 @@ export function App() {
     setBagBouncing(true);
   };
 
-  const openDish = (product: number, variant?: string) => {
+  // La expansión foto→ficha: a lo más UN clon en el aire (abrir
+  // otro platillo descarta el anterior) y solo cuando la apertura
+  // vino de una foto visible. Mientras vuela, la ficha no hace su
+  // entrada sheet-in: su foto queda quieta bajo el clon y este se
+  // desvanece sobre ella. Con movimiento reducido no se lanza
+  // nada y la ficha entra como siempre.
+  const [dishFlight, setDishFlight] = useState<DishFlight | null>(null);
+  const [dishEnteredViaPhoto, setDishEnteredViaPhoto] = useState(false);
+  const dishFlightSeq = useRef(0);
+  // Al cerrarse la ficha (agregar o salir), la próxima apertura
+  // vuelve a entrar como siempre si no trae foto.
+  useEffect(() => {
+    if (!draft) setDishEnteredViaPhoto(false);
+  }, [draft]);
+
+  const openDish = (
+    product: number,
+    variant?: string,
+    sourceImg?: HTMLImageElement | null,
+  ) => {
+    let viaPhoto = false;
+    if (
+      sourceImg &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      const rect = sourceImg.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const photo = sourceImg.currentSrc || sourceImg.src;
+        if (photo) {
+          setDishFlight({
+            id: ++dishFlightSeq.current,
+            photo,
+            from: { x: rect.x, y: rect.y, w: rect.width, h: rect.height },
+          });
+          viaPhoto = true;
+        }
+      }
+    }
+    if (!viaPhoto) setDishFlight(null);
+    setDishEnteredViaPhoto(viaPhoto);
     setDraft(freshDraft(product, menu, variant));
   };
 
@@ -19821,6 +20055,21 @@ export function App() {
     }
     return picks.slice(0, 6);
   }, [availableItems, content]);
+  // El platillo de la tarjeta héroe de Inicio: el pozole del
+  // catálogo real de esta sucursal (la casa es una pozolería);
+  // si aquí no se vende pozole, el primer favorito del dueño;
+  // si tampoco hay, la héroe no sale. El índice es el del menú
+  // de la sucursal (el que usa openDish).
+  const heroPick = useMemo(() => {
+    const pozoleIndex = availableItems.findIndex(
+      (_item, i) => menu[i]?.kind === "pozole",
+    );
+    if (pozoleIndex >= 0) {
+      const item = availableItems[pozoleIndex];
+      if (item) return { item, index: pozoleIndex };
+    }
+    return popularPicks[0] ?? null;
+  }, [availableItems, menu, popularPicks]);
   // Cupón 2×1 vigente de un platillo, para anunciarlo en su tarjeta.
   const bogoPromoFor = (itemKey: string): PublicPromotionData | null =>
     content?.promotions.find(
@@ -20631,6 +20880,77 @@ export function App() {
               />
             ) : null}
 
+            {/* Tarjeta héroe: un platillo grande bajo las
+                historias y antes del menú, con su foto, su
+                nombre y el botón «Pedir ahora», que abre su
+                ficha normal. Inserción pura: no quita ni mueve
+                ninguna sección. Sin platillo, no se pinta. */}
+            {!searching && heroPick
+              ? (() => {
+                  const { item, index } = heroPick;
+                  const entry = menu[index];
+                  if (!entry) return null;
+                  const prices = Object.values(entry.variants);
+                  const minPrice = Math.min(...prices);
+                  const percentPromo = percentPromoFor(item.key);
+                  const articleStrike = percentPromo
+                    ? null
+                    : articlePromoRegularCents(item, branch, fulfillment);
+                  return (
+                    <HeroDishCard
+                      name={storedItemName(item, lang) ?? item.name}
+                      description={item.description || undefined}
+                      price={
+                        prices.length > 1
+                          ? t("Desde {price}", {
+                              price: money(
+                                percentPromo
+                                  ? discountedCents(
+                                      minPrice,
+                                      percentPromo.percent,
+                                    )
+                                  : minPrice,
+                              ),
+                            })
+                          : money(
+                              percentPromo
+                                ? discountedCents(
+                                    minPrice,
+                                    percentPromo.percent,
+                                  )
+                                : minPrice,
+                            )
+                      }
+                      oldPrice={
+                        percentPromo
+                          ? prices.length > 1
+                            ? t("Desde {price}", { price: money(minPrice) })
+                            : money(minPrice)
+                          : articleStrike != null
+                            ? prices.length > 1
+                              ? t("Desde {price}", {
+                                  price: money(articleStrike),
+                                })
+                              : money(articleStrike)
+                            : undefined
+                      }
+                      badge={
+                        percentPromo
+                          ? "-" + percentPromo.percent + "%"
+                          : articleStrike != null
+                            ? t("Promo")
+                            : undefined
+                      }
+                      photo={productPhoto(item)}
+                      photoAlt={t("Foto de {name}", {
+                        name: tx(item.name),
+                      })}
+                      onOpen={(img) => openDish(index, undefined, img)}
+                    />
+                  );
+                })()
+              : null}
+
             {/* Cupones vigentes de Marketing: tocar uno lo aplica al
                 carrito (el descuento se ve antes de pagar y el
                 servidor lo valida al enviar el pedido). */}
@@ -20850,7 +21170,7 @@ export function App() {
                         photoAlt={t("Foto de {name}", {
                           name: tx(item.name),
                         })}
-                        onOpen={() => openDish(index)}
+                        onOpen={(img) => openDish(index, undefined, img)}
                       />
                       </div>
                     );
@@ -20939,7 +21259,7 @@ export function App() {
                         photoAlt={t("Foto de {name}", {
                           name: tx(item.name),
                         })}
-                        onOpen={() => openDish(index)}
+                        onOpen={(img) => openDish(index, undefined, img)}
                       />
                     );
                   })}
@@ -21014,7 +21334,7 @@ export function App() {
                         }
                         photo={itemData ? variantPhoto(itemData, variant) : tacosImg}
                         photoAlt={t("Tacos con cilantro, cebolla y limón")}
-                        onOpen={() => openDish(index, variant)}
+                        onOpen={(img) => openDish(index, variant, img)}
                       />
                       );
                     });
@@ -21079,7 +21399,7 @@ export function App() {
                       }
                       photo={itemData ? productPhoto(itemData) : tacosImg}
                       photoAlt={t("Foto de {name}", { name: tx(entry.name) })}
-                      onOpen={() => openDish(index)}
+                      onOpen={(img) => openDish(index, undefined, img)}
                     />,
                   ];
                 })}
@@ -22768,6 +23088,7 @@ export function App() {
           onApplyPromo={setAppliedPromo}
           onClose={() => setDraft(null)}
           onAdd={addDraftToCart}
+          enteredViaPhoto={dishEnteredViaPhoto}
           onAddFlight={(photo, rect) =>
             launchBagFlight(
               photo,
@@ -22800,6 +23121,18 @@ export function App() {
       {bagFlights.map((flight) => (
         <FlyToBagClone key={flight.id} flight={flight} onLand={landBagFlight} />
       ))}
+      {/* La foto expandiéndose a la ficha: un solo clon fijo
+          (z-70, bajo los vuelos a la bolsa), sin recibir toques;
+          al terminar se desvanece sobre la foto de la cabecera. */}
+      {dishFlight ? (
+        <DishExpandClone
+          key={dishFlight.id}
+          flight={dishFlight}
+          onDone={(id) =>
+            setDishFlight((prev) => (prev && prev.id === id ? null : prev))
+          }
+        />
+      ) : null}
       {checkoutLink ? (
         <div
           className="backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center"
