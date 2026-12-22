@@ -15545,95 +15545,6 @@ function HeroCarousel({
   );
 }
 
-// Tarjeta héroe de Inicio: UN platillo grande con su foto
-// dominando la tarjeta, su nombre en grande y el botón rojo de la
-// marca, justo bajo las historias y antes del menú. El platillo
-// sale del catálogo real de la sucursal (el pozole; si no hay, el
-// primer favorito del dueño) y el botón — y la foto — abren su
-// ficha normal, con la expansión foto→ficha desde esta misma
-// foto. Sin platillo disponible no se pinta nada. Es una tarjeta
-// insertada: ninguna sección de Inicio se quita ni se mueve por
-// ella.
-function HeroDishCard({
-  name,
-  description,
-  price,
-  oldPrice,
-  badge,
-  photo,
-  photoAlt,
-  onOpen,
-}: {
-  name: string;
-  description?: string;
-  price: string;
-  oldPrice?: string;
-  badge?: string;
-  photo: string;
-  photoAlt: string;
-  onOpen: (sourceImg: HTMLImageElement | null) => void;
-}) {
-  const { t, tx } = useLang();
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const open = () => onOpen(imgRef.current);
-  return (
-    <section aria-label={t("Platillo destacado")} className="mt-5">
-      <article className="card-press relative overflow-hidden rounded-3xl bg-[#f7f5f1] ring-1 ring-black/5">
-        <button
-          type="button"
-          onClick={open}
-          aria-label={t("Ver {name}", { name: tx(name) })}
-          className="block w-full cursor-pointer"
-        >
-          <img
-            ref={imgRef}
-            src={photo}
-            alt={photoAlt}
-            loading="eager"
-            decoding="async"
-            className="h-72 w-full object-cover object-center sm:h-80"
-          />
-        </button>
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent"
-        />
-        {badge ? (
-          <span className="absolute left-4 top-4 rounded-full bg-[#a31621] px-2.5 py-1 text-xs font-extrabold text-white">
-            {badge}
-          </span>
-        ) : null}
-        <div className="absolute inset-x-0 bottom-0 p-5 text-white">
-          <h2 className="max-w-lg text-3xl font-extrabold leading-tight">
-            {tx(name)}
-          </h2>
-          {description ? (
-            <p className="mt-1 line-clamp-2 max-w-md text-sm text-white/85">
-              {tx(description)}
-            </p>
-          ) : null}
-          <div className="mt-3 flex items-center gap-3">
-            <button
-              type="button"
-              onClick={open}
-              className="min-h-12 rounded-full bg-[#a31621] px-6 font-bold text-white shadow-lg"
-            >
-              {t("Pedir ahora")}
-            </button>
-            <p className="flex items-baseline gap-1.5">
-              <span className="text-lg font-extrabold">{price}</span>
-              {oldPrice ? (
-                <span className="text-sm font-medium text-white/70 line-through">
-                  {oldPrice}
-                </span>
-              ) : null}
-            </p>
-          </div>
-        </div>
-      </article>
-    </section>
-  );
-}
 
 // Fila de historias de promos de Inicio: círculos con foto bajo el
 // carrusel de portadas, discretos como en las apps grandes. El aro
@@ -20055,21 +19966,6 @@ export function App() {
     }
     return picks.slice(0, 6);
   }, [availableItems, content]);
-  // El platillo de la tarjeta héroe de Inicio: el pozole del
-  // catálogo real de esta sucursal (la casa es una pozolería);
-  // si aquí no se vende pozole, el primer favorito del dueño;
-  // si tampoco hay, la héroe no sale. El índice es el del menú
-  // de la sucursal (el que usa openDish).
-  const heroPick = useMemo(() => {
-    const pozoleIndex = availableItems.findIndex(
-      (_item, i) => menu[i]?.kind === "pozole",
-    );
-    if (pozoleIndex >= 0) {
-      const item = availableItems[pozoleIndex];
-      if (item) return { item, index: pozoleIndex };
-    }
-    return popularPicks[0] ?? null;
-  }, [availableItems, menu, popularPicks]);
   // Cupón 2×1 vigente de un platillo, para anunciarlo en su tarjeta.
   const bogoPromoFor = (itemKey: string): PublicPromotionData | null =>
     content?.promotions.find(
@@ -20879,77 +20775,6 @@ export function App() {
                 openDish={openDish}
               />
             ) : null}
-
-            {/* Tarjeta héroe: un platillo grande bajo las
-                historias y antes del menú, con su foto, su
-                nombre y el botón «Pedir ahora», que abre su
-                ficha normal. Inserción pura: no quita ni mueve
-                ninguna sección. Sin platillo, no se pinta. */}
-            {!searching && heroPick
-              ? (() => {
-                  const { item, index } = heroPick;
-                  const entry = menu[index];
-                  if (!entry) return null;
-                  const prices = Object.values(entry.variants);
-                  const minPrice = Math.min(...prices);
-                  const percentPromo = percentPromoFor(item.key);
-                  const articleStrike = percentPromo
-                    ? null
-                    : articlePromoRegularCents(item, branch, fulfillment);
-                  return (
-                    <HeroDishCard
-                      name={storedItemName(item, lang) ?? item.name}
-                      description={item.description || undefined}
-                      price={
-                        prices.length > 1
-                          ? t("Desde {price}", {
-                              price: money(
-                                percentPromo
-                                  ? discountedCents(
-                                      minPrice,
-                                      percentPromo.percent,
-                                    )
-                                  : minPrice,
-                              ),
-                            })
-                          : money(
-                              percentPromo
-                                ? discountedCents(
-                                    minPrice,
-                                    percentPromo.percent,
-                                  )
-                                : minPrice,
-                            )
-                      }
-                      oldPrice={
-                        percentPromo
-                          ? prices.length > 1
-                            ? t("Desde {price}", { price: money(minPrice) })
-                            : money(minPrice)
-                          : articleStrike != null
-                            ? prices.length > 1
-                              ? t("Desde {price}", {
-                                  price: money(articleStrike),
-                                })
-                              : money(articleStrike)
-                            : undefined
-                      }
-                      badge={
-                        percentPromo
-                          ? "-" + percentPromo.percent + "%"
-                          : articleStrike != null
-                            ? t("Promo")
-                            : undefined
-                      }
-                      photo={productPhoto(item)}
-                      photoAlt={t("Foto de {name}", {
-                        name: tx(item.name),
-                      })}
-                      onOpen={(img) => openDish(index, undefined, img)}
-                    />
-                  );
-                })()
-              : null}
 
             {/* Cupones vigentes de Marketing: tocar uno lo aplica al
                 carrito (el descuento se ve antes de pagar y el
