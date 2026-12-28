@@ -7662,6 +7662,10 @@ Object.assign(STRINGS, {
     fr: "Photo carrée : 1200 × 1200 px (minimum 800 × 800). Plat centré, occupant presque tout le cadre ; laissez le coin inférieur droit libre, c'est là que va le bouton +. JPG ou WebP.",
     en: "Square photo: 1200 × 1200 px (minimum 800 × 800). Dish centered, filling most of the frame; keep the bottom-right corner free — the + button sits there. JPG or WebP.",
   },
+  "Foto panorámica de portada: se guarda COMPLETA, sin recorte, tal como la subas. En la ficha del platillo se verá entera, a todo el ancho; en la lista se verá centrada en el cuadro. Formato JPG, PNG o WebP (máximo 4 MB).": {
+    fr: "Photo panoramique de couverture : elle est enregistrée ENTIÈRE, sans recadrage, telle que téléversée. Sur la fiche du plat, elle s'affichera au complet, sur toute la largeur ; dans la liste, elle apparaîtra centrée dans le cadre. JPG, PNG ou WebP (4 Mo maximum).",
+    en: "Wide cover photo: it is saved WHOLE, un-cropped, exactly as uploaded. On the dish page it shows in full, edge to edge; in the list it appears centered in the square frame. JPG, PNG or WebP (max 4 MB).",
+  },
   "Cada presentación puede llevar su propia foto; sin foto propia se ve la foto del platillo.": {
     fr: "Chaque présentation peut avoir sa propre photo ; sans photo propre, on voit celle du plat.",
     en: "Each serving size can have its own photo; without one, the dish photo is shown.",
