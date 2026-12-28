@@ -3390,6 +3390,18 @@ function BuilderDialog({
     ? (choicePhoto(itemData, entry, draft, true) ??
       variantPhoto(itemData, draft.variant, true))
     : tacosImg;
+  // Los Combos son la vitrina del menú: su foto es un banner
+  // horizontal pensado para leerse entero (los platillos, el
+  // precio, la bebida), y en la cabecera fija de siempre quedaba
+  // reducido a una franja angosta con blanco a los lados. Solo en
+  // esta categoría la cabecera muestra la foto en formato
+  // portada: a todo el ancho y con su proporción natural, sin
+  // caja fija ni «contain». La categoría se reconoce por su
+  // nombre interno («Combos», el mismo criterio que usa Pozole
+  // más abajo), nunca por el nombre visible, que cambia con el
+  // idioma. Todas las demás categorías conservan su cabecera.
+  const comboCover =
+    (entry.categories ?? [entry.category]).includes("Combos");
 
   const setVariant = (variant: string) => {
     const next = freshDraft(draft.product, menu, variant);
@@ -3416,20 +3428,33 @@ function BuilderDialog({
   return (
     <div className={(enteredViaPhoto ? "" : "sheet-in ") + "fixed inset-0 z-40 bg-[var(--surface)]"} role="dialog" aria-modal="true" aria-label={title}>
       <div className="mx-auto flex h-full w-full max-w-2xl flex-col">
-        <div className="relative h-52 shrink-0 overflow-hidden bg-white sm:h-64">
+        <div
+          className={
+            comboCover
+              ? "relative shrink-0 bg-white"
+              : "relative h-52 shrink-0 overflow-hidden bg-white sm:h-64"
+          }
+        >
           {/* La foto va COMPLETA y centrada («contain») sobre el
               fondo blanco del área: un vaso alto se ve entero, una
               foto ancha también, y los lados que sobren quedan en
               blanco limpio, sin que el dueño tenga que subir
               tamaños distintos. (El fondo desenfocado con la misma
               foto se probó y el dueño lo rechazó: se veía como una
-              mancha a los lados.) */}
+              mancha a los lados.)
+              En los Combos no hay caja: la foto va en el flujo, a
+              todo el ancho y con su altura natural («portada»), y
+              el botón de cerrar flota sobre ella igual que aquí. */}
           <img
             src={sheetPhoto}
             alt={t("Foto de {name}", { name: tx(entry.name) })}
             draggable={false}
             data-sheet-photo="main"
-            className="absolute inset-0 h-full w-full object-contain"
+            className={
+              comboCover
+                ? "block h-auto w-full"
+                : "absolute inset-0 h-full w-full object-contain"
+            }
           />
           <button
             type="button"
@@ -14224,7 +14249,12 @@ export function DishExpandClone({
       return;
     }
     const t = target.getBoundingClientRect();
-    if (t.width === 0 || flight.from.w === 0) {
+    // La altura también cuenta: en la cabecera normal es fija y
+    // nunca vale 0, pero en la portada de los Combos depende de la
+    // proporción natural de la foto — si esta aún no cargó, la
+    // altura es 0 y el vuelo se cancela sin más (la ficha abre
+    // como siempre) en vez de animar hacia un marco aplastado.
+    if (t.width === 0 || t.height === 0 || flight.from.w === 0) {
       onDone(flight.id);
       return;
     }
