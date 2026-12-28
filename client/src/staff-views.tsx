@@ -26189,7 +26189,20 @@ function AdminItemEditor({
     setPromoEnd(details.promoEndsAtLocal);
     setDetailsLoaded(true);
   }, [detailsQuery.data, detailsLoaded]);
-  // La foto principal pasa primero por el recorte a cuadrado.
+  // Los Combos son la vitrina del menú (como en la ficha del
+  // cliente, PR #113): su foto es un banner panorámico pensado
+  // para leerse entero, y el recorte a cuadrado lo mutilaba al
+  // centro. Solo en esta categoría la foto principal se sube TAL
+  // CUAL, sin pasar por el encuadre; en todas las demás sigue el
+  // recorte a cuadrado de siempre. La categoría se reconoce por
+  // su nombre interno («Combos», el mismo criterio que usa la
+  // ficha), nunca por el nombre visible, e incluye la categoría
+  // recién elegida en este editor aunque aún no se guarde.
+  const isComboCover =
+    category === "Combos" ||
+    (item.categories ?? [item.category]).includes("Combos");
+  // La foto principal pasa primero por el recorte a cuadrado
+  // (salvo en Combos: ver isComboCover).
   const [cropFile, setCropFile] = useState<File | null>(null);
   const [error, setError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -26832,13 +26845,19 @@ function AdminItemEditor({
             onChange={(event) => {
               const file = event.target.files?.[0];
               event.target.value = "";
+              if (!file) return;
               // Primero el encuadre a cuadrado (Etapa 3); al
               // confirmar, el recorte sube como la foto nueva.
-              if (file) setCropFile(file);
+              // En Combos no hay encuadre: el banner sube completo,
+              // con su proporción original (ver isComboCover).
+              if (isComboCover) uploadPhoto.mutate(file);
+              else setCropFile(file);
             }}
           />
           <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
-            {t("Foto cuadrada: 1200 × 1200 px (mínimo 800 × 800). Platillo centrado ocupando casi todo el cuadro; deja libre la esquina inferior derecha, ahí va el botón +. Formato JPG o WebP.")}
+            {isComboCover
+              ? t("Foto panorámica de portada: se guarda COMPLETA, sin recorte, tal como la subas. En la ficha del platillo se verá entera, a todo el ancho; en la lista se verá centrada en el cuadro. Formato JPG, PNG o WebP (máximo 4 MB).")
+              : t("Foto cuadrada: 1200 × 1200 px (mínimo 800 × 800). Platillo centrado ocupando casi todo el cuadro; deja libre la esquina inferior derecha, ahí va el botón +. Formato JPG o WebP.")}
           </p>
         </div>
       </div>
