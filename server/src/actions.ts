@@ -305,7 +305,7 @@ const orderSchema = z.object({
   discount: z.number(),
   couponCode: z.string().nullable(),
   // Origen del descuento cuando no vino de un cupón: "welcome" = el
-  // 30% de bienvenida del primer pedido de un cliente registrado.
+  // 10% de bienvenida del primer pedido de un cliente registrado.
   // Null con cupón o sin descuento: el recibo lo distingue del cupón.
   discountSource: z.string().nullable(),
   tps: z.number(),
@@ -880,7 +880,7 @@ function swapDifferenceCents(
 // nada de crédito. Diseño tal como lo aprobó el dueño:
 //
 // - GANAR: 3% de la base elegible = subtotal de productos YA con
-//   todos los descuentos (cupón o bienvenida 30%) y YA con el
+//   todos los descuentos (cupón o bienvenida 10%) y YA con el
 //   crédito usado en ese mismo pedido restado de los productos.
 //   Sin impuestos, sin propina, sin envío. Se abona SOLO cuando el
 //   pedido se completa: recogida al marcarse recogido (pickedUpAt),
@@ -1624,7 +1624,7 @@ function creditEarnSplitFor(row: OrderRow, lines: PricedLine[]) {
 // del alfabeto sin ambigüedades) y su enlace ?invita=<code>. El
 // amigo que se REGISTRA con ese código queda ligado a quien lo
 // invitó (customers.referred_by, una sola vez e inmutable) y su
-// 30% de bienvenida — el mecanismo de siempre, sin tocar su
+// 10% de bienvenida — el mecanismo de siempre, sin tocar su
 // matemática — se le presenta como el regalo de su amigo. Cuando
 // la PRIMERA orden completada del amigo trae $15 o más de
 // PRODUCTOS (subtotal antes de descuentos), quien invitó gana
@@ -4525,7 +4525,7 @@ function salesReportFileName(
 // para SU app: un estado de cuenta por restaurante y mes, en
 // francés (es para su contadora de Québec), con las ventas brutas,
 // las ventas, TPS y TVQ POR SEPARADO, propinas, remises (cupones,
-// bienvenida 30 %, Crédito Mariachi), reembolsos y el total neto,
+// bienvenida 10 %, Crédito Mariachi), reembolsos y el total neto,
 // más la tabla día por día.
 //
 // Definiciones (las mismas del reporte de ventas, ni una nueva):
@@ -7372,7 +7372,7 @@ function closingPdfArgs(
       rows: [
         row("Ventes avant remises", f.nourriture.avantRemises),
         row("Remises — coupons", -f.nourriture.remisesCoupons),
-        row("Remises — bienvenue 30 %", -f.nourriture.remisesBienvenue),
+        row("Remises — bienvenue 10 %", -f.nourriture.remisesBienvenue),
         row("Remises — autres", -f.nourriture.remisesAutres),
         row(
           "Retours de produits (taxes incluses)",
@@ -13942,7 +13942,7 @@ async function resolveCouponDiscount(
 
 // ---------- Descuento de bienvenida (primer pedido) ----------
 //
-// Regla del dueño: un cliente RECIÉN registrado tiene 30% de
+// Regla del dueño: un cliente RECIÉN registrado tiene 10% de
 // descuento en su PRIMER pedido, automático y sin código. «Primer
 // pedido» se lee de los pedidos de la cuenta: sigue disponible
 // mientras la cuenta no tenga ningún pedido NO cancelado y SIN
@@ -13953,7 +13953,7 @@ async function resolveCouponDiscount(
 //    disponible en el siguiente intento (el cancelado no cuenta);
 //  - si el primer pedido lo ganó un cupón mayor, la bienvenida NO
 //    se consume: ese pedido trae coupon_code y no cuenta, y un
-//    pedido posterior aún recibe el 30%.
+//    pedido posterior aún recibe el 10%.
 // Los invitados no tienen cuenta y no reciben nada.
 //
 // Si el pedido también trae un cupón o un código impreso, aplica
@@ -13961,7 +13961,7 @@ async function resolveCouponDiscount(
 // código impreso se reclama como siempre; si gana la bienvenida,
 // el código escrito NO se aplica y un código impreso NO se
 // reclama (queda sin usar).
-const WELCOME_DISCOUNT_PERCENT = 30;
+const WELCOME_DISCOUNT_PERCENT = 10;
 const DISCOUNT_SOURCE_WELCOME = "welcome";
 
 // Una fila de customers es CUENTA (no solo el perfil de un
@@ -14011,7 +14011,7 @@ async function welcomeDiscountEligible(
 
 // El descuento final de un pedido nuevo: el cupón/código de
 // siempre y, si quien pide tiene cuenta en su primer pedido, el
-// 30% de bienvenida; gana el mayor. Devuelve también la cuenta
+// 10% de bienvenida; gana el mayor. Devuelve también la cuenta
 // resuelta (para ligar el pedido a su historial) y el origen del
 // descuento ganador («welcome» o null cuando ganó el cupón o no
 // hubo descuento).
@@ -14245,7 +14245,7 @@ async function insertOrder(
     // monto del descuento viaja en priced.totals.discount.
     couponCode?: string | null;
     // Origen del descuento cuando no vino de un cupón: «welcome»
-    // si lo ganó el 30% de bienvenida del primer pedido.
+    // si lo ganó el 10% de bienvenida del primer pedido.
     discountSource?: string | null;
     // Crédito Mariachi apartado por este pedido (centavos): la
     // reserva vive en esta columna desde la creación y se asienta
@@ -16086,13 +16086,13 @@ const accountViewSchema = z.object({
   marketingConsent: z.boolean(),
   profileKey: z.string(),
   registeredAt: z.string(),
-  // ¿Sigue en su primer pedido? Si sí, la app le anuncia su 30%
+  // ¿Sigue en su primer pedido? Si sí, la app le anuncia su 10%
   // de descuento de bienvenida y el carrito lo refleja en el total
   // (el servidor lo aplica al crear el pedido, sin código).
   welcomeEligible: z.boolean(),
   // Primer nombre de quien invitó a esta cuenta («Invita a un
   // amigo»); null si nadie la invitó. Con él, la bienvenida del
-  // 30% se presenta como el regalo de su amigo.
+  // 10% se presenta como el regalo de su amigo.
   invitedByName: z.string().nullable(),
   // Crédito Mariachi: su saldo del libro y lo que puede gastar
   // ahora (saldo menos las reservas de sus pedidos activos). El
@@ -23600,7 +23600,7 @@ export const Actions = {
             coupon.discountSource === DISCOUNT_SOURCE_WELCOME
               ? translate(
                   args.lang,
-                  "Descuento de bienvenida · Primer pedido -30%",
+                  "Descuento de bienvenida · Primer pedido -10%",
                 )
               : coupon.couponCode
                 ? translate(args.lang, "Cupón {code}", {
@@ -23791,7 +23791,7 @@ export const Actions = {
 
   startEmbeddedCardPayment: defineAction({
     description:
-      "Crea el pedido (para recoger o de entrega a domicilio, con el envío cotizado igual que siempre) y su PaymentIntent de Stripe para pagarlo SIN salir de la app, en el formulario incrustado (Payment Element): el servidor cotiza las líneas, calcula TPS/TVQ y el descuento que aplique (incluido el 30% de bienvenida) y devuelve el secreto del intento para que el cliente confirme el pago en el formulario. Si el pedido ya existía en proceso, devuelve el mismo intento mientras siga vivo y por el mismo total; si el intento murió o el total cambió, crea uno nuevo y actualiza el pedido en proceso.",
+      "Crea el pedido (para recoger o de entrega a domicilio, con el envío cotizado igual que siempre) y su PaymentIntent de Stripe para pagarlo SIN salir de la app, en el formulario incrustado (Payment Element): el servidor cotiza las líneas, calcula TPS/TVQ y el descuento que aplique (incluido el 10% de bienvenida) y devuelve el secreto del intento para que el cliente confirme el pago en el formulario. Si el pedido ya existía en proceso, devuelve el mismo intento mientras siga vivo y por el mismo total; si el intento murió o el total cambió, crea uno nuevo y actualiza el pedido en proceso.",
     request: orderRequestSchema.extend({
       // Permiso del cliente con billetera para guardar la tarjeta
       // que use en este pago: viaja al intento como
