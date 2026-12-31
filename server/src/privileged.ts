@@ -2828,7 +2828,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     row("Codes promotionnels", money(-figures.remisesCoupons), {
       indent: true,
     });
-    row("Bienvenue 30 % (premier achat)", money(-figures.remisesBienvenue), {
+    row("Bienvenue 10 % (premier achat)", money(-figures.remisesBienvenue), {
       indent: true,
     });
     if (figures.remisesAutres > 0) {

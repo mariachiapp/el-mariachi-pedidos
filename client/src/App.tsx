@@ -4306,7 +4306,7 @@ export function ReceiptBreakdown({
   marketSubtotal?: number;
   discount?: number;
   couponCode?: string | null;
-  // "welcome" cuando el descuento es el 30% de bienvenida del
+  // "welcome" cuando el descuento es el 10% de bienvenida del
   // primer pedido: su renglón se nombra como tal, no como cupón.
   discountSource?: string | null;
   deliveryFee?: number;
@@ -4384,7 +4384,7 @@ export function ReceiptBreakdown({
     rows.push({
       label:
         discountSource === "welcome"
-          ? t("Descuento de bienvenida · Primer pedido −30%")
+          ? t("Descuento de bienvenida · Primer pedido −10%")
           : t("Descuento") +
             (couponCode ? t(" (cupón {code})", { code: couponCode }) : ""),
       value: "−" + money(discount),
@@ -6522,10 +6522,10 @@ function RegisterView({
                   <p className="text-sm font-bold">
                     {session.account.invitedByName
                       ? t(
-                          "Fuiste invitado por {name}: tu primer pedido tiene 30% de descuento",
+                          "Fuiste invitado por {name}: tu primer pedido tiene 10% de descuento",
                           { name: session.account.invitedByName },
                         )
-                      : t("Tu primer pedido tiene 30% de descuento")}
+                      : t("Tu primer pedido tiene 10% de descuento")}
                   </p>
                   <p className="mt-0.5 text-sm text-[var(--dim)]">
                     {t(
@@ -6697,18 +6697,18 @@ function AccountPanel({
               <p className="text-sm font-bold">
                 {account.invitedByName
                   ? t(
-                      "Fuiste invitado por {name}: tu primer pedido tiene 30% de descuento",
+                      "Fuiste invitado por {name}: tu primer pedido tiene 10% de descuento",
                       { name: account.invitedByName },
                     )
-                  : t("Tu primer pedido tiene 30% de descuento")}
+                  : t("Tu primer pedido tiene 10% de descuento")}
               </p>
               <p className="mt-0.5 text-sm text-[var(--dim)]">
                 {account.invitedByName
                   ? t(
-                      "Es el regalo de tu amigo: 30% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.",
+                      "Es el regalo de tu amigo: 10% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.",
                     )
                   : t(
-                      "Como acabas de registrarte, tu primer pedido lleva 30% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.",
+                      "Como acabas de registrarte, tu primer pedido lleva 10% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.",
                     )}
               </p>
             </div>
@@ -7101,7 +7101,7 @@ function CreditScreenView({
   });
   const credit = creditQuery.data?.credit ?? null;
   // La cuenta misma, para el letrero de «te invitó un amigo»
-  // mientras su bienvenida del 30% siga viva.
+  // mientras su bienvenida del 10% siga viva.
   const accountQuery = useQuery({
     queryKey: ["my-account", token],
     queryFn: () => api.getMyAccount({ token }),
@@ -7235,7 +7235,7 @@ function CreditScreenView({
           })}
           <span className="block font-normal">
             {t(
-              "Es el regalo de tu amigo: 30% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.",
+              "Es el regalo de tu amigo: 10% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.",
             )}
           </span>
         </p>
@@ -7247,7 +7247,7 @@ function CreditScreenView({
         <h3 className="text-lg font-bold">{t("Invita a un amigo")}</h3>
         <p className="mt-1 text-sm leading-snug text-[var(--dim)]">
           {t(
-            "Tu amigo recibe 30% de descuento en su primera orden y tú ganas $5.00 de crédito cuando la complete.",
+            "Tu amigo recibe 10% de descuento en su primera orden y tú ganas $5.00 de crédito cuando la complete.",
           )}
         </p>
         <button
@@ -7553,7 +7553,7 @@ function InviteLandingBanner({
         })}
       </p>
       <p className="mt-1 text-sm">
-        {t("Crea tu cuenta y tu primer pedido lleva 30% de descuento.")}
+        {t("Crea tu cuenta y tu primer pedido lleva 10% de descuento.")}
       </p>
       <button
         type="button"
@@ -7587,7 +7587,7 @@ function ReferralScreenView({
   const data = referralQuery.data ?? null;
   const link = data ? referralLink(data.code) : "";
   const shareText = data
-    ? `${t("Te invito a El Mariachi: crea tu cuenta con mi enlace y tu primer pedido lleva 30% de descuento.")} ${link}`
+    ? `${t("Te invito a El Mariachi: crea tu cuenta con mi enlace y tu primer pedido lleva 10% de descuento.")} ${link}`
     : "";
   const copyLink = async () => {
     try {
@@ -7609,7 +7609,7 @@ function ReferralScreenView({
       <h1 className="text-2xl font-bold">{t("Invita a un amigo")}</h1>
       <p className="mt-2 text-sm text-[var(--dim)]">
         {t(
-          "Comparte tu enlace o tu código: tu amigo crea su cuenta, su primer pedido lleva 30% de descuento y, cuando lo complete con $15 o más en productos, ganas $5.00 de Crédito Mariachi.",
+          "Comparte tu enlace o tu código: tu amigo crea su cuenta, su primer pedido lleva 10% de descuento y, cuando lo complete con $15 o más en productos, ganas $5.00 de Crédito Mariachi.",
         )}
       </p>
       {data ? (
@@ -7663,7 +7663,7 @@ function ReferralScreenView({
                 </span>
                 <span>
                   {t(
-                    "Tu amigo crea su cuenta y su primer pedido lleva 30% de descuento.",
+                    "Tu amigo crea su cuenta y su primer pedido lleva 10% de descuento.",
                   )}
                 </span>
               </li>
@@ -9407,18 +9407,18 @@ function ProfileView({
               <p className="text-sm font-bold">
                 {account.invitedByName
                   ? t(
-                      "Fuiste invitado por {name}: tu primer pedido tiene 30% de descuento",
+                      "Fuiste invitado por {name}: tu primer pedido tiene 10% de descuento",
                       { name: account.invitedByName },
                     )
-                  : t("Tu primer pedido tiene 30% de descuento")}
+                  : t("Tu primer pedido tiene 10% de descuento")}
               </p>
               <p className="mt-0.5 text-sm text-[var(--dim)]">
                 {account.invitedByName
                   ? t(
-                      "Es el regalo de tu amigo: 30% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.",
+                      "Es el regalo de tu amigo: 10% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.",
                     )
                   : t(
-                      "Como acabas de registrarte, tu primer pedido lleva 30% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.",
+                      "Como acabas de registrarte, tu primer pedido lleva 10% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.",
                     )}
               </p>
             </div>
@@ -11201,7 +11201,7 @@ function CartPanel({
       ? NO_BENEFIT_DISCOUNT
       : unifiedPromoDiscount(appliedPromo, validLines, validKeys, marketTotals.gravada, marketTotals.subtotal - marketTotals.gravada);
   const couponDiscount = couponAllocation.discount;
-  // Descuento de bienvenida: 30% del subtotal en el primer pedido
+  // Descuento de bienvenida: 10% del subtotal en el primer pedido
   // de una cuenta recién registrada (el servidor decide la
   // elegibilidad y lo recalcula igual al crear el pedido). Si el
   // cliente también trae un cupón, se muestra y se cobra SOLO el
@@ -11210,7 +11210,7 @@ function CartPanel({
     ? unifiedPromoDiscount(
         {
           kind: PROMO_KIND_PERCENT,
-          percent: 30,
+          percent: 10,
           itemKey: null,
           itemKeys: [],
           buyQty: 0,
@@ -11900,11 +11900,11 @@ function CartPanel({
                   <p className="mt-3 rounded-lg bg-[#fff7e6] px-4 py-3 text-sm font-semibold">
                     {checkoutAccount?.invitedByName
                       ? t(
-                          "{name} te invitó: tu descuento de bienvenida del 30% ya va aplicado en este primer pedido.",
+                          "{name} te invitó: tu descuento de bienvenida del 10% ya va aplicado en este primer pedido.",
                           { name: checkoutAccount.invitedByName },
                         )
                       : t(
-                          "Tu descuento de bienvenida del 30% ya va aplicado en este primer pedido.",
+                          "Tu descuento de bienvenida del 10% ya va aplicado en este primer pedido.",
                         )}
                   </p>
                 ) : null}

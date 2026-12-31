@@ -100,7 +100,7 @@ export const orders = sqliteTable("orders", {
   // dueño en Marketing. Null si el pedido no llevó cupón.
   couponCode: text("coupon_code"),
   // Origen del descuento cuando NO vino de un cupón: «welcome» = el
-  // descuento de bienvenida del 30% en el primer pedido de un
+  // descuento de bienvenida del 10% en el primer pedido de un
   // cliente recién registrado (automático, sin código; el monto va
   // en discount). Null en los pedidos sin descuento y en los de
   // cupón o código impreso (esos se distinguen por coupon_code).

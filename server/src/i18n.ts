@@ -1817,9 +1817,9 @@ export const STRINGS: Record<string, Pair> = {
     fr: " · Remise de bienvenue −{amount}",
     en: " · Welcome discount −{amount}",
   },
-  "Descuento de bienvenida · Primer pedido −30%": {
-    fr: "Remise de bienvenue · Première commande −30%",
-    en: "Welcome discount · First order −30%",
+  "Descuento de bienvenida · Primer pedido −10%": {
+    fr: "Remise de bienvenue · Première commande −10%",
+    en: "Welcome discount · First order −10%",
   },
   "Revisando tu sesión…": {
     fr: "Vérification de ta session…",
@@ -1829,17 +1829,17 @@ export const STRINGS: Record<string, Pair> = {
     fr: "Impossible de vérifier ta session. Vérifie ta connexion et réessaie.",
     en: "We couldn't check your session. Check your connection and try again.",
   },
-  "Tu primer pedido tiene 30% de descuento": {
-    fr: "Ta première commande a 30 % de rabais",
-    en: "Your first order is 30% off",
+  "Tu primer pedido tiene 10% de descuento": {
+    fr: "Ta première commande a 10 % de rabais",
+    en: "Your first order is 10% off",
   },
-  "Como acabas de registrarte, tu primer pedido lleva 30% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.": {
-    fr: "Tu viens de t'inscrire : ta première commande a 30 % de rabais sur le sous-total, automatique et sans code — il s'applique tout seul quand tu commandes.",
-    en: "You just signed up, so your first order gets 30% off the subtotal, automatically and with no code: it applies on its own when you order.",
+  "Como acabas de registrarte, tu primer pedido lleva 10% de descuento sobre el subtotal, automático y sin código: se aplica solo cuando pides.": {
+    fr: "Tu viens de t'inscrire : ta première commande a 10 % de rabais sur le sous-total, automatique et sans code — il s'applique tout seul quand tu commandes.",
+    en: "You just signed up, so your first order gets 10% off the subtotal, automatically and with no code: it applies on its own when you order.",
   },
-  "Tu descuento de bienvenida del 30% ya va aplicado en este primer pedido.": {
-    fr: "Ton rabais de bienvenue de 30 % est déjà appliqué à cette première commande.",
-    en: "Your 30% welcome discount is already applied to this first order.",
+  "Tu descuento de bienvenida del 10% ya va aplicado en este primer pedido.": {
+    fr: "Ton rabais de bienvenue de 10 % est déjà appliqué à cette première commande.",
+    en: "Your 10% welcome discount is already applied to this first order.",
   },
   "Envío": { fr: "Livraison", en: "Delivery" },
   "Propina ({percent}%)": {
@@ -2271,17 +2271,17 @@ Object.assign(STRINGS, {
     fr: "Crédit pour avoir invité un ami",
     en: "Credit for inviting a friend",
   },
-  "Tu amigo recibe 30% de descuento en su primera orden y tú ganas $5.00 de crédito cuando la complete.": {
-    fr: "Ton ami reçoit 30 % de rabais sur sa première commande et tu gagnes 5,00 $ de crédit quand il la complète.",
-    en: "Your friend gets 30% off their first order and you earn $5.00 of credit when they complete it.",
+  "Tu amigo recibe 10% de descuento en su primera orden y tú ganas $5.00 de crédito cuando la complete.": {
+    fr: "Ton ami reçoit 10 % de rabais sur sa première commande et tu gagnes 5,00 $ de crédit quand il la complète.",
+    en: "Your friend gets 10% off their first order and you earn $5.00 of credit when they complete it.",
   },
   "Invitar a mis amigos": {
     fr: "Inviter mes amis",
     en: "Invite my friends",
   },
-  "Comparte tu enlace o tu código: tu amigo crea su cuenta, su primer pedido lleva 30% de descuento y, cuando lo complete con $15 o más en productos, ganas $5.00 de Crédito Mariachi.": {
-    fr: "Partage ton lien ou ton code : ton ami crée son compte, sa première commande a 30 % de rabais et, quand il la complète avec 15 $ ou plus de produits, tu gagnes 5,00 $ de Crédit Mariachi.",
-    en: "Share your link or your code: your friend creates their account, their first order gets 30% off and, when they complete it with $15 or more in products, you earn $5.00 of Mariachi Credit.",
+  "Comparte tu enlace o tu código: tu amigo crea su cuenta, su primer pedido lleva 10% de descuento y, cuando lo complete con $15 o más en productos, ganas $5.00 de Crédito Mariachi.": {
+    fr: "Partage ton lien ou ton code : ton ami crée son compte, sa première commande a 10 % de rabais et, quand il la complète avec 15 $ ou plus de produits, tu gagnes 5,00 $ de Crédit Mariachi.",
+    en: "Share your link or your code: your friend creates their account, their first order gets 10% off and, when they complete it with $15 or more in products, you earn $5.00 of Mariachi Credit.",
   },
   "Tu código de invitación": {
     fr: "Ton code d'invitation",
@@ -2296,18 +2296,18 @@ Object.assign(STRINGS, {
     en: "Share by WhatsApp",
   },
   "¡Enlace copiado!": { fr: "Lien copié !", en: "Link copied!" },
-  "Te invito a El Mariachi: crea tu cuenta con mi enlace y tu primer pedido lleva 30% de descuento.": {
-    fr: "Je t'invite chez El Mariachi : crée ton compte avec mon lien et ta première commande a 30 % de rabais.",
-    en: "I'm inviting you to El Mariachi: create your account with my link and your first order gets 30% off.",
+  "Te invito a El Mariachi: crea tu cuenta con mi enlace y tu primer pedido lleva 10% de descuento.": {
+    fr: "Je t'invite chez El Mariachi : crée ton compte avec mon lien et ta première commande a 10 % de rabais.",
+    en: "I'm inviting you to El Mariachi: create your account with my link and your first order gets 10% off.",
   },
   "Así funciona:": { fr: "Voici comment ça marche :", en: "How it works:" },
   "Comparte tu enlace o tu código con un amigo.": {
     fr: "Partage ton lien ou ton code avec un ami.",
     en: "Share your link or your code with a friend.",
   },
-  "Tu amigo crea su cuenta y su primer pedido lleva 30% de descuento.": {
-    fr: "Ton ami crée son compte et sa première commande a 30 % de rabais.",
-    en: "Your friend creates their account and their first order gets 30% off.",
+  "Tu amigo crea su cuenta y su primer pedido lleva 10% de descuento.": {
+    fr: "Ton ami crée son compte et sa première commande a 10 % de rabais.",
+    en: "Your friend creates their account and their first order gets 10% off.",
   },
   "Cuando su primer pedido de $15 o más en productos se completa, ganas $5.00 de crédito.": {
     fr: "Quand sa première commande de 15 $ ou plus de produits est complétée, tu gagnes 5,00 $ de crédit.",
@@ -2330,25 +2330,25 @@ Object.assign(STRINGS, {
     fr: "Tu as été invité par {name}",
     en: "You were invited by {name}",
   },
-  "Fuiste invitado por {name}: tu primer pedido tiene 30% de descuento": {
-    fr: "Tu as été invité par {name} : ta première commande a 30 % de rabais",
-    en: "You were invited by {name}: your first order gets 30% off",
+  "Fuiste invitado por {name}: tu primer pedido tiene 10% de descuento": {
+    fr: "Tu as été invité par {name} : ta première commande a 10 % de rabais",
+    en: "You were invited by {name}: your first order gets 10% off",
   },
-  "Es el regalo de tu amigo: 30% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.": {
-    fr: "C'est le cadeau de ton ami : 30 % de rabais sur le sous-total de ta première commande, automatique et sans code : il s'applique tout seul quand tu commandes.",
-    en: "It's your friend's gift: 30% off the subtotal of your first order, automatic and with no code: it applies on its own when you order.",
+  "Es el regalo de tu amigo: 10% de descuento sobre el subtotal en tu primer pedido, automático y sin código: se aplica solo cuando pides.": {
+    fr: "C'est le cadeau de ton ami : 10 % de rabais sur le sous-total de ta première commande, automatique et sans code : il s'applique tout seul quand tu commandes.",
+    en: "It's your friend's gift: 10% off the subtotal of your first order, automatic and with no code: it applies on its own when you order.",
   },
-  "{name} te invitó: tu descuento de bienvenida del 30% ya va aplicado en este primer pedido.": {
-    fr: "{name} t'a invité : ton rabais de bienvenue de 30 % est déjà appliqué à cette première commande.",
-    en: "{name} invited you: your 30% welcome discount is already applied to this first order.",
+  "{name} te invitó: tu descuento de bienvenida del 10% ya va aplicado en este primer pedido.": {
+    fr: "{name} t'a invité : ton rabais de bienvenue de 10 % est déjà appliqué à cette première commande.",
+    en: "{name} invited you: your 10% welcome discount is already applied to this first order.",
   },
   "{name} te invitó a El Mariachi": {
     fr: "{name} t'invite chez El Mariachi",
     en: "{name} invited you to El Mariachi",
   },
-  "Crea tu cuenta y tu primer pedido lleva 30% de descuento.": {
-    fr: "Crée ton compte et ta première commande a 30 % de rabais.",
-    en: "Create your account and your first order gets 30% off.",
+  "Crea tu cuenta y tu primer pedido lleva 10% de descuento.": {
+    fr: "Crée ton compte et ta première commande a 10 % de rabais.",
+    en: "Create your account and your first order gets 10% off.",
   },
   "Crear mi cuenta": { fr: "Créer mon compte", en: "Create my account" },
   "Este enlace de invitación es para clientes nuevos: tu cuenta ya existe, así que no se aplicó ninguna invitación.": {
@@ -9952,7 +9952,7 @@ Object.assign(STRINGS, {
   "Cuenta eliminada por el cliente": { fr: "Compte supprimé par le client", en: "Account deleted by the customer" },
   "Depósito confirmado en el banco.": { fr: "Dépôt confirmé à la banque.", en: "Deposit confirmed at the bank." },
   "Descargar": { fr: "Télécharger", en: "Download" },
-  "Descuento de bienvenida · Primer pedido -30%": { fr: "Rabais de bienvenue · Première commande -30 %", en: "Welcome discount · First order -30%" },
+  "Descuento de bienvenida · Primer pedido -10%": { fr: "Rabais de bienvenue · Première commande -10 %", en: "Welcome discount · First order -10%" },
   "Distancia de entrega inválida": { fr: "Distance de livraison invalide", en: "Invalid delivery distance" },
   "Ej.: ¡Feliz cumpleaños!": { fr: "Ex. : Joyeux anniversaire !", en: "E.g.: Happy birthday!" },
   "El archivo de ese cierre no está en el almacén.": { fr: "Le fichier de cette fermeture n'est pas dans l'entrepôt.", en: "That closing's file isn't in storage." },
